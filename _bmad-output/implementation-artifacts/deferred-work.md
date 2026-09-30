@@ -928,3 +928,11 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-3-per-format-content-schema-registry-and-typed-dispatch-and-step-contract.md`
   summary: ~94 pre-existing test failures in tests/test_stylometry.py, tests/test_voice_extraction.py, and tests/test_voice_profile_router.py (a MagicMock leaking into compute_stylometric_fields, an environment/fixture issue on Python 3.14).
   evidence: Surfaced during Story 27.3 verification; the failures reproduce identically on the baseline commit with the new 27.3 files removed, and none of those modules import the new code, so they are unrelated to this story and predate it.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-4-per-platform-status-and-single-campaign-status-derivation-authority.md`
+  summary: Campaign status READ paths (list-page status filters, content calendar, analytics/aggregation counts, and the frontend StatusBadge label/variant) do not yet handle the new `partially_published` value, so partial campaigns can be miscounted or render no badge.
+  evidence: Story 27.4 is backend-only and introduces `partially_published` on the write path; the epic assigns the partial-publish badge/retry UX to Story 27.10. StatusBadge returns null for unknown statuses (no crash) and CampaignResponse.status is a free string (no serialization break), so this is a completeness/UX gap, not a break. Audit CampaignList filters, ContentCalendar, and any published-vs-failed metric queries when 27.10 lands.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-4-per-platform-status-and-single-campaign-status-derivation-authority.md`
+  summary: Pre-existing latent bug: re-publishing a campaign whose every platform is already published yields an empty `results` dict (dispatch_publish skips all already-published platforms), which `derive_campaign_status` maps to `failed`, regressing a fully-published campaign to failed.
+  evidence: Not caused by 27.4 (the prior inline logic also mapped empty results to failed: `all_success = bool(_successes) and not _failures`). Surfaced by the edge-case review. A real fix would treat an all-skipped/empty re-publish of an already-published campaign as a no-op (keep `published`), but that belongs to the resumable-orchestration work (27.5), not this derivation-authority story.

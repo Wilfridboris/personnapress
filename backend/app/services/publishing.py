@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Mapping, Optional
 from uuid import UUID
 
 import httpx
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decrypt_credential, encrypt_credential
 from app.core.exceptions import PlatformError
 from app.db.repositories.campaigns import get_campaign
+from app.db.repositories.models import CampaignStatus
 from app.db.repositories.jobs import get_published_platforms_for_campaign
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
@@ -51,6 +52,52 @@ def _extract_meta_description(blog_html: str) -> str:
     if match:
         return " ".join(match.group(1).split())[:160]
     return ""
+
+
+# Result strings that count as a published outcome for a platform leg.
+_SUCCESS_RESULTS = frozenset({"success", "success_text_only", "already_published"})
+# A neutral result: the platform had no content for this format. Never a
+# destination, never a failure.
+_NEUTRAL_RESULTS = frozenset({"skipped"})
+
+
+def derive_campaign_status(results: Mapping[str, str]) -> CampaignStatus:
+    """Derive the campaign-level publish status from per-platform results.
+
+    This is the single authority for mapping the per-platform results dict the
+    orchestrator produces to a campaign-level status. Both run_publish and
+    run_publish_retry call it; no inline results-dict derivation exists anywhere
+    else.
+
+    Success vocabulary is exactly {"success", "success_text_only",
+    "already_published"}. "skipped" is neutral (a platform with no content for
+    this format, never a destination). Every other value (including
+    "over_limit" and any error string) is a failure.
+
+    Rules:
+      - all-success -> published
+      - all-failed -> failed
+      - at least one success and at least one failure -> partially_published
+      - nothing accomplished (no successes and no failures, e.g. all skipped or
+        empty) -> failed (preserves prior behavior)
+    """
+    has_success = False
+    has_failure = False
+    for value in results.values():
+        if value in _SUCCESS_RESULTS:
+            has_success = True
+        elif value in _NEUTRAL_RESULTS:
+            continue
+        else:
+            has_failure = True
+
+    if has_success and has_failure:
+        return CampaignStatus.partially_published
+    if has_success:
+        return CampaignStatus.published
+    # No successes: failed whether some leg failed or nothing was accomplished
+    # (all-skipped and empty results both preserve the prior failed behavior).
+    return CampaignStatus.failed
 
 
 async def _refresh_x_token_if_needed(cred: dict, db: AsyncSession, client_id: UUID) -> dict:

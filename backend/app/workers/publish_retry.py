@@ -7,9 +7,9 @@ from uuid import UUID
 from app.db.connection import get_session_context
 from app.db.repositories.campaigns import get_campaign, update_campaign_status
 from app.db.repositories.jobs import get_job, update_job
-from app.db.repositories.models import utcnow
+from app.db.repositories.models import CampaignStatus, utcnow
 from app.services.articles import create_or_update_article_from_campaign
-from app.services.publishing import dispatch_publish_for_platform
+from app.services.publishing import derive_campaign_status, dispatch_publish_for_platform
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +27,10 @@ async def run_publish_retry(job_id: UUID, campaign_id: UUID, platform: str) -> N
             existing = json.loads(job.error_details or "{}")
             result = await dispatch_publish_for_platform(db, campaign_id, platform)
             merged = {**existing, **result}
-            _successes = {k for k, v in merged.items() if v in ("success", "already_published")}
-            _failures  = {k for k, v in merged.items() if v not in ("success", "already_published", "skipped")}
-            all_success = bool(_successes) and not _failures
+            campaign_status = derive_campaign_status(merged)
 
-            if all_success:
-                await update_campaign_status(db, campaign_id, "published")
+            if campaign_status == CampaignStatus.published:
+                await update_campaign_status(db, campaign_id, campaign_status.value)
                 await update_job(db, job_id, status="complete", error_details=None, completed_at=utcnow())
                 await db.commit()
                 campaign = await get_campaign(db, campaign_id)
@@ -43,7 +41,7 @@ async def run_publish_retry(job_id: UUID, campaign_id: UUID, platform: str) -> N
                     except Exception:
                         logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
             else:
-                await update_campaign_status(db, campaign_id, "failed")
+                await update_campaign_status(db, campaign_id, campaign_status.value)
                 await update_job(
                     db,
                     job_id,

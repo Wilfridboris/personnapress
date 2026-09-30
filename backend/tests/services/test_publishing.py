@@ -1278,3 +1278,105 @@ async def test_threads_publish_falls_back_to_x_post_when_threads_post_null():
     mock_th.assert_called_once()
     _, _, text = mock_th.call_args.args
     assert text == "X fallback for Threads"
+
+
+# ---------------------------------------------------------------------------
+# derive_campaign_status: the single campaign-level status derivation authority
+# ---------------------------------------------------------------------------
+
+
+def test_derive_campaign_status_all_succeeded():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status({"x": "success", "linkedin": "success"})
+    assert result == CampaignStatus.published
+
+
+def test_derive_campaign_status_success_variants():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status(
+        {"x": "success_text_only", "linkedin": "already_published"}
+    )
+    assert result == CampaignStatus.published
+
+
+def test_derive_campaign_status_all_failed():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status(
+        {"x": "x returned 401: bad", "linkedin": "over_limit"}
+    )
+    assert result == CampaignStatus.failed
+
+
+def test_derive_campaign_status_mixed_is_partially_published():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status({"x": "success", "linkedin": "boom"})
+    assert result == CampaignStatus.partially_published
+
+
+def test_derive_campaign_status_success_plus_skipped():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status({"x": "success", "linkedin": "skipped"})
+    assert result == CampaignStatus.published
+
+
+def test_derive_campaign_status_failure_plus_skipped():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status({"x": "boom", "linkedin": "skipped"})
+    assert result == CampaignStatus.failed
+
+
+def test_derive_campaign_status_nothing_accomplished_all_skipped():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    assert derive_campaign_status({"x": "skipped"}) == CampaignStatus.failed
+
+
+def test_derive_campaign_status_nothing_accomplished_empty():
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    assert derive_campaign_status({}) == CampaignStatus.failed
+
+
+def test_derive_campaign_status_retry_text_only_is_published():
+    """Fixes prior retry divergence: success_text_only is a success everywhere."""
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    assert derive_campaign_status({"x": "success_text_only"}) == CampaignStatus.published
+
+
+def test_derive_campaign_status_unknown_string_is_failure():
+    """Any value outside the success/neutral vocabulary (typo, garbage) is a failure."""
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    assert derive_campaign_status({"x": "succes"}) == CampaignStatus.failed
+    assert (
+        derive_campaign_status({"x": "success", "linkedin": "weird_status"})
+        == CampaignStatus.partially_published
+    )
+
+
+def test_derive_campaign_status_three_way_mix_is_partially_published():
+    """Success + failure + skipped together -> partially_published (realistic multi-platform)."""
+    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import CampaignStatus
+
+    result = derive_campaign_status(
+        {"x": "success", "linkedin": "boom", "facebook_page": "skipped"}
+    )
+    assert result == CampaignStatus.partially_published

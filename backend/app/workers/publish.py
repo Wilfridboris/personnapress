@@ -15,11 +15,11 @@ from app.core.security import decrypt_credential, encrypt_credential
 from app.db.connection import get_session_context
 from app.db.repositories.campaigns import get_campaign, update_campaign_scheduled_at, update_campaign_status
 from app.db.repositories.jobs import update_job
-from app.db.repositories.models import utcnow
+from app.db.repositories.models import CampaignStatus, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client, upsert_connection
 from app.integrations import github as github_integration
 from app.services.articles import create_or_update_article_from_campaign
-from app.services.publishing import dispatch_publish, generate_github_post_file, _refresh_token_if_needed
+from app.services.publishing import derive_campaign_status, dispatch_publish, generate_github_post_file, _refresh_token_if_needed
 from app.db.repositories.articles import get_article_by_campaign_id
 
 logger = logging.getLogger(__name__)
@@ -120,11 +120,9 @@ async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | No
         await db.commit()
         try:
             results = await dispatch_publish(db, campaign_id, job_id, platforms)
-            _successes = {k for k, v in results.items() if v in ("success", "already_published", "success_text_only")}
-            _failures  = {k for k, v in results.items() if v not in ("success", "already_published", "skipped", "success_text_only")}
-            all_success = bool(_successes) and not _failures
-            if all_success:
-                await update_campaign_status(db, campaign_id, "published")
+            campaign_status = derive_campaign_status(results)
+            if campaign_status == CampaignStatus.published:
+                await update_campaign_status(db, campaign_id, campaign_status.value)
                 await update_campaign_scheduled_at(db, campaign_id, None)
                 await update_job(db, job_id, status="complete", error_details=json.dumps(results), completed_at=utcnow())
                 await db.commit()
@@ -136,7 +134,7 @@ async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | No
                     except Exception:
                         logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
             else:
-                await update_campaign_status(db, campaign_id, "failed")
+                await update_campaign_status(db, campaign_id, campaign_status.value)
                 await update_campaign_scheduled_at(db, campaign_id, None)
                 await update_job(
                     db,

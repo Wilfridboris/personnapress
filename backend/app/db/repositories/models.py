@@ -41,6 +41,7 @@ class CampaignStatus(str, Enum):
     published = "published"
     rejected = "rejected"
     failed = "failed"
+    partially_published = "partially_published"
 
 
 class ArticleStatus(str, Enum):

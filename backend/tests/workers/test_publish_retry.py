@@ -134,6 +134,73 @@ async def test_run_publish_retry_real_failure_stays_failed():
     mock_update_campaign_status.assert_called_with(db, campaign_id, "failed")
 
 
+async def test_run_publish_retry_text_only_marks_published():
+    """success_text_only from the retry must be treated as a success (prior divergence fix)."""
+    from app.workers.publish_retry import run_publish_retry
+
+    campaign_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    job = _make_job({"x": "X returned 503"})
+
+    mock_update_campaign_status = AsyncMock()
+    mock_update_job = AsyncMock()
+
+    with (
+        patch("app.workers.publish_retry.get_session_context") as mock_ctx,
+        patch("app.workers.publish_retry.get_job", AsyncMock(return_value=job)),
+        patch("app.workers.publish_retry.dispatch_publish_for_platform", AsyncMock(return_value={"x": "success_text_only"})),
+        patch("app.workers.publish_retry.update_campaign_status", mock_update_campaign_status),
+        patch("app.workers.publish_retry.update_job", mock_update_job),
+        patch("app.workers.publish_retry.get_campaign", AsyncMock(return_value=None)),
+    ):
+        db = AsyncMock()
+        db.__aenter__ = AsyncMock(return_value=db)
+        db.__aexit__ = AsyncMock(return_value=False)
+        mock_ctx.return_value = db
+
+        await run_publish_retry(job_id, campaign_id, "x")
+
+    mock_update_campaign_status.assert_called_with(db, campaign_id, "published")
+    complete_call = next(
+        (c for c in mock_update_job.call_args_list if c.kwargs.get("status") == "complete"),
+        None,
+    )
+    assert complete_call is not None
+
+
+async def test_run_publish_retry_partial_outcome_marks_partially_published():
+    """A still-failing platform alongside a prior success -> partially_published."""
+    from app.workers.publish_retry import run_publish_retry
+
+    campaign_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    job = _make_job({"linkedin": "success", "x": "X returned 401"})
+
+    mock_update_campaign_status = AsyncMock()
+    mock_update_job = AsyncMock()
+
+    with (
+        patch("app.workers.publish_retry.get_session_context") as mock_ctx,
+        patch("app.workers.publish_retry.get_job", AsyncMock(return_value=job)),
+        patch("app.workers.publish_retry.dispatch_publish_for_platform", AsyncMock(return_value={"x": "X returned 401"})),
+        patch("app.workers.publish_retry.update_campaign_status", mock_update_campaign_status),
+        patch("app.workers.publish_retry.update_job", mock_update_job),
+    ):
+        db = AsyncMock()
+        db.__aenter__ = AsyncMock(return_value=db)
+        db.__aexit__ = AsyncMock(return_value=False)
+        mock_ctx.return_value = db
+
+        await run_publish_retry(job_id, campaign_id, "x")
+
+    mock_update_campaign_status.assert_called_with(db, campaign_id, "partially_published")
+    failed_call = next(
+        (c for c in mock_update_job.call_args_list if c.kwargs.get("status") == "failed"),
+        None,
+    )
+    assert failed_call is not None
+
+
 async def test_run_publish_retry_success_clears_error_details():
     """On success, update_job is called with error_details=None to clear it."""
     from app.workers.publish_retry import run_publish_retry
