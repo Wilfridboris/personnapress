@@ -898,3 +898,21 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/spec-fix-link-type-toggle-persistence.md`
   summary: Editing any link through the blog editor link dialog collapses its `rel` to the binary nofollow/dofollow model, silently dropping non-standard tokens (`sponsored`, `ugc`, `me`) that a token-API-imported link may carry.
   evidence: `handleLinkConfirm` in `frontend/components/campaigns/BlogEditor.tsx` hard-codes `rel` to either `"nofollow noopener noreferrer"` or `"noopener noreferrer"`; `openLinkDialog` only classifies rel as nofollow/dofollow. Pre-existing rel-reconstruction, but the `extendMarkRange("link")` fix now makes edits actually rewrite the whole link, so the token loss (previously a no-op on collapsed cursor) is now realized. Low impact: the editor UI only exposes the binary choice, and those tokens are not authorable in-product.
+
+## Deferred from: code review of 27-1-expand-migration-for-campaign_posts-and-media_items (2026-09-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/27-1-expand-migration-for-campaign_posts-and-media_items-with-backfill-and-dual-write.md`
+  summary: X (Twitter) live publishes have no capture, so backfilled `x` campaign_posts rows stay `status=pending` forever even after a real X publish, unlike LinkedIn/Meta which dual-write.
+  evidence: `dispatch_publish` returns success for X without calling any `_capture_*`, so no `PublishedPost` and no `campaign_posts` write happens on a live X publish; the backfill still creates `x` rows. Inert in Phase 1 (nothing reads campaign_posts until Epic 30), and X poll/thread capture is scoped to Stories 27.9/27.10, but the asymmetry is real and should be closed when X capture lands.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-1-expand-migration-for-campaign_posts-and-media_items-with-backfill-and-dual-write.md`
+  summary: The expand migration's backfill DML is only unit-tested through a fake bind that records params without executing SQL; no automated test applies the migration to a real database.
+  evidence: `tests/test_backfill_27_1.py` drives `_backfill` with `_FakeBind` that matches on SQL prefix and stores params, so a bad enum cast, column/VALUES mismatch, or bind-name typo would leave tests green and only fail at deploy-time `alembic upgrade head`. This migration was verified end-to-end live against the dev DB, but a disposable-Postgres migration round-trip test (upgrade + downgrade + row assertions) would guard future edits.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-1-expand-migration-for-campaign_posts-and-media_items-with-backfill-and-dual-write.md`
+  summary: The backfill issues one INSERT per row in a Python loop and loads all published_posts/campaigns into memory via fetchall(), with no batching or server-side cursor.
+  evidence: `_backfill` does `bind.execute(cp_insert, {...})` per (campaign, platform) plus one per media item and `.fetchall()` on both source queries. Fine at current scale (108 campaigns, 209 rows) but the migration will run against whatever size the tables reach by deploy; executemany/INSERT..SELECT and chunked reads would bound cost.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-1-expand-migration-for-campaign_posts-and-media_items-with-backfill-and-dual-write.md`
+  summary: media_items has no uniqueness or ordering guarantee on (campaign_id, position); multiple rows can share position=0 within a campaign.
+  evidence: The backfill writes position=0 and `create_media_item` defaults to 0; `list_media_items_for_campaign` orders by (position, created_at) so ties fall back to created_at, but there is no unique constraint. Not a Phase 1 problem (one item per campaign at backfill), but the ordered multi-image pool arrives in Epic 28 and should decide whether position is authoritative or advisory.

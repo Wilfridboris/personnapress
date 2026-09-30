@@ -21,6 +21,7 @@ from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.jobs import get_published_platforms_for_campaign
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
+from app.db.repositories.campaign_posts import upsert_campaign_post
 from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
@@ -102,6 +103,38 @@ async def _refresh_threads_token_if_needed(cred: dict, db: AsyncSession, client_
         return cred
 
 
+def _resolve_platform_content(campaign, platform: str) -> str:
+    """Resolve the text actually published for a platform, applying the publisher fallback.
+
+    Mirrors the fallback chains used by dispatch_publish exactly:
+      instagram   <- instagram_caption or linkedin_post
+      facebook_page <- facebook_post or linkedin_post
+      threads     <- threads_post or x_post
+      x           <- x_post
+      linkedin    <- linkedin_post
+
+    A whitespace-only column counts as absent (falls through to the fallback),
+    matching the migration backfill's _resolve_text so a re-published post
+    resolves identically to a backfilled one.
+    """
+    def _first(*vals):
+        for v in vals:
+            if v and str(v).strip():
+                return v
+        return ""
+    if platform == "instagram":
+        return _first(campaign.instagram_caption, campaign.linkedin_post)
+    if platform == "facebook_page":
+        return _first(campaign.facebook_post, campaign.linkedin_post)
+    if platform == "threads":
+        return _first(campaign.threads_post, campaign.x_post)
+    if platform == "x":
+        return _first(campaign.x_post)
+    if platform == "linkedin":
+        return _first(campaign.linkedin_post)
+    return ""
+
+
 async def _capture_meta_post(
     db: AsyncSession,
     campaign,
@@ -124,6 +157,7 @@ async def _capture_meta_post(
             permalink = await meta_integration.fetch_threads_permalink(platform_post_id, access_token)
         else:
             logger.warning("_capture_meta_post called with unrecognised platform=%s campaign=%s", platform, campaign.id)
+        published_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await upsert_published_post(
             db,
             campaign_id=campaign.id,
@@ -131,8 +165,31 @@ async def _capture_meta_post(
             platform=platform,
             platform_post_id=platform_post_id,
             permalink=permalink,
-            published_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            published_at=published_at,
         )
+        # Dual-write the same result to campaign_posts (Story 27.1). Feed format,
+        # content resolved with the same publisher fallback. A dual-write-only
+        # failure (PublishedPost already committed) is logged as a distinct
+        # warning so it is observable for the Story 27.2 drift/integrity work,
+        # then swallowed: it must never raise or change the publish result.
+        try:
+            await upsert_campaign_post(
+                db,
+                campaign_id=campaign.id,
+                client_id=campaign.client_id,
+                platform=platform,
+                post_format="feed",
+                content={"text": _resolve_platform_content(campaign, platform)},
+                status="published",
+                platform_post_id=platform_post_id,
+                permalink=permalink,
+                published_at=published_at,
+            )
+        except Exception:
+            logger.warning(
+                "campaign_posts dual-write failed after PublishedPost committed platform=%s campaign=%s",
+                platform, campaign.id, exc_info=True,
+            )
     except Exception:
         logger.error(
             "_capture_meta_post failed platform=%s campaign=%s",
@@ -168,6 +225,7 @@ async def _capture_linkedin_post(
         return
     try:
         permalink: Optional[str] = f"https://www.linkedin.com/feed/update/{urn}"
+        published_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await upsert_published_post(
             db,
             campaign_id=campaign.id,
@@ -175,8 +233,30 @@ async def _capture_linkedin_post(
             platform="linkedin",
             platform_post_id=urn,
             permalink=permalink,
-            published_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            published_at=published_at,
         )
+        # Dual-write the same result to campaign_posts (Story 27.1). Feed format.
+        # A dual-write-only failure (PublishedPost already committed) is logged
+        # as a distinct warning for the Story 27.2 drift/integrity work, then
+        # swallowed: it must never raise or change the publish result.
+        try:
+            await upsert_campaign_post(
+                db,
+                campaign_id=campaign.id,
+                client_id=campaign.client_id,
+                platform="linkedin",
+                post_format="feed",
+                content={"text": _resolve_platform_content(campaign, "linkedin")},
+                status="published",
+                platform_post_id=urn,
+                permalink=permalink,
+                published_at=published_at,
+            )
+        except Exception:
+            logger.warning(
+                "campaign_posts dual-write failed after PublishedPost committed platform=linkedin campaign=%s",
+                campaign.id, exc_info=True,
+            )
     except Exception:
         logger.error(
             "_capture_linkedin_post failed campaign=%s urn=%s",

@@ -16,6 +16,8 @@ from app.db.repositories.models import (  # noqa: F401
     Campaign,
     Job,
     GenerationLog,
+    CampaignPost,
+    MediaItem,
 )
 from app.core.config import settings
 from app.db.alembic_filters import include_name

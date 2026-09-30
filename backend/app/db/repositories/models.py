@@ -48,6 +48,23 @@ class ArticleStatus(str, Enum):
     hidden = "hidden"
 
 
+class PostFormat(str, Enum):
+    feed = "feed"
+    reel = "reel"
+    story = "story"
+    carousel = "carousel"
+    poll = "poll"
+    thread = "thread"
+    video = "video"
+    document = "document"
+
+
+class CampaignPostStatus(str, Enum):
+    pending = "pending"
+    published = "published"
+    failed = "failed"
+
+
 class User(SQLModel, table=True):
     __tablename__ = "users"
 
@@ -304,6 +321,109 @@ class PublishedPost(SQLModel, table=True):
     platform_post_id: str = Field(sa_column=Column(Text, nullable=False))
     permalink: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
     published_at: datetime = Field(sa_column=Column(DateTime(), nullable=False))
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class CampaignPost(SQLModel, table=True):
+    """One row per (campaign, platform, post_format) destination.
+
+    The normalized per-platform, per-format content model introduced by the
+    Rich-Media Publishing feature (Story 27.1). ``platform`` is stored as text
+    (not the Platform SAEnum) to mirror ``PublishedPost.platform`` so the
+    dual-write and the future drift metric join on ``(campaign_id, platform)``
+    without an enum-vs-text cast. Phase 1 ``content`` shape is ``{"text": str}``
+    (feed); ``meta`` and ``media_refs`` default empty.
+    """
+
+    __tablename__ = "campaign_posts"
+    __table_args__ = (
+        UniqueConstraint(
+            "campaign_id", "platform", "post_format",
+            name="campaign_posts_campaign_platform_format_key",
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    campaign_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("campaigns.id"), nullable=False, index=True)
+    )
+    client_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("clients.id"), nullable=False, index=True)
+    )
+    platform: str = Field(sa_column=Column(Text, nullable=False))
+    post_format: PostFormat = Field(
+        default=PostFormat.feed,
+        sa_column=Column(
+            SAEnum(
+                PostFormat,
+                name="post_format_enum",
+                create_constraint=True,
+                values_callable=lambda obj: [e.value for e in obj],
+            ),
+            nullable=False,
+            default=PostFormat.feed,
+        ),
+    )
+    content: dict = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False, server_default="{}"),
+    )
+    meta: dict = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False, server_default="{}"),
+    )
+    media_refs: list = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
+    status: CampaignPostStatus = Field(
+        default=CampaignPostStatus.pending,
+        sa_column=Column(
+            SAEnum(
+                CampaignPostStatus,
+                name="campaign_post_status_enum",
+                create_constraint=True,
+                values_callable=lambda obj: [e.value for e in obj],
+            ),
+            nullable=False,
+            default=CampaignPostStatus.pending,
+        ),
+    )
+    platform_post_id: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    permalink: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    published_at: Optional[datetime] = Field(default=None, sa_column=Column(DateTime(), nullable=True))
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class MediaItem(SQLModel, table=True):
+    """A Campaign-owned ordered asset pool row (Story 27.1).
+
+    Ordering into a post is via each ``CampaignPost.media_refs`` (a list of
+    media_item id strings), never a global order. The legacy single
+    ``Campaign.image_url``/``image_alt`` migrates to exactly one row here.
+    """
+
+    __tablename__ = "media_items"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    campaign_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("campaigns.id"), nullable=False, index=True)
+    )
+    client_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("clients.id"), nullable=False, index=True)
+    )
+    url: str = Field(sa_column=Column(Text, nullable=False))
+    alt: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    media_type: str = Field(
+        default="image",
+        sa_column=Column(Text, nullable=False, server_default="image"),
+    )
+    position: int = Field(default=0, sa_column=Column(Integer, nullable=False))
+    meta: dict = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False, server_default="{}"),
+    )
     created_at: datetime = Field(default_factory=utcnow)
 
 
