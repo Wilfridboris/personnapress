@@ -1,4 +1,5 @@
 ﻿# generated: 2026-06-14
+# last_updated: 2026-09-30  # 27-2-dual-write-integrity-and-drift-metric in-progress -> review (atomic both-or-neither dual-write at capture chokepoint via commit flag + hardened token-free divergence log; transitional PublishedPost semantics pinned; drift metric FULL OUTER JOIN scoped to published feed legs; 41 tests pass; review: 5 patches applied incl. post_format='feed' drift scope + repo deferred-commit contract tests + SQL-shape hardening, 2 deferred [live-DB drift/atomicity exec test, AC#2 dispatch negative test])
 # last_updated: 2026-09-08  # 26-4-fidelity-repair-loop-per-mode-voice-differentiation code review complete: 4 patches applied (voice_samples injected into repair prompt, HTML curly-brace escaping in .format() call, empty repair HTML guard, Story 26.4 reference removed from types.ts comment), 5 deferred, marked review
 # last_updated: 2026-08-26  # 23-3-homepage-conversion-redesign code review complete: 3 patches applied (OG description missing brand voice + platform names per AC 8, dashboard-overview.png lazyâ†’priority for in-viewport LCP image, ROI pillar fifteen-minutes proof point added per AC 4 brief), 6 deferred, 13 dismissed, marked done  # 23-3-homepage-conversion-redesign review: 10-section product dump replaced by Hero + 4 alternating value/image pillars (FIT/VOICE/ROI/FIT-SYSTEM) + trigger band; Pricing moved below trigger; FAQ trimmed to 4 objection-killers; metadata em-dashes removed; 5 landing images in /images/landing/ (rebuild homepage into a 6-block conversion funnel: Hero + Fit/Voice/ROI/Fit-system pillars in alternating value/image layout + trigger band; slim Pricing, trim FAQ to 4; cut Problem/Key-Features/Workflow/Before-After; rewrite meta+JSON-LD to drop em-dashes and "published automatically"; uses /human-seo-copywriter + /web-uiux-architect; 5 screenshots in frontend/public/images/landing/); epic-23 stays in-progress
 # last_updated: 2026-08-25  # fix-rescan-preserve-profile-on-failure code review complete: 3 patches applied (ConfirmModal copy implies mergeâ†’replace, session=None assertion tightened, no_content BVP preservation test added), 1 deferred (P3 guard TOCTOU â€” spec-accepted), 7 dismissed, marked done
@@ -396,7 +397,7 @@ development_status:
   # Epic 27: Post Format Foundation and Zero-Media Publishing (Rich-Media Publishing Phase 1). Per epics-rich-media-publishing.md + architecture-PersonnaPress-rich-media-2026-09-19 spine. Model foundation (campaign_posts/media_items expand+dual-write) + X poll/thread.
   epic-27: in-progress
   27-1-expand-migration-for-campaign_posts-and-media_items-with-bac: review
-  27-2-dual-write-integrity-and-drift-metric: backlog
+  27-2-dual-write-integrity-and-drift-metric: review
   27-3-per-format-content-schema-registry-and-typed-dispatch-and-st: backlog
   27-4-per-platform-status-and-single-campaign-status-derivation-au: backlog
   27-5-resumable-multi-step-publish-orchestration: backlog

@@ -21,7 +21,11 @@ from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.jobs import get_published_platforms_for_campaign
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
-from app.db.repositories.campaign_posts import upsert_campaign_post
+from app.db.repositories.campaign_posts import (
+    count_publish_drift,
+    list_publish_drift,
+    upsert_campaign_post,
+)
 from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
@@ -135,6 +139,66 @@ def _resolve_platform_content(campaign, platform: str) -> str:
     return ""
 
 
+async def _atomic_dual_write(
+    db: AsyncSession,
+    *,
+    campaign,
+    platform: str,
+    post_format: str,
+    content: dict,
+    platform_post_id: str,
+    permalink: Optional[str],
+    published_at: datetime,
+) -> None:
+    """Atomically write the PublishedPost row and the campaign_posts leg (Story 27.2).
+
+    Both upserts run with ``commit=False`` under ONE shared transaction: the
+    ``db.commit()`` persists both or, on any failure, ``db.rollback()`` persists
+    neither (no silent half-write). On a failed commit we log exactly ONE
+    divergence line carrying enough context to reconcile (campaign_id, platform,
+    post_format, platform_post_id, permalink) and swallow -- capture stays
+    best-effort and never raises. The log line carries ids/permalinks only,
+    never a token or credential.
+
+    Only a ``published`` result ever reaches this path: PublishedPost records
+    successes only, so the campaign_posts leg is written with
+    ``status='published'``. Pending/failed legs write neither row.
+    """
+    try:
+        await upsert_published_post(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            platform_post_id=platform_post_id,
+            permalink=permalink,
+            published_at=published_at,
+            commit=False,
+        )
+        await upsert_campaign_post(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=post_format,
+            content=content,
+            status="published",
+            platform_post_id=platform_post_id,
+            permalink=permalink,
+            published_at=published_at,
+            commit=False,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.warning(
+            "publish_dual_write_divergence campaign_id=%s platform=%s post_format=%s "
+            "platform_post_id=%s permalink=%s",
+            campaign.id, platform, post_format, platform_post_id, permalink,
+            exc_info=True,
+        )
+
+
 async def _capture_meta_post(
     db: AsyncSession,
     campaign,
@@ -158,38 +222,16 @@ async def _capture_meta_post(
         else:
             logger.warning("_capture_meta_post called with unrecognised platform=%s campaign=%s", platform, campaign.id)
         published_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        await upsert_published_post(
+        await _atomic_dual_write(
             db,
-            campaign_id=campaign.id,
-            client_id=campaign.client_id,
+            campaign=campaign,
             platform=platform,
+            post_format="feed",
+            content={"text": _resolve_platform_content(campaign, platform)},
             platform_post_id=platform_post_id,
             permalink=permalink,
             published_at=published_at,
         )
-        # Dual-write the same result to campaign_posts (Story 27.1). Feed format,
-        # content resolved with the same publisher fallback. A dual-write-only
-        # failure (PublishedPost already committed) is logged as a distinct
-        # warning so it is observable for the Story 27.2 drift/integrity work,
-        # then swallowed: it must never raise or change the publish result.
-        try:
-            await upsert_campaign_post(
-                db,
-                campaign_id=campaign.id,
-                client_id=campaign.client_id,
-                platform=platform,
-                post_format="feed",
-                content={"text": _resolve_platform_content(campaign, platform)},
-                status="published",
-                platform_post_id=platform_post_id,
-                permalink=permalink,
-                published_at=published_at,
-            )
-        except Exception:
-            logger.warning(
-                "campaign_posts dual-write failed after PublishedPost committed platform=%s campaign=%s",
-                platform, campaign.id, exc_info=True,
-            )
     except Exception:
         logger.error(
             "_capture_meta_post failed platform=%s campaign=%s",
@@ -226,43 +268,39 @@ async def _capture_linkedin_post(
     try:
         permalink: Optional[str] = f"https://www.linkedin.com/feed/update/{urn}"
         published_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        await upsert_published_post(
+        await _atomic_dual_write(
             db,
-            campaign_id=campaign.id,
-            client_id=campaign.client_id,
+            campaign=campaign,
             platform="linkedin",
+            post_format="feed",
+            content={"text": _resolve_platform_content(campaign, "linkedin")},
             platform_post_id=urn,
             permalink=permalink,
             published_at=published_at,
         )
-        # Dual-write the same result to campaign_posts (Story 27.1). Feed format.
-        # A dual-write-only failure (PublishedPost already committed) is logged
-        # as a distinct warning for the Story 27.2 drift/integrity work, then
-        # swallowed: it must never raise or change the publish result.
-        try:
-            await upsert_campaign_post(
-                db,
-                campaign_id=campaign.id,
-                client_id=campaign.client_id,
-                platform="linkedin",
-                post_format="feed",
-                content={"text": _resolve_platform_content(campaign, "linkedin")},
-                status="published",
-                platform_post_id=urn,
-                permalink=permalink,
-                published_at=published_at,
-            )
-        except Exception:
-            logger.warning(
-                "campaign_posts dual-write failed after PublishedPost committed platform=linkedin campaign=%s",
-                campaign.id, exc_info=True,
-            )
     except Exception:
         logger.error(
             "_capture_linkedin_post failed campaign=%s urn=%s",
             campaign.id, urn,
             exc_info=True,
         )
+
+
+async def evaluate_publish_drift(session: AsyncSession) -> dict:
+    """Evaluate campaign_posts-vs-PublishedPost dual-write drift (Story 27.2).
+
+    Computes the drift count and the diverging keys with the server-side SQL
+    helpers (a FULL OUTER JOIN on ``(campaign_id, platform)``), emits ONE
+    structured ``publish_drift`` log line carrying the count only, and returns
+    ``{"count": int, "diverging": [{campaign_id, platform, reason}, ...]}``.
+
+    The log line carries no tokens or credentials -- only the integer count.
+    In steady state with no injected fault the count reads zero.
+    """
+    count = await count_publish_drift(session)
+    diverging = await list_publish_drift(session)
+    logger.info("publish_drift count=%d", count)
+    return {"count": count, "diverging": diverging}
 
 
 async def _refresh_token_if_needed(cred: dict, db: AsyncSession, client_id: UUID) -> dict:

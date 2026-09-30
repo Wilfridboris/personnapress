@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.repositories.models import CampaignPost, utcnow
+from app.db.repositories.models import CampaignPost, PublishedPost, utcnow
 
 
 async def upsert_campaign_post(
@@ -21,6 +21,7 @@ async def upsert_campaign_post(
     platform_post_id: Optional[str] = None,
     permalink: Optional[str] = None,
     published_at: Optional[datetime] = None,
+    commit: bool = True,
 ) -> None:
     """Insert or update a campaign_posts row for (campaign_id, platform, post_format).
 
@@ -29,8 +30,11 @@ async def upsert_campaign_post(
     update the result fields (content/status/platform_post_id/permalink/
     published_at) while keeping the existing ``id``/``created_at``.
 
-    Commits internally so the dual-write shares the fault-isolated,
-    self-committing behavior of the ``PublishedPost`` capture path.
+    When ``commit`` is True (the default, preserving every existing caller) the
+    statement is executed and committed, rolling back on error. When ``commit``
+    is False the statement is executed but NOT committed and NOT rolled back:
+    the caller owns the transaction boundary so the PublishedPost insert and
+    this upsert can commit together in one atomic transaction (Story 27.2).
     """
     stmt = (
         pg_insert(CampaignPost)
@@ -60,6 +64,9 @@ async def upsert_campaign_post(
             },
         )
     )
+    if not commit:
+        await session.execute(stmt)
+        return
     try:
         await session.execute(stmt)
         await session.commit()
@@ -94,3 +101,123 @@ async def list_campaign_posts_for_campaign(
         sa.select(CampaignPost).where(CampaignPost.campaign_id == campaign_id)
     )
     return list(result.scalars().all())
+
+
+# ---------------------------------------------------------------------------
+# Dual-write drift metric (Story 27.2)
+#
+# Drift is evaluated over ``(campaign_id, platform)`` between the PUBLISHED
+# campaign_posts legs and the PublishedPost table (which records successes
+# only). A pair is in drift when:
+#   - a published campaign_posts row exists with no matching PublishedPost row,
+#   - a PublishedPost row exists with no matching published campaign_posts row,
+#   - or both exist but their ``platform_post_id`` differs.
+# Non-``published`` campaign_posts legs (pending/failed, which by the
+# transitional semantics never get a PublishedPost row) are agreement, never
+# drift -- the ``status='published'`` filter is what makes a legitimately
+# non-published leg count as agreement. Computed server-side with a FULL OUTER
+# JOIN on the two key columns, never a per-row Python loop.
+#
+# The comparison is scoped to ``post_format='feed'``: feed is the ONLY format
+# the dual-write mirrors into PublishedPost (which is per-platform and has no
+# post_format). Non-feed published legs -- X poll/thread from Stories 27.9/27.10
+# -- are written to campaign_posts only and have no PublishedPost counterpart by
+# design, so including them would report false ``missing_published_post`` drift
+# and break the Epic 30 gate. Scoping to feed keeps the metric measuring exactly
+# the dual-written set.
+# ---------------------------------------------------------------------------
+
+
+def _drift_join():
+    """Build the FULL OUTER JOIN selectable of published campaign_posts vs PublishedPost.
+
+    Returns ``(cp, pp, join)`` where ``cp`` is the filtered (published feed-only)
+    campaign_posts alias and ``pp`` the PublishedPost alias, joined on
+    ``(campaign_id, platform)``. Drift is: either side's ``campaign_id`` is NULL
+    (an unmatched row) or the two ``platform_post_id`` values differ.
+    """
+    cp = (
+        sa.select(
+            CampaignPost.campaign_id.label("campaign_id"),
+            CampaignPost.platform.label("platform"),
+            CampaignPost.platform_post_id.label("platform_post_id"),
+        )
+        .where(
+            CampaignPost.status == "published",
+            CampaignPost.post_format == "feed",
+        )
+        .subquery()
+    )
+    pp = (
+        sa.select(
+            PublishedPost.campaign_id.label("campaign_id"),
+            PublishedPost.platform.label("platform"),
+            PublishedPost.platform_post_id.label("platform_post_id"),
+        )
+        .subquery()
+    )
+    join = sa.outerjoin(
+        cp,
+        pp,
+        sa.and_(
+            cp.c.campaign_id == pp.c.campaign_id,
+            cp.c.platform == pp.c.platform,
+        ),
+        full=True,
+    )
+    return cp, pp, join
+
+
+def _drift_predicate(cp, pp):
+    """A row of the FULL OUTER JOIN is in drift when either side is unmatched
+    (NULL key) or both sides exist but their platform_post_id differs."""
+    return sa.or_(
+        cp.c.campaign_id.is_(None),
+        pp.c.campaign_id.is_(None),
+        cp.c.platform_post_id.is_distinct_from(pp.c.platform_post_id),
+    )
+
+
+async def count_publish_drift(session: AsyncSession) -> int:
+    """Return the integer count of ``(campaign_id, platform)`` pairs in drift.
+
+    Reads zero in steady state (dual-write ran with no injected fault).
+    """
+    cp, pp, join = _drift_join()
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(join)
+        .where(_drift_predicate(cp, pp))
+    )
+    result = await session.execute(stmt)
+    return int(result.scalar_one() or 0)
+
+
+async def list_publish_drift(session: AsyncSession) -> list[dict]:
+    """Return the diverging ``(campaign_id, platform, reason)`` rows.
+
+    ``reason`` is one of:
+      - ``missing_published_post``  -> published campaign_posts row, no PublishedPost
+      - ``missing_campaign_post``   -> PublishedPost row, no published campaign_posts
+      - ``platform_post_id_mismatch`` -> both exist but ids differ
+    """
+    cp, pp, join = _drift_join()
+    reason = sa.case(
+        (pp.c.campaign_id.is_(None), sa.literal("missing_published_post")),
+        (cp.c.campaign_id.is_(None), sa.literal("missing_campaign_post")),
+        else_=sa.literal("platform_post_id_mismatch"),
+    )
+    stmt = (
+        sa.select(
+            sa.func.coalesce(cp.c.campaign_id, pp.c.campaign_id).label("campaign_id"),
+            sa.func.coalesce(cp.c.platform, pp.c.platform).label("platform"),
+            reason.label("reason"),
+        )
+        .select_from(join)
+        .where(_drift_predicate(cp, pp))
+    )
+    result = await session.execute(stmt)
+    return [
+        {"campaign_id": row.campaign_id, "platform": row.platform, "reason": row.reason}
+        for row in result.all()
+    ]

@@ -18,10 +18,18 @@ async def upsert_published_post(
     platform_post_id: str,
     permalink: Optional[str],
     published_at: datetime,
+    commit: bool = True,
 ) -> None:
     """Insert or update a published_posts row for (campaign_id, platform).
 
     Re-publish of the same campaign+platform UPSERTs the latest id and permalink.
+
+    When ``commit`` is True (the default, preserving every existing caller) the
+    statement is executed and committed, rolling back on error. When ``commit``
+    is False the statement is executed but NOT committed and NOT rolled back:
+    the caller owns the transaction boundary (used by the Story 27.2 atomic
+    dual-write so the PublishedPost insert and the campaign_posts upsert commit
+    together in one transaction, or neither persists).
     """
     stmt = (
         pg_insert(PublishedPost)
@@ -44,6 +52,9 @@ async def upsert_published_post(
             },
         )
     )
+    if not commit:
+        await session.execute(stmt)
+        return
     try:
         await session.execute(stmt)
         await session.commit()
