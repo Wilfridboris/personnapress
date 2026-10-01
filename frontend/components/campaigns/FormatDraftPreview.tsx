@@ -1,0 +1,114 @@
+"use client";
+
+import type { PostFormat, PollContent, ThreadContent } from "@/lib/types";
+import { countChars, HARD_LIMITS } from "@/lib/platformLimits";
+
+const X_LIMIT = HARD_LIMITS.x; // 280
+
+const POLL_DURATION_LABELS: Record<number, string> = {
+  60: "1 hour",
+  360: "6 hours",
+  1440: "1 day",
+  4320: "3 days",
+  10080: "7 days",
+};
+
+function durationLabel(minutes: number): string {
+  if (POLL_DURATION_LABELS[minutes]) return POLL_DURATION_LABELS[minutes];
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return days === 1 ? "1 day" : `${days} days`;
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  }
+  return `${minutes} minutes`;
+}
+
+interface FormatDraftPreviewProps {
+  format: Extract<PostFormat, "thread" | "poll">;
+  content: ThreadContent | PollContent | Record<string, never> | null | undefined;
+}
+
+/**
+ * Read-only render of a drafted X thread or poll (Story 27.7).
+ *
+ * Shape-only, no editing (editors are Story 27.11). Thread renders as ordered
+ * posts with per-post character counts; poll renders question, options, and
+ * duration. Paper Style throughout: rounded-none, bottom borders, mono labels.
+ */
+export function FormatDraftPreview({ format, content }: FormatDraftPreviewProps) {
+  if (format === "thread") {
+    const posts = (content as ThreadContent | undefined)?.posts ?? [];
+    if (posts.length === 0) return null;
+    return (
+      <ol className="space-y-4" aria-label="Thread posts">
+        {posts.map((post, i) => {
+          const count = countChars("x", post.text);
+          const over = count > X_LIMIT;
+          return (
+            <li
+              key={i}
+              className="border border-ink p-3 shadow-[4px_4px_0px_#111111] bg-white"
+            >
+              <div className="flex items-baseline justify-between mb-1">
+                <span className="text-xs font-mono uppercase tracking-widest text-graphite">
+                  Post {i + 1} of {posts.length}
+                </span>
+                <span
+                  className={`text-xs font-mono ${over ? "text-danger" : "text-graphite"}`}
+                >
+                  {count} / {X_LIMIT}
+                </span>
+              </div>
+              <p className="text-sm font-mono text-ink whitespace-pre-wrap text-pretty">
+                {post.text}
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+    );
+  }
+
+  const poll = content as PollContent | undefined;
+  if (!poll?.question) return null;
+  const hasDuration =
+    typeof poll.duration_minutes === "number" && Number.isFinite(poll.duration_minutes);
+  return (
+    <div className="border border-ink p-3 shadow-[4px_4px_0px_#111111] bg-white space-y-3">
+      <div>
+        <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">
+          Question
+        </p>
+        <p className="text-sm font-mono text-ink whitespace-pre-wrap text-pretty">
+          {poll.question}
+        </p>
+      </div>
+      <div>
+        <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">
+          Options
+        </p>
+        <ul className="space-y-1" aria-label="Poll options">
+          {(poll.options ?? []).map((option, i) => (
+            <li
+              key={i}
+              className="text-sm font-mono text-ink border-b border-border py-1"
+            >
+              {option}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {hasDuration && (
+        <div>
+          <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">
+            Duration
+          </p>
+          <p className="text-sm font-mono text-ink">{durationLabel(poll.duration_minutes)}</p>
+        </div>
+      )}
+    </div>
+  );
+}

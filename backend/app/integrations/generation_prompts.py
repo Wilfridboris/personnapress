@@ -4,6 +4,7 @@ Imported by both integrations/gemini.py and integrations/anthropic_client.py
 so that prompt changes need only be made in one place.
 """
 
+import json
 import re
 
 
@@ -781,6 +782,98 @@ Return ONLY a valid JSON object (no markdown):
   "threads_post": "<author's sharpest sentence(s) from the draft, max 500 chars>"
 }}
 """
+
+
+_THREAD_PROMPT = """You are an expert X (Twitter) writer composing a thread for one creator.
+
+BRAND VOICE PROFILE:
+{bvp_json}
+{x_voice_section}{samples_block}
+{brain_dump_section}TASK: Write an ordered X thread that reads as a single train of thought.
+
+RULES:
+- Produce between 3 and 7 ordered posts. The first post is the hook that stops the scroll.
+- Each post must stand under {x_limit} characters on its own. Keep most posts well under that so they read cleanly.
+- Write in the Client's brand voice above: punchier and more compressed than long-form, shorter sentences.
+- Each post advances one idea. Do not number the posts and do not add "1/" style counters.
+- No hashtags walls, no link CTAs, no emoji.
+- Never use an em-dash (--) or double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
+- Never use exclamation marks.
+
+Return ONLY a valid JSON object (no markdown):
+{{
+  "posts": [
+    {{"text": "<first post, the hook>"}},
+    {{"text": "<next post>"}}
+  ]
+}}
+"""
+
+_POLL_PROMPT = """You are an expert X (Twitter) writer composing a poll for one creator.
+
+BRAND VOICE PROFILE:
+{bvp_json}
+{x_voice_section}{samples_block}
+{brain_dump_section}TASK: Write one X poll in the Client's brand voice.
+
+RULES:
+- Write one clear question under {x_limit} characters that invites a quick opinion.
+- Provide between 2 and 4 concise options. Each option is a short phrase, not a sentence, and under 25 characters.
+- Choose a sensible "duration_minutes" from these X poll durations: 60 (1 hour), 360 (6 hours), 1440 (1 day), 4320 (3 days), or 10080 (7 days). Pick the one that fits the question.
+- Write in the Client's brand voice above: punchier and more compressed than long-form.
+- No hashtags, no emoji.
+- Never use an em-dash (--) or double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
+- Never use exclamation marks.
+
+Return ONLY a valid JSON object (no markdown):
+{{
+  "question": "<the poll question>",
+  "options": ["<option 1>", "<option 2>"],
+  "duration_minutes": 1440
+}}
+"""
+
+
+def build_thread_prompt(
+    bvp: dict | None,
+    brain_dump: str,
+    samples_block: str,
+    x_limit: int,
+) -> str:
+    """Build the thread drafting prompt, injecting X-surface brand voice (Story 27.7)."""
+    bvp = bvp or {}
+    bvp_json = json.dumps({k: v for k, v in bvp.items() if k != "voice_brief"}) if bvp else _DEFAULT_VOICE
+    x_built = build_voice_for_surface(bvp, "x")
+    x_voice_section = f"{x_built}\n" if x_built else ""
+    brain_dump_section = f"BRAIN DUMP (the source ideas):\n{brain_dump}\n\n" if brain_dump and brain_dump.strip() else ""
+    return _THREAD_PROMPT.format(
+        bvp_json=bvp_json,
+        x_voice_section=x_voice_section,
+        samples_block=(samples_block + "\n") if samples_block else "",
+        brain_dump_section=brain_dump_section,
+        x_limit=x_limit,
+    )
+
+
+def build_poll_prompt(
+    bvp: dict | None,
+    brain_dump: str,
+    samples_block: str,
+    x_limit: int,
+) -> str:
+    """Build the poll drafting prompt, injecting X-surface brand voice (Story 27.7)."""
+    bvp = bvp or {}
+    bvp_json = json.dumps({k: v for k, v in bvp.items() if k != "voice_brief"}) if bvp else _DEFAULT_VOICE
+    x_built = build_voice_for_surface(bvp, "x")
+    x_voice_section = f"{x_built}\n" if x_built else ""
+    brain_dump_section = f"BRAIN DUMP (the source ideas):\n{brain_dump}\n\n" if brain_dump and brain_dump.strip() else ""
+    return _POLL_PROMPT.format(
+        bvp_json=bvp_json,
+        x_voice_section=x_voice_section,
+        samples_block=(samples_block + "\n") if samples_block else "",
+        brain_dump_section=brain_dump_section,
+        x_limit=x_limit,
+    )
 
 
 def _build_standalone_voice_injection(bvp: dict) -> str:

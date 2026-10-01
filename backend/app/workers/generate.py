@@ -74,3 +74,27 @@ async def run_generation(job_id: uuid.UUID) -> None:
     except Exception as exc:
         logger.exception("run_generation: unhandled error for job %s", job_id)
         sentry_sdk.capture_exception(exc)
+
+
+async def run_format_generation(job_id: uuid.UUID) -> None:
+    """Entry point for format (thread/poll) drafting jobs (Story 27.7).
+
+    Opens its own session (the request-scoped session is closed before the
+    BackgroundTask runs) and delegates to the generation service. The service
+    owns status transitions: it marks the job in_progress, drafts and validates
+    each thread/poll leg, and completes or fails the job.
+    """
+    try:
+        async with AsyncSessionLocal() as db:
+            job = await get_job(db, job_id)
+            if not job or job.status != "pending":
+                logger.warning(
+                    "run_format_generation: job %s skipped (status=%s)",
+                    job_id,
+                    job.status if job else "not found",
+                )
+                return
+            await generation_service.run_format_generation(job_id, db)
+    except Exception as exc:
+        logger.exception("run_format_generation: unhandled error for job %s", job_id)
+        sentry_sdk.capture_exception(exc)

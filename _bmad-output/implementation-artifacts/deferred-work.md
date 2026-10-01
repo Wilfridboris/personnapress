@@ -954,3 +954,16 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-6-per-platform-post-format-selection.md`
   summary: After switching X to a non-feed format, the SocialPostEditors component still holds the old feed text in local `xPost` React state; the hidden textarea's value is still returned by the `getCurrentValues` ref and can be re-patched to the legacy `x_post` column on approve.
   evidence: `SocialPostEditors.tsx` resets server content to `{}` on format switch but never clears local `xPost`/`isDirty`; `ApprovalGateClient.handleApprove` patches dirty edits. Harmless in 27.6 (thread/poll do not publish until 27.9/27.10 and feed columns are ignored for non-feed formats), but the thread/poll editor stories (27.7+) should clear or reconcile local state on format change.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-7-format-appropriate-generation-for-x-thread-and-poll.md`
+  summary: GET /post-formats attaches one campaign-wide active_format_job_id to every empty non-feed leg, with no per-leg/per-platform job correlation.
+  evidence: Job has no platform/format association; harmless in Phase 1 (X is the only non-feed platform, so at most one non-feed leg per campaign) but wrong once Epics 28-29 add non-feed formats to other platforms.
+- source_spec: `_bmad-output/implementation-artifacts/27-7-format-appropriate-generation-for-x-thread-and-poll.md`
+  summary: run_format_generation drafts all empty legs under one transaction, so a failure on leg N rolls back an already-drafted sibling leg (all-or-nothing).
+  evidence: upsert_campaign_post(commit=False) + _fail_job rollback discards every uncommitted leg; not reachable in Phase 1 (single X non-feed leg) but a partial-loss edge once multiple non-feed legs per campaign exist.
+- source_spec: `_bmad-output/implementation-artifacts/27-7-format-appropriate-generation-for-x-thread-and-poll.md`
+  summary: A failed format_generation job is not surfaced on GET /post-formats reload; the reloaded composer shows the static "drafted automatically" note instead of an error/retry affordance.
+  evidence: get_active_format_generation_job filters to pending/in_progress, so a failed job yields job_id=None and empty content on reload; the live-session toast covers the error but it is lost across reload. Explicit retry UX is Story 27.8/27.11-adjacent.
+- source_spec: `_bmad-output/implementation-artifacts/27-7-format-appropriate-generation-for-x-thread-and-poll.md`
+  summary: No observability metric distinguishes "drafted N legs" from "nothing to do", and the worker writes campaign_posts directly without referencing the Story 27.2 drift metric.
+  evidence: run_format_generation logs counts but emits no metric; makes a double-draft from the format-switch window hard to detect in production.

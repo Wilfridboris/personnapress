@@ -1,13 +1,16 @@
 "use client";
 
 import { useState, useEffect, useRef, forwardRef, useImperativeHandle, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { campaignsApi, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { FormatSelector } from "@/components/campaigns/FormatSelector";
+import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
+import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
-import type { PostFormat } from "@/lib/types";
+import type { PostFormat, PollContent, ThreadContent } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
 // Canonical hard limits imported from the single source of truth.
@@ -100,16 +103,32 @@ export const SocialPostEditors = forwardRef<
   // Per-platform Post Format state (Story 27.6). Only fetched when the composer
   // is interactive; server components do auth/session only, this is client-side.
   const formatsEnabled = !readOnly;
+  const queryClient = useQueryClient();
   const { data: postFormatsData } = useCampaignPostFormats(campaignId, formatsEnabled);
   const setPostFormatMutation = useSetCampaignPostFormat(campaignId);
   const formatStates = postFormatsData?.posts ?? [];
   const formatStateFor = (platform: string) =>
     formatStates.find((p) => p.platform === platform);
 
+  // Active drafting job per platform. Seeded from the PATCH result and, on
+  // reload, from the GET response's job_id for an in-flight draft.
+  const [draftJobs, setDraftJobs] = useState<Record<string, string>>({});
+
   function handleSelectFormat(platform: string, format: PostFormat) {
     setPostFormatMutation.mutate(
       { platform, postFormat: format },
       {
+        onSuccess: (data) => {
+          setDraftJobs((prev) => {
+            const next = { ...prev };
+            if (data.job_id) {
+              next[platform] = data.job_id;
+            } else {
+              delete next[platform];
+            }
+            return next;
+          });
+        },
         onError: (err) => {
           const message = err instanceof APIError ? err.message : "Failed to update post format.";
           addToast(message, "error");
@@ -118,9 +137,19 @@ export const SocialPostEditors = forwardRef<
     );
   }
 
+  const invalidatePostFormats = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ["campaign-post-formats", campaignId] });
+  }, [queryClient, campaignId]);
+
   const xFormatState = formatStateFor("x");
   const xActiveFormat = xFormatState?.post_format ?? "feed";
   const xIsNonFeed = xActiveFormat !== "feed";
+  // Prefer the locally-captured job id; fall back to the one reported by GET
+  // so a reloaded composer resumes polling an in-flight draft.
+  const xDraftJobId = draftJobs.x ?? xFormatState?.job_id ?? null;
+  const xContent = (xFormatState?.content ?? null) as ThreadContent | PollContent | null;
+  const xHasDraft = !!xContent && Object.keys(xContent).length > 0;
+  const xIsDrafting = xIsNonFeed && !!xDraftJobId && !xHasDraft;
 
   useImperativeHandle(
     ref,
@@ -256,12 +285,41 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {xIsNonFeed ? (
-            <p className="flex items-center gap-1.5 text-sm text-graphite py-2">
-              <Info className="size-3.5 shrink-0" aria-hidden="true" />
-              {xActiveFormat === "thread"
-                ? "Thread content is drafted in the next step."
-                : "Poll content is drafted in the next step."}
-            </p>
+            xIsDrafting ? (
+              <FormatDraftingIndicator
+                jobId={xDraftJobId as string}
+                format={xActiveFormat as "thread" | "poll"}
+                onComplete={() => {
+                  setDraftJobs((prev) => {
+                    const next = { ...prev };
+                    delete next.x;
+                    return next;
+                  });
+                  invalidatePostFormats();
+                }}
+                onError={(message) => {
+                  setDraftJobs((prev) => {
+                    const next = { ...prev };
+                    delete next.x;
+                    return next;
+                  });
+                  addToast(message, "error");
+                  invalidatePostFormats();
+                }}
+              />
+            ) : xHasDraft ? (
+              <FormatDraftPreview
+                format={xActiveFormat as "thread" | "poll"}
+                content={xContent}
+              />
+            ) : (
+              <p className="flex items-center gap-1.5 text-sm text-graphite py-2">
+                <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                {xActiveFormat === "thread"
+                  ? "Thread content is drafted automatically."
+                  : "Poll content is drafted automatically."}
+              </p>
+            )
           ) : (
             <>
               <textarea

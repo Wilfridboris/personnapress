@@ -273,6 +273,7 @@ async def test_get_post_formats_defaults_feed_and_omits_non_social():
             AsyncMock(return_value=[_conn("x"), _conn("instagram"), _conn("wordpress")]),
         ),
         patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
     ):
         resp = await get_campaign_post_formats(
             campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
@@ -298,12 +299,14 @@ async def test_get_post_formats_reflects_active_and_lock():
     row.platform = "x"
     row.post_format = PostFormat.thread
     row.status = CampaignPostStatus.published
+    row.content = {"posts": [{"text": "published thread"}]}
 
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
         patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
         patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[row])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
     ):
         resp = await get_campaign_post_formats(
             campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
@@ -311,6 +314,75 @@ async def test_get_post_formats_reflects_active_and_lock():
 
     assert resp.posts[0].post_format == "thread"
     assert resp.posts[0].locked is True
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_surfaces_active_draft_job_for_empty_leg():
+    """Reload-resume contract (Story 27.7): an empty thread/poll leg with an
+    in-flight draft job surfaces that job_id, status, and content on GET."""
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    row = MagicMock()
+    row.platform = "x"
+    row.post_format = PostFormat.thread
+    row.status = CampaignPostStatus.pending
+    row.content = {}  # reset by set_post_format; drafting pending
+
+    job = MagicMock()
+    job.id = uuid.uuid4()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[row])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=job)),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    assert resp.posts[0].post_format == "thread"
+    assert resp.posts[0].job_id == job.id
+    assert resp.posts[0].status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_omits_job_id_once_leg_is_drafted():
+    """Once a leg has drafted content, no job_id is attached even if a job row
+    lingers -- the composer must stop polling and show the draft."""
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    row = MagicMock()
+    row.platform = "x"
+    row.post_format = PostFormat.thread
+    row.status = CampaignPostStatus.pending
+    row.content = {"posts": [{"text": "drafted"}]}
+
+    job = MagicMock()
+    job.id = uuid.uuid4()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[row])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=job)),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    assert resp.posts[0].job_id is None
+    assert resp.posts[0].content == {"posts": [{"text": "drafted"}]}
 
 
 @pytest.mark.asyncio
@@ -341,6 +413,12 @@ def _req(post_format):
     return SetPostFormatRequest(post_format=post_format)
 
 
+def _bg():
+    bg = MagicMock()
+    bg.add_task = MagicMock()
+    return bg
+
+
 @pytest.mark.asyncio
 async def test_set_post_format_route_happy_path():
     from app.routers.campaigns import set_campaign_post_format
@@ -352,6 +430,11 @@ async def test_set_post_format_route_happy_path():
     updated = MagicMock()
     updated.post_format = PostFormat.thread
     updated.status = CampaignPostStatus.pending
+    updated.content = {}
+
+    new_job = MagicMock()
+    new_job.id = uuid.uuid4()
+    bg = _bg()
 
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
@@ -359,16 +442,126 @@ async def test_set_post_format_route_happy_path():
         patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
         patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
         patch("app.routers.campaigns.set_post_format", AsyncMock(return_value=updated)) as sp,
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
+        patch("app.routers.campaigns.create_job", AsyncMock(return_value=new_job)) as cj,
     ):
         resp = await set_campaign_post_format(
             campaign_id=campaign.id, platform="x", body=_req("thread"),
-            current_user={"user_id": str(user_id)}, db=db,
+            background_tasks=bg, current_user={"user_id": str(user_id)}, db=db,
         )
 
     sp.assert_awaited_once()
     assert resp.post_format == "thread"
     assert resp.locked is False
     assert resp.available_formats == ["feed", "poll", "thread"]
+    # Thread with empty content enqueues a format_generation draft job.
+    cj.assert_awaited_once()
+    assert cj.await_args.kwargs["job_type"] == "format_generation"
+    assert resp.job_id == new_job.id
+    bg.add_task.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_reuses_active_draft_job():
+    """A rapid re-toggle reuses an already in-flight draft job rather than
+    stacking a second one; no new job is created and nothing new is scheduled."""
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    updated = MagicMock()
+    updated.post_format = PostFormat.poll
+    updated.status = CampaignPostStatus.pending
+    updated.content = {}
+
+    active_job = MagicMock()
+    active_job.id = uuid.uuid4()
+    bg = _bg()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock(return_value=updated)),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=active_job)),
+        patch("app.routers.campaigns.create_job", AsyncMock()) as cj,
+    ):
+        resp = await set_campaign_post_format(
+            campaign_id=campaign.id, platform="x", body=_req("poll"),
+            background_tasks=bg, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    cj.assert_not_awaited()
+    bg.add_task.assert_not_called()
+    assert resp.job_id == active_job.id
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_feed_enqueues_no_job():
+    """Selecting feed never drafts; no job_id is returned."""
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    updated = MagicMock()
+    updated.post_format = PostFormat.feed
+    updated.status = CampaignPostStatus.pending
+    updated.content = {}
+    bg = _bg()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock(return_value=updated)),
+        patch("app.routers.campaigns.create_job", AsyncMock()) as cj,
+    ):
+        resp = await set_campaign_post_format(
+            campaign_id=campaign.id, platform="x", body=_req("feed"),
+            background_tasks=bg, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    cj.assert_not_awaited()
+    assert resp.job_id is None
+    bg.add_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_reselect_drafted_thread_no_job():
+    """Re-selecting a thread whose content is already drafted is a no-op (no re-draft)."""
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    updated = MagicMock()
+    updated.post_format = PostFormat.thread
+    updated.status = CampaignPostStatus.pending
+    updated.content = {"posts": [{"text": "already drafted"}]}
+    bg = _bg()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock(return_value=updated)),
+        patch("app.routers.campaigns.create_job", AsyncMock()) as cj,
+    ):
+        resp = await set_campaign_post_format(
+            campaign_id=campaign.id, platform="x", body=_req("thread"),
+            background_tasks=bg, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    cj.assert_not_awaited()
+    assert resp.job_id is None
 
 
 @pytest.mark.asyncio
@@ -388,7 +581,7 @@ async def test_set_post_format_route_invalid_format_422():
         with pytest.raises(HTTPException) as exc:
             await set_campaign_post_format(
                 campaign_id=campaign.id, platform="instagram", body=_req("poll"),
-                current_user={"user_id": str(user_id)}, db=db,
+                background_tasks=_bg(), current_user={"user_id": str(user_id)}, db=db,
             )
 
     assert exc.value.status_code == 422
@@ -418,7 +611,7 @@ async def test_set_post_format_route_locked_409():
         with pytest.raises(HTTPException) as exc:
             await set_campaign_post_format(
                 campaign_id=campaign.id, platform="x", body=_req("thread"),
-                current_user={"user_id": str(user_id)}, db=db,
+                background_tasks=_bg(), current_user={"user_id": str(user_id)}, db=db,
             )
 
     assert exc.value.status_code == 409
@@ -443,7 +636,7 @@ async def test_set_post_format_route_unconnected_platform_404():
         with pytest.raises(HTTPException) as exc:
             await set_campaign_post_format(
                 campaign_id=campaign.id, platform="x", body=_req("thread"),
-                current_user={"user_id": str(user_id)}, db=db,
+                background_tasks=_bg(), current_user={"user_id": str(user_id)}, db=db,
             )
 
     assert exc.value.status_code == 404

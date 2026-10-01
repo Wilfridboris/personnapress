@@ -175,6 +175,27 @@ async def get_published_platforms_for_campaigns(
     return published
 
 
+async def get_active_format_generation_job(
+    session: AsyncSession,
+    campaign_id: uuid.UUID,
+) -> Optional[Job]:
+    """Return the most recent in-flight format_generation job for a campaign (Story 27.7).
+
+    Used so a reloaded composer can resume polling an in-progress draft.
+    """
+    result = await session.execute(
+        select(Job)
+        .where(
+            Job.campaign_id == campaign_id,
+            Job.job_type == "format_generation",
+            Job.status.in_(["pending", "in_progress"]),
+        )
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 async def get_active_ingestion_job_for_client(
     session: AsyncSession,
     client_id: uuid.UUID,

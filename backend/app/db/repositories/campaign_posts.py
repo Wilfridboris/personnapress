@@ -78,6 +78,55 @@ async def upsert_campaign_post(
         raise
 
 
+async def update_campaign_post_content_if_empty(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    content: dict,
+    status: str,
+    commit: bool = True,
+) -> int:
+    """Write drafted ``content`` to a campaign_posts leg only if it still exists
+    and is still empty (Story 27.7 format-switch race guard).
+
+    Returns the number of rows updated: 0 when the leg was superseded before the
+    write (its ``post_format`` changed, the row was deleted, or another draft
+    already filled its ``content``). Unlike ``upsert_campaign_post`` this NEVER
+    inserts, so a draft that raced a format switch can never create a second row
+    for ``(campaign_id, platform)`` and break the one-active-row invariant that
+    ``set_post_format`` maintains.
+
+    Emptiness is evaluated in SQL over the JSONB column, so the guard reflects the
+    latest committed state rather than a possibly-stale ORM instance held by the
+    worker's session. ``commit`` follows the same convention as the upsert.
+    """
+    stmt = (
+        sa.update(CampaignPost)
+        .where(
+            CampaignPost.campaign_id == campaign_id,
+            CampaignPost.platform == platform,
+            CampaignPost.post_format == post_format,
+            sa.or_(
+                CampaignPost.content.is_(None),
+                CampaignPost.content == sa.cast(json.dumps({}), JSONB),
+            ),
+        )
+        .values(content=content, status=status, updated_at=utcnow())
+    )
+    if not commit:
+        result = await session.execute(stmt)
+        return result.rowcount
+    try:
+        result = await session.execute(stmt)
+        await session.commit()
+        return result.rowcount
+    except Exception:
+        await session.rollback()
+        raise
+
+
 async def get_campaign_post(
     session: AsyncSession,
     campaign_id: uuid.UUID,

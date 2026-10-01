@@ -19,7 +19,12 @@ from sqlmodel import select
 
 from app.core.config import settings
 from app.db.repositories import generation_logs as generation_logs_repo
-from app.db.repositories.models import Campaign, Client, Job
+from app.db.repositories.campaign_posts import (
+    list_campaign_posts_for_campaign,
+    update_campaign_post_content_if_empty,
+)
+from app.db.repositories.models import Campaign, Client, Job, PostFormat
+from app.schemas.content_schemas import validate_content
 from app.services.articles import _extract_excerpt
 from app.services.publishing import _extract_meta_description
 
@@ -590,6 +595,133 @@ async def _maybe_repair_blog_voice(
             exc,
         )
         return {**voice_score, "repaired": False}
+
+
+_FORMAT_GENERATORS = {
+    PostFormat.thread: "generate_thread",
+    PostFormat.poll: "generate_poll",
+}
+
+
+async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
+    """Draft rich-format (thread/poll) content for a campaign's non-feed X legs.
+
+    Story 27.7. The worker derives its target from ``campaign_posts`` at run
+    time: every leg whose ``post_format`` is thread or poll and whose ``content``
+    is still empty is drafted in the Client's brand voice, validated against the
+    Story 27.3 content-schema registry, and written via
+    ``update_campaign_post_content_if_empty`` with ``status='pending'``. On any
+    LLM or validation failure the job is marked ``failed`` and no content is
+    written (the leg stays empty ``{}``).
+
+    Rapid format switches converge: the target is derived from the live
+    ``campaign_posts`` rows, and the write is a guarded UPDATE that touches the
+    leg only while its format is unchanged and its content still empty. A draft
+    whose format was switched mid-flight writes 0 rows (never inserting a stray
+    row) and is skipped, so the one-active-row invariant always holds.
+    """
+    result = await db.execute(select(Job).where(Job.id == job_id))
+    job = result.scalar_one_or_none()
+    if not job:
+        logger.error("run_format_generation: job %s not found", job_id)
+        sentry_sdk.capture_message(
+            f"run_format_generation: job {job_id} not found in DB", level="error"
+        )
+        return
+
+    job.status = "in_progress"
+    job.started_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    await db.commit()
+    await db.refresh(job)
+
+    if not job.campaign_id:
+        await _fail_job(db, job, "Format generation job has no campaign_id")
+        return
+
+    campaign_result = await db.execute(
+        select(Campaign).where(Campaign.id == job.campaign_id)
+    )
+    campaign = campaign_result.scalar_one_or_none()
+    if not campaign:
+        await _fail_job(db, job, f"Campaign {job.campaign_id} not found")
+        return
+
+    client_result = await db.execute(select(Client).where(Client.id == campaign.client_id))
+    client = client_result.scalar_one_or_none()
+    brand_voice_profile: dict | None = client.brand_voice_profile if client else None
+    voice_samples: list[dict] | None = (
+        client.voice_samples if client and isinstance(client.voice_samples, list) else None
+    )
+
+    try:
+        posts = await list_campaign_posts_for_campaign(db, campaign.id)
+        targets = [
+            p
+            for p in posts
+            if (p.post_format in _FORMAT_GENERATORS) and not p.content
+        ]
+
+        if not targets:
+            logger.info(
+                "run_format_generation: no thread/poll legs with empty content for campaign %s",
+                campaign.id,
+            )
+            job.status = "complete"
+            job.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            await db.commit()
+            return
+
+        for leg in targets:
+            fn_name = _FORMAT_GENERATORS[leg.post_format]
+            fn = getattr(_llm, fn_name)
+            logger.info(
+                "run_format_generation: drafting %s for campaign %s platform %s",
+                leg.post_format.value, campaign.id, leg.platform,
+            )
+            drafted = await _llm_with_retry(
+                fn,
+                campaign.brain_dump or "",
+                brand_voice_profile,
+                voice_samples=voice_samples,
+            )
+            # Shape-validate through the registry before writing (fails the job on violation).
+            validated = validate_content(leg.post_format, drafted)
+            # Write only if the leg still exists with this format and empty content.
+            # If the user switched format (or another job drafted first) during the
+            # LLM call, this writes 0 rows and we skip -- never inserting a stray row
+            # that would break the one-active-row invariant.
+            written = await update_campaign_post_content_if_empty(
+                db,
+                campaign_id=campaign.id,
+                platform=leg.platform,
+                post_format=leg.post_format.value,
+                content=validated,
+                status="pending",
+                commit=False,
+            )
+            if written == 0:
+                logger.info(
+                    "run_format_generation: leg %s/%s superseded before write "
+                    "(format switched or already drafted), skipping",
+                    leg.platform, leg.post_format.value,
+                )
+
+        await db.commit()
+        logger.info(
+            "run_format_generation: processed %d format leg(s) for campaign %s",
+            len(targets), campaign.id,
+        )
+
+        job.status = "complete"
+        job.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        await db.commit()
+
+    except Exception as exc:
+        logger.exception(
+            "run_format_generation: unrecoverable error for job %s: %s", job_id, exc
+        )
+        sentry_sdk.capture_exception(exc)
+        await _fail_job(db, job, "Drafting is temporarily unavailable. Please try again in a moment.")
 
 
 async def _fail_job(db: AsyncSession, job: Job, error_details: str) -> None:

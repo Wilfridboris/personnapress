@@ -23,6 +23,8 @@ from app.integrations.generation_prompts import (
     _SOCIAL_STANDALONE_ASSIST_PROMPT,
     _SOCIAL_STANDALONE_PROMPT,
     _WEEK_PLAN_PROMPT,
+    build_poll_prompt,
+    build_thread_prompt,
     _build_samples_block,
     _build_seo_section,
     _build_social_universal_rules,
@@ -679,6 +681,94 @@ async def generate_social_standalone(
         data["threads_post"] = await _repair_post("threads", data["threads_post"], "generate_social_standalone")
 
     return data
+
+
+async def generate_thread(
+    brain_dump: str,
+    brand_voice_profile: dict | None,
+    voice_samples: list[dict] | None = None,
+) -> dict:
+    """Draft an X thread in the Client's voice, returning the ThreadContent shape.
+
+    Returns ``{"posts": [{"text": str}, ...]}``. Em-dashes are stripped and any
+    over-limit post is repaired via ``_repair_post("x", ..)``. Shape validation
+    against the registry happens in the caller (services/generation.py).
+    """
+    samples_block = _build_samples_block(voice_samples, max_count=2, prefer_short=True)
+    prompt = build_thread_prompt(brand_voice_profile, brain_dump, samples_block, HARD_LIMITS["x"])
+
+    raw = _strip_fences((await _call(prompt, max_tokens=2048)).strip())
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logger.error("generate_thread: Anthropic returned invalid JSON: %r", raw[:200])
+        raise ValueError(f"generate_thread: Anthropic returned invalid JSON: {exc}") from exc
+
+    posts = data.get("posts")
+    if not isinstance(posts, list) or not posts:
+        raise ValueError("generate_thread: 'posts' must be a non-empty list")
+
+    cleaned_posts: list[dict] = []
+    for i, post in enumerate(posts):
+        if not isinstance(post, dict):
+            raise ValueError(f"generate_thread: post {i} must be an object")
+        text = post.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"generate_thread: post {i} 'text' must be a non-empty string")
+        text = text.replace("—", ", ")
+        if over_limit("x", text) > 0:
+            logger.warning(
+                "generate_thread: post %d exceeded %d chars (%d), attempting repair",
+                i, HARD_LIMITS["x"], len(text),
+            )
+            text = await _repair_post("x", text, "generate_thread")
+        cleaned_posts.append({"text": text})
+
+    return {"posts": cleaned_posts}
+
+
+async def generate_poll(
+    brain_dump: str,
+    brand_voice_profile: dict | None,
+    voice_samples: list[dict] | None = None,
+) -> dict:
+    """Draft an X poll in the Client's voice, returning the PollContent shape.
+
+    Returns ``{"question": str, "options": [str], "duration_minutes": int}``.
+    Em-dashes are stripped. Shape validation against the registry happens in the
+    caller (services/generation.py).
+    """
+    samples_block = _build_samples_block(voice_samples, max_count=2, prefer_short=True)
+    prompt = build_poll_prompt(brand_voice_profile, brain_dump, samples_block, HARD_LIMITS["x"])
+
+    raw = _strip_fences((await _call(prompt, max_tokens=2048)).strip())
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logger.error("generate_poll: Anthropic returned invalid JSON: %r", raw[:200])
+        raise ValueError(f"generate_poll: Anthropic returned invalid JSON: {exc}") from exc
+
+    question = data.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("generate_poll: 'question' must be a non-empty string")
+    options = data.get("options")
+    if not isinstance(options, list) or not options:
+        raise ValueError("generate_poll: 'options' must be a non-empty list")
+    duration = data.get("duration_minutes")
+    if not isinstance(duration, int) or isinstance(duration, bool):
+        raise ValueError("generate_poll: 'duration_minutes' must be an integer")
+
+    clean_options = [str(o).replace("—", ", ") for o in options if isinstance(o, str) and o.strip()]
+    if not clean_options:
+        raise ValueError("generate_poll: 'options' must contain at least one non-empty option")
+
+    return {
+        "question": question.replace("—", ", "),
+        "options": clean_options,
+        "duration_minutes": duration,
+    }
 
 
 async def generate_week_plan(

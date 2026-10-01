@@ -18,11 +18,30 @@ export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" 
 
 export type PostFormat = "feed" | "poll" | "thread";
 
+export interface ThreadPost {
+  text: string;
+}
+
+export interface ThreadContent {
+  posts: ThreadPost[];
+}
+
+export interface PollContent {
+  question: string;
+  options: string[];
+  duration_minutes: number;
+}
+
 export interface CampaignPostFormatState {
   platform: string;
   post_format: PostFormat;
   available_formats: PostFormat[];
   locked: boolean;
+  /** Rich-format drafted content (Story 27.7), present once drafting completes. */
+  content?: ThreadContent | PollContent | Record<string, never> | null;
+  status?: string | null;
+  /** In-flight format_generation job to poll, when a draft is running. */
+  job_id?: string | null;
 }
 
 export interface User {

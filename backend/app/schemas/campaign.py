@@ -111,6 +111,12 @@ class CampaignPostFormatState(BaseModel):
     post_format: str
     available_formats: list[str]
     locked: bool
+    # Rich-format drafting (Story 27.7). ``content`` is the validated per-format
+    # shape (ThreadContent/PollContent) once drafted, ``status`` the leg status,
+    # and ``job_id`` the in-flight format_generation job to poll, when one exists.
+    content: Optional[dict] = None
+    status: Optional[str] = None
+    job_id: Optional[uuid.UUID] = None
 
 
 class CampaignPostFormatsResponse(BaseModel):

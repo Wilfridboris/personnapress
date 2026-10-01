@@ -16,6 +16,7 @@ from app.db.repositories.campaigns import create_campaign, get_campaign
 from app.db.repositories.clients import get_client
 from app.db.repositories.jobs import (
     create_job,
+    get_active_format_generation_job,
     get_publish_job_for_campaign,
     get_published_platforms_for_campaigns,
 )
@@ -44,7 +45,7 @@ from app.services.post_formats import (
     platform_display_name,
 )
 from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
-from app.workers.generate import run_generation
+from app.workers.generate import run_format_generation, run_generation
 
 
 _ALLOWED_HTML_TAGS = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "a", "br", "blockquote", "code", "pre", "img", "figure", "figcaption"}
@@ -606,15 +607,28 @@ async def get_campaign_post_formats(
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
     post_by_platform = {p.platform: p for p in posts}
 
+    # A single format_generation job drafts every non-feed leg for the campaign.
+    # Surface its id so a reloaded composer can resume polling an in-flight draft.
+    active_format_job = await get_active_format_generation_job(db, campaign_id)
+    active_format_job_id = active_format_job.id if active_format_job else None
+
     states: list[CampaignPostFormatState] = []
     for platform in sorted(connected_platforms):
         options = available_formats(platform)
         if not options:
             continue  # non-social platform: no selectable Post Format
         row = post_by_platform.get(platform)
+        content: dict | None = None
+        status: str | None = None
+        job_id = None
         if row is not None:
             active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
             locked = _format_is_locked(row.status)
+            status = row.status.value if hasattr(row.status, "value") else row.status
+            content = row.content or None
+            # Report the in-flight draft job only for a non-feed leg still empty.
+            if active in ("thread", "poll") and not row.content:
+                job_id = active_format_job_id
         else:
             active = "feed"
             locked = False
@@ -624,6 +638,9 @@ async def get_campaign_post_formats(
                 post_format=active,
                 available_formats=[fmt.value for fmt in options],
                 locked=locked,
+                content=content,
+                status=status,
+                job_id=job_id,
             )
         )
 
@@ -635,6 +652,7 @@ async def set_campaign_post_format(
     campaign_id: uuid.UUID,
     platform: str,
     body: SetPostFormatRequest,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> CampaignPostFormatState:
@@ -643,6 +661,10 @@ async def set_campaign_post_format(
     Validates ownership, that the platform is connected, that the requested
     format is valid for the platform, and that the platform's leg is not
     already published (format is immutable after publishing).
+
+    When the new format is thread or poll and the surviving leg's content is
+    empty, a ``format_generation`` job is enqueued to draft the format in the
+    Client's voice (Story 27.7); its ``job_id`` is returned so the client polls.
     """
     try:
         user_id = uuid.UUID(current_user["user_id"])
@@ -700,9 +722,36 @@ async def set_campaign_post_format(
     )
 
     active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+    status = row.status.value if hasattr(row.status, "value") else row.status
+
+    # Auto-draft thread/poll content (Story 27.7). Only when the surviving leg's
+    # content is empty: a re-select of the same already-drafted format is a no-op
+    # and must not re-draft (the matrix's "re-select same -> no-op").
+    job_id = None
+    if active in ("thread", "poll") and not row.content:
+        # Reuse an already in-flight draft job rather than stacking a second one
+        # on rapid format toggles: the worker derives its target from the live
+        # rows, so one job drafts whatever format is current when it runs.
+        existing_job = await get_active_format_generation_job(db, campaign_id)
+        if existing_job is not None:
+            job_id = existing_job.id
+        else:
+            new_job = await create_job(
+                db,
+                job_type="format_generation",
+                status="pending",
+                campaign_id=campaign_id,
+            )
+            await db.commit()
+            job_id = new_job.id
+            background_tasks.add_task(run_format_generation, new_job.id)
+
     return CampaignPostFormatState(
         platform=platform,
         post_format=active,
         available_formats=[fmt.value for fmt in options],
         locked=_format_is_locked(row.status),
+        content=row.content or None,
+        status=status,
+        job_id=job_id,
     )

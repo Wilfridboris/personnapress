@@ -20,6 +20,19 @@ vi.mock("@/lib/stores/useUIStore", () => ({
     selector({ addToast: mockAddToast }),
 }));
 
+// Stub the drafting/preview children so these tests isolate the composer's
+// branch-selection wiring (Story 27.7) without the polling machinery.
+vi.mock("@/components/campaigns/FormatDraftingIndicator", () => ({
+  FormatDraftingIndicator: ({ format }: { format: string }) => (
+    <div data-testid="drafting-indicator">drafting {format}</div>
+  ),
+}));
+vi.mock("@/components/campaigns/FormatDraftPreview", () => ({
+  FormatDraftPreview: ({ format }: { format: string }) => (
+    <div data-testid="draft-preview">preview {format}</div>
+  ),
+}));
+
 function withQueryClient(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -321,24 +334,65 @@ describe("SocialPostEditors", () => {
     };
   }
 
-  it("hides the X textarea and shows the thread note when X format is thread", async () => {
+  it("hides the X textarea and shows the thread note when X format is thread with no draft yet", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("thread") as never);
     renderEditors({ initialXPost: "old feed draft" });
 
     expect(
-      await screen.findByText("Thread content is drafted in the next step.")
+      await screen.findByText("Thread content is drafted automatically.")
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
   });
 
-  it("shows the poll note when X format is poll", async () => {
+  it("shows the poll note when X format is poll with no draft yet", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("poll") as never);
     renderEditors();
 
     expect(
-      await screen.findByText("Poll content is drafted in the next step.")
+      await screen.findByText("Poll content is drafted automatically.")
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+  });
+
+  it("shows the drafting indicator when an X thread leg has an in-flight job and no content", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "thread",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: "job-1",
+          content: {},
+          status: "pending",
+        },
+      ],
+    } as never);
+    renderEditors();
+
+    expect(await screen.findByTestId("drafting-indicator")).toHaveTextContent("thread");
+    expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
+    expect(screen.queryByText("Thread content is drafted automatically.")).not.toBeInTheDocument();
+  });
+
+  it("shows the read-only preview when an X poll leg has drafted content", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "poll",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: null,
+          content: { question: "Q?", options: ["a", "b"], duration_minutes: 1440 },
+          status: "pending",
+        },
+      ],
+    } as never);
+    renderEditors();
+
+    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("poll");
+    expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
   });
 
   it("keeps the X textarea and renders the selector when X format is feed", async () => {
