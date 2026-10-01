@@ -9,6 +9,7 @@ export type CampaignStatus =
   | "pending_approval"
   | "approved"
   | "published"
+  | "partially_published"
   | "rejected"
   | "failed";
 

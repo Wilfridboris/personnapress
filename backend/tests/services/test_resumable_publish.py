@@ -245,9 +245,10 @@ async def test_unregistered_pair_raises_before_any_leg_written():
 
     db = AsyncMock()
 
-    # Real resolve_step: (x, thread) has a content schema but no registered step
-    # yet (the thread step is Story 27.10). (x, poll) is registered as of 27.9, so
-    # thread is the still-unregistered pair that still carries a valid schema.
+    # Real resolve_step: as of Story 27.10 every (x, <schema format>) pair is
+    # registered (feed/poll/thread), so to exercise the unregistered-pair guard we
+    # use a platform with no registered step. The feed content shape still validates
+    # (validation runs before resolve_step), so the raise comes from resolve_step.
     with (
         patch("app.services.publishing.upsert_campaign_post", AsyncMock()) as up_cp,
         patch("app.services.publishing.set_publish_progress", AsyncMock()) as set_prog,
@@ -257,9 +258,9 @@ async def test_unregistered_pair_raises_before_any_leg_written():
                 db,
                 campaign_id=uuid.uuid4(),
                 client_id=uuid.uuid4(),
-                platform="x",
-                post_format=PostFormat.thread,
-                content={"posts": [{"text": "a"}, {"text": "b"}]},
+                platform="instagram",
+                post_format=PostFormat.feed,
+                content=FEED_CONTENT,
                 step_calls=FEED_STEP_CALLS,
             )
 
@@ -534,3 +535,179 @@ async def test_retry_does_not_re_create_pending_leg_when_one_exists():
     # upsert is the terminal published stamp.
     assert len(up_cp.await_args_list) == 1
     assert up_cp.await_args_list[0].kwargs["status"] == "published"
+
+
+# ---------------------------------------------------------------------------
+# Story 27.10: thread reply chaining + ROOT ref selection (primary_ref_index)
+# ---------------------------------------------------------------------------
+
+# A three-post thread plan, each post marked chain_from_prior so the engine
+# injects the prior completed ref as in_reply_to_tweet_id.
+THREAD_STEP_CALLS = [
+    {"name": "x_thread_0", "kwargs": {"access_token": "tok", "text": "p0"}, "chain_from_prior": True},
+    {"name": "x_thread_1", "kwargs": {"access_token": "tok", "text": "p1"}, "chain_from_prior": True},
+    {"name": "x_thread_2", "kwargs": {"access_token": "tok", "text": "p2"}, "chain_from_prior": True},
+]
+
+THREE_POST_CONTENT = {"posts": [{"text": "p0"}, {"text": "p1"}, {"text": "p2"}]}
+
+
+@pytest.mark.asyncio
+async def test_thread_chains_each_post_to_prior_and_stamps_root_ref():
+    """Fresh thread: post 0 is a root tweet (reply None), each later post replies
+    to the prior ref; the ROOT (index 0) tweet is stamped as platform_post_id."""
+    from app.services import publishing
+
+    db = AsyncMock()
+    step = AsyncMock(
+        side_effect=[
+            PublishStepResult(ref="root0"),
+            PublishStepResult(ref="child1"),
+            PublishStepResult(ref="child2"),
+        ]
+    )
+    resolver = AsyncMock(return_value="https://x.com/acme/status/root0")
+
+    with (
+        patch("app.services.publishing.resolve_step", return_value=step),
+        patch("app.services.publishing.upsert_campaign_post", AsyncMock()) as up_cp,
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
+        patch("app.services.publishing.set_publish_progress", AsyncMock()),
+    ):
+        await publishing.run_resumable_publish(
+            db,
+            campaign_id=uuid.uuid4(),
+            client_id=uuid.uuid4(),
+            platform="x",
+            post_format=PostFormat.thread,
+            content=THREE_POST_CONTENT,
+            step_calls=THREAD_STEP_CALLS,
+            permalink_resolver=resolver,
+            primary_ref_index=0,
+        )
+
+    # Reply targets: root has None, each later post replies to the prior ref.
+    assert step.await_args_list[0].kwargs["in_reply_to_tweet_id"] is None
+    assert step.await_args_list[1].kwargs["in_reply_to_tweet_id"] == "root0"
+    assert step.await_args_list[2].kwargs["in_reply_to_tweet_id"] == "child1"
+    # Original text kwargs preserved on each post.
+    assert step.await_args_list[0].kwargs["text"] == "p0"
+    assert step.await_args_list[2].kwargs["text"] == "p2"
+
+    # The ROOT tweet is the canonical id/permalink, not the terminal tweet.
+    published = [c for c in up_cp.await_args_list if c.kwargs["status"] == "published"]
+    assert len(published) == 1
+    assert published[0].kwargs["platform_post_id"] == "root0"
+    assert published[0].kwargs["permalink"] == "https://x.com/acme/status/root0"
+    resolver.assert_awaited_once_with("root0")
+
+
+@pytest.mark.asyncio
+async def test_thread_retry_resumes_from_first_absent_post_and_rechains():
+    """Retry after a mid-thread failure: recorded posts are skipped (no double
+    call), and post k chains from the last recorded tweet's ref."""
+    from app.services import publishing
+
+    db = AsyncMock()
+    # Posts 0 and 1 already recorded; only post 2 should be invoked.
+    step = AsyncMock(return_value=PublishStepResult(ref="child2"))
+    prior = [
+        {"step": "x_thread_0", "ref": "root0", "done_at": "2026-09-30T00:00:00"},
+        {"step": "x_thread_1", "ref": "child1", "done_at": "2026-09-30T00:01:00"},
+    ]
+
+    with (
+        patch("app.services.publishing.resolve_step", return_value=step),
+        patch("app.services.publishing.upsert_campaign_post", AsyncMock()) as up_cp,
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=_leg_with_progress(prior))),
+        patch("app.services.publishing.set_publish_progress", AsyncMock()),
+    ):
+        await publishing.run_resumable_publish(
+            db,
+            campaign_id=uuid.uuid4(),
+            client_id=uuid.uuid4(),
+            platform="x",
+            post_format=PostFormat.thread,
+            content=THREE_POST_CONTENT,
+            step_calls=THREAD_STEP_CALLS,
+            primary_ref_index=0,
+        )
+
+    # Only the first absent post runs; recorded posts are never re-sent.
+    step.assert_awaited_once()
+    assert step.await_args.kwargs["text"] == "p2"
+    # It chains from the last recorded tweet (post 1's ref), not None.
+    assert step.await_args.kwargs["in_reply_to_tweet_id"] == "child1"
+
+    # ROOT ref still stamped from the recorded post 0.
+    published = [c for c in up_cp.await_args_list if c.kwargs["status"] == "published"]
+    assert published[0].kwargs["platform_post_id"] == "root0"
+
+
+@pytest.mark.asyncio
+async def test_thread_mid_post_failure_persists_prior_progress_and_reraises():
+    """Mid-thread failure: posts before it are persisted in progress, no published
+    stamp, and the error re-raises so the caller records the failed leg."""
+    from app.services import publishing
+
+    db = AsyncMock()
+    boom = RuntimeError("api down")
+    step = AsyncMock(side_effect=[PublishStepResult(ref="root0"), boom])
+
+    progress_writes = []
+
+    async def _capture_progress(session, **kwargs):
+        progress_writes.append([dict(r) for r in kwargs["progress"]])
+
+    with (
+        patch("app.services.publishing.resolve_step", return_value=step),
+        patch("app.services.publishing.upsert_campaign_post", AsyncMock()) as up_cp,
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
+        patch("app.services.publishing.set_publish_progress", AsyncMock(side_effect=_capture_progress)),
+    ):
+        with pytest.raises(RuntimeError):
+            await publishing.run_resumable_publish(
+                db,
+                campaign_id=uuid.uuid4(),
+                client_id=uuid.uuid4(),
+                platform="x",
+                post_format=PostFormat.thread,
+                content=THREE_POST_CONTENT,
+                step_calls=THREAD_STEP_CALLS,
+                primary_ref_index=0,
+            )
+
+    # Post 0 is recorded before post 1 blew up; nothing double-posted.
+    assert len(progress_writes) == 1
+    assert [r["step"] for r in progress_writes[0]] == ["x_thread_0"]
+    statuses = [c.kwargs["status"] for c in up_cp.await_args_list]
+    assert "published" not in statuses
+
+
+@pytest.mark.asyncio
+async def test_chain_from_prior_absent_leaves_kwargs_unchanged():
+    """A step_call without chain_from_prior (feed/poll) gets no injected
+    in_reply_to_tweet_id kwarg, so feed/poll behavior is byte-for-byte unchanged."""
+    from app.services import publishing
+
+    db = AsyncMock()
+    step = AsyncMock(return_value=PublishStepResult(ref="111"))
+
+    with (
+        patch("app.services.publishing.resolve_step", return_value=step),
+        patch("app.services.publishing.upsert_campaign_post", AsyncMock()),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
+        patch("app.services.publishing.set_publish_progress", AsyncMock()),
+    ):
+        await publishing.run_resumable_publish(
+            db,
+            campaign_id=uuid.uuid4(),
+            client_id=uuid.uuid4(),
+            platform="x",
+            post_format=PostFormat.feed,
+            content=FEED_CONTENT,
+            step_calls=FEED_STEP_CALLS,
+        )
+
+    assert "in_reply_to_tweet_id" not in step.await_args.kwargs
+    assert step.await_args.kwargs == {"access_token": "tok", "text": "hello world"}

@@ -54,8 +54,21 @@ async def exchange_code_for_tokens(
     return resp.json()
 
 
-async def create_tweet(access_token: str, text: str) -> str:
-    """Post a tweet. Returns the tweet ID."""
+async def create_tweet(
+    access_token: str,
+    text: str,
+    in_reply_to_tweet_id: str | None = None,
+) -> str:
+    """Post a tweet. Returns the tweet ID.
+
+    When ``in_reply_to_tweet_id`` is given, the tweet is posted as a reply to that
+    tweet via the X v2 ``reply`` object, which is how a thread is chained (each
+    post replies to the prior one). The kwarg is optional so the positional feed
+    callers are unaffected and the body is byte-for-byte unchanged when it is None.
+    """
+    body: dict = {"text": text or ""}
+    if in_reply_to_tweet_id:
+        body["reply"] = {"in_reply_to_tweet_id": in_reply_to_tweet_id}
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
             "https://api.twitter.com/2/tweets",
@@ -63,7 +76,7 @@ async def create_tweet(access_token: str, text: str) -> str:
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
             },
-            json={"text": text or ""},
+            json=body,
         )
     if resp.status_code == 429:
         raise PlatformError("X", 429, "rate limit exceeded, please retry later")

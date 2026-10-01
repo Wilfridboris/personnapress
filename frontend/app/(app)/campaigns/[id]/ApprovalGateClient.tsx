@@ -24,6 +24,7 @@ const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
   pending_approval: { label: "Pending Review", className: "bg-highlight text-ink border-highlight" },
   approved: { label: "APPROVED", className: "bg-success/10 text-success border-success/20" },
   published: { label: "PUBLISHED", className: "bg-success/10 text-success border-success/20" },
+  partially_published: { label: "PARTIALLY PUBLISHED", className: "bg-highlighter text-ink border-ink" },
   rejected: { label: "Rejected", className: "bg-danger/10 text-danger border-danger/20" },
   failed: { label: "Generation Failed", className: "bg-danger/10 text-danger border-danger/20" },
 };
@@ -78,7 +79,11 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
   // Sync to server ground truth for terminal states so router.refresh() propagates
   // without requiring a full page reload (e.g. failed publish, successful retry).
   useEffect(() => {
-    if (campaign.status === "failed" || campaign.status === "published") {
+    if (
+      campaign.status === "failed" ||
+      campaign.status === "published" ||
+      campaign.status === "partially_published"
+    ) {
       setDisplayStatus(campaign.status);
     }
   }, [campaign.status]);
@@ -236,7 +241,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
         </aside>
       </div>
 
-      {displayStatus === "failed" && campaign.publish_job && (
+      {(displayStatus === "failed" || displayStatus === "partially_published") && campaign.publish_job && (
         <RetryPanel
           campaign={campaign}
           jobId={campaign.publish_job.id}

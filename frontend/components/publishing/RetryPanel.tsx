@@ -60,6 +60,13 @@ export function RetryPanel({
     isSuccess: result === "success",
   }));
 
+  // A partial publish is one where at least one real platform succeeded while
+  // another did not; the header reflects that instead of a blanket failure.
+  const realPlatforms = platforms.filter((p) => !SYNTHETIC_KEYS.has(p.platform));
+  const isPartialPublish =
+    realPlatforms.some((p) => p.isSuccess) && realPlatforms.some((p) => !p.isSuccess);
+  const headerLabel = isPartialPublish ? "Partially published" : "Publishing failed";
+
   async function handleRetry(platform: string) {
     setIsRetrying((prev) => ({ ...prev, [platform]: true }));
     try {
@@ -90,7 +97,7 @@ export function RetryPanel({
   return (
     <div className="border border-border p-4 space-y-3 mt-8">
       <h2 className="text-sm font-medium uppercase tracking-[0.06em] text-ink">
-        Publishing failed
+        {headerLabel}
       </h2>
       {platforms.map(({ platform, error, isSuccess }) => (
         <div

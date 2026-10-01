@@ -87,6 +87,50 @@ async def test_poll_step_returns_typed_result():
     )
 
 
+def test_resolve_thread_step():
+    # Story 27.10: the (x, thread) step is now registered.
+    step = resolve_step(Platform.x.value, PostFormat.thread)
+    assert callable(step)
+
+
+@pytest.mark.asyncio
+async def test_thread_step_returns_typed_result():
+    """The (x, thread) step wraps create_tweet and yields a PublishStepResult."""
+    step = resolve_step(Platform.x.value, PostFormat.thread)
+    with patch(
+        "app.services.publish_dispatch.twitter_integration.create_tweet",
+        new=AsyncMock(return_value="thread_777"),
+    ) as mock_create:
+        result = await step(
+            access_token="access-token",
+            text="first post",
+            in_reply_to_tweet_id="root_1",
+        )
+
+    assert isinstance(result, PublishStepResult)
+    assert result.ref == "thread_777"
+    assert result.extra == {}
+    mock_create.assert_awaited_once_with(
+        "access-token", "first post", in_reply_to_tweet_id="root_1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_thread_step_root_post_has_no_reply_target():
+    """The root post defaults in_reply_to_tweet_id to None (a plain tweet)."""
+    step = resolve_step(Platform.x.value, PostFormat.thread)
+    with patch(
+        "app.services.publish_dispatch.twitter_integration.create_tweet",
+        new=AsyncMock(return_value="root_1"),
+    ) as mock_create:
+        result = await step(access_token="access-token", text="root")
+
+    assert result.ref == "root_1"
+    mock_create.assert_awaited_once_with(
+        "access-token", "root", in_reply_to_tweet_id=None
+    )
+
+
 def test_resolve_unregistered_step_raises():
     with pytest.raises(StepNotRegisteredError) as exc_info:
         resolve_step(Platform.x.value, PostFormat.reel)

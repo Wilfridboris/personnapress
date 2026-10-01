@@ -205,6 +205,38 @@ describe("RetryPanel", () => {
     await waitFor(() => expect(onRetrySuccess).toHaveBeenCalled(), { timeout: 6000 });
   });
 
+  it("shows 'Partially published' header when some platforms succeeded and others failed", () => {
+    const errorDetails = { x: "success", linkedin: "LinkedIn returned 500" };
+    render(
+      <RetryPanel
+        campaign={makeCampaign({ status: "partially_published" })}
+        jobId="job-1"
+        jobErrorDetails={errorDetails}
+        attemptCount={1}
+        onRetrySuccess={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Partially published")).toBeInTheDocument();
+    expect(screen.queryByText("Publishing failed")).not.toBeInTheDocument();
+  });
+
+  it("shows 'Publishing failed' header when every real platform failed", () => {
+    const errorDetails = { x: "X returned 500", linkedin: "LinkedIn returned 500" };
+    render(
+      <RetryPanel
+        campaign={makeCampaign()}
+        jobId="job-1"
+        jobErrorDetails={errorDetails}
+        attemptCount={1}
+        onRetrySuccess={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Publishing failed")).toBeInTheDocument();
+    expect(screen.queryByText("Partially published")).not.toBeInTheDocument();
+  });
+
   it("returns null when jobErrorDetails is null", () => {
     const { container } = render(
       <RetryPanel

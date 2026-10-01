@@ -119,3 +119,23 @@ async def x_poll_step(
         access_token, text, options, duration_minutes
     )
     return PublishStepResult(ref=tweet_id)
+
+
+@register_step(Platform.x.value, PostFormat.thread)
+async def x_thread_step(
+    access_token: str,
+    text: str,
+    in_reply_to_tweet_id: str | None = None,
+) -> PublishStepResult:
+    """Publish one post of an X thread (Story 27.10).
+
+    Thin step: wraps ``twitter_integration.create_tweet`` (one external API call)
+    and lifts the bare tweet id into the typed ``PublishStepResult``. Reply
+    chaining is the engine's job: ``run_resumable_publish`` injects the prior
+    completed step's ref as ``in_reply_to_tweet_id`` (None for the root post).
+    Holds no orchestration/retry/state and writes nothing to ``campaign_posts``.
+    """
+    tweet_id = await twitter_integration.create_tweet(
+        access_token, text, in_reply_to_tweet_id=in_reply_to_tweet_id
+    )
+    return PublishStepResult(ref=tweet_id)

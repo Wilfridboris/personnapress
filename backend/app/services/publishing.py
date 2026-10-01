@@ -267,6 +267,7 @@ async def run_resumable_publish(
     content: dict,
     step_calls: list[dict],
     permalink_resolver=None,
+    primary_ref_index: int = -1,
 ) -> None:
     """Run an ordered multi-step publish that records progress and resumes safely.
 
@@ -301,6 +302,17 @@ async def run_resumable_publish(
 
     ``permalink_resolver`` is an optional async callable ``(ref) -> str | None``.
     This engine writes ``campaign_posts`` only; it never writes ``PublishedPost``.
+
+    Reply chaining (Story 27.10): when a ``step_call`` carries
+    ``chain_from_prior: True``, the prior completed step's ref is injected as its
+    ``in_reply_to_tweet_id`` kwarg (None before the first live step), so each
+    thread post replies to the previous one on both a fresh run and a resume.
+    Feed and poll ``step_calls`` omit the flag, so their kwargs are unchanged.
+
+    ``primary_ref_index`` selects which recorded step's ref is stamped as the
+    canonical ``platform_post_id``/permalink. The default ``-1`` keeps the
+    terminal-ref behavior for single-step feed/poll; a thread passes ``0`` so the
+    ROOT tweet (the shareable permalink X shows the whole thread from) is stamped.
     """
     platform_value = platform.value if isinstance(platform, Platform) else platform
     post_format_value = (
@@ -361,6 +373,13 @@ async def run_resumable_publish(
             # Already completed on a prior attempt: skip, reuse its ref.
             terminal_ref = done_by_name[name]["ref"]
             continue
+        if step_call.get("chain_from_prior"):
+            # Reply chaining (Story 27.10) is the engine's job, not the step's:
+            # copy the kwargs and point this post at the prior completed step's
+            # ref (None before the first live step, so the root post is a plain
+            # tweet). On a resume, terminal_ref is the last recorded tweet, so the
+            # chain reconnects correctly after skipping already-posted tweets.
+            kwargs = {**kwargs, "in_reply_to_tweet_id": terminal_ref}
         result = await step(**kwargs)
         terminal_ref = result.ref
         record = {"step": name, "ref": result.ref, "done_at": utcnow().isoformat()}
@@ -380,10 +399,18 @@ async def run_resumable_publish(
     #    fault-isolated (AD-A10): a permalink failure must never undo or block the
     #    published stamp (it can be backfilled), so an externally-published post is
     #    never left marked pending.
+    # Select the canonical ref to stamp. primary_ref_index defaults to -1 (the
+    # terminal step) for feed/poll; a thread passes 0 to stamp the ROOT tweet.
+    # Fall back to terminal_ref if progress is somehow empty.
+    if progress and -len(progress) <= primary_ref_index < len(progress):
+        primary_ref = progress[primary_ref_index]["ref"]
+    else:
+        primary_ref = terminal_ref
+
     permalink: Optional[str] = None
-    if permalink_resolver is not None and terminal_ref is not None:
+    if permalink_resolver is not None and primary_ref is not None:
         try:
-            permalink = await permalink_resolver(terminal_ref)
+            permalink = await permalink_resolver(primary_ref)
         except Exception as exc:
             logger.warning(
                 "run_resumable_publish: permalink resolution failed for "
@@ -403,7 +430,7 @@ async def run_resumable_publish(
         post_format=post_format_value,
         content=validated_content,
         status=CampaignPostStatus.published.value,
-        platform_post_id=terminal_ref,
+        platform_post_id=primary_ref,
         permalink=permalink,
         published_at=prior_published_at or utcnow(),
     )
@@ -494,6 +521,99 @@ async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> 
             campaign_id=campaign.id,
             platform=Platform.x.value,
             post_format=PostFormat.poll.value,
+            reason=reason,
+        )
+        return reason
+
+
+async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg) -> str:
+    """Publish an active X Thread leg through the resumable engine (Story 27.10).
+
+    Builds one ``step_call`` per ``ThreadContent`` post (``name=f"x_thread_{i}"``,
+    ``kwargs={access_token, text}``, ``chain_from_prior=True``) so the engine
+    posts them in order, each replying to the prior tweet. The ROOT (first) tweet
+    is stamped as the canonical ``platform_post_id``/permalink via
+    ``primary_ref_index=0``, because X shows the whole thread from the first tweet.
+
+    Returns ``"success"`` on a published stamp. On a mid-thread X rejection (or any
+    other failure) the engine re-raises leaving the already-posted tweets recorded
+    in ``publish_progress``; we then mark the leg ``failed`` via
+    ``set_publish_failure`` (recording the plain reason, no token or credential)
+    and return a plain error string so the worker's single ``derive_campaign_status``
+    authority derives the Campaign status. A retry resumes from the first unposted
+    tweet with no duplicates. Writes no ``PublishedPost`` row (campaign_posts only,
+    by the 27.2 drift-metric design).
+
+    ``creds`` is already decrypted and refreshed by the caller; this function
+    never calls ``decrypt_credential`` or ``_refresh_x_token_if_needed`` again.
+    """
+    access_token = creds["access_token"]
+    content = thread_leg.content or {}
+    posts = content.get("posts", [])
+
+    handle = creds.get("handle")
+
+    async def _permalink_resolver(tweet_id: str) -> Optional[str]:
+        resolved_handle = handle
+        if not resolved_handle:
+            resolved_handle = await twitter_integration.get_user_handle(access_token)
+        # get_user_handle returns the "unknown" sentinel (never None) when the
+        # lookup fails; treat it as no handle so a misleading
+        # https://x.com/unknown/status/... permalink is never stamped. Permalink
+        # resolution is best-effort, so returning None just leaves it unset.
+        if not resolved_handle or resolved_handle == "unknown":
+            return None
+        return f"https://x.com/{resolved_handle}/status/{tweet_id}"
+
+    step_calls = [
+        {
+            "name": f"x_thread_{i}",
+            "kwargs": {
+                "access_token": access_token,
+                "text": (post or {}).get("text", ""),
+            },
+            "chain_from_prior": True,
+        }
+        for i, post in enumerate(posts)
+    ]
+
+    try:
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=Platform.x.value,
+            post_format=PostFormat.thread,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+            primary_ref_index=0,
+        )
+        return "success"
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error(
+            "X thread publish failed campaign=%s: %s", campaign.id, reason
+        )
+        await set_publish_failure(
+            db,
+            campaign_id=campaign.id,
+            platform=Platform.x.value,
+            post_format=PostFormat.thread.value,
+            reason=reason,
+        )
+        return reason
+    except Exception as exc:
+        reason = f"Unexpected error: {str(exc)[:100]}"
+        logger.error(
+            "X thread publish failed campaign=%s: %s", campaign.id, reason,
+            exc_info=True,
+        )
+        await set_publish_failure(
+            db,
+            campaign_id=campaign.id,
+            platform=Platform.x.value,
+            post_format=PostFormat.thread.value,
             reason=reason,
         )
         return reason
@@ -1051,6 +1171,13 @@ async def dispatch_publish_for_platform(
             if poll_leg is not None:
                 creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
                 return {platform: await _publish_x_poll(db, campaign, creds, poll_leg)}
+            # Thread detection runs directly after the poll check, so a thread
+            # never also posts a feed tweet. A non-None (c, x, thread) leg is proof
+            # thread is the active X format (one-active-row, Story 27.6).
+            thread_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.thread.value)
+            if thread_leg is not None:
+                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                return {platform: await _publish_x_thread(db, campaign, creds, thread_leg)}
             if not campaign.x_post:
                 logger.debug("dispatch_publish_for_platform: skipping x (null x_post) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -1255,6 +1382,14 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 if poll_leg is not None:
                     creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
                     results[platform] = await _publish_x_poll(db, campaign, creds, poll_leg)
+                    continue
+                # Thread detection runs directly after the poll check, so a thread
+                # never also posts a feed tweet. A non-None (c, x, thread) leg is
+                # proof thread is the active X format (one-active-row, Story 27.6).
+                thread_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.thread.value)
+                if thread_leg is not None:
+                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    results[platform] = await _publish_x_thread(db, campaign, creds, thread_leg)
                     continue
                 if not campaign.x_post:
                     logger.debug("dispatch_publish: skipping x (null x_post) campaign=%s", campaign_id)

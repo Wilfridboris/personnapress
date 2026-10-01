@@ -137,3 +137,45 @@ describe("Edit toggle button", () => {
     expect(screen.queryByRole("button", { name: /^edit$/i })).not.toBeInTheDocument();
   });
 });
+
+describe("Partial-publish retry affordance", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders the PARTIALLY PUBLISHED badge and per-platform RetryPanel for a partially_published campaign", () => {
+    const campaign = makeCampaign({
+      status: "partially_published",
+      publish_job: {
+        id: "job-1",
+        attempt_count: 1,
+        status: "failed",
+        error_details: JSON.stringify({
+          x: "success",
+          linkedin: "LinkedIn returned 500: service unavailable",
+        }),
+      },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+
+    expect(screen.getByText("PARTIALLY PUBLISHED")).toBeInTheDocument();
+    expect(screen.getByText("Partially published")).toBeInTheDocument();
+    expect(screen.getByText("Attempt 1 of 3")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /retry publishing to linkedin/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("does not render the RetryPanel for a fully published campaign", () => {
+    const campaign = makeCampaign({
+      status: "published",
+      publish_job: { id: "job-1", attempt_count: 0, status: "complete", error_details: null },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+
+    expect(screen.queryByText("PARTIALLY PUBLISHED")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /retry publishing/i }),
+    ).not.toBeInTheDocument();
+  });
+});

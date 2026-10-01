@@ -204,6 +204,80 @@ async def test_create_poll_tweet_non_201_raises():
 
 
 # ---------------------------------------------------------------------------
+# create_tweet reply chaining (Story 27.10)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_create_tweet_omits_reply_object_when_no_in_reply_to():
+    """Without in_reply_to_tweet_id the body carries no reply object (feed path)."""
+    from app.integrations.twitter import create_tweet
+
+    captured_json = {}
+
+    async def mock_post(url, *, headers, json, **kwargs):
+        captured_json.update(json)
+        return _mock_response(201, {"data": {"id": "root_1"}})
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = mock_post
+
+    with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+        result = await create_tweet("tok", "root post")
+
+    assert result == "root_1"
+    assert captured_json == {"text": "root post"}
+    assert "reply" not in captured_json
+
+
+@pytest.mark.asyncio
+async def test_create_tweet_adds_reply_object_when_in_reply_to_given():
+    """With in_reply_to_tweet_id the body carries the X v2 reply object."""
+    from app.integrations.twitter import create_tweet
+
+    captured_json = {}
+
+    async def mock_post(url, *, headers, json, **kwargs):
+        captured_json.update(json)
+        return _mock_response(201, {"data": {"id": "child_2"}})
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = mock_post
+
+    with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+        result = await create_tweet("tok", "reply post", in_reply_to_tweet_id="root_1")
+
+    assert result == "child_2"
+    assert captured_json["text"] == "reply post"
+    assert captured_json["reply"] == {"in_reply_to_tweet_id": "root_1"}
+
+
+@pytest.mark.asyncio
+async def test_create_tweet_reply_rate_limit_and_unauthorized_and_non_201_raise():
+    """429/401/non-201 still raise PlatformError on the reply path."""
+    from app.integrations.twitter import create_tweet
+    from app.core.exceptions import PlatformError
+
+    for status in (429, 401, 400):
+        async def mock_post(url, **kwargs):
+            return _mock_response(status, {"detail": "nope"})
+
+        mock_client = AsyncMock()
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.post = mock_post
+
+        with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+            with pytest.raises(PlatformError) as exc_info:
+                await create_tweet("tok", "x", in_reply_to_tweet_id="root_1")
+
+        assert exc_info.value.status_code == status
+
+
+# ---------------------------------------------------------------------------
 # create_tweet_with_media
 # ---------------------------------------------------------------------------
 

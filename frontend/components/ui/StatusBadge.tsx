@@ -21,6 +21,10 @@ const STATUS_CONFIG: Record<BadgeVariant, { label: string; className: string }> 
     label: "PUBLISHED",
     className: "bg-success border-transparent text-white",
   },
+  partially_published: {
+    label: "PARTIALLY PUBLISHED",
+    className: "bg-highlighter border-ink text-ink",
+  },
   rejected: {
     label: "REJECTED",
     className: "bg-transparent border-border text-graphite line-through",
