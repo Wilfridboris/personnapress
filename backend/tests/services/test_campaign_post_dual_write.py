@@ -133,6 +133,66 @@ async def test_set_publish_progress_uses_jsonb_set_without_meta_clobber():
 
 
 @pytest.mark.asyncio
+async def test_set_publish_failure_uses_jsonb_set_and_sets_failed(monkeypatch):
+    """set_publish_failure sets status='failed' and writes only meta.publish_failure
+    via jsonb_set over coalesce(meta, '{}') so other meta keys (publish_progress)
+    survive; it never re-assigns the whole meta column."""
+    from app.db.repositories import campaign_posts as cp_repo
+    from app.db.repositories.campaign_posts import set_publish_failure
+    from sqlalchemy.dialects import postgresql
+
+    # Freeze failed_at so the compiled literal is deterministic.
+    import datetime as _dt
+    monkeypatch.setattr(
+        cp_repo, "utcnow", lambda: _dt.datetime(2026, 10, 1, 0, 0, 0)
+    )
+
+    execute_calls = []
+    committed = []
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=lambda stmt: execute_calls.append(stmt) or MagicMock())
+    session.commit = AsyncMock(side_effect=lambda: committed.append(True))
+
+    await set_publish_failure(
+        session,
+        campaign_id=uuid.uuid4(),
+        platform="x",
+        post_format="poll",
+        reason="X returned 400: invalid poll options",
+    )
+
+    assert len(execute_calls) == 1
+    assert len(committed) == 1
+    compiled = str(execute_calls[0].compile(dialect=postgresql.dialect()))
+    assert "UPDATE campaign_posts" in compiled
+    assert "jsonb_set" in compiled
+    assert "coalesce" in compiled.lower()
+    assert "publish_failure" in compiled
+    assert "status" in compiled
+    assert "updated_at" in compiled
+
+
+@pytest.mark.asyncio
+async def test_set_publish_failure_rolls_back_on_error():
+    """A DB error rolls back and re-raises."""
+    from app.db.repositories.campaign_posts import set_publish_failure
+
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+    session.rollback = AsyncMock()
+
+    with pytest.raises(RuntimeError):
+        await set_publish_failure(
+            session,
+            campaign_id=uuid.uuid4(),
+            platform="x",
+            post_format="poll",
+            reason="boom",
+        )
+    session.rollback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_set_publish_progress_commit_false_does_not_commit():
     """With commit=False the statement executes but the caller owns the txn boundary."""
     from app.db.repositories.campaign_posts import set_publish_progress

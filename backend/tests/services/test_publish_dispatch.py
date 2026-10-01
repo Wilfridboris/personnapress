@@ -58,12 +58,41 @@ def test_resolve_reference_step():
     assert callable(step)
 
 
+def test_resolve_poll_step():
+    # Story 27.9: the (x, poll) step is now registered.
+    step = resolve_step(Platform.x.value, PostFormat.poll)
+    assert callable(step)
+
+
+@pytest.mark.asyncio
+async def test_poll_step_returns_typed_result():
+    """The (x, poll) step wraps create_poll_tweet and yields a PublishStepResult."""
+    step = resolve_step(Platform.x.value, PostFormat.poll)
+    with patch(
+        "app.services.publish_dispatch.twitter_integration.create_poll_tweet",
+        new=AsyncMock(return_value="poll_999"),
+    ) as mock_create:
+        result = await step(
+            access_token="access-token",
+            text="Which matters most?",
+            options=["Speed", "Polish"],
+            duration_minutes=1440,
+        )
+
+    assert isinstance(result, PublishStepResult)
+    assert result.ref == "poll_999"
+    assert result.extra == {}
+    mock_create.assert_awaited_once_with(
+        "access-token", "Which matters most?", ["Speed", "Polish"], 1440
+    )
+
+
 def test_resolve_unregistered_step_raises():
     with pytest.raises(StepNotRegisteredError) as exc_info:
-        resolve_step(Platform.x.value, PostFormat.poll)
+        resolve_step(Platform.x.value, PostFormat.reel)
     message = str(exc_info.value)
     assert "x" in message
-    assert "poll" in message
+    assert "reel" in message
 
 
 def test_resolve_accepts_platform_enum_or_value():

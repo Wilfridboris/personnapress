@@ -60,6 +60,7 @@ async def test_dispatch_publish_partial_failure():
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[wp_conn, x_conn])),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.wordpress_integration.publish_post", AsyncMock(return_value="")),
         patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock(side_effect=Exception("rate limit exceeded"))),
     ):
@@ -1000,6 +1001,7 @@ async def test_x_publish_with_image_calls_upload_and_tweet_with_media():
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
         patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.httpx.AsyncClient") as mock_httpx,
         patch("app.services.publishing.twitter_integration.upload_media", AsyncMock(return_value="media_id_123")),
         patch("app.services.publishing.twitter_integration.create_tweet_with_media", AsyncMock(return_value="tweet_id")),
@@ -1035,6 +1037,7 @@ async def test_x_publish_image_download_failure_falls_back_to_text_only():
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
         patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.httpx.AsyncClient") as mock_httpx,
         patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock(return_value="t1")) as mock_tweet,
         patch("app.services.publishing.twitter_integration.create_tweet_with_media") as mock_media_tweet,
@@ -1065,6 +1068,7 @@ async def test_x_publish_no_image_url_uses_text_only():
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
         patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock(return_value="t1")) as mock_tweet,
         patch("app.services.publishing.twitter_integration.create_tweet_with_media") as mock_media_tweet,
     ):
@@ -1380,3 +1384,141 @@ def test_derive_campaign_status_three_way_mix_is_partially_published():
         {"x": "success", "linkedin": "boom", "facebook_page": "skipped"}
     )
     assert result == CampaignStatus.partially_published
+
+
+# ---------------------------------------------------------------------------
+# Story 27.9: X Poll publish branch in dispatch_publish
+# ---------------------------------------------------------------------------
+
+def _make_poll_leg():
+    leg = MagicMock()
+    leg.content = {
+        "question": "Which matters most for your launch?",
+        "options": ["Speed", "Polish", "Price"],
+        "duration_minutes": 1440,
+    }
+    return leg
+
+
+async def test_dispatch_publish_poll_routes_to_engine_and_succeeds():
+    """A non-None (x, poll) leg routes through run_resumable_publish; result is success
+    and no feed tweet is posted."""
+    from app.services.publishing import dispatch_publish
+
+    campaign = _make_campaign()
+    campaign.status = "approved"
+    x_conn = _make_connection("x", creds={"access_token": "tok", "handle": "acme"})
+    poll_leg = _make_poll_leg()
+    db = AsyncMock()
+
+    with (
+        patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
+        patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=poll_leg)),
+        patch("app.services.publishing._refresh_x_token_if_needed", AsyncMock(side_effect=lambda creds, db, cid: creds)),
+        patch("app.services.publishing.run_resumable_publish", AsyncMock()) as engine,
+        patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock()) as feed_tweet,
+    ):
+        results = await dispatch_publish(db, campaign.id, uuid.uuid4())
+
+    assert results["x"] == "success"
+    engine.assert_awaited_once()
+    # Poll never falls into the feed tweet path.
+    feed_tweet.assert_not_awaited()
+    # Engine called with the poll format and the poll step plan.
+    kwargs = engine.await_args.kwargs
+    assert kwargs["post_format"].value == "poll"
+    assert kwargs["step_calls"][0]["name"] == "x_poll"
+    assert kwargs["step_calls"][0]["kwargs"]["options"] == ["Speed", "Polish", "Price"]
+    assert kwargs["step_calls"][0]["kwargs"]["duration_minutes"] == 1440
+    # The leg's question must be the posted poll text: this mapping is the only
+    # thing connecting content["question"] to the published poll, and the engine
+    # is mocked here so PollContent never re-validates it.
+    assert kwargs["step_calls"][0]["kwargs"]["text"] == poll_leg.content["question"]
+    assert kwargs["content"] == poll_leg.content
+
+
+async def test_dispatch_publish_poll_rejection_sets_failed_and_returns_error():
+    """When the engine re-raises a PlatformError (X rejects the poll), the branch sets
+    the leg failed and returns a plain error string (no feed tweet posted)."""
+    from app.services.publishing import dispatch_publish
+    from app.core.exceptions import PlatformError
+
+    campaign = _make_campaign()
+    campaign.status = "approved"
+    x_conn = _make_connection("x", creds={"access_token": "tok", "handle": "acme"})
+    poll_leg = _make_poll_leg()
+    db = AsyncMock()
+
+    with (
+        patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
+        patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=poll_leg)),
+        patch("app.services.publishing._refresh_x_token_if_needed", AsyncMock(side_effect=lambda creds, db, cid: creds)),
+        patch("app.services.publishing.run_resumable_publish", AsyncMock(side_effect=PlatformError("X", 400, "invalid poll options"))),
+        patch("app.services.publishing.set_publish_failure", AsyncMock()) as fail,
+        patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock()) as feed_tweet,
+    ):
+        results = await dispatch_publish(db, campaign.id, uuid.uuid4())
+
+    assert "X returned 400" in results["x"]
+    assert "invalid poll options" in results["x"]
+    feed_tweet.assert_not_awaited()
+    fail.assert_awaited_once()
+    fail_kwargs = fail.await_args.kwargs
+    assert fail_kwargs["platform"] == "x"
+    assert fail_kwargs["post_format"] == "poll"
+    # The recorded reason carries no token or credential.
+    assert "tok" not in fail_kwargs["reason"]
+
+
+async def test_dispatch_publish_feed_unaffected_when_no_poll_leg():
+    """A feed campaign with no poll leg runs the existing feed tweet path unchanged."""
+    from app.services.publishing import dispatch_publish
+
+    campaign = _make_campaign()
+    campaign.status = "approved"
+    campaign.image_url = None  # text-only feed path
+    x_conn = _make_connection("x", creds={"access_token": "tok"})
+    db = AsyncMock()
+
+    with (
+        patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
+        patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
+        patch("app.services.publishing._refresh_x_token_if_needed", AsyncMock(side_effect=lambda creds, db, cid: creds)),
+        patch("app.services.publishing.run_resumable_publish", AsyncMock()) as engine,
+        patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock(return_value="tweet_1")) as feed_tweet,
+    ):
+        results = await dispatch_publish(db, campaign.id, uuid.uuid4())
+
+    assert results["x"] == "success"
+    engine.assert_not_awaited()
+    feed_tweet.assert_awaited_once()
+
+
+async def test_dispatch_publish_for_platform_poll_routes_to_engine():
+    """The retry path also routes an active poll leg through the engine."""
+    from app.services.publishing import dispatch_publish_for_platform
+
+    campaign = _make_campaign()
+    x_conn = _make_connection("x", creds={"access_token": "tok", "handle": "acme"})
+    poll_leg = _make_poll_leg()
+    db = AsyncMock()
+
+    with (
+        patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.services.publishing.get_connection_for_platform", AsyncMock(return_value=x_conn)),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=poll_leg)),
+        patch("app.services.publishing._refresh_x_token_if_needed", AsyncMock(side_effect=lambda creds, db, cid: creds)),
+        patch("app.services.publishing.run_resumable_publish", AsyncMock()) as engine,
+        patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock()) as feed_tweet,
+    ):
+        results = await dispatch_publish_for_platform(db, campaign.id, "x")
+
+    assert results["x"] == "success"
+    engine.assert_awaited_once()
+    feed_tweet.assert_not_awaited()

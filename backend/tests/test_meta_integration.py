@@ -830,6 +830,7 @@ async def test_dispatch_publish_instagram_platform_independence():
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=mock_campaign)),
         patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=connections)),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.meta_integration.publish_instagram_feed_post",
               AsyncMock(side_effect=PlatformError("instagram", 500, "Internal error"))),
         patch("app.services.publishing.twitter_integration.upload_media", AsyncMock(return_value="media_id_xyz")),
@@ -2198,6 +2199,7 @@ async def test_dispatch_publish_x_image_fallback_returns_success_text_only():
         patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
         patch("app.services.publishing.get_connections_for_client",
               AsyncMock(return_value=[make_connection("x", x_creds)])),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing._refresh_x_token_if_needed",
               AsyncMock(return_value={"access_token": "x_tok"})),
         patch("app.services.publishing.twitter_integration.upload_media",
@@ -2242,6 +2244,7 @@ async def test_dispatch_publish_for_platform_x_image_fallback_returns_success_te
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=mock_campaign)),
         patch("app.services.publishing.get_connection_for_platform", AsyncMock(return_value=conn)),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing._refresh_x_token_if_needed",
               AsyncMock(return_value={"access_token": "x_tok"})),
         patch("app.services.publishing.twitter_integration.upload_media",

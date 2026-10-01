@@ -245,7 +245,9 @@ async def test_unregistered_pair_raises_before_any_leg_written():
 
     db = AsyncMock()
 
-    # Real resolve_step: (x, poll) has a content schema but no registered step.
+    # Real resolve_step: (x, thread) has a content schema but no registered step
+    # yet (the thread step is Story 27.10). (x, poll) is registered as of 27.9, so
+    # thread is the still-unregistered pair that still carries a valid schema.
     with (
         patch("app.services.publishing.upsert_campaign_post", AsyncMock()) as up_cp,
         patch("app.services.publishing.set_publish_progress", AsyncMock()) as set_prog,
@@ -256,8 +258,8 @@ async def test_unregistered_pair_raises_before_any_leg_written():
                 campaign_id=uuid.uuid4(),
                 client_id=uuid.uuid4(),
                 platform="x",
-                post_format=PostFormat.poll,
-                content={"question": "Q?", "options": ["a", "b"], "duration_minutes": 60},
+                post_format=PostFormat.thread,
+                content={"posts": [{"text": "a"}, {"text": "b"}]},
                 step_calls=FEED_STEP_CALLS,
             )
 

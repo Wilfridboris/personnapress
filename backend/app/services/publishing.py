@@ -32,6 +32,7 @@ from app.db.repositories.campaign_posts import (
     count_publish_drift,
     get_campaign_post,
     list_publish_drift,
+    set_publish_failure,
     set_publish_progress,
     upsert_campaign_post,
 )
@@ -406,6 +407,96 @@ async def run_resumable_publish(
         permalink=permalink,
         published_at=prior_published_at or utcnow(),
     )
+
+
+async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> str:
+    """Publish an active X Poll leg through the resumable engine (Story 27.9).
+
+    Builds the single-entry ``step_calls`` plan for the registered ``(x, poll)``
+    step from the leg's validated ``PollContent`` (question -> text, options,
+    duration_minutes) and a fault-isolated permalink resolver, then runs
+    ``run_resumable_publish``. The engine captures the tweet id and permalink on
+    ``campaign_posts`` and stamps the leg ``published``.
+
+    Returns ``"success"`` on a published stamp. On an X rejection (or any other
+    failure) the engine re-raises leaving the leg ``pending``; we then mark the
+    leg ``failed`` via ``set_publish_failure`` (recording the plain reason, no
+    token or credential) and return a plain error string so the worker's single
+    ``derive_campaign_status`` authority derives the Campaign status. Writes no
+    ``PublishedPost`` row (campaign_posts only, by the 27.2 drift-metric design).
+
+    ``creds`` is already decrypted and refreshed by the caller; this function
+    never calls ``decrypt_credential`` or ``_refresh_x_token_if_needed`` again.
+    """
+    access_token = creds["access_token"]
+    content = poll_leg.content or {}
+    question = content.get("question", "")
+    options = content.get("options", [])
+    duration_minutes = content.get("duration_minutes")
+
+    handle = creds.get("handle")
+
+    async def _permalink_resolver(tweet_id: str) -> Optional[str]:
+        resolved_handle = handle
+        if not resolved_handle:
+            resolved_handle = await twitter_integration.get_user_handle(access_token)
+        # get_user_handle returns the "unknown" sentinel (never None) when the
+        # lookup fails; treat it as no handle so a misleading
+        # https://x.com/unknown/status/... permalink is never stamped. Permalink
+        # resolution is best-effort, so returning None just leaves it unset.
+        if not resolved_handle or resolved_handle == "unknown":
+            return None
+        return f"https://x.com/{resolved_handle}/status/{tweet_id}"
+
+    try:
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=Platform.x.value,
+            post_format=PostFormat.poll,
+            content=content,
+            step_calls=[
+                {
+                    "name": "x_poll",
+                    "kwargs": {
+                        "access_token": access_token,
+                        "text": question,
+                        "options": options,
+                        "duration_minutes": duration_minutes,
+                    },
+                }
+            ],
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error(
+            "X poll publish failed campaign=%s: %s", campaign.id, reason
+        )
+        await set_publish_failure(
+            db,
+            campaign_id=campaign.id,
+            platform=Platform.x.value,
+            post_format=PostFormat.poll.value,
+            reason=reason,
+        )
+        return reason
+    except Exception as exc:
+        reason = f"Unexpected error: {str(exc)[:100]}"
+        logger.error(
+            "X poll publish failed campaign=%s: %s", campaign.id, reason,
+            exc_info=True,
+        )
+        await set_publish_failure(
+            db,
+            campaign_id=campaign.id,
+            platform=Platform.x.value,
+            post_format=PostFormat.poll.value,
+            reason=reason,
+        )
+        return reason
 
 
 async def _capture_meta_post(
@@ -952,6 +1043,14 @@ async def dispatch_publish_for_platform(
         elif platform == "webflow":
             await webflow_integration.publish_post(creds, campaign)
         elif platform == "x":
+            # Poll detection runs at the TOP of the x branch, before the legacy
+            # feed logic. A non-None (c, x, poll) leg is proof poll is the active
+            # X format (one-active-row, Story 27.6), so route it through the
+            # resumable engine and return, so a poll never also posts a feed tweet.
+            poll_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.poll.value)
+            if poll_leg is not None:
+                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                return {platform: await _publish_x_poll(db, campaign, creds, poll_leg)}
             if not campaign.x_post:
                 logger.debug("dispatch_publish_for_platform: skipping x (null x_post) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -1147,6 +1246,16 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 await webflow_integration.publish_post(creds, campaign)
 
             elif platform == "x":
+                # Poll detection runs at the TOP of the x branch, before the
+                # legacy feed logic. A non-None (c, x, poll) leg is proof poll is
+                # the active X format (one-active-row, Story 27.6), so route it
+                # through the resumable engine and continue, so a poll never also
+                # posts a feed tweet.
+                poll_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.poll.value)
+                if poll_leg is not None:
+                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    results[platform] = await _publish_x_poll(db, campaign, creds, poll_leg)
+                    continue
                 if not campaign.x_post:
                     logger.debug("dispatch_publish: skipping x (null x_post) campaign=%s", campaign_id)
                     results[platform] = "skipped"

@@ -353,6 +353,7 @@ async def test_dispatch_publish_for_platform_x_over_limit_rejected_before_api():
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connection_for_platform", AsyncMock(return_value=_make_connection("x"))),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.twitter_integration") as mock_twitter,
     ):
         result = await dispatch_publish_for_platform(db, campaign.id, "x")
@@ -422,6 +423,7 @@ async def test_dispatch_publish_bulk_x_over_limit_skips_api_sets_over_limit_resu
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=connections)),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
         patch("app.services.publishing.twitter_integration") as mock_twitter,
     ):
         result = await dispatch_publish(db, campaign.id, fake_job_id)

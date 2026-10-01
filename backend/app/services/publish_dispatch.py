@@ -99,3 +99,23 @@ async def x_feed_step(access_token: str, text: str) -> PublishStepResult:
     """
     tweet_id = await twitter_integration.create_tweet(access_token, text)
     return PublishStepResult(ref=tweet_id)
+
+
+@register_step(Platform.x.value, PostFormat.poll)
+async def x_poll_step(
+    access_token: str,
+    text: str,
+    options: list[str],
+    duration_minutes: int,
+) -> PublishStepResult:
+    """Publish a poll to X (Story 27.9).
+
+    Thin step: wraps ``twitter_integration.create_poll_tweet`` (one external API
+    call posting the question, options, and duration) and lifts the bare tweet id
+    into the typed ``PublishStepResult``. Holds no orchestration/retry/state and
+    writes nothing to ``campaign_posts`` (the engine owns capture).
+    """
+    tweet_id = await twitter_integration.create_poll_tweet(
+        access_token, text, options, duration_minutes
+    )
+    return PublishStepResult(ref=tweet_id)

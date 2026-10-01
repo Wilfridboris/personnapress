@@ -289,6 +289,56 @@ async def set_publish_progress(
         raise
 
 
+async def set_publish_failure(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    reason: str,
+    commit: bool = True,
+) -> None:
+    """Mark one campaign_posts leg ``failed`` and record the failure reason (Story 27.9).
+
+    Sets ``status='failed'`` and writes exactly the ``{publish_failure}`` path
+    inside ``meta`` via ``jsonb_set`` over ``coalesce(meta, '{}'::jsonb)`` so every
+    other ``meta`` key survives (notably ``publish_progress``). The value is
+    ``{"reason": <plain string>, "failed_at": <ISO-8601 UTC>}``; ``reason`` must
+    carry no token or credential. ``updated_at`` is bumped in the same statement.
+
+    Mirrors ``set_publish_progress``: ``commit=True`` executes and commits
+    (rolling back on error); ``commit=False`` leaves the transaction boundary to
+    the caller.
+    """
+    failure = {"reason": reason, "failed_at": utcnow().isoformat()}
+    stmt = (
+        sa.update(CampaignPost)
+        .where(
+            CampaignPost.campaign_id == campaign_id,
+            CampaignPost.platform == platform,
+            CampaignPost.post_format == post_format,
+        )
+        .values(
+            status=CampaignPostStatus.failed.value,
+            meta=sa.func.jsonb_set(
+                sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
+                text("'{publish_failure}'"),
+                sa.cast(json.dumps(failure), JSONB),
+            ),
+            updated_at=utcnow(),
+        )
+    )
+    if not commit:
+        await session.execute(stmt)
+        return
+    try:
+        await session.execute(stmt)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+
 async def list_campaign_posts_for_campaign(
     session: AsyncSession,
     campaign_id: uuid.UUID,

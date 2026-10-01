@@ -971,3 +971,9 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-8-pre-publish-format-validation-framework-with-phase-1-rules.md`
   summary: Re-run pre-publish format validation inside the scheduled publish worker (run_publish) at fire time, not only at the HTTP schedule endpoint.
   evidence: Story 27.8 gated publish_campaign_now and schedule_campaign_publish, but the APScheduler-executed run_publish worker has no validation gate. Content edited to become invalid between scheduling and fire time would publish unvalidated. Not reachable for Phase 1 (thread/poll are X-only, have no edit UI until 27.11, and no live poll/thread publish until 27.9/27.10; feed has no Phase 1 business rules), so it was scoped out of 27.8. Revisit when editable format editors (27.11) or live thread/poll publish (27.9/27.10) land.
+
+## Deferred from: code review of 27-9-publish-x-poll (2026-10-01)
+
+- source_spec: `_bmad-output/implementation-artifacts/27-9-publish-x-poll.md`
+  summary: A campaign_posts leg marked failed (meta.publish_failure set) that later succeeds on retry is correctly stamped status=published, but the stale meta.publish_failure block is not cleared, so a published leg can retain a misleading failure record.
+  evidence: run_resumable_publish's terminal success path upserts status=published without touching meta, and _publish_x_poll only writes publish_failure on the failure path. No current reader consumes publish_failure (status is the source of truth), but the format-aware Approval Gate / retry UX in Story 27.11 may surface it. Fixing cleanly means clearing meta.publish_failure on a successful stamp, which touches the engine boundary 27.9 was scoped not to modify. Low severity observability only.

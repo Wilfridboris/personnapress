@@ -77,6 +77,46 @@ async def create_tweet(access_token: str, text: str) -> str:
     return tweet_id
 
 
+async def create_poll_tweet(
+    access_token: str,
+    text: str,
+    options: list[str],
+    duration_minutes: int,
+) -> str:
+    """Post a poll tweet (question + options + duration). Returns the tweet ID.
+
+    One X v2 API call: POST /2/tweets with a ``poll`` object carrying the option
+    strings and the duration in minutes. The question is the tweet ``text``.
+    Mirrors ``create_tweet``'s status handling and data.id extraction. X owns the
+    per-option and duration-range rules; a rejection surfaces as a PlatformError.
+    """
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://api.twitter.com/2/tweets",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "text": text or "",
+                "poll": {
+                    "options": options,
+                    "duration_minutes": duration_minutes,
+                },
+            },
+        )
+    if resp.status_code == 429:
+        raise PlatformError("X", 429, "rate limit exceeded, please retry later")
+    if resp.status_code == 401:
+        raise PlatformError("X", 401, "X connection expired - reconnect your X account in Connections")
+    if resp.status_code != 201:
+        raise PlatformError("X", resp.status_code, resp.json().get("detail", "poll creation failed"))
+    tweet_id = resp.json().get("data", {}).get("id", "")
+    if not tweet_id:
+        raise PlatformError("X", 201, "poll created but response missing data.id")
+    return tweet_id
+
+
 async def upload_media(access_token: str, image_bytes: bytes, mime_type: str = "image/jpeg") -> str:
     """Upload image to X via v2 INIT/APPEND/FINALIZE chunked upload. Returns media_id string."""
     chunk_size = 1_048_576  # 1 MB

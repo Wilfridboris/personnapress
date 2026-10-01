@@ -109,6 +109,101 @@ async def test_upload_media_init_failure_raises():
 
 
 # ---------------------------------------------------------------------------
+# create_poll_tweet (Story 27.9)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_create_poll_tweet_sends_poll_object_and_returns_id():
+    """Happy path: 201 with a poll object in the request body, returns tweet ID."""
+    from app.integrations.twitter import create_poll_tweet
+
+    tweet_id = "poll_tweet_1"
+    captured_json = {}
+
+    async def mock_post(url, *, headers, json, **kwargs):
+        captured_json.update(json)
+        return _mock_response(201, {"data": {"id": tweet_id}})
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = mock_post
+
+    with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+        result = await create_poll_tweet(
+            "tok", "Which matters most?", ["Speed", "Polish", "Price"], 1440
+        )
+
+    assert result == tweet_id
+    assert captured_json["text"] == "Which matters most?"
+    assert captured_json["poll"]["options"] == ["Speed", "Polish", "Price"]
+    assert captured_json["poll"]["duration_minutes"] == 1440
+
+
+@pytest.mark.asyncio
+async def test_create_poll_tweet_rate_limit_raises():
+    """429 raises PlatformError with status 429."""
+    from app.integrations.twitter import create_poll_tweet
+    from app.core.exceptions import PlatformError
+
+    async def mock_post(url, **kwargs):
+        return _mock_response(429, {})
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = mock_post
+
+    with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(PlatformError) as exc_info:
+            await create_poll_tweet("tok", "q", ["a", "b"], 60)
+
+    assert exc_info.value.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_create_poll_tweet_unauthorized_raises():
+    """401 raises PlatformError with status 401."""
+    from app.integrations.twitter import create_poll_tweet
+    from app.core.exceptions import PlatformError
+
+    async def mock_post(url, **kwargs):
+        return _mock_response(401, {})
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = mock_post
+
+    with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(PlatformError) as exc_info:
+            await create_poll_tweet("tok", "q", ["a", "b"], 60)
+
+    assert exc_info.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_create_poll_tweet_non_201_raises():
+    """A non-201 (e.g. 400) X rejection raises PlatformError with the status."""
+    from app.integrations.twitter import create_poll_tweet
+    from app.core.exceptions import PlatformError
+
+    async def mock_post(url, **kwargs):
+        return _mock_response(400, {"detail": "invalid poll options"})
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+    mock_client.post = mock_post
+
+    with patch("app.integrations.twitter.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(PlatformError) as exc_info:
+            await create_poll_tweet("tok", "q", ["a", "b"], 60)
+
+    assert exc_info.value.status_code == 400
+
+
+# ---------------------------------------------------------------------------
 # create_tweet_with_media
 # ---------------------------------------------------------------------------
 
