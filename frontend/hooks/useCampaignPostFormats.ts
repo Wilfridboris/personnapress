@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { campaignsApi } from "@/lib/api";
 import type { PostFormat } from "@/lib/types";
 
-const postFormatsKey = (campaignId: string) => ["campaign-post-formats", campaignId] as const;
+export const postFormatsKey = (campaignId: string) => ["campaign-post-formats", campaignId] as const;
 
 export function useCampaignPostFormats(campaignId: string, enabled = true) {
   return useQuery({

@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
-import type { Campaign } from "@/lib/types";
+import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import type { Campaign, CampaignPostFormatState } from "@/lib/types";
 
 function wrapper({ children }: { children: React.ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -171,6 +172,60 @@ describe("ApprovalPanel — pending_approval state", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("ApprovalPanel — pre-publish format validation (Story 27.8)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function makeSeededWrapper(posts: Partial<CampaignPostFormatState>[]) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), { posts });
+    return function SeededWrapper({ children }: { children: React.ReactNode }) {
+      return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    };
+  }
+
+  it("blocks approve and shows a toast when a cached leg fails format validation", async () => {
+    const onOptimisticStatus = vi.fn();
+    const seeded = makeSeededWrapper([
+      {
+        platform: "x",
+        post_format: "poll",
+        validation: { valid: false, messages: ["A poll needs a duration."] },
+      },
+    ]);
+
+    render(
+      <ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />,
+      { wrapper: seeded },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith("A poll needs a duration.", "error"),
+    );
+    // Fast-fail: approval is neither optimistically applied nor sent to the API.
+    expect(mockApprove).not.toHaveBeenCalled();
+    expect(onOptimisticStatus).not.toHaveBeenCalled();
+  });
+
+  it("allows approve when all cached legs are valid", async () => {
+    mockApprove.mockResolvedValueOnce({
+      id: "campaign-123",
+      status: "approved",
+      client_id: "client-456",
+    });
+    const seeded = makeSeededWrapper([
+      { platform: "x", post_format: "poll", validation: { valid: true, messages: [] } },
+    ]);
+
+    render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper: seeded });
+    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+
+    await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
   });
 });
 

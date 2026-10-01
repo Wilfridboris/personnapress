@@ -5,13 +5,14 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { GitBranch, Database, Loader2, CheckCircle2, XCircle, RefreshCw, Check } from "lucide-react";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
 import { campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { Modal } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { cn } from "@/lib/utils";
-import type { Campaign, CampaignStatus } from "@/lib/types";
+import type { Campaign, CampaignStatus, CampaignPostFormatState } from "@/lib/types";
 import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
 import { overLimit, HARD_LIMITS } from "@/lib/platformLimits";
@@ -323,6 +324,7 @@ interface ApprovalPanelProps {
 
 export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOptimisticStatus, jobIsActive = false }: ApprovalPanelProps) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const addToast = useUIStore((s) => s.addToast);
   const showUpgradePrompt = useUIStore((s) => s.showUpgradePrompt);
 
@@ -530,6 +532,21 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   }, [showRepublishControls, availablePlatforms]);
 
   const handleApprove = useCallback(async () => {
+    // Block approval if any leg fails pre-publish format validation (Story 27.8).
+    // Read the cached post-formats query; the rules are derived by the backend
+    // authority and consumed here, never re-derived in TypeScript. Publish is
+    // the true hard gate, so this is a UX fast-fail, not the only guard.
+    const postFormats = queryClient.getQueryData<{ posts: CampaignPostFormatState[] }>(
+      postFormatsKey(campaign.id),
+    );
+    const formatMessages = (postFormats?.posts ?? [])
+      .filter((leg) => leg.validation?.valid === false)
+      .flatMap((leg) => leg.validation?.messages ?? []);
+    if (formatMessages.length > 0) {
+      addToast(formatMessages.join(" "), "error");
+      return;
+    }
+
     // Block approval if any non-empty post exceeds its platform hard limit.
     const socialValues = socialEditorsRef?.current?.getCurrentValues();
 
@@ -590,7 +607,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     } finally {
       setIsApproving(false);
     }
-  }, [campaign, blogEditorRef, socialEditorsRef, router, addToast, onOptimisticStatus]);
+  }, [campaign, blogEditorRef, socialEditorsRef, router, addToast, onOptimisticStatus, queryClient]);
 
   const handleRejectConfirm = useCallback(async () => {
     const previousStatus = campaign.status;

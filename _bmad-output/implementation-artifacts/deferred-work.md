@@ -967,3 +967,7 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-7-format-appropriate-generation-for-x-thread-and-poll.md`
   summary: No observability metric distinguishes "drafted N legs" from "nothing to do", and the worker writes campaign_posts directly without referencing the Story 27.2 drift metric.
   evidence: run_format_generation logs counts but emits no metric; makes a double-draft from the format-switch window hard to detect in production.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-8-pre-publish-format-validation-framework-with-phase-1-rules.md`
+  summary: Re-run pre-publish format validation inside the scheduled publish worker (run_publish) at fire time, not only at the HTTP schedule endpoint.
+  evidence: Story 27.8 gated publish_campaign_now and schedule_campaign_publish, but the APScheduler-executed run_publish worker has no validation gate. Content edited to become invalid between scheduling and fire time would publish unvalidated. Not reachable for Phase 1 (thread/poll are X-only, have no edit UI until 27.11, and no live poll/thread publish until 27.9/27.10; feed has no Phase 1 business rules), so it was scoped out of 27.8. Revisit when editable format editors (27.11) or live thread/poll publish (27.9/27.10) land.

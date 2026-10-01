@@ -106,6 +106,16 @@ class SetPostFormatRequest(BaseModel):
     post_format: str
 
 
+class PostValidation(BaseModel):
+    """Phase 1 pre-publish validation result for one post leg (Story 27.8).
+
+    ``valid`` is True when the leg has no business-rule violations; ``messages``
+    lists plain-language violations when it is False.
+    """
+    valid: bool
+    messages: list[str]
+
+
 class CampaignPostFormatState(BaseModel):
     platform: str
     post_format: str
@@ -117,6 +127,9 @@ class CampaignPostFormatState(BaseModel):
     content: Optional[dict] = None
     status: Optional[str] = None
     job_id: Optional[uuid.UUID] = None
+    # Pre-publish format validation (Story 27.8). Additive and non-destructive:
+    # the Approval Gate reads it for inline feedback; publish is the hard gate.
+    validation: Optional[PostValidation] = None
 
 
 class CampaignPostFormatsResponse(BaseModel):

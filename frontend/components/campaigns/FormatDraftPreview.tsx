@@ -1,6 +1,7 @@
 "use client";
 
-import type { PostFormat, PollContent, ThreadContent } from "@/lib/types";
+import { AlertCircle } from "lucide-react";
+import type { PostFormat, PollContent, PostValidation, ThreadContent } from "@/lib/types";
 import { countChars, HARD_LIMITS } from "@/lib/platformLimits";
 
 const X_LIMIT = HARD_LIMITS.x; // 280
@@ -29,6 +30,40 @@ function durationLabel(minutes: number): string {
 interface FormatDraftPreviewProps {
   format: Extract<PostFormat, "thread" | "poll">;
   content: ThreadContent | PollContent | Record<string, never> | null | undefined;
+  /**
+   * Pre-publish format validation for this leg (Story 27.8). When present and
+   * invalid, its messages render inline below the draft. The frontend consumes
+   * this from the post-formats query and never re-derives the rules.
+   */
+  validation?: PostValidation | null;
+}
+
+/**
+ * Inline list of Phase 1 validation violations (Story 27.8).
+ *
+ * Paper Style inline-error idiom: text-danger, role="alert", aria-live="polite",
+ * one line per message. Status is conveyed by text and a labelled icon, never by
+ * color alone. Renders nothing when the leg is valid.
+ */
+function ValidationMessages({ validation }: { validation?: PostValidation | null }) {
+  if (!validation || validation.valid || validation.messages.length === 0) {
+    return null;
+  }
+  return (
+    <ul
+      role="alert"
+      aria-live="polite"
+      aria-label="Format validation issues"
+      className="mt-3 space-y-1"
+    >
+      {validation.messages.map((message, i) => (
+        <li key={i} className="flex items-start gap-2 text-sm text-danger text-pretty">
+          <AlertCircle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{message}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -38,12 +73,13 @@ interface FormatDraftPreviewProps {
  * posts with per-post character counts; poll renders question, options, and
  * duration. Paper Style throughout: rounded-none, bottom borders, mono labels.
  */
-export function FormatDraftPreview({ format, content }: FormatDraftPreviewProps) {
+export function FormatDraftPreview({ format, content, validation }: FormatDraftPreviewProps) {
   if (format === "thread") {
     const posts = (content as ThreadContent | undefined)?.posts ?? [];
     if (posts.length === 0) return null;
     return (
-      <ol className="space-y-4" aria-label="Thread posts">
+      <>
+        <ol className="space-y-4" aria-label="Thread posts">
         {posts.map((post, i) => {
           const count = countChars("x", post.text);
           const over = count > X_LIMIT;
@@ -68,7 +104,9 @@ export function FormatDraftPreview({ format, content }: FormatDraftPreviewProps)
             </li>
           );
         })}
-      </ol>
+        </ol>
+        <ValidationMessages validation={validation} />
+      </>
     );
   }
 
@@ -77,6 +115,7 @@ export function FormatDraftPreview({ format, content }: FormatDraftPreviewProps)
   const hasDuration =
     typeof poll.duration_minutes === "number" && Number.isFinite(poll.duration_minutes);
   return (
+    <>
     <div className="border border-ink p-3 shadow-[4px_4px_0px_#111111] bg-white space-y-3">
       <div>
         <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">
@@ -110,5 +149,7 @@ export function FormatDraftPreview({ format, content }: FormatDraftPreviewProps)
         </div>
       )}
     </div>
+    <ValidationMessages validation={validation} />
+    </>
   );
 }

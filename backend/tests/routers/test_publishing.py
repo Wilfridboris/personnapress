@@ -336,6 +336,7 @@ async def test_publish_campaign_now_allows_published_status():
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
         patch("app.routers.publishing.get_connections_for_client", AsyncMock(return_value=[conn])),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
         patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
         patch("app.routers.publishing.run_publish", MagicMock()),
     ):
@@ -368,6 +369,7 @@ async def test_publish_campaign_now_allows_approved_status():
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
         patch("app.routers.publishing.get_connections_for_client", AsyncMock(return_value=[conn])),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
         patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
         patch("app.routers.publishing.run_publish", MagicMock()),
     ):

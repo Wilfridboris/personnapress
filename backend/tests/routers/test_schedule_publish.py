@@ -57,6 +57,7 @@ async def test_schedule_publish_success():
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
         patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
         patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.scheduler", mock_scheduler),
@@ -124,6 +125,53 @@ async def test_schedule_publish_not_approved():
     assert exc_info.value.detail["error"]["code"] == "INVALID_STATUS_TRANSITION"
 
 
+async def test_schedule_publish_format_validation_failed_422():
+    """A leg with a Phase 1 violation blocks scheduling with 422 and schedules nothing."""
+    from app.routers.publishing import schedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign()
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    db = AsyncMock()
+    db.commit = AsyncMock()
+    mock_scheduler = MagicMock()
+    create_job_mock = AsyncMock()
+
+    violations = [
+        {
+            "platform": "x",
+            "post_format": "thread",
+            "messages": ["Thread post 3 is over the 280 character limit for X."],
+        }
+    ]
+
+    with (
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=violations)),
+        patch("app.routers.publishing.create_job", create_job_mock),
+        patch("app.routers.publishing.scheduler", mock_scheduler),
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await schedule_campaign_publish(
+                campaign_id=campaign.id,
+                body=ScheduleRequest(scheduled_at=_future_dt()),
+                current_user={"user_id": str(user_id)},
+                db=db,
+            )
+
+    assert exc_info.value.status_code == 422
+    detail = exc_info.value.detail["error"]
+    assert detail["code"] == "FORMAT_VALIDATION_FAILED"
+    assert detail["violations"] == violations
+    assert "Thread post 3 is over the 280 character limit for X." in detail["message"]
+    # Nothing scheduled: no job, no scheduler registration, no commit.
+    create_job_mock.assert_not_awaited()
+    mock_scheduler.add_job.assert_not_called()
+    db.commit.assert_not_called()
+
+
 # ── Cancel endpoint ──────────────────────────────────────────────────────────
 
 async def test_cancel_schedule_success():
@@ -174,6 +222,7 @@ async def test_schedule_with_platform_filter():
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
         patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
         patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.scheduler", mock_scheduler),

@@ -311,6 +311,7 @@ export const SocialPostEditors = forwardRef<
               <FormatDraftPreview
                 format={xActiveFormat as "thread" | "poll"}
                 content={xContent}
+                validation={xFormatState?.validation}
               />
             ) : (
               <p className="flex items-center gap-1.5 text-sm text-graphite py-2">

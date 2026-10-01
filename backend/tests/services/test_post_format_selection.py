@@ -386,6 +386,93 @@ async def test_get_post_formats_omits_job_id_once_leg_is_drafted():
 
 
 @pytest.mark.asyncio
+async def test_get_post_formats_includes_validation_valid_leg():
+    """Story 27.8 review surface: a valid thread leg carries validation.valid=true."""
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    row = MagicMock()
+    row.platform = "x"
+    row.post_format = PostFormat.thread
+    row.status = CampaignPostStatus.pending
+    row.content = {"posts": [{"text": "within the limit"}]}
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[row])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    assert resp.posts[0].validation is not None
+    assert resp.posts[0].validation.valid is True
+    assert resp.posts[0].validation.messages == []
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_includes_validation_invalid_leg():
+    """An over-limit thread leg carries validation.valid=false with a message."""
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    row = MagicMock()
+    row.platform = "x"
+    row.post_format = PostFormat.thread
+    row.status = CampaignPostStatus.pending
+    row.content = {"posts": [{"text": "x" * 281}]}
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[row])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    assert resp.posts[0].validation.valid is False
+    assert resp.posts[0].validation.messages == [
+        "Thread post 1 is over the 280 character limit for X."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_feed_leg_always_valid():
+    """A feed leg (default, no row) reads valid with no messages."""
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    assert resp.posts[0].post_format == "feed"
+    assert resp.posts[0].validation.valid is True
+
+
+@pytest.mark.asyncio
 async def test_get_post_formats_foreign_campaign_404():
     from app.routers.campaigns import get_campaign_post_formats
 

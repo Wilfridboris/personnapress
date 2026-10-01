@@ -58,4 +58,49 @@ describe("FormatDraftPreview", () => {
     );
     expect(container).toBeEmptyDOMElement();
   });
+
+  // Story 27.8: inline pre-publish validation messages on the review surface.
+  it("renders inline validation messages when a leg is invalid", () => {
+    render(
+      <FormatDraftPreview
+        format="poll"
+        content={{
+          question: "Which matters most?",
+          options: ["Only one"],
+          duration_minutes: 0,
+        }}
+        validation={{
+          valid: false,
+          messages: [
+            "A poll needs between 2 and 4 options.",
+            "A poll needs a duration.",
+          ],
+        }}
+      />
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toBeInTheDocument();
+    expect(screen.getByText("A poll needs between 2 and 4 options.")).toBeInTheDocument();
+    expect(screen.getByText("A poll needs a duration.")).toBeInTheDocument();
+  });
+
+  it("renders no alert when validation is valid or absent", () => {
+    const { rerender } = render(
+      <FormatDraftPreview
+        format="poll"
+        content={{ question: "Q?", options: ["A", "B"], duration_minutes: 1440 }}
+        validation={{ valid: true, messages: [] }}
+      />
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    rerender(
+      <FormatDraftPreview
+        format="poll"
+        content={{ question: "Q?", options: ["A", "B"], duration_minutes: 1440 }}
+      />
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });

@@ -44,6 +44,7 @@ from app.integrations import wordpress as wordpress_integration
 from app.integrations import wordpress_com as wordpress_com_integration
 from app.scheduler.scheduler import scheduler
 from app.schemas.publishing import PublishRequest, PublishHeadlessRequest
+from app.services.pre_publish_validation import validate_campaign_for_publish
 from app.services.subscription_service import check_trial_not_expired
 from app.workers.publish import publish_github_job, run_publish, run_publish_headless
 from app.workers.publish_retry import run_publish_retry
@@ -1394,6 +1395,28 @@ async def update_github_settings(
     return {"direct_commit_default": body.direct_commit_default}
 
 
+def _raise_format_validation_failed(violations: list[dict]) -> None:
+    """Raise a 422 FORMAT_VALIDATION_FAILED from aggregated Phase 1 violations.
+
+    ``violations`` is the list of ``{platform, post_format, messages}`` returned
+    by ``validate_campaign_for_publish``. The summary message is plain language
+    naming each violation without em-dashes, double-dashes, or raw API codes.
+    """
+    summary = " ".join(
+        message for violation in violations for message in violation["messages"]
+    )
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": {
+                "code": "FORMAT_VALIDATION_FAILED",
+                "message": summary,
+                "violations": violations,
+            }
+        },
+    )
+
+
 @router.post("/campaigns/{campaign_id}/publish", status_code=202)
 async def publish_campaign_now(
     campaign_id: uuid.UUID,
@@ -1446,11 +1469,22 @@ async def publish_campaign_now(
             },
         )
 
+    platforms = (request.platforms or []) if request else []
+
+    # Pre-publish format validation (Story 27.8): the hard gate. Scope it to the
+    # platforms actually being dispatched so a valid partial publish is not
+    # blocked by an unrelated, unselected leg. On any Phase 1 violation raise 422
+    # and dispatch nothing (no job created, no task added).
+    violations = await validate_campaign_for_publish(
+        db, campaign_id, platforms=platforms or None
+    )
+    if violations:
+        _raise_format_validation_failed(violations)
+
     # Create job record FIRST, then commit, then dispatch — critical invariant
     job = await create_job(db, job_type="publish", status="pending", campaign_id=campaign_id)
     await db.commit()
 
-    platforms = (request.platforms or []) if request else []
     background_tasks.add_task(run_publish, job.id, campaign_id, platforms)
 
     return {"job_id": str(job.id)}
@@ -1511,6 +1545,16 @@ async def schedule_campaign_publish(
             status_code=400,
             detail={"error": {"code": "SCHEDULED_TIME_IN_PAST", "message": "Scheduled time must be in the future.", "detail": {}}},
         )
+
+    # Pre-publish format validation (Story 27.8): the hard gate. Scope it to the
+    # platforms actually being scheduled so a valid partial publish is not blocked
+    # by an unrelated, unselected leg. On any Phase 1 violation raise 422 and
+    # schedule nothing (no job, no scheduler registration).
+    violations = await validate_campaign_for_publish(
+        db, campaign_id, platforms=body.platforms or None
+    )
+    if violations:
+        _raise_format_validation_failed(violations)
 
     job = await create_job(
         db,

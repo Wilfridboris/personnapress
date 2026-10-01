@@ -35,6 +35,7 @@ from app.schemas.campaign import (
     CampaignPostFormatsResponse,
     CampaignPostFormatState,
     CampaignResponse,
+    PostValidation,
     SetPostFormatRequest,
 )
 from app.services import image as image_service
@@ -44,6 +45,7 @@ from app.services.post_formats import (
     is_format_valid,
     platform_display_name,
 )
+from app.services.pre_publish_validation import validate_post
 from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
 from app.workers.generate import run_format_generation, run_generation
 
@@ -632,6 +634,11 @@ async def get_campaign_post_formats(
         else:
             active = "feed"
             locked = False
+        # Pre-publish format validation (Story 27.8): surface Phase 1 violations
+        # inline on the review surface. Additive and non-destructive; publish is
+        # the hard gate. feed and not-yet-draftable legs read as valid.
+        messages = validate_post(platform, active, content)
+        validation = PostValidation(valid=not messages, messages=messages)
         states.append(
             CampaignPostFormatState(
                 platform=platform,
@@ -641,6 +648,7 @@ async def get_campaign_post_formats(
                 content=content,
                 status=status,
                 job_id=job_id,
+                validation=validation,
             )
         )
 

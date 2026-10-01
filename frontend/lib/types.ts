@@ -32,6 +32,16 @@ export interface PollContent {
   duration_minutes: number;
 }
 
+/**
+ * Pre-publish format validation result for one leg (Story 27.8).
+ * Derived by the backend authority; the frontend consumes it and never
+ * re-derives the Phase 1 rules in TypeScript.
+ */
+export interface PostValidation {
+  valid: boolean;
+  messages: string[];
+}
+
 export interface CampaignPostFormatState {
   platform: string;
   post_format: PostFormat;
@@ -42,6 +52,8 @@ export interface CampaignPostFormatState {
   status?: string | null;
   /** In-flight format_generation job to poll, when a draft is running. */
   job_id?: string | null;
+  /** Phase 1 pre-publish validation for this leg (Story 27.8). */
+  validation?: PostValidation | null;
 }
 
 export interface User {
