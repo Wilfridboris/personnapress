@@ -16,6 +16,15 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
+export type PostFormat = "feed" | "poll" | "thread";
+
+export interface CampaignPostFormatState {
+  platform: string;
+  post_format: PostFormat;
+  available_formats: PostFormat[];
+  locked: boolean;
+}
+
 export interface User {
   id: string;
   email: string;

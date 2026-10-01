@@ -1,0 +1,450 @@
+"""Tests for Story 27.6: per-platform Post Format selection.
+
+Covers the I/O & Edge-Case Matrix:
+  - single-row switch (feed -> thread) with content reset and media_refs preserved
+  - default-feed read when a platform has no row
+  - invalid-format rejection (poll for instagram -> 422)
+  - locked-after-publish rejection (409) and no downgrade in the repository
+  - unconnected platform rejection
+  - feed -> thread -> feed with no duplicate rows (one-active-format)
+
+Unit tests with mocks (no live DB), matching the project pattern in
+tests/services/test_campaign_post_dual_write.py and test_resumable_publish.py.
+"""
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app.db.repositories.models import CampaignPostStatus, PostFormat
+
+
+# ---------------------------------------------------------------------------
+# Service: VALID_FORMATS_BY_PLATFORM single source of truth
+# ---------------------------------------------------------------------------
+
+def test_available_formats_x_offers_feed_poll_thread():
+    from app.services.post_formats import available_formats
+
+    vals = [f.value for f in available_formats("x")]
+    assert vals == ["feed", "poll", "thread"]
+
+
+def test_available_formats_other_social_feed_only():
+    from app.services.post_formats import available_formats
+
+    for platform in ("linkedin", "instagram", "facebook_page", "threads"):
+        assert [f.value for f in available_formats(platform)] == ["feed"]
+
+
+def test_available_formats_non_social_empty():
+    from app.services.post_formats import available_formats
+
+    for platform in ("wordpress", "webflow", "github_pages"):
+        assert available_formats(platform) == []
+
+
+def test_is_format_valid():
+    from app.services.post_formats import is_format_valid
+
+    assert is_format_valid("x", "thread") is True
+    assert is_format_valid("x", "poll") is True
+    assert is_format_valid("instagram", "poll") is False
+    assert is_format_valid("wordpress", "feed") is False
+
+
+# ---------------------------------------------------------------------------
+# Repository: set_post_format
+# ---------------------------------------------------------------------------
+
+def _row(post_format="feed", status=CampaignPostStatus.pending, media_refs=None, content=None):
+    r = MagicMock()
+    r.post_format = PostFormat(post_format) if isinstance(post_format, str) else post_format
+    r.status = status
+    r.content = content if content is not None else {"text": "old feed text"}
+    r.media_refs = media_refs if media_refs is not None else ["m1", "m2"]
+    r.platform = "x"
+    return r
+
+
+def _session_returning(rows):
+    """AsyncSession mock whose execute(select) returns the given rows."""
+    session = AsyncMock()
+    scalars = MagicMock()
+    scalars.all = MagicMock(return_value=rows)
+    result = MagicMock()
+    result.scalars = MagicMock(return_value=scalars)
+    session.execute = AsyncMock(return_value=result)
+    session.add = MagicMock()
+    session.delete = AsyncMock()
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    return session
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_switch_resets_content_preserves_media():
+    """feed -> thread: single row updated, content reset to {}, media_refs kept."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    row = _row(post_format="feed")
+    session = _session_returning([row])
+
+    result = await set_post_format(
+        session,
+        campaign_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        platform="x",
+        post_format="thread",
+    )
+
+    assert result is row
+    assert row.post_format == "thread"
+    assert row.content == {}
+    assert row.media_refs == ["m1", "m2"]
+    session.delete.assert_not_awaited()
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_same_format_keeps_content():
+    """Selecting the already-active format does not reset content."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    row = _row(post_format="feed", content={"text": "keep me"})
+    session = _session_returning([row])
+
+    await set_post_format(
+        session,
+        campaign_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        platform="x",
+        post_format="feed",
+    )
+
+    assert row.content == {"text": "keep me"}
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_no_row_inserts_single_pending_row():
+    """No existing row -> one new row with content={}."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    session = _session_returning([])
+
+    result = await set_post_format(
+        session,
+        campaign_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        platform="x",
+        post_format="thread",
+    )
+
+    session.add.assert_called_once()
+    assert result.content == {}
+    assert result.post_format == "thread"
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_deletes_strays_keeps_one():
+    """Several rows -> keep first, delete extras (collapse to one active format)."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    keep = _row(post_format="feed")
+    stray1 = _row(post_format="poll")
+    stray2 = _row(post_format="thread")
+    session = _session_returning([keep, stray1, stray2])
+
+    result = await set_post_format(
+        session,
+        campaign_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        platform="x",
+        post_format="thread",
+    )
+
+    assert result is keep
+    assert session.delete.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_never_downgrades_published():
+    """A published row is returned unchanged (format frozen after publishing)."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    row = _row(post_format="thread", status=CampaignPostStatus.published)
+    session = _session_returning([row])
+
+    result = await set_post_format(
+        session,
+        campaign_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        platform="x",
+        post_format="feed",
+    )
+
+    assert result is row
+    assert row.post_format == "thread"  # unchanged
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_preserves_published_stray_regardless_of_order():
+    """A published row is kept and never deleted, even when it is not rows[0]."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    pending_first = _row(post_format="feed", status=CampaignPostStatus.pending)
+    published_stray = _row(post_format="thread", status=CampaignPostStatus.published)
+    session = _session_returning([pending_first, published_stray])
+
+    result = await set_post_format(
+        session,
+        campaign_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        platform="x",
+        post_format="feed",
+    )
+
+    # Survivor is the published row (frozen, unchanged); only the non-published
+    # stray is deleted -- the published leg is never orphaned.
+    assert result is published_stray
+    assert published_stray.post_format == "thread"
+    deleted = [c.args[0] for c in session.delete.await_args_list]
+    assert pending_first in deleted
+    assert published_stray not in deleted
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_feed_thread_feed_no_duplicates():
+    """Repeated selection mutates the same single row; cardinality stays one."""
+    from app.db.repositories.campaign_posts import set_post_format
+
+    row = _row(post_format="feed")
+    cid = uuid.uuid4()
+    client_id = uuid.uuid4()
+
+    for fmt in ("thread", "feed"):
+        session = _session_returning([row])
+        await set_post_format(
+            session, campaign_id=cid, client_id=client_id, platform="x", post_format=fmt,
+        )
+        session.delete.assert_not_awaited()
+        session.add.assert_called_with(row)
+
+    assert row.post_format == "feed"
+
+
+# ---------------------------------------------------------------------------
+# Router: GET /campaigns/{id}/post-formats
+# ---------------------------------------------------------------------------
+
+def _campaign(client_id=None):
+    c = MagicMock()
+    c.id = uuid.uuid4()
+    c.client_id = client_id or uuid.uuid4()
+    return c
+
+
+def _client(user_id):
+    cl = MagicMock()
+    cl.user_id = user_id
+    return cl
+
+
+def _conn(platform):
+    c = MagicMock()
+    c.platform = platform
+    return c
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_defaults_feed_and_omits_non_social():
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch(
+            "app.routers.campaigns.get_connections_for_client",
+            AsyncMock(return_value=[_conn("x"), _conn("instagram"), _conn("wordpress")]),
+        ),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    by_platform = {p.platform: p for p in resp.posts}
+    assert set(by_platform) == {"x", "instagram"}  # wordpress omitted (non-social)
+    assert by_platform["x"].post_format == "feed"
+    assert by_platform["x"].available_formats == ["feed", "poll", "thread"]
+    assert by_platform["x"].locked is False
+    assert by_platform["instagram"].available_formats == ["feed"]
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_reflects_active_and_lock():
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    row = MagicMock()
+    row.platform = "x"
+    row.post_format = PostFormat.thread
+    row.status = CampaignPostStatus.published
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[row])),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    assert resp.posts[0].post_format == "thread"
+    assert resp.posts[0].locked is True
+
+
+@pytest.mark.asyncio
+async def test_get_post_formats_foreign_campaign_404():
+    from app.routers.campaigns import get_campaign_post_formats
+
+    campaign = _campaign()
+    db = AsyncMock()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(uuid.uuid4()))),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await get_campaign_post_formats(
+                campaign_id=campaign.id, current_user={"user_id": str(uuid.uuid4())}, db=db,
+            )
+    assert exc.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Router: PATCH /campaigns/{id}/post-formats/{platform}
+# ---------------------------------------------------------------------------
+
+def _req(post_format):
+    from app.schemas.campaign import SetPostFormatRequest
+
+    return SetPostFormatRequest(post_format=post_format)
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_happy_path():
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    updated = MagicMock()
+    updated.post_format = PostFormat.thread
+    updated.status = CampaignPostStatus.pending
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock(return_value=updated)) as sp,
+    ):
+        resp = await set_campaign_post_format(
+            campaign_id=campaign.id, platform="x", body=_req("thread"),
+            current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    sp.assert_awaited_once()
+    assert resp.post_format == "thread"
+    assert resp.locked is False
+    assert resp.available_formats == ["feed", "poll", "thread"]
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_invalid_format_422():
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("instagram")])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock()) as sp,
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await set_campaign_post_format(
+                campaign_id=campaign.id, platform="instagram", body=_req("poll"),
+                current_user={"user_id": str(user_id)}, db=db,
+            )
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail["error"]["message"] == "Poll is not available for Instagram."
+    sp.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_locked_409():
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    published = MagicMock()
+    published.platform = "x"
+    published.status = CampaignPostStatus.published
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("x")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[published])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock()) as sp,
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await set_campaign_post_format(
+                campaign_id=campaign.id, platform="x", body=_req("thread"),
+                current_user={"user_id": str(user_id)}, db=db,
+            )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["message"] == "Format cannot change after publishing."
+    sp.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_post_format_route_unconnected_platform_404():
+    from app.routers.campaigns import set_campaign_post_format
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    db = AsyncMock()
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_client(user_id))),
+        patch("app.routers.campaigns.get_connections_for_client", AsyncMock(return_value=[_conn("linkedin")])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock()) as sp,
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await set_campaign_post_format(
+                campaign_id=campaign.id, platform="x", body=_req("thread"),
+                current_user={"user_id": str(user_id)}, db=db,
+            )
+
+    assert exc.value.status_code == 404
+    sp.assert_not_awaited()

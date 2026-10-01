@@ -1,4 +1,6 @@
 ﻿# generated: 2026-06-14
+# last_updated: 2026-09-30  # 27-6-per-platform-post-format-selection in-progress -> review (VALID_FORMATS_BY_PLATFORM single source in services/post_formats.py [x: feed/poll/thread; others feed-only; non-social empty]; set_post_format mutates the single (campaign,platform) row in place, resets content on format change, preserves media_refs, deletes strays, never downgrades published; GET/PATCH /campaigns/{id}/post-formats routes [ownership + connected + is_format_valid 422 + locked 409]; no migration [27.1 backfill cardinality preserved]; FormatSelector Paper-Style radiogroup + useCampaignPostFormats TanStack hook; SocialPostEditors mounts selector on X + swaps textarea for next-step note when format != feed; 18 backend selection tests + 6 FormatSelector + 4 SocialPostEditors format tests pass; frontend build clean; review added published-stray safeguard [set_post_format keeps published survivor, route lock checks any published leg] + 3 patches; pre-existing test_campaigns_router + 266-char-threshold failures unrelated)
+# last_updated: 2026-09-30  # 27-6-per-platform-post-format-selection backlog -> in-progress (build started)
 # last_updated: 2026-09-30  # 27-5-resumable-multi-step-publish-orchestration in-progress -> review (run_resumable_publish engine wiring resolve_step + publish_progress ordered {step,ref,done_at} resume/skip + orchestrator permalink/status stamp; set_publish_progress atomic jsonb_set; engine not wired to live dispatcher, mirrors 27.3; 24 new tests + 73 adjacent pass; review: 4 patches [no-clobber read-first + preserve published_at, fault-isolated permalink, non-empty+unique step_calls guard, 6 new edge tests], 3 deferred [concurrency lock, at-least-once double-post needs idempotency key, live-DB jsonb round-trip test] all to 27.9/27.10)
 # last_updated: 2026-09-30  # 27-5-resumable-multi-step-publish-orchestration backlog -> in-progress (build started)
 # last_updated: 2026-09-30  # 27-4-per-platform-status-and-single-campaign-status-derivation-authority in-progress -> review (single derive_campaign_status authority + partially_published enum/PG value be4ddcd305bd; retired inline results-dict derivation in publish.py + publish_retry.py, fixing retry success_text_only divergence; 70 targeted tests pass; review: 5 patches applied [dead-branch cleanup, 2 import merges, unknown-string+3-way-mix tests, full-success-creates-article test], 2 deferred [read-path audit for partially_published -> 27.10, pre-existing empty-results re-publish -> failed])
@@ -405,7 +407,7 @@ development_status:
   27-3-per-format-content-schema-registry-and-typed-dispatch-and-st: review
   27-4-per-platform-status-and-single-campaign-status-derivation-au: review
   27-5-resumable-multi-step-publish-orchestration: review
-  27-6-per-platform-post-format-selection-with-one-active-format-en: backlog
+  27-6-per-platform-post-format-selection-with-one-active-format-en: review
   27-7-format-appropriate-generation-for-x-thread-and-poll: backlog
   27-8-pre-publish-format-validation-framework-with-phase-1-rules: backlog
   27-9-publish-x-poll: backlog

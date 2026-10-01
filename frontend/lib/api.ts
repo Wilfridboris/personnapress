@@ -1,4 +1,4 @@
-import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
+import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const API_BASE = `${API_URL}/api/v1`;
@@ -178,6 +178,13 @@ export const campaignsApi = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+  getPostFormats: (id: string) =>
+    apiFetch<{ posts: CampaignPostFormatState[] }>(`/campaigns/${id}/post-formats`),
+  setPostFormat: (id: string, platform: string, post_format: PostFormat) =>
+    apiFetch<CampaignPostFormatState>(
+      `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}`,
+      { method: "PATCH", body: JSON.stringify({ post_format }) }
+    ),
 };
 
 export const dashboardApi = {

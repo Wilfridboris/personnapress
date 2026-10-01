@@ -19,9 +19,30 @@ from app.db.repositories.jobs import (
     get_publish_job_for_campaign,
     get_published_platforms_for_campaigns,
 )
-from app.db.repositories.models import Article, Campaign, Client, Job
-from app.schemas.campaign import CampaignCreate, CampaignCreateResponse, CampaignDetailResponse, CampaignListResponse, CampaignPatch, CampaignResponse
+from app.db.repositories.campaign_posts import (
+    list_campaign_posts_for_campaign,
+    set_post_format,
+)
+from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job
+from app.db.repositories.platform_connections import get_connections_for_client
+from app.schemas.campaign import (
+    CampaignCreate,
+    CampaignCreateResponse,
+    CampaignDetailResponse,
+    CampaignListResponse,
+    CampaignPatch,
+    CampaignPostFormatsResponse,
+    CampaignPostFormatState,
+    CampaignResponse,
+    SetPostFormatRequest,
+)
 from app.services import image as image_service
+from app.services.post_formats import (
+    available_formats,
+    format_display_name,
+    is_format_valid,
+    platform_display_name,
+)
 from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
 from app.workers.generate import run_generation
 
@@ -540,3 +561,148 @@ async def revoice_campaign(
     background_tasks.add_task(run_generation, new_job.id)
 
     return RevoiceResponse(new_campaign_id=new_campaign.id, job_id=new_job.id)
+
+
+# ── Per-platform Post Format selection (Story 27.6) ───────────────────────────
+
+_POST_FORMAT_PLATFORM_NOT_CONNECTED = {
+    "error": {"code": "PLATFORM_NOT_CONNECTED", "message": "That platform is not connected for this campaign.", "detail": {}}
+}
+
+
+def _format_is_locked(status) -> bool:
+    """A platform's Post Format is immutable once that leg is published."""
+    value = status.value if hasattr(status, "value") else status
+    return value == CampaignPostStatus.published.value
+
+
+@router.get("/{campaign_id}/post-formats", response_model=CampaignPostFormatsResponse)
+async def get_campaign_post_formats(
+    campaign_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> CampaignPostFormatsResponse:
+    """Return the active Post Format and options for each connected social platform.
+
+    A connected platform with no ``campaign_posts`` row reads as ``feed``.
+    Non-social platforms (empty available_formats) are omitted.
+    """
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+
+    campaign = await get_campaign(db, campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    client = await get_client(db, campaign.client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    connections = await get_connections_for_client(db, campaign.client_id)
+    connected_platforms = {c.platform for c in connections}
+
+    posts = await list_campaign_posts_for_campaign(db, campaign_id)
+    post_by_platform = {p.platform: p for p in posts}
+
+    states: list[CampaignPostFormatState] = []
+    for platform in sorted(connected_platforms):
+        options = available_formats(platform)
+        if not options:
+            continue  # non-social platform: no selectable Post Format
+        row = post_by_platform.get(platform)
+        if row is not None:
+            active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+            locked = _format_is_locked(row.status)
+        else:
+            active = "feed"
+            locked = False
+        states.append(
+            CampaignPostFormatState(
+                platform=platform,
+                post_format=active,
+                available_formats=[fmt.value for fmt in options],
+                locked=locked,
+            )
+        )
+
+    return CampaignPostFormatsResponse(posts=states)
+
+
+@router.patch("/{campaign_id}/post-formats/{platform}", response_model=CampaignPostFormatState)
+async def set_campaign_post_format(
+    campaign_id: uuid.UUID,
+    platform: str,
+    body: SetPostFormatRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> CampaignPostFormatState:
+    """Set the active Post Format for one connected platform.
+
+    Validates ownership, that the platform is connected, that the requested
+    format is valid for the platform, and that the platform's leg is not
+    already published (format is immutable after publishing).
+    """
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+
+    campaign = await get_campaign(db, campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    client = await get_client(db, campaign.client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    options = available_formats(platform)
+    if not options:
+        raise HTTPException(status_code=404, detail=_POST_FORMAT_PLATFORM_NOT_CONNECTED)
+
+    connections = await get_connections_for_client(db, campaign.client_id)
+    if platform not in {c.platform for c in connections}:
+        raise HTTPException(status_code=404, detail=_POST_FORMAT_PLATFORM_NOT_CONNECTED)
+
+    if not is_format_valid(platform, body.post_format):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": {
+                    "code": "POST_FORMAT_NOT_AVAILABLE",
+                    "message": f"{format_display_name(body.post_format)} is not available for {platform_display_name(platform)}.",
+                    "detail": {},
+                }
+            },
+        )
+
+    posts = await list_campaign_posts_for_campaign(db, campaign_id)
+    platform_posts = [p for p in posts if p.platform == platform]
+    if any(_format_is_locked(p.status) for p in platform_posts):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": {
+                    "code": "POST_FORMAT_LOCKED",
+                    "message": "Format cannot change after publishing.",
+                    "detail": {},
+                }
+            },
+        )
+
+    row = await set_post_format(
+        db,
+        campaign_id=campaign_id,
+        client_id=campaign.client_id,
+        platform=platform,
+        post_format=body.post_format,
+    )
+
+    active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+    return CampaignPostFormatState(
+        platform=platform,
+        post_format=active,
+        available_formats=[fmt.value for fmt in options],
+        locked=_format_is_locked(row.status),
+    )

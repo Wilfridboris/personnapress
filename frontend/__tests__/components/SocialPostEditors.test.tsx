@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createRef } from "react";
+import { createRef, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { SocialPostEditors, type SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
 import { campaignsApi } from "@/lib/api";
@@ -7,6 +8,8 @@ import { campaignsApi } from "@/lib/api";
 vi.mock("@/lib/api", () => ({
   campaignsApi: {
     patch: vi.fn(),
+    getPostFormats: vi.fn().mockResolvedValue({ posts: [] }),
+    setPostFormat: vi.fn(),
   },
   APIError: class APIError extends Error {},
 }));
@@ -17,15 +20,24 @@ vi.mock("@/lib/stores/useUIStore", () => ({
     selector({ addToast: mockAddToast }),
 }));
 
+function withQueryClient(ui: ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return <QueryClientProvider client={client}>{ui}</QueryClientProvider>;
+}
+
 function renderEditors(overrides?: Partial<React.ComponentProps<typeof SocialPostEditors>>) {
   return render(
-    <SocialPostEditors
-      campaignId="camp-1"
-      initialXPost=""
-      initialLinkedInPost=""
-      readOnly={false}
-      {...overrides}
-    />
+    withQueryClient(
+      <SocialPostEditors
+        campaignId="camp-1"
+        initialXPost=""
+        initialLinkedInPost=""
+        readOnly={false}
+        {...overrides}
+      />
+    )
   );
 }
 
@@ -169,15 +181,17 @@ describe("SocialPostEditors", () => {
   it("getCurrentValues ref returns current textarea values for all five fields", () => {
     const ref = createRef<SocialPostEditorsHandle>();
     render(
-      <SocialPostEditors
-        campaignId="camp-1"
-        initialXPost="init-x"
-        initialLinkedInPost="init-li"
-        initialInstagramCaption="init-ig"
-        initialFacebookPost="init-fb"
-        initialThreadsPost="init-th"
-        ref={ref}
-      />
+      withQueryClient(
+        <SocialPostEditors
+          campaignId="camp-1"
+          initialXPost="init-x"
+          initialLinkedInPost="init-li"
+          initialInstagramCaption="init-ig"
+          initialFacebookPost="init-fb"
+          initialThreadsPost="init-th"
+          ref={ref}
+        />
+      )
     );
     const xTextarea = screen.getByLabelText("X post content");
     fireEvent.change(xTextarea, { target: { value: "new-x" } });
@@ -294,6 +308,57 @@ describe("SocialPostEditors", () => {
         facebook_post: "",
         threads_post: "",
       });
+    });
+  });
+
+  // Story 27.6: per-platform Post Format selection on the X section.
+
+  function xFormatState(post_format: "feed" | "poll" | "thread", locked = false) {
+    return {
+      posts: [
+        { platform: "x", post_format, available_formats: ["feed", "poll", "thread"], locked },
+      ],
+    };
+  }
+
+  it("hides the X textarea and shows the thread note when X format is thread", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("thread") as never);
+    renderEditors({ initialXPost: "old feed draft" });
+
+    expect(
+      await screen.findByText("Thread content is drafted in the next step.")
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+  });
+
+  it("shows the poll note when X format is poll", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("poll") as never);
+    renderEditors();
+
+    expect(
+      await screen.findByText("Poll content is drafted in the next step.")
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+  });
+
+  it("keeps the X textarea and renders the selector when X format is feed", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
+    renderEditors();
+
+    expect(await screen.findByRole("radio", { name: "Thread" })).toBeInTheDocument();
+    expect(screen.getByLabelText("X post content")).toBeInTheDocument();
+  });
+
+  it("shows an error toast when changing the X format fails", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
+    vi.mocked(campaignsApi.setPostFormat).mockRejectedValueOnce(new Error("nope"));
+    renderEditors();
+
+    const threadRadio = await screen.findByRole("radio", { name: "Thread" });
+    fireEvent.click(threadRadio);
+
+    await waitFor(() => {
+      expect(mockAddToast).toHaveBeenCalledWith("Failed to update post format.", "error");
     });
   });
 });

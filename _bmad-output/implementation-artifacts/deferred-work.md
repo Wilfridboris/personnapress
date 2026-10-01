@@ -948,3 +948,9 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-5-resumable-multi-step-publish-orchestration.md`
   summary: No live-DB integration test proves `set_publish_progress`'s `jsonb_set` actually round-trips `publish_progress` and leaves sibling `meta` keys intact; coverage is compiled-SQL-string assertions plus mocked-writer unit tests.
   evidence: Verification-gap review; consistent with the deferred live-DB exec test noted for 27.2. The `jsonb_set` over `coalesce(meta,'{}')` shape is asserted at the SQL level and the engine's resume logic is unit-tested against mocks, but no test executes against Postgres. Add a transactional Postgres test (seed a row with `meta={other_key, publish_progress:[s1]}`, call `set_publish_progress([s1,s2])`, assert progress updated and `other_key` preserved) alongside the 27.2 live-DB drift test.
+
+## Deferred from: code review of 27-6-per-platform-post-format-selection (2026-09-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/27-6-per-platform-post-format-selection.md`
+  summary: After switching X to a non-feed format, the SocialPostEditors component still holds the old feed text in local `xPost` React state; the hidden textarea's value is still returned by the `getCurrentValues` ref and can be re-patched to the legacy `x_post` column on approve.
+  evidence: `SocialPostEditors.tsx` resets server content to `{}` on format switch but never clears local `xPost`/`isDirty`; `ApprovalGateClient.handleApprove` patches dirty edits. Harmless in 27.6 (thread/poll do not publish until 27.9/27.10 and feed columns are ignored for non-feed formats), but the thread/poll editor stories (27.7+) should clear or reconcile local state on format change.

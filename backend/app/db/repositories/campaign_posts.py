@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.repositories.models import CampaignPost, PublishedPost, utcnow
+from app.db.repositories.models import CampaignPost, CampaignPostStatus, PublishedPost, utcnow
 
 
 async def upsert_campaign_post(
@@ -93,6 +93,98 @@ async def get_campaign_post(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def set_post_format(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    client_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    commit: bool = True,
+) -> CampaignPost:
+    """Set the active Post Format for ``(campaign_id, platform)`` in place (Story 27.6).
+
+    Enforces exactly one ``campaign_posts`` row per ``(campaign_id, platform)``:
+
+    - No row exists -> insert a single pending row with ``content={}``.
+    - One row exists -> update its ``post_format``; when the format actually
+      changes, reset ``content={}`` (generation is 27.7, validation is 27.8).
+      ``media_refs`` is always preserved.
+    - Several rows exist (a historical stray) -> keep one, delete the extras,
+      then apply the update to the survivor.
+
+    A ``published`` row is never downgraded: if the current active row is
+    published, it is returned unchanged (the PATCH route rejects with 409 before
+    reaching here; this is a structural backstop so the published format and its
+    already-published content can never be orphaned).
+
+    When ``commit`` is True (the default) the change is committed, rolling back
+    on error. When ``commit`` is False the caller owns the transaction boundary.
+    Returns the surviving/updated ``CampaignPost``.
+    """
+    result = await session.execute(
+        sa.select(CampaignPost)
+        .where(
+            CampaignPost.campaign_id == campaign_id,
+            CampaignPost.platform == platform,
+        )
+        .order_by(CampaignPost.created_at.asc())
+    )
+    rows = list(result.scalars().all())
+
+    try:
+        if not rows:
+            row = CampaignPost(
+                campaign_id=campaign_id,
+                client_id=client_id,
+                platform=platform,
+                post_format=post_format,
+                content={},
+            )
+            session.add(row)
+        else:
+            # Never downgrade a published leg: its format shaped already-published
+            # content, so it stays frozen. If any row for this (campaign, platform)
+            # is published, keep it as the survivor and delete only the
+            # non-published strays -- a published row is never deleted, regardless
+            # of row order.
+            published = [r for r in rows if r.status == CampaignPostStatus.published]
+            if published:
+                row = published[0]
+                for extra in rows:
+                    if extra is not row and extra.status != CampaignPostStatus.published:
+                        await session.delete(extra)
+                if commit:
+                    await session.commit()
+                    await session.refresh(row)
+                return row
+
+            # No published leg: collapse any historical strays onto the first row.
+            row = rows[0]
+            for extra in rows[1:]:
+                await session.delete(extra)
+
+            current_format = (
+                row.post_format.value
+                if hasattr(row.post_format, "value")
+                else row.post_format
+            )
+            if current_format != post_format:
+                row.post_format = post_format
+                row.content = {}
+            row.updated_at = utcnow()
+            session.add(row)
+
+        if commit:
+            await session.commit()
+            await session.refresh(row)
+        return row
+    except Exception:
+        if commit:
+            await session.rollback()
+        raise
 
 
 async def set_publish_progress(

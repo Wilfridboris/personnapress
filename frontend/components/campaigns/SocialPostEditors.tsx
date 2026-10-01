@@ -5,6 +5,9 @@ import { Info } from "lucide-react";
 import { campaignsApi, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
+import { FormatSelector } from "@/components/campaigns/FormatSelector";
+import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
+import type { PostFormat } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
 // Canonical hard limits imported from the single source of truth.
@@ -93,6 +96,31 @@ export const SocialPostEditors = forwardRef<
   }, [initialThreadsPost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addToast = useUIStore((s) => s.addToast);
+
+  // Per-platform Post Format state (Story 27.6). Only fetched when the composer
+  // is interactive; server components do auth/session only, this is client-side.
+  const formatsEnabled = !readOnly;
+  const { data: postFormatsData } = useCampaignPostFormats(campaignId, formatsEnabled);
+  const setPostFormatMutation = useSetCampaignPostFormat(campaignId);
+  const formatStates = postFormatsData?.posts ?? [];
+  const formatStateFor = (platform: string) =>
+    formatStates.find((p) => p.platform === platform);
+
+  function handleSelectFormat(platform: string, format: PostFormat) {
+    setPostFormatMutation.mutate(
+      { platform, postFormat: format },
+      {
+        onError: (err) => {
+          const message = err instanceof APIError ? err.message : "Failed to update post format.";
+          addToast(message, "error");
+        },
+      }
+    );
+  }
+
+  const xFormatState = formatStateFor("x");
+  const xActiveFormat = xFormatState?.post_format ?? "feed";
+  const xIsNonFeed = xActiveFormat !== "feed";
 
   useImperativeHandle(
     ref,
@@ -217,29 +245,50 @@ export const SocialPostEditors = forwardRef<
               X (Twitter)
             </label>
           </div>
-          <textarea
-            id="x-post"
-            value={xPost}
-            onChange={(e) => {
-              setXPost(e.target.value);
-              setIsDirty(true);
-            }}
-            onInput={(e) => autoResize(e.currentTarget)}
-            disabled={readOnly}
-            aria-label="X post content"
-            aria-describedby={!readOnly ? "x-post-counter" : undefined}
-            className={textareaBase}
-            placeholder="X post..."
-          />
-          {!readOnly && (
-            <span
-              id="x-post-counter"
-              className={`text-xs font-mono mt-1 block ${xOverLimit ? "text-[#8B0000]" : xAtDanger ? "text-danger" : "text-graphite"}`}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {xCount} / {X_LIMIT}
-            </span>
+          {!readOnly && xFormatState && (
+            <FormatSelector
+              platform="x"
+              value={xActiveFormat}
+              availableFormats={xFormatState.available_formats}
+              locked={xFormatState.locked}
+              disabled={setPostFormatMutation.isPending}
+              onSelect={(format) => handleSelectFormat("x", format)}
+            />
+          )}
+          {xIsNonFeed ? (
+            <p className="flex items-center gap-1.5 text-sm text-graphite py-2">
+              <Info className="size-3.5 shrink-0" aria-hidden="true" />
+              {xActiveFormat === "thread"
+                ? "Thread content is drafted in the next step."
+                : "Poll content is drafted in the next step."}
+            </p>
+          ) : (
+            <>
+              <textarea
+                id="x-post"
+                value={xPost}
+                onChange={(e) => {
+                  setXPost(e.target.value);
+                  setIsDirty(true);
+                }}
+                onInput={(e) => autoResize(e.currentTarget)}
+                disabled={readOnly}
+                aria-label="X post content"
+                aria-describedby={!readOnly ? "x-post-counter" : undefined}
+                className={textareaBase}
+                placeholder="X post..."
+              />
+              {!readOnly && (
+                <span
+                  id="x-post-counter"
+                  className={`text-xs font-mono mt-1 block ${xOverLimit ? "text-[#8B0000]" : xAtDanger ? "text-danger" : "text-graphite"}`}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {xCount} / {X_LIMIT}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}

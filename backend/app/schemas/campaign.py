@@ -100,3 +100,18 @@ class CampaignListResponse(BaseModel):
 class CampaignCreateResponse(BaseModel):
     campaign_id: uuid.UUID
     job_id: uuid.UUID
+
+
+class SetPostFormatRequest(BaseModel):
+    post_format: str
+
+
+class CampaignPostFormatState(BaseModel):
+    platform: str
+    post_format: str
+    available_formats: list[str]
+    locked: bool
+
+
+class CampaignPostFormatsResponse(BaseModel):
+    posts: list[CampaignPostFormatState]
