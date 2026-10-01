@@ -1,4 +1,6 @@
 ﻿# generated: 2026-06-14
+# last_updated: 2026-09-30  # 27-5-resumable-multi-step-publish-orchestration in-progress -> review (run_resumable_publish engine wiring resolve_step + publish_progress ordered {step,ref,done_at} resume/skip + orchestrator permalink/status stamp; set_publish_progress atomic jsonb_set; engine not wired to live dispatcher, mirrors 27.3; 24 new tests + 73 adjacent pass; review: 4 patches [no-clobber read-first + preserve published_at, fault-isolated permalink, non-empty+unique step_calls guard, 6 new edge tests], 3 deferred [concurrency lock, at-least-once double-post needs idempotency key, live-DB jsonb round-trip test] all to 27.9/27.10)
+# last_updated: 2026-09-30  # 27-5-resumable-multi-step-publish-orchestration backlog -> in-progress (build started)
 # last_updated: 2026-09-30  # 27-4-per-platform-status-and-single-campaign-status-derivation-authority in-progress -> review (single derive_campaign_status authority + partially_published enum/PG value be4ddcd305bd; retired inline results-dict derivation in publish.py + publish_retry.py, fixing retry success_text_only divergence; 70 targeted tests pass; review: 5 patches applied [dead-branch cleanup, 2 import merges, unknown-string+3-way-mix tests, full-success-creates-article test], 2 deferred [read-path audit for partially_published -> 27.10, pre-existing empty-results re-publish -> failed])
 # last_updated: 2026-09-30  # 27-2-dual-write-integrity-and-drift-metric in-progress -> review (atomic both-or-neither dual-write at capture chokepoint via commit flag + hardened token-free divergence log; transitional PublishedPost semantics pinned; drift metric FULL OUTER JOIN scoped to published feed legs; 41 tests pass; review: 5 patches applied incl. post_format='feed' drift scope + repo deferred-commit contract tests + SQL-shape hardening, 2 deferred [live-DB drift/atomicity exec test, AC#2 dispatch negative test])
 # last_updated: 2026-09-08  # 26-4-fidelity-repair-loop-per-mode-voice-differentiation code review complete: 4 patches applied (voice_samples injected into repair prompt, HTML curly-brace escaping in .format() call, empty repair HTML guard, Story 26.4 reference removed from types.ts comment), 5 deferred, marked review
@@ -402,7 +404,7 @@ development_status:
   27-2-dual-write-integrity-and-drift-metric: review
   27-3-per-format-content-schema-registry-and-typed-dispatch-and-st: review
   27-4-per-platform-status-and-single-campaign-status-derivation-au: review
-  27-5-resumable-multi-step-publish-orchestration: backlog
+  27-5-resumable-multi-step-publish-orchestration: review
   27-6-per-platform-post-format-selection-with-one-active-format-en: backlog
   27-7-format-appropriate-generation-for-x-thread-and-poll: backlog
   27-8-pre-publish-format-validation-framework-with-phase-1-rules: backlog

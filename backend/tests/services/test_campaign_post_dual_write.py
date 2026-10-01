@@ -95,6 +95,67 @@ async def test_upsert_campaign_post_rolls_back_on_error():
 
 
 # ---------------------------------------------------------------------------
+# Repository: set_publish_progress — atomic jsonb_set on meta.publish_progress
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_set_publish_progress_uses_jsonb_set_without_meta_clobber():
+    """set_publish_progress writes only meta.publish_progress via jsonb_set over
+    coalesce(meta, '{}') so other meta keys survive; it never re-assigns meta to a
+    whole new value."""
+    from app.db.repositories.campaign_posts import set_publish_progress
+    from sqlalchemy.dialects import postgresql
+
+    execute_calls = []
+    committed = []
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=lambda stmt: execute_calls.append(stmt) or MagicMock())
+    session.commit = AsyncMock(side_effect=lambda: committed.append(True))
+
+    await set_publish_progress(
+        session,
+        campaign_id=uuid.uuid4(),
+        platform="x",
+        post_format="thread",
+        progress=[{"step": "s1", "ref": "111", "done_at": "2026-09-30T00:00:00"}],
+    )
+
+    assert len(execute_calls) == 1
+    assert len(committed) == 1
+    compiled = str(execute_calls[0].compile(dialect=postgresql.dialect()))
+    # It is an UPDATE on campaign_posts that sets meta via jsonb_set over coalesce.
+    assert "UPDATE campaign_posts" in compiled
+    assert "jsonb_set" in compiled
+    assert "coalesce" in compiled.lower()
+    assert "publish_progress" in compiled
+    # updated_at is bumped in the same statement.
+    assert "updated_at" in compiled
+
+
+@pytest.mark.asyncio
+async def test_set_publish_progress_commit_false_does_not_commit():
+    """With commit=False the statement executes but the caller owns the txn boundary."""
+    from app.db.repositories.campaign_posts import set_publish_progress
+
+    committed = []
+    session = AsyncMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock(side_effect=lambda: committed.append(True))
+
+    await set_publish_progress(
+        session,
+        campaign_id=uuid.uuid4(),
+        platform="x",
+        post_format="thread",
+        progress=[],
+        commit=False,
+    )
+
+    session.execute.assert_awaited_once()
+    assert committed == []
+
+
+# ---------------------------------------------------------------------------
 # Dual-write: LinkedIn capture writes both PublishedPost and campaign_posts
 # ---------------------------------------------------------------------------
 

@@ -1,8 +1,11 @@
+import json
 import uuid
 from datetime import datetime
 from typing import Optional
 
 import sqlalchemy as sa
+from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,6 +93,59 @@ async def get_campaign_post(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def set_publish_progress(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    progress: list,
+    commit: bool = True,
+) -> None:
+    """Atomically write ``meta.publish_progress`` for one campaign_posts leg.
+
+    The only writer of ``publish_progress``. Sets exactly the
+    ``{publish_progress}`` path inside ``meta`` via ``jsonb_set`` over
+    ``coalesce(meta, '{}'::jsonb)`` so every other ``meta`` key survives
+    (``CampaignPost.meta`` has no MutableDict tracking, so the whole column is
+    never re-assigned). ``updated_at`` is bumped to ``utcnow()``.
+
+    ``progress`` is the full ordered list of ``{step, ref, done_at}`` records;
+    it is serialized to a JSON string and cast to ``jsonb`` so the value is a
+    real JSON array, not a Postgres text scalar.
+
+    When ``commit`` is True (the default) the statement is executed and
+    committed, rolling back on error. When ``commit`` is False the statement is
+    executed but NOT committed and NOT rolled back: the caller owns the
+    transaction boundary. Mirrors ``upsert_campaign_post``.
+    """
+    stmt = (
+        sa.update(CampaignPost)
+        .where(
+            CampaignPost.campaign_id == campaign_id,
+            CampaignPost.platform == platform,
+            CampaignPost.post_format == post_format,
+        )
+        .values(
+            meta=sa.func.jsonb_set(
+                sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
+                text("'{publish_progress}'"),
+                sa.cast(json.dumps(progress), JSONB),
+            ),
+            updated_at=utcnow(),
+        )
+    )
+    if not commit:
+        await session.execute(stmt)
+        return
+    try:
+        await session.execute(stmt)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
 
 
 async def list_campaign_posts_for_campaign(

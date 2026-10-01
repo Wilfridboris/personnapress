@@ -18,15 +18,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decrypt_credential, encrypt_credential
 from app.core.exceptions import PlatformError
 from app.db.repositories.campaigns import get_campaign
-from app.db.repositories.models import CampaignStatus
+from app.db.repositories.models import (
+    CampaignPostStatus,
+    CampaignStatus,
+    Platform,
+    PostFormat,
+    utcnow,
+)
 from app.db.repositories.jobs import get_published_platforms_for_campaign
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
     count_publish_drift,
+    get_campaign_post,
     list_publish_drift,
+    set_publish_progress,
     upsert_campaign_post,
 )
+from app.schemas import content_schemas
+from app.services.publish_dispatch import resolve_step
 from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
@@ -244,6 +254,158 @@ async def _atomic_dual_write(
             campaign.id, platform, post_format, platform_post_id, permalink,
             exc_info=True,
         )
+
+
+async def run_resumable_publish(
+    db: AsyncSession,
+    *,
+    campaign_id: UUID,
+    client_id: UUID,
+    platform: str,
+    post_format: PostFormat,
+    content: dict,
+    step_calls: list[dict],
+    permalink_resolver=None,
+) -> None:
+    """Run an ordered multi-step publish that records progress and resumes safely.
+
+    The reusable resumable-publish engine (Story 27.5). Stories 27.9/27.10 pass
+    their poll/thread ``step_calls`` into this function; the live dispatcher is
+    intentionally left untouched, mirroring how Story 27.3 shipped the registry.
+
+    Flow:
+      0. Validate the step plan (non-empty, unique step names) and the ``content``
+         shape before any DB write.
+      1. Resolve the ``(platform, post_format)`` step ONCE via ``resolve_step``
+         (raises ``StepNotRegisteredError`` before any step runs when the pair is
+         unregistered, so no leg is stamped).
+      2. Load any existing leg first; create a ``pending`` leg only when none
+         exists so a retry never clobbers an already-published leg's result
+         fields or downgrades its status.
+      3. For each ordered entry in ``step_calls`` (``{name, kwargs}``): if a
+         record with that ``step`` name is already present in
+         ``meta.publish_progress``, skip it and reuse its recorded ``ref``;
+         otherwise invoke the resolved step once, append a
+         ``{step, ref, done_at}`` record, and persist the whole progress list
+         immediately (crash-safe) via ``set_publish_progress``.
+      4. After the terminal step succeeds, fetch the permalink via
+         ``permalink_resolver`` (best-effort, fault-isolated) and stamp the leg
+         ``status=published, platform_post_id=<terminal ref>, permalink,
+         published_at`` via ``upsert_campaign_post``, preserving the original
+         ``published_at`` on a full resume.
+
+    A step raising mid-sequence re-raises: earlier progress is already persisted,
+    the leg stays ``pending`` (no published stamp), and a retry resumes at the
+    first step absent from ``publish_progress``.
+
+    ``permalink_resolver`` is an optional async callable ``(ref) -> str | None``.
+    This engine writes ``campaign_posts`` only; it never writes ``PublishedPost``.
+    """
+    platform_value = platform.value if isinstance(platform, Platform) else platform
+    post_format_value = (
+        post_format.value if isinstance(post_format, PostFormat) else post_format
+    )
+
+    # Validate the step plan up front: at least one step, and step names (the
+    # resume keys) must be unique so a duplicate name can never silently skip a
+    # real leg. Raised before any DB write.
+    if not step_calls:
+        raise ValueError("run_resumable_publish requires at least one step call")
+    names = [step_call["name"] for step_call in step_calls]
+    if len(names) != len(set(names)):
+        raise ValueError("run_resumable_publish step_calls names must be unique")
+
+    # 1. Validate content shape before writing any leg.
+    validated_content = content_schemas.validate_content(post_format, content)
+
+    # 2. Resolve the step ONCE for the (platform, post_format) pair. An
+    #    unregistered pair raises StepNotRegisteredError here, before any leg is
+    #    written or stamped.
+    step = resolve_step(platform, post_format)
+
+    # 3. Load any existing leg FIRST so a retry never clobbers it. Create a fresh
+    #    pending leg only when none exists; never downgrade an already-published
+    #    leg back to pending or wipe its result fields. Prior progress lets a
+    #    retry skip already-completed steps.
+    existing = await get_campaign_post(
+        db, campaign_id, platform_value, post_format_value
+    )
+    if existing is None:
+        await upsert_campaign_post(
+            db,
+            campaign_id=campaign_id,
+            client_id=client_id,
+            platform=platform_value,
+            post_format=post_format_value,
+            content=validated_content,
+            status=CampaignPostStatus.pending.value,
+        )
+        progress: list = []
+        prior_published_at = None
+    else:
+        progress = list((existing.meta or {}).get("publish_progress", []))
+        # Preserve the original publish timestamp so a full resume is idempotent.
+        prior_published_at = (
+            existing.published_at
+            if existing.status == CampaignPostStatus.published.value
+            else None
+        )
+    done_by_name = {record["step"]: record for record in progress}
+
+    terminal_ref: Optional[str] = None
+    for step_call in step_calls:
+        name = step_call["name"]
+        kwargs = step_call.get("kwargs", {})
+        if name in done_by_name:
+            # Already completed on a prior attempt: skip, reuse its ref.
+            terminal_ref = done_by_name[name]["ref"]
+            continue
+        result = await step(**kwargs)
+        terminal_ref = result.ref
+        record = {"step": name, "ref": result.ref, "done_at": utcnow().isoformat()}
+        progress.append(record)
+        done_by_name[name] = record
+        # Persist immediately after each success so a crash is recoverable.
+        await set_publish_progress(
+            db,
+            campaign_id=campaign_id,
+            platform=platform_value,
+            post_format=post_format_value,
+            progress=progress,
+        )
+
+    # 4. Terminal success: the engine (not the integration) fetches the permalink
+    #    and stamps the leg published. Permalink resolution is best-effort and
+    #    fault-isolated (AD-A10): a permalink failure must never undo or block the
+    #    published stamp (it can be backfilled), so an externally-published post is
+    #    never left marked pending.
+    permalink: Optional[str] = None
+    if permalink_resolver is not None and terminal_ref is not None:
+        try:
+            permalink = await permalink_resolver(terminal_ref)
+        except Exception as exc:
+            logger.warning(
+                "run_resumable_publish: permalink resolution failed for "
+                "campaign=%s platform=%s format=%s: %s",
+                campaign_id,
+                platform_value,
+                post_format_value,
+                exc,
+            )
+            permalink = None
+
+    await upsert_campaign_post(
+        db,
+        campaign_id=campaign_id,
+        client_id=client_id,
+        platform=platform_value,
+        post_format=post_format_value,
+        content=validated_content,
+        status=CampaignPostStatus.published.value,
+        platform_post_id=terminal_ref,
+        permalink=permalink,
+        published_at=prior_published_at or utcnow(),
+    )
 
 
 async def _capture_meta_post(
