@@ -29,6 +29,7 @@ from app.db.repositories.jobs import get_published_platforms_for_campaign
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
+    clear_publish_failure,
     count_publish_drift,
     get_campaign_post,
     list_publish_drift,
@@ -38,6 +39,7 @@ from app.db.repositories.campaign_posts import (
 )
 from app.schemas import content_schemas
 from app.services.publish_dispatch import resolve_step
+from app.services.pre_publish_validation import validate_post
 from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
@@ -341,7 +343,7 @@ async def run_resumable_publish(
     #    leg back to pending or wipe its result fields. Prior progress lets a
     #    retry skip already-completed steps.
     existing = await get_campaign_post(
-        db, campaign_id, platform_value, post_format_value
+        db, campaign_id, platform_value, post_format_value, for_update=True
     )
     if existing is None:
         await upsert_campaign_post(
@@ -435,6 +437,41 @@ async def run_resumable_publish(
         published_at=prior_published_at or utcnow(),
     )
 
+    # A leg that failed a prior attempt carries meta.publish_failure; now that it
+    # is published, clear that stale record so a published leg never surfaces a
+    # misleading failure (the jsonb delete is a no-op when the key is absent).
+    await clear_publish_failure(
+        db,
+        campaign_id=campaign_id,
+        platform=platform_value,
+        post_format=post_format_value,
+    )
+
+
+async def _reject_if_invalid(db: AsyncSession, campaign, post_format: str, content: dict) -> Optional[str]:
+    """Phase 1 business-rule gate on the X publish / retry / resume path.
+
+    The HTTP publish and schedule endpoints gate the first attempt, but the
+    scheduled-fire worker and the retry/resume paths reach the publishers
+    directly without that gate. Re-validating here (the narrowest point every
+    X publish path passes through) keeps an invalid poll or thread from being
+    dispatched to X only to be rejected mid-publish. Returns a plain failure
+    reason (and marks the leg ``failed``) when invalid, else ``None``. The
+    content-schema registry still owns shape; this adds only the business rules.
+    """
+    violations = validate_post(Platform.x.value, post_format, content)
+    if not violations:
+        return None
+    reason = " ".join(violations)
+    await set_publish_failure(
+        db,
+        campaign_id=campaign.id,
+        platform=Platform.x.value,
+        post_format=post_format,
+        reason=reason,
+    )
+    return reason
+
 
 async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> str:
     """Publish an active X Poll leg through the resumable engine (Story 27.9).
@@ -457,6 +494,11 @@ async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> 
     """
     access_token = creds["access_token"]
     content = poll_leg.content or {}
+
+    guard = await _reject_if_invalid(db, campaign, PostFormat.poll.value, content)
+    if guard is not None:
+        return guard
+
     question = content.get("question", "")
     options = content.get("options", [])
     duration_minutes = content.get("duration_minutes")
@@ -549,6 +591,11 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
     """
     access_token = creds["access_token"]
     content = thread_leg.content or {}
+
+    guard = await _reject_if_invalid(db, campaign, PostFormat.thread.value, content)
+    if guard is not None:
+        return guard
+
     posts = content.get("posts", [])
 
     handle = creds.get("handle")

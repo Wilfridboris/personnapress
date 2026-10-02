@@ -711,3 +711,72 @@ async def test_chain_from_prior_absent_leaves_kwargs_unchanged():
 
     assert "in_reply_to_tweet_id" not in step.await_args.kwargs
     assert step.await_args.kwargs == {"access_token": "tok", "text": "hello world"}
+
+
+# ---------------------------------------------------------------------------
+# F7: the engine locks the leg for update to serialize concurrent runs
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_engine_loads_existing_leg_for_update():
+    """run_resumable_publish reads the leg with for_update=True so a concurrent
+    run for the same leg blocks instead of both posting the same step."""
+    from app.services import publishing
+
+    db = AsyncMock()
+    step = AsyncMock(return_value=PublishStepResult(ref="111"))
+
+    with (
+        patch("app.services.publishing.resolve_step", return_value=step),
+        patch("app.services.publishing.upsert_campaign_post", AsyncMock()),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)) as get_leg,
+        patch("app.services.publishing.set_publish_progress", AsyncMock()),
+        patch("app.services.publishing.clear_publish_failure", AsyncMock()),
+    ):
+        await publishing.run_resumable_publish(
+            db,
+            campaign_id=uuid.uuid4(),
+            client_id=uuid.uuid4(),
+            platform="x",
+            post_format=PostFormat.feed,
+            content=FEED_CONTENT,
+            step_calls=FEED_STEP_CALLS,
+        )
+
+    get_leg.assert_awaited_once()
+    assert get_leg.await_args.kwargs.get("for_update") is True
+
+
+# ---------------------------------------------------------------------------
+# F13: a previously-failed leg has its stale failure cleared on success
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_successful_stamp_clears_stale_publish_failure():
+    """When a leg that previously failed is re-published successfully, the engine
+    clears meta.publish_failure so a published leg carries no misleading failure."""
+    from app.services import publishing
+
+    db = AsyncMock()
+    step = AsyncMock(return_value=PublishStepResult(ref="999"))
+    prior_failed = _leg_with_progress([], status=CampaignPostStatus.failed.value)
+
+    with (
+        patch("app.services.publishing.resolve_step", return_value=step),
+        patch("app.services.publishing.upsert_campaign_post", AsyncMock()),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=prior_failed)),
+        patch("app.services.publishing.set_publish_progress", AsyncMock()),
+        patch("app.services.publishing.clear_publish_failure", AsyncMock()) as clear_fail,
+    ):
+        await publishing.run_resumable_publish(
+            db,
+            campaign_id=uuid.uuid4(),
+            client_id=uuid.uuid4(),
+            platform="x",
+            post_format=PostFormat.poll,
+            content={"question": "q", "options": ["a", "b"], "duration_minutes": 1440},
+            step_calls=FEED_STEP_CALLS,
+        )
+
+    clear_fail.assert_awaited_once()
+    assert clear_fail.await_args.kwargs["post_format"] == "poll"

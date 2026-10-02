@@ -86,14 +86,19 @@ describe("SocialPostEditors", () => {
     expect(counter.className).toContain("text-danger");
   });
 
-  it("X counter returns to graphite when below 267", () => {
+  it("X counter returns to graphite when below the 95% danger threshold", () => {
+    // Danger begins at 95% capacity (266 chars). 265 is below, so graphite;
+    // 266 is exactly at the threshold, so danger.
     renderEditors({ initialXPost: "" });
     const textarea = screen.getByLabelText("X post content");
-    fireEvent.change(textarea, { target: { value: "a".repeat(267) } });
     fireEvent.change(textarea, { target: { value: "a".repeat(266) } });
-    const counter = screen.getByText("266 / 280");
-    expect(counter.className).not.toContain("text-danger");
-    expect(counter.className).toContain("text-graphite");
+    const atThreshold = screen.getByText("266 / 280");
+    expect(atThreshold.className).toContain("text-danger");
+
+    fireEvent.change(textarea, { target: { value: "a".repeat(265) } });
+    const belowThreshold = screen.getByText("265 / 280");
+    expect(belowThreshold.className).not.toContain("text-danger");
+    expect(belowThreshold.className).toContain("text-graphite");
   });
 
   it("LinkedIn counter turns danger at >= 2850 (95% of 3000)", () => {
@@ -414,6 +419,54 @@ describe("SocialPostEditors", () => {
     await waitFor(() => {
       expect(mockAddToast).toHaveBeenCalledWith("Failed to update post format.", "error");
     });
+  });
+
+  // F22: the formats query error is surfaced calmly and the feed post stays editable.
+  it("surfaces a calm error state when the post-formats query fails", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockRejectedValueOnce(new Error("boom"));
+    renderEditors({ initialXPost: "" });
+
+    expect(
+      await screen.findByText(/Post format options could not load/i)
+    ).toBeInTheDocument();
+    // The feed textarea remains available so the user is never blocked.
+    expect(screen.getByLabelText("X post content")).toBeInTheDocument();
+  });
+
+  // F23: switching the X format away from feed clears the stale local feed draft
+  // so it can never be re-patched to the legacy x_post column on approve.
+  it("clears the local X feed draft when the format switches to thread", async () => {
+    vi.mocked(campaignsApi.getPostFormats)
+      .mockResolvedValueOnce(xFormatState("feed") as never)
+      .mockResolvedValue(xFormatState("thread") as never);
+    vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: "job-x" } as never);
+
+    const ref = createRef<SocialPostEditorsHandle>();
+    render(
+      withQueryClient(
+        <SocialPostEditors
+          campaignId="camp-1"
+          initialXPost="stale feed draft"
+          initialLinkedInPost=""
+          readOnly={false}
+          ref={ref}
+        />
+      )
+    );
+
+    // Edit the feed draft so local state diverges from the server value.
+    const textarea = await screen.findByLabelText("X post content");
+    fireEvent.change(textarea, { target: { value: "edited feed text" } });
+    expect(ref.current?.getCurrentValues().x_post).toBe("edited feed text");
+
+    // Switch to thread; the mutation resolves and the query refetches as thread.
+    fireEvent.click(await screen.findByRole("radio", { name: "Thread" }));
+
+    await waitFor(() =>
+      expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument()
+    );
+    // The stale feed draft is cleared so approve cannot re-patch it.
+    expect(ref.current?.getCurrentValues().x_post).toBe("");
   });
 
   // Story 27.11: format-aware Approval Gate preview in read-only gate states.

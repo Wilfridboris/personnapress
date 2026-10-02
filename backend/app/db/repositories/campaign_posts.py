@@ -132,15 +132,25 @@ async def get_campaign_post(
     campaign_id: uuid.UUID,
     platform: str,
     post_format: str,
+    for_update: bool = False,
 ) -> Optional[CampaignPost]:
-    """Return the campaign_posts row for (campaign_id, platform, post_format), or None."""
-    result = await session.execute(
-        sa.select(CampaignPost).where(
-            CampaignPost.campaign_id == campaign_id,
-            CampaignPost.platform == platform,
-            CampaignPost.post_format == post_format,
-        )
+    """Return the campaign_posts row for (campaign_id, platform, post_format), or None.
+
+    When ``for_update`` is True the row is locked with ``SELECT ... FOR UPDATE``
+    so a concurrent publish run for the same leg blocks until this transaction
+    ends, instead of both reading the same ``publish_progress`` and double
+    posting (the resumable engine's concurrency guard). A brand-new leg has no
+    row to lock; the ``(campaign_id, platform, post_format)`` unique key is what
+    serializes two concurrent first-time inserts there (one wins, one conflicts).
+    """
+    stmt = sa.select(CampaignPost).where(
+        CampaignPost.campaign_id == campaign_id,
+        CampaignPost.platform == platform,
+        CampaignPost.post_format == post_format,
     )
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -324,6 +334,48 @@ async def set_publish_failure(
                 sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
                 text("'{publish_failure}'"),
                 sa.cast(json.dumps(failure), JSONB),
+            ),
+            updated_at=utcnow(),
+        )
+    )
+    if not commit:
+        await session.execute(stmt)
+        return
+    try:
+        await session.execute(stmt)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def clear_publish_failure(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    commit: bool = True,
+) -> None:
+    """Remove a stale ``meta.publish_failure`` from one campaign_posts leg.
+
+    Called after a leg that previously failed is re-published successfully, so a
+    ``published`` leg never carries a misleading failure record. Deletes exactly
+    the ``publish_failure`` key via the jsonb ``-`` operator over
+    ``coalesce(meta, '{}'::jsonb)``; every other ``meta`` key (notably
+    ``publish_progress``) survives. ``commit`` follows the same convention as
+    ``set_publish_progress``.
+    """
+    stmt = (
+        sa.update(CampaignPost)
+        .where(
+            CampaignPost.campaign_id == campaign_id,
+            CampaignPost.platform == platform,
+            CampaignPost.post_format == post_format,
+        )
+        .values(
+            meta=sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")(
+                "publish_failure"
             ),
             updated_at=utcnow(),
         )

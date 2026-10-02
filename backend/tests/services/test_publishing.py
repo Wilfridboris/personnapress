@@ -1474,6 +1474,69 @@ async def test_dispatch_publish_poll_rejection_sets_failed_and_returns_error():
     assert "tok" not in fail_kwargs["reason"]
 
 
+async def test_dispatch_publish_poll_invalid_content_rejected_before_engine():
+    """A poll leg that violates a Phase 1 business rule (here, one option) is
+    rejected by the publisher guard before the resumable engine runs, so no tweet
+    is attempted and the leg is marked failed with the plain validation reason."""
+    from app.services.publishing import dispatch_publish
+
+    campaign = _make_campaign()
+    campaign.status = "approved"
+    x_conn = _make_connection("x", creds={"access_token": "tok", "handle": "acme"})
+    poll_leg = _make_poll_leg()
+    poll_leg.content = {
+        "question": "Only one option?",
+        "options": ["Just one"],
+        "duration_minutes": 1440,
+    }
+    db = AsyncMock()
+
+    with (
+        patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
+        patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=poll_leg)),
+        patch("app.services.publishing._refresh_x_token_if_needed", AsyncMock(side_effect=lambda creds, db, cid: creds)),
+        patch("app.services.publishing.run_resumable_publish", AsyncMock()) as engine,
+        patch("app.services.publishing.set_publish_failure", AsyncMock()) as fail,
+    ):
+        results = await dispatch_publish(db, campaign.id, uuid.uuid4())
+
+    assert "A poll needs between 2 and 4 options." in results["x"]
+    engine.assert_not_awaited()
+    fail.assert_awaited_once()
+    assert fail.await_args.kwargs["post_format"] == "poll"
+
+
+async def test_dispatch_publish_thread_invalid_content_rejected_before_engine():
+    """A thread leg longer than the Phase 1 ceiling is rejected by the publisher
+    guard before any tweet is posted."""
+    from app.services.publishing import dispatch_publish
+
+    campaign = _make_campaign()
+    campaign.status = "approved"
+    x_conn = _make_connection("x", creds={"access_token": "tok", "handle": "acme"})
+    thread_leg = _make_thread_leg()
+    thread_leg.content = {"posts": [{"text": "post"} for _ in range(26)]}
+    db = AsyncMock()
+
+    with (
+        patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
+        patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        patch("app.services.publishing.get_campaign_post", _thread_only_get_campaign_post(thread_leg)),
+        patch("app.services.publishing._refresh_x_token_if_needed", AsyncMock(side_effect=lambda creds, db, cid: creds)),
+        patch("app.services.publishing.run_resumable_publish", AsyncMock()) as engine,
+        patch("app.services.publishing.set_publish_failure", AsyncMock()) as fail,
+    ):
+        results = await dispatch_publish(db, campaign.id, uuid.uuid4())
+
+    assert "A thread can have at most 25 posts." in results["x"]
+    engine.assert_not_awaited()
+    fail.assert_awaited_once()
+    assert fail.await_args.kwargs["post_format"] == "thread"
+
+
 async def test_dispatch_publish_feed_unaffected_when_no_poll_leg():
     """A feed campaign with no poll leg runs the existing feed tweet path unchanged."""
     from app.services.publishing import dispatch_publish

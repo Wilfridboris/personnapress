@@ -1604,7 +1604,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     return (
       <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
         <p className="font-mono text-xs text-danger uppercase tracking-wider">
-          Campaign rejected{campaign.rejection_reason ? ` — ${campaign.rejection_reason}` : ""}
+          Campaign rejected{campaign.rejection_reason ? `. ${campaign.rejection_reason}` : ""}
         </p>
         <button
           type="button"
@@ -1679,7 +1679,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
       >
         <textarea
           ref={textareaRef}
-          placeholder="Reason (optional) — helps us improve future generations"
+          placeholder="Reason (optional). This helps us improve future generations"
           rows={3}
           className="w-full border-b border-ink focus:border-b-2 focus:outline-none bg-transparent text-sm font-mono text-ink resize-none px-0 py-2 mt-4"
           value={rejectionReason}

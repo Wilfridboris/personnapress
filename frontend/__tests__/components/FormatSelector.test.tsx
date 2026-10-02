@@ -82,6 +82,97 @@ describe("FormatSelector", () => {
     expect(screen.getByText("Format cannot change after publishing.")).toBeInTheDocument();
   });
 
+  it("uses roving tabindex: only the selected radio is a tab stop", () => {
+    render(
+      <FormatSelector
+        platform="x"
+        value="thread"
+        availableFormats={ALL}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("falls back to the first radio as tab stop when nothing is selected", () => {
+    render(
+      <FormatSelector
+        platform="x"
+        value={"none" as PostFormat}
+        availableFormats={ALL}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "0");
+  });
+
+  it("moves selection with arrow keys (selection follows focus), wrapping at ends", () => {
+    const onSelect = vi.fn();
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={false}
+        onSelect={onSelect}
+      />
+    );
+    const feed = screen.getByRole("radio", { name: "Feed" });
+
+    // ArrowRight -> next (poll)
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
+    expect(onSelect).toHaveBeenLastCalledWith("poll");
+
+    // ArrowDown behaves like ArrowRight
+    fireEvent.keyDown(feed, { key: "ArrowDown" });
+    expect(onSelect).toHaveBeenLastCalledWith("poll");
+
+    // ArrowLeft from the first wraps to the last (thread)
+    fireEvent.keyDown(feed, { key: "ArrowLeft" });
+    expect(onSelect).toHaveBeenLastCalledWith("thread");
+
+    // ArrowUp behaves like ArrowLeft
+    fireEvent.keyDown(feed, { key: "ArrowUp" });
+    expect(onSelect).toHaveBeenLastCalledWith("thread");
+  });
+
+  it("still selects on Enter and Space", () => {
+    const onSelect = vi.fn();
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={false}
+        onSelect={onSelect}
+      />
+    );
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    fireEvent.keyDown(poll, { key: "Enter" });
+    expect(onSelect).toHaveBeenLastCalledWith("poll");
+    fireEvent.keyDown(poll, { key: " " });
+    expect(onSelect).toHaveBeenLastCalledWith("poll");
+  });
+
+  it("does not move selection with arrows when locked", () => {
+    const onSelect = vi.fn();
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={true}
+        onSelect={onSelect}
+      />
+    );
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Feed" }), { key: "ArrowRight" });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("contains no em-dashes, double-dashes, or exclamation marks in copy", () => {
     const { container } = render(
       <FormatSelector

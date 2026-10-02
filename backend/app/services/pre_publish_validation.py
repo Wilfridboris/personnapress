@@ -36,6 +36,19 @@ from app.services.platform_limits import HARD_LIMITS, over_limit
 _POLL_MIN_OPTIONS = 2
 _POLL_MAX_OPTIONS = 4
 
+# X poll duration bounds in minutes (X API accepts 5 minutes to 7 days). The
+# registry only checks that duration_minutes is an int; this is the business
+# rule that keeps a hand-edited or hallucinated duration from reaching X only to
+# be rejected mid-publish.
+_POLL_MIN_DURATION_MINUTES = 5
+_POLL_MAX_DURATION_MINUTES = 10080
+
+# Maximum posts in a single thread, enforced so a pathologically long thread is
+# blocked before any tweet is posted rather than firing an unbounded number of
+# sequential X writes and failing mid-sequence. Comfortably above a normal
+# thread; the generator drafts 3 to 7 posts.
+_THREAD_MAX_POSTS = 25
+
 # The X per-post character limit, read from the single source of truth so the
 # number is never hardcoded here.
 _X_LIMIT = HARD_LIMITS["x"]
@@ -93,6 +106,10 @@ def _validate_thread(thread: ThreadContent, platform: str) -> list[str]:
     # a thread format is ever offered on another platform.
     limit = HARD_LIMITS.get(platform, _X_LIMIT)
     messages: list[str] = []
+    if len(thread.posts) > _THREAD_MAX_POSTS:
+        messages.append(
+            f"A thread can have at most {_THREAD_MAX_POSTS} posts."
+        )
     for index, post in enumerate(thread.posts, start=1):
         if over_limit(platform, post.text) > 0:
             messages.append(
@@ -110,6 +127,14 @@ def _validate_poll(poll: PollContent) -> list[str]:
         )
     if poll.duration_minutes is None or poll.duration_minutes <= 0:
         messages.append("A poll needs a duration.")
+    elif (
+        poll.duration_minutes < _POLL_MIN_DURATION_MINUTES
+        or poll.duration_minutes > _POLL_MAX_DURATION_MINUTES
+    ):
+        messages.append(
+            f"A poll duration must be between {_POLL_MIN_DURATION_MINUTES} minutes "
+            f"and {_POLL_MAX_DURATION_MINUTES} minutes."
+        )
     return messages
 
 

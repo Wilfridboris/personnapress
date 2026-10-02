@@ -2,9 +2,10 @@
 
 import { AlertCircle } from "lucide-react";
 import type { PostFormat, PollContent, PostValidation, ThreadContent } from "@/lib/types";
-import { countChars, HARD_LIMITS } from "@/lib/platformLimits";
+import { countChars, dangerThreshold, HARD_LIMITS } from "@/lib/platformLimits";
 
 const X_LIMIT = HARD_LIMITS.x; // 280
+const X_DANGER_THRESHOLD = dangerThreshold("x"); // 95% of 280 = 266
 
 const POLL_DURATION_LABELS: Record<number, string> = {
   60: "1 hour",
@@ -82,7 +83,7 @@ export function FormatDraftPreview({ format, content, validation }: FormatDraftP
         <ol className="space-y-4" aria-label="Thread posts">
         {posts.map((post, i) => {
           const count = countChars("x", post.text);
-          const over = count > X_LIMIT;
+          const atDanger = count >= X_DANGER_THRESHOLD;
           return (
             <li
               key={i}
@@ -93,7 +94,7 @@ export function FormatDraftPreview({ format, content, validation }: FormatDraftP
                   Post {i + 1} of {posts.length}
                 </span>
                 <span
-                  className={`text-xs font-mono ${over ? "text-danger" : "text-graphite"}`}
+                  className={`text-xs font-mono ${atDanger ? "text-danger" : "text-graphite"}`}
                 >
                   {count} / {X_LIMIT}
                 </span>

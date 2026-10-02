@@ -281,7 +281,7 @@ describe("ApprovalPanel — publish now", () => {
     fireEvent.click(screen.getByRole("button", { name: /publish now/i }));
 
     await waitFor(() => expect(mockPublishHeadless).toHaveBeenCalledWith("campaign-123"));
-    await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123"));
+    await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["wordpress"]));
   });
 
   it("shows Publishing... state while job is in-flight", async () => {
@@ -294,16 +294,16 @@ describe("ApprovalPanel — publish now", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /publishing/i })).toBeDisabled());
   });
 
-  it("calls router.refresh when polling detects job complete", async () => {
+  it("navigates to the dashboard when polling detects job complete", async () => {
     mockPublishNow.mockResolvedValueOnce({ job_id: "job-333" });
     mockJobGet.mockResolvedValue({ status: "complete", error_details: null });
 
     await renderApprovedWithPlatforms();
     fireEvent.click(screen.getByRole("button", { name: /publish now/i }));
 
-    // Polling fires every 2s; wait for refresh to be called
-    await waitFor(() => expect(mockRefresh).toHaveBeenCalled(), { timeout: 6000 });
-  });
+    // Polling fires every 2s; on a complete job the panel routes to the dashboard.
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard"), { timeout: 6000 });
+  }, 10000);
 
   it("shows error toast when polling detects job failure", async () => {
     mockPublishNow.mockResolvedValueOnce({ job_id: "job-444" });
@@ -588,7 +588,7 @@ describe("ApprovalPanel — destination chips", () => {
     expect(headlessChip).toHaveAttribute("aria-pressed", "false");
 
     fireEvent.click(screen.getByRole("button", { name: /publish now/i }));
-    await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123"));
+    await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["wordpress"]));
     expect(mockPublishHeadless).not.toHaveBeenCalled();
   });
 

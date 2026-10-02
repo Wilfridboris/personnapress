@@ -106,7 +106,11 @@ export const SocialPostEditors = forwardRef<
   // auth/session only; this is client-side.
   const formatsEnabled = true;
   const queryClient = useQueryClient();
-  const { data: postFormatsData } = useCampaignPostFormats(campaignId, formatsEnabled);
+  const {
+    data: postFormatsData,
+    isLoading: isFormatsLoading,
+    isError: isFormatsError,
+  } = useCampaignPostFormats(campaignId, formatsEnabled);
   const setPostFormatMutation = useSetCampaignPostFormat(campaignId);
   const formatStates = postFormatsData?.posts ?? [];
   const formatStateFor = (platform: string) =>
@@ -146,6 +150,30 @@ export const SocialPostEditors = forwardRef<
   const xFormatState = formatStateFor("x");
   const xActiveFormat = xFormatState?.post_format ?? "feed";
   const xIsNonFeed = xActiveFormat !== "feed";
+
+  // Clear local X feed state when the X format switches away from feed so stale
+  // feed text is never re-patched to the legacy `x_post` column on approve
+  // (the thread/poll content lives in the post-formats query, not here). When
+  // the format switches back to feed, reconcile from the server-provided value.
+  const prevXIsNonFeedRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const prev = prevXIsNonFeedRef.current;
+    if (prev === null) {
+      prevXIsNonFeedRef.current = xIsNonFeed;
+      return;
+    }
+    if (prev !== xIsNonFeed) {
+      prevXIsNonFeedRef.current = xIsNonFeed;
+      if (xIsNonFeed) {
+        // Switched to thread/poll: drop any local feed draft.
+        setXPost("");
+        setIsDirty(false);
+      } else {
+        // Switched back to feed: restore the server-provided feed value.
+        setXPost(initialXPost ?? "");
+      }
+    }
+  }, [xIsNonFeed, initialXPost]);
   // Prefer the locally-captured job id; fall back to the one reported by GET
   // so a reloaded composer resumes polling an in-flight draft.
   const xDraftJobId = draftJobs.x ?? xFormatState?.job_id ?? null;
@@ -278,7 +306,7 @@ export const SocialPostEditors = forwardRef<
         <div>
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor="x-post"
+              htmlFor={xIsNonFeed ? undefined : "x-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
               X (Twitter)
@@ -294,6 +322,28 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("x", format)}
             />
           )}
+          {!readOnly && isFormatsError ? (
+            <p
+              role="status"
+              className="flex items-center gap-1.5 text-sm text-graphite py-2"
+            >
+              <Info className="size-3.5 shrink-0" aria-hidden="true" />
+              Post format options could not load. The feed post is still editable below.
+            </p>
+          ) : null}
+          {!readOnly && isFormatsLoading && !xFormatState ? (
+            <p
+              role="status"
+              aria-label="Loading post format options"
+              className="flex items-center gap-1.5 text-sm text-graphite py-2"
+            >
+              <span
+                className="inline-block size-3 border border-current border-t-transparent rounded-full animate-spin"
+                aria-hidden="true"
+              />
+              Loading post format options.
+            </p>
+          ) : null}
           {xIsNonFeed ? (
             xIsDrafting ? (
               <FormatDraftingIndicator

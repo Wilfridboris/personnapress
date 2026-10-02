@@ -134,7 +134,7 @@ export function RetryPanel({
                   onClick={() => handleRetry(platform)}
                   disabled={isRetrying[platform]}
                   aria-label={`Retry publishing to ${PLATFORM_LABELS[platform] ?? platform}`}
-                  className="px-3 py-1.5 border border-ink text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors rounded-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+                  className="inline-flex items-center justify-center min-h-[44px] px-3 py-1.5 border border-ink text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors rounded-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
                 >
                   {isRetrying[platform] ? (
                     <span

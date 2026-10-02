@@ -66,6 +66,18 @@ def test_validate_post_thread_multiple_over_limit_posts_name_each_index():
     ]
 
 
+def test_validate_post_thread_over_max_posts_is_rejected():
+    """A thread longer than the Phase 1 ceiling is blocked before any tweet posts."""
+    content = {"posts": [{"text": _UNDER_280} for _ in range(26)]}
+    messages = validate_post("x", PostFormat.thread, content)
+    assert "A thread can have at most 25 posts." in messages
+
+
+def test_validate_post_thread_at_max_posts_is_allowed():
+    content = {"posts": [{"text": _UNDER_280} for _ in range(25)]}
+    assert validate_post("x", PostFormat.thread, content) == []
+
+
 # ---------------------------------------------------------------------------
 # validate_post: poll rules
 # ---------------------------------------------------------------------------
@@ -105,6 +117,23 @@ def test_validate_post_poll_multiple_violations():
         "A poll needs between 2 and 4 options.",
         "A poll needs a duration.",
     ]
+
+
+@pytest.mark.parametrize("duration", [4, 10081])
+def test_validate_post_poll_duration_out_of_range_is_rejected(duration):
+    """A positive duration outside X's 5 to 10080 minute range is blocked here
+    rather than being rejected mid-publish by the X API."""
+    content = {"question": "?", "options": ["a", "b"], "duration_minutes": duration}
+    messages = validate_post("x", PostFormat.poll, content)
+    assert (
+        "A poll duration must be between 5 minutes and 10080 minutes." in messages
+    )
+
+
+@pytest.mark.parametrize("duration", [5, 60, 1440, 10080])
+def test_validate_post_poll_duration_in_range_is_allowed(duration):
+    content = {"question": "?", "options": ["a", "b"], "duration_minutes": duration}
+    assert validate_post("x", PostFormat.poll, content) == []
 
 
 # ---------------------------------------------------------------------------

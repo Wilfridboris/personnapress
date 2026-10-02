@@ -24,6 +24,24 @@ describe("FormatDraftPreview", () => {
     expect(screen.getByText("9 / 280")).toBeInTheDocument(); // "Hook line" = 9 chars
   });
 
+  it("turns the per-post counter danger at the 95% threshold (266 of 280)", () => {
+    render(
+      <FormatDraftPreview
+        format="thread"
+        content={{ posts: [{ text: "a".repeat(265) }, { text: "b".repeat(266) }] }}
+      />
+    );
+
+    // 265 chars is below the 95% danger threshold -> graphite.
+    const below = screen.getByText("265 / 280");
+    expect(below.className).toContain("text-graphite");
+    expect(below.className).not.toContain("text-danger");
+
+    // 266 chars is exactly at the threshold -> danger.
+    const atThreshold = screen.getByText("266 / 280");
+    expect(atThreshold.className).toContain("text-danger");
+  });
+
   it("renders a poll as question, options, and a readable duration", () => {
     render(
       <FormatDraftPreview

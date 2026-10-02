@@ -80,9 +80,9 @@ describe("RetryPanel", () => {
       />
     );
 
-    expect(screen.getByText("wordpress")).toBeInTheDocument();
+    expect(screen.getByText("WordPress")).toBeInTheDocument();
     expect(screen.getByText("WordPress returned 401 — check your Application Password")).toBeInTheDocument();
-    expect(screen.getByText("x")).toBeInTheDocument();
+    expect(screen.getByText("X")).toBeInTheDocument();
     expect(screen.getByText("Published")).toBeInTheDocument();
   });
 
