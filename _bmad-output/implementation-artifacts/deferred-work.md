@@ -987,3 +987,17 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-10-publish-x-thread-with-partial-failure-handling.md`
   summary: Thread length is unbounded. ThreadContent validates only non-empty posts, so a pathologically large thread fires an unbounded number of sequential X writes and grows publish_progress/content JSONB without a ceiling; X's own thread/reply limits are not pre-flighted.
   evidence: schemas/content_schemas.py ThreadContent enforces posts non-empty only; 27.10's frozen Boundaries mark "max posts" as Ask-First / out of scope and defer structural business rules to the 27.8 validation framework. A max-posts rule belongs in 27.8's pre-publish validation so an over-long thread is blocked before any tweet is posted rather than failing mid-sequence.
+
+## Deferred from: code review of 27-11-format-aware-approval-gate-preview-for-thread-and-poll (2026-10-01)
+
+- source_spec: `_bmad-output/implementation-artifacts/27-11-format-aware-approval-gate-preview-for-thread-and-poll.md`
+  summary: In SocialPostEditors, a social-only campaign whose X leg is a non-feed format with no drafted content yet keeps the X section hidden when the parent passes showXSection=false (keyed on empty legacy x_post), so the drafting indicator and neutral note are unreachable for that case.
+  evidence: showXSectionEffective forces visibility only when (xIsNonFeed && xHasDraft). Pre-existing (the section was hidden before this story too); not worsened and not reachable for this story's read-only target (an approved/published thread/poll always has content). Flagged independently by two reviewers. A cleaner guard would key on xIsNonFeed alone so an in-flight or empty non-feed leg still shows its section. Low severity; the spec scoped the fix to "has content".
+
+- source_spec: `_bmad-output/implementation-artifacts/27-11-format-aware-approval-gate-preview-for-thread-and-poll.md`
+  summary: The X section label uses htmlFor="x-post" but the "x-post" textarea only exists in the feed branch, so when the X leg is non-feed (thread/poll) the label points at an absent element (dangling htmlFor).
+  evidence: SocialPostEditors renders the label unconditionally while the textarea is feed-only; introduced with the non-feed branches in Story 27.6/27.7, now more reachable in read-only non-feed previews (27.11). Accessibility nit, low severity. Fix: associate the label with the preview region or drop htmlFor when xIsNonFeed.
+
+- source_spec: `_bmad-output/implementation-artifacts/27-11-format-aware-approval-gate-preview-for-thread-and-poll.md`
+  summary: The test "X counter returns to graphite when below 267" fails at baseline (pre-existing) because it asserts 266 chars is not the danger state, but dangerThreshold("x") = floor(280*0.95) = 266 and the counter treats >= threshold as danger.
+  evidence: SocialPostEditors.test.tsx:89-97 is byte-identical at baseline a88014a and fails there too; the diff touched only the three preview lines. Off-by-one between the test boundary (should be 265) and the threshold math in lib/platformLimits.ts. Fix the test boundary or the threshold, not in this story's scope.

@@ -100,9 +100,11 @@ export const SocialPostEditors = forwardRef<
 
   const addToast = useUIStore((s) => s.addToast);
 
-  // Per-platform Post Format state (Story 27.6). Only fetched when the composer
-  // is interactive; server components do auth/session only, this is client-side.
-  const formatsEnabled = !readOnly;
+  // Per-platform Post Format state (Stories 27.6 / 27.11). Fetched in both
+  // editable and read-only modes so a reviewer sees the thread/poll preview once
+  // the campaign leaves the editable pending state. Server components do
+  // auth/session only; this is client-side.
+  const formatsEnabled = true;
   const queryClient = useQueryClient();
   const { data: postFormatsData } = useCampaignPostFormats(campaignId, formatsEnabled);
   const setPostFormatMutation = useSetCampaignPostFormat(campaignId);
@@ -149,7 +151,9 @@ export const SocialPostEditors = forwardRef<
   const xDraftJobId = draftJobs.x ?? xFormatState?.job_id ?? null;
   const xContent = (xFormatState?.content ?? null) as ThreadContent | PollContent | null;
   const xHasDraft = !!xContent && Object.keys(xContent).length > 0;
-  const xIsDrafting = xIsNonFeed && !!xDraftJobId && !xHasDraft;
+  // Read-only is a terminal state with no in-flight draft, so never poll a job
+  // there (Story 27.11). The drafting indicator stays an editable-only affordance.
+  const xIsDrafting = !readOnly && xIsNonFeed && !!xDraftJobId && !xHasDraft;
 
   useImperativeHandle(
     ref,
@@ -186,6 +190,12 @@ export const SocialPostEditors = forwardRef<
   const threadsCount = countChars("threads", threadsPost);
   const threadsAtDanger = threadsCount >= THREADS_DANGER_THRESHOLD;
   const threadsOverLimit = overLimit("threads", threadsPost) > 0;
+
+  // X-section visibility (Story 27.11). A thread/poll X leg leaves the legacy
+  // `x_post` empty, so a parent that keys `showXSection` on `!!campaign.x_post`
+  // would hide exactly the campaigns this preview exists for. Force the section
+  // visible whenever a non-feed X leg has drafted content.
+  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft);
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
@@ -264,7 +274,7 @@ export const SocialPostEditors = forwardRef<
           />
         </div>
       )}
-      {showXSection !== false && (
+      {showXSectionEffective && (
         <div>
           <div className="flex items-center justify-between mb-2">
             <label

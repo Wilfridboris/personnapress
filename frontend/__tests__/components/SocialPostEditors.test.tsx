@@ -415,4 +415,128 @@ describe("SocialPostEditors", () => {
       expect(mockAddToast).toHaveBeenCalledWith("Failed to update post format.", "error");
     });
   });
+
+  // Story 27.11: format-aware Approval Gate preview in read-only gate states.
+
+  it("renders the thread preview in read-only with no selector, textarea, or job polling", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "thread",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: null,
+          content: { posts: [{ text: "first" }, { text: "second" }] },
+          status: "published",
+        },
+      ],
+    } as never);
+    renderEditors({ readOnly: true, initialXPost: "" });
+
+    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
+    // No format selector in read-only.
+    expect(screen.queryByRole("radio", { name: "Thread" })).not.toBeInTheDocument();
+    // No feed textarea for a non-feed leg.
+    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    // No drafting indicator (no job polling) in read-only.
+    expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
+  });
+
+  it("renders the poll preview in read-only", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "poll",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: null,
+          content: { question: "Q?", options: ["a", "b"], duration_minutes: 1440 },
+          status: "published",
+        },
+      ],
+    } as never);
+    renderEditors({ readOnly: true });
+
+    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("poll");
+    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
+  });
+
+  it("does not poll a job in read-only even when the leg reports an in-flight job and no content", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "thread",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: "job-1",
+          content: {},
+          status: "pending",
+        },
+      ],
+    } as never);
+    renderEditors({ readOnly: true });
+
+    // Neutral note, never the drafting indicator or a feed textarea.
+    expect(
+      await screen.findByText("Thread content is drafted automatically.")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+  });
+
+  it("shows the X section in read-only when showXSection is false but a thread leg has content", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "thread",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: null,
+          content: { posts: [{ text: "only post" }] },
+          status: "published",
+        },
+      ],
+    } as never);
+    // Social-only campaign with empty legacy x_post keys showXSection false.
+    renderEditors({ readOnly: true, showXSection: false, initialXPost: "" });
+
+    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
+    expect(screen.getByText("X (Twitter)")).toBeInTheDocument();
+  });
+
+  it("keeps the X section hidden in read-only when showXSection is false and the leg is feed", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
+    renderEditors({ readOnly: true, showXSection: false, initialXPost: "" });
+
+    // Allow the query to resolve, then confirm the section stays hidden.
+    await waitFor(() => {
+      expect(screen.queryByText("X (Twitter)")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
+  });
+
+  it("renders the thread preview in editable mode alongside the selector (unchanged behavior)", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "x",
+          post_format: "thread",
+          available_formats: ["feed", "poll", "thread"],
+          locked: false,
+          job_id: null,
+          content: { posts: [{ text: "first" }] },
+          status: "pending",
+        },
+      ],
+    } as never);
+    renderEditors({ readOnly: false });
+
+    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
+    expect(screen.getByRole("radio", { name: "Thread" })).toBeInTheDocument();
+  });
 });
