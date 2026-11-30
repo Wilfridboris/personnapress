@@ -107,3 +107,40 @@ async def replace_suggested_clips(
     for clip in clips:
         session.add(clip)
     return clips
+
+
+def create_manual_clip(
+    session: AsyncSession,
+    *,
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    user_id: uuid.UUID,
+    start: float,
+    end: float,
+    title: str,
+    hook: Optional[str],
+) -> Clip:
+    """Add a clip the user made from the transcript (Story 31.5; caller locks the recording and commits).
+
+    Manual clips start ``accepted``, with no score or reason.
+    """
+    now = utcnow()
+    clip = Clip(
+        id=uuid.uuid4(),
+        recording_id=recording_id,
+        client_id=client_id,
+        user_id=user_id,
+        status=ClipStatus.accepted.value,
+        origin=ClipOrigin.manual.value,
+        start_seconds=float(start),
+        end_seconds=float(end),
+        title=title,
+        hook=hook,
+        score=None,
+        reason=None,
+        export_stale=False,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(clip)
+    return clip

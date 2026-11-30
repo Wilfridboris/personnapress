@@ -2,7 +2,7 @@
  * Typed calls to the clips and clip suggestion API (Epic 31, Story 31.4).
  * Routes live under `/clients/{clientId}/recordings/{recordingId}` (backend
  * `app/routers/clips.py`). Injected as `ClipsApi` so components are tested
- * without a network. Story 31.5 adds accept, discard, trim and manual clips.
+ * without a network. Review and trim (31.5) is `clipReviewApi` below.
  * Pause cleanup (31.6) is `pauseCleanupApi` below.
  */
 
@@ -155,4 +155,55 @@ export function suggestionLine(status: SuggestionStatus | null): string {
     default:
       return "Ready to find clips in this recording.";
   }
+}
+
+/** A manual clip: an inclusive word index range (`TranscriptWord.i`) or a source time range. */
+export type ManualClipPayload =
+  | { first_word: number; last_word: number; title?: string; hook?: string }
+  | { start_seconds: number; end_seconds: number; title?: string; hook?: string };
+
+/**
+ * Review and trim calls (Story 31.5). Refusals are `APIError`s with a plain
+ * message (codes `CLIP_DISCARDED`, `RANGE_NO_WORDS`, `CLIP_TOO_SHORT`,
+ * `CLIP_TOO_LONG`, `INVALID_RANGE`, `TITLE_REQUIRED`, `CLIP_LIMIT`,
+ * `TRANSCRIPT_NOT_READY`, `CLEANUP_*`). Every call returns the saved clip,
+ * which wins over any local guess.
+ */
+export interface ClipReviewApi {
+  accept(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
+  discard(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
+  restore(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
+  /** New source range; the server snaps it to whole words. */
+  trim(clientId: string, recordingId: string, clipId: string, startSeconds: number, endSeconds: number): Promise<Clip>;
+  /** Title and/or hook; an empty hook clears it. */
+  updateText(clientId: string, recordingId: string, clipId: string, text: { title?: string; hook?: string }): Promise<Clip>;
+  createClip(clientId: string, recordingId: string, payload: ManualClipPayload): Promise<Clip>;
+}
+
+const clipPath = (clientId: string, recordingId: string, clipId: string) =>
+  `${one(clientId, recordingId)}/clips/${encodeURIComponent(clipId)}`;
+
+export const clipReviewApi: ClipReviewApi = {
+  accept: (c, r, id) => fetchAPI(`${clipPath(c, r, id)}/accept`, { method: "POST", body: "{}" }),
+  discard: (c, r, id) => fetchAPI(`${clipPath(c, r, id)}/discard`, { method: "POST", body: "{}" }),
+  restore: (c, r, id) => fetchAPI(`${clipPath(c, r, id)}/restore`, { method: "POST", body: "{}" }),
+  trim: (c, r, id, startSeconds, endSeconds) =>
+    fetchAPI(`${clipPath(c, r, id)}/range`, {
+      method: "PUT",
+      body: JSON.stringify({ start_seconds: startSeconds, end_seconds: endSeconds }),
+    }),
+  updateText: (c, r, id, text) => fetchAPI(clipPath(c, r, id), { method: "PATCH", body: JSON.stringify(text) }),
+  createClip: (c, r, payload) =>
+    fetchAPI(`${one(c, r)}/clips`, { method: "POST", body: JSON.stringify(payload) }),
+};
+
+/** Review order: best score first, manual clips (no score) last, then by start (as the server lists them). */
+export function sortClipsForReview(clips: readonly Clip[]): Clip[] {
+  return [...clips].sort((a, b) => {
+    if (a.score === null && b.score !== null) return 1;
+    if (b.score === null && a.score !== null) return -1;
+    if (a.score !== null && b.score !== null && a.score !== b.score) return b.score - a.score;
+    if (a.start_seconds !== b.start_seconds) return a.start_seconds - b.start_seconds;
+    return a.created_at.localeCompare(b.created_at);
+  });
 }

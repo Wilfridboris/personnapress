@@ -6,14 +6,21 @@ GET  /clients/{client_id}/recordings/{recording_id}/clips              clips, be
 GET  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}    one clip
 PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/pause-cleanup  turn pause cleanup on or change its threshold (31.6)
 DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/pause-cleanup  turn pause cleanup off (31.6)
+POST /clients/{client_id}/recordings/{recording_id}/clips                     manual clip from words or times (31.5)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/accept    accept (31.5)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/discard   discard (31.5)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/restore   restore a discarded clip (31.5)
+PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/range     trim, word-snapped (31.5)
+PATCH /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}          title and hook (31.5)
 
 Same prefix as ``app/routers/recordings.py`` and the same ownership helpers:
 every route returns 404 for a Client, recording or clip the caller does not
 own (CA-7). The LLM is never called on the request path; the run is the
 durable ``clip_suggestion`` job (``app/services/clipping/suggestion_job.py``).
-Story 31.5 adds accept, discard, trim and manual clips here; its trim route
-must call ``recompute_pause_cleanup_for_trim`` (``app/services/clipping/pause_cleanup.py``)
-after setting the new range, and roll back with a 422 on ``PauseCleanupError``.
+Review rules (status machine, snapping, overlap) are in
+``app/services/clipping/clip_review.py``. The trim route calls
+``recompute_pause_cleanup_for_trim`` after setting the new range and rolls
+back with a 422 on ``PauseCleanupError``.
 """
 import logging
 import uuid
@@ -25,18 +32,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
-from app.db.repositories.clips import count_clips, get_clip, list_clips
+from app.db.repositories.clips import count_clips, create_manual_clip, get_clip, list_clips
 from app.db.repositories.source_transcripts import load_transcript
 from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecordingStatus
 from app.routers.recordings import _error, _get_owned_recording, _user_id
 from app.schemas.clip import (
     ClipListResponse,
+    ClipRangeRequest,
     ClipResponse,
     ClipStatusValue,
+    ClipTextRequest,
+    ManualClipRequest,
     PauseCleanupRequest,
     SuggestionStatusResponse,
 )
-from app.services.clipping.pause_cleanup import PauseCleanupError, disable_pause_cleanup, enable_pause_cleanup
+from app.services.clipping import clip_review
+from app.services.clipping.clip_review import ClipReviewError
+from app.services.clipping.pause_cleanup import (
+    PauseCleanupError,
+    disable_pause_cleanup,
+    enable_pause_cleanup,
+    recompute_pause_cleanup_for_trim,
+)
+from app.services.clipping_limits import MAX_CLIPS_PER_RECORDING
 from app.services.clipping.suggestion_job import (
     ACTIVE_JOB_STATUSES,
     SuggestionStartError,
@@ -238,4 +256,184 @@ async def delete_clip_pause_cleanup(
     return response
 
 
+# ── Review and trim (Story 31.5) ─────────────────────────────────────────────
+
+#: HTTP status per review refusal code (everything else is 422).
+_REVIEW_ERROR_STATUS = {"CLIP_DISCARDED": 409, "TRANSCRIPT_NOT_READY": 409}
+
+
+def _review_http(exc: ClipReviewError) -> HTTPException:
+    return HTTPException(status_code=_REVIEW_ERROR_STATUS.get(exc.code, 422), detail=_error(exc.code, exc.message))
+
+
+async def _transcript_or_409(db: AsyncSession, client_id: uuid.UUID, recording_id: uuid.UUID):
+    transcript = await load_transcript(db, client_id, recording_id)
+    if transcript is None:
+        raise _review_http(ClipReviewError("TRANSCRIPT_NOT_READY"))
+    return transcript
+
+
+async def _finish(db: AsyncSession, changed: bool) -> None:
+    """Commit a change; otherwise roll back, which only releases the row lock."""
+    if changed:
+        await db.commit()
+    else:
+        await db.rollback()
+
+
+async def _change_status(client_id, recording_id, clip_id, current_user, db, change) -> ClipResponse:
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    clip = await get_clip(db, client_id, recording_id, clip_id, for_update=True)
+    if clip is None:
+        raise HTTPException(status_code=404, detail=_CLIP_NOT_FOUND)
+    try:
+        changed = change(clip)
+    except ClipReviewError as exc:
+        await db.rollback()
+        raise _review_http(exc)
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if changed:
+        logger.info("clip status clip=%s status=%s", clip_id, response.status)
+    return response
+
+
+@router.post("/{recording_id}/clips/{clip_id}/accept", response_model=ClipResponse)
+async def accept_recording_clip(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Accept a suggested clip (no change when already accepted; 409 when discarded)."""
+    return await _change_status(client_id, recording_id, clip_id, current_user, db, clip_review.accept_clip)
+
+
+@router.post("/{recording_id}/clips/{clip_id}/discard", response_model=ClipResponse)
+async def discard_recording_clip(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Discard a clip. It stays listed (and keeps new suggestions off its range) until restored."""
+    return await _change_status(client_id, recording_id, clip_id, current_user, db, clip_review.discard_clip)
+
+
+@router.post("/{recording_id}/clips/{clip_id}/restore", response_model=ClipResponse)
+async def restore_recording_clip(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Restore a discarded clip: a suggestion goes back to review, a manual clip to accepted."""
+    return await _change_status(client_id, recording_id, clip_id, current_user, db, clip_review.restore_clip)
+
+
+@router.put("/{recording_id}/clips/{clip_id}/range", response_model=ClipResponse)
+async def trim_recording_clip(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipRangeRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Change the start and end: snapped to whole words, 15 to 90 seconds; pause cleanup follows."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    # Read the transcript before locking the clip, so the row lock stays short.
+    transcript = await _transcript_or_409(db, client_id, recording_id)
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    try:
+        start, end = clip_review.snap_and_bound(transcript, body.start_seconds, body.end_seconds)
+        changed = clip_review.set_range(clip, start, end)
+        if changed:
+            await recompute_pause_cleanup_for_trim(db, clip, transcript=transcript)
+    except ClipReviewError as exc:
+        await db.rollback()
+        raise _review_http(exc)
+    except PauseCleanupError as exc:
+        await db.rollback()
+        logger.info("trim refused by pause cleanup clip=%s code=%s", clip_id, exc.code)
+        raise HTTPException(
+            status_code=422, detail=_error(_CLEANUP_ERROR_CODES.get(exc.code, "CLEANUP_FAILED"), exc.message)
+        )
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if changed:
+        logger.info("clip trimmed clip=%s start=%s end=%s", clip_id, start, end)
+    return response
+
+
+@router.patch("/{recording_id}/clips/{clip_id}", response_model=ClipResponse)
+async def edit_recording_clip(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipTextRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Edit the title and hook (no emoji, em dash or double hyphen; 80 and 160 characters)."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    try:
+        title = clip_review.clean_title(body.title) if body.title is not None else None
+        hook_set = "hook" in body.model_fields_set
+        hook = clip_review.clean_hook(body.hook) if hook_set else None
+    except ClipReviewError as exc:
+        raise _review_http(exc)
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    changed = clip_review.set_text(clip, title=title, hook=hook, hook_set=hook_set)
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    return response
+
+
+@router.post("/{recording_id}/clips", response_model=ClipResponse, status_code=http_status.HTTP_201_CREATED)
+async def create_recording_clip(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    body: ManualClipRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Make a clip from a transcript selection (words) or a time range. Same snapping and bounds as trim."""
+    user_id = _user_id(current_user)
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    transcript = await _transcript_or_409(db, client_id, recording_id)
+    try:
+        if body.first_word is not None:
+            start, end = clip_review.range_for_words(transcript, body.first_word, body.last_word)
+        else:
+            start, end = body.start_seconds, body.end_seconds
+        start, end = clip_review.snap_and_bound(transcript, start, end)
+        title = (
+            clip_review.clean_title(body.title)
+            if body.title is not None and body.title.strip()
+            else clip_review.first_words_title(transcript, start, end)
+        )
+        hook = clip_review.clean_hook(body.hook)
+    except ClipReviewError as exc:
+        raise _review_http(exc)
+    # The recording row lock serialises creates, so the cap holds under parallel requests.
+    await _get_owned_recording(client_id, recording_id, current_user, db, for_update=True)
+    if await count_clips(db, client_id, recording_id) >= MAX_CLIPS_PER_RECORDING:
+        await db.rollback()
+        raise _review_http(ClipReviewError("CLIP_LIMIT"))
+    clip = create_manual_clip(
+        db, client_id=client_id, recording_id=recording_id, user_id=user_id,
+        start=start, end=end, title=title, hook=hook,
+    )
+    await db.flush()
+    response = ClipResponse.model_validate(clip)
+    await db.commit()
+    logger.info("manual clip created clip=%s recording=%s", clip.id, recording_id)
+    return response
+
+
 __all__ = ["router"]
+

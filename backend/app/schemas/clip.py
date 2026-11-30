@@ -1,9 +1,9 @@
-"""Request and response models for clips and clip suggestions (Epic 31, Story 31.4)."""
+"""Request and response models for clips and clip suggestions (Epic 31, Stories 31.4 to 31.6)."""
 import uuid
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from app.services.clipping.clip_time import effective_duration_seconds as _effective_duration
 from app.services.clipping.clip_time import trim_duration_seconds
@@ -75,6 +75,49 @@ class PauseCleanupRequest(BaseModel):
         le=PAUSE_THRESHOLD_MAX_SECONDS,
         allow_inf_nan=False,
     )
+
+
+class ClipRangeRequest(BaseModel):
+    """New trim range in source seconds (Story 31.5); the server snaps it to whole words."""
+
+    start_seconds: float = Field(ge=0, allow_inf_nan=False)
+    end_seconds: float = Field(gt=0, allow_inf_nan=False)
+
+
+class ClipTextRequest(BaseModel):
+    """Title and/or hook edit (Story 31.5). An omitted field is unchanged; an empty hook clears it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Generous bounds against runaway input; the stored text is sanitised and capped (80 and 160).
+    title: Optional[str] = Field(default=None, max_length=2000)
+    hook: Optional[str] = Field(default=None, max_length=2000)
+
+
+class ManualClipRequest(BaseModel):
+    """A clip made from the transcript (Story 31.5): a word index range or a time range."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Inclusive word indexes in the whole transcript (``TranscriptWord.i``).
+    first_word: Optional[int] = Field(default=None, ge=0)
+    last_word: Optional[int] = Field(default=None, ge=0)
+    start_seconds: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    end_seconds: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    title: Optional[str] = Field(default=None, max_length=2000)
+    hook: Optional[str] = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _one_range(self) -> "ManualClipRequest":
+        by_words = self.first_word is not None or self.last_word is not None
+        by_time = self.start_seconds is not None or self.end_seconds is not None
+        if by_words == by_time:
+            raise ValueError("Give either first_word and last_word, or start_seconds and end_seconds.")
+        if by_words and (self.first_word is None or self.last_word is None):
+            raise ValueError("Give both first_word and last_word.")
+        if by_time and (self.start_seconds is None or self.end_seconds is None):
+            raise ValueError("Give both start_seconds and end_seconds.")
+        return self
 
 
 class ClipListResponse(BaseModel):
