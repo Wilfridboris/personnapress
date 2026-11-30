@@ -18,6 +18,22 @@ META_API_VERSION = "v25.0"
 META_GRAPH_BASE = f"https://graph.facebook.com/{META_API_VERSION}"
 THREADS_GRAPH_BASE = "https://graph.threads.com/v1.0"
 
+# Instagram permission names for the Facebook Login for Business flow (Story 28.1,
+# resolves OQ-4). Verified 2026-11-30 against
+# https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/overview
+# and https://developers.facebook.com/docs/instagram-platform/content-publishing .
+# PersonnaPress connects through Facebook Login (config_id on the facebook.com dialog),
+# whose permission family is instagram_*. The January 27, 2025 deprecation renamed only the
+# Instagram Login scopes (business_basic and friends) to instagram_business_*, see
+# https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login .
+# These names are therefore current, not deprecated. Do not switch them to
+# instagram_business_*: those names belong to Instagram Login and would break this flow.
+FACEBOOK_LOGIN_INSTAGRAM_PERMISSIONS: frozenset[str] = frozenset(
+    {"instagram_basic", "instagram_content_publish"}
+)
+# Prefix used only by the Instagram Login (instagram.com) flow. Never valid here.
+INSTAGRAM_LOGIN_PERMISSION_PREFIX = "instagram_business_"
+
 
 def _extract_error(resp: httpx.Response) -> str:
     """Extract a human-readable error message from a Meta API error response."""

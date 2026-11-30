@@ -9,6 +9,7 @@ Full twitter-text weighting is out of scope.
 """
 
 import re
+from dataclasses import dataclass
 
 # Hard limits enforced at generation, approval, and publish time.
 # These are the actual platform API limits.
@@ -30,6 +31,53 @@ TARGET_RANGES: dict[str, tuple[int, int]] = {
     "facebook_page": (200, 800),
     "threads": (0, 500),
 }
+
+
+@dataclass(frozen=True)
+class MediaCountRange:
+    """Inclusive range of media items a post format accepts.
+
+    Models formats that require media, so min_items is at least 1. A format
+    where media is optional is not a MediaCountRange.
+    """
+
+    min_items: int
+    max_items: int
+
+    def __post_init__(self) -> None:
+        for value in (self.min_items, self.max_items):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError("min_items and max_items must be integers")
+        if self.min_items < 1:
+            raise ValueError("min_items must be at least 1")
+        if self.max_items < self.min_items:
+            raise ValueError("max_items must be greater than or equal to min_items")
+
+    def contains(self, count: int) -> bool:
+        """Return True when count is an integer within the inclusive range.
+
+        A bool or non-integer count is never in range.
+        """
+        if isinstance(count, bool) or not isinstance(count, int):
+            return False
+        return self.min_items <= count <= self.max_items
+
+
+# LinkedIn Multi-image (Story 28.1, resolves OQ-3). Verified 2026-11-30 against
+# https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api
+# (page versions li-lms-2026-01 to 2026-11, updated 2026-04-30).
+# Story 28.5 imports these values; never hardcode the range elsewhere.
+LINKEDIN_MULTI_IMAGE_RANGE = MediaCountRange(min_items=2, max_items=20)
+# Each image must have fewer than this many pixels (strict upper bound: use <).
+LINKEDIN_MULTI_IMAGE_MAX_PIXELS = 36_152_320
+# Accepted image formats as lowercase extensions (LinkedIn lists JPG, GIF, PNG;
+# "jpeg" is the same JPG format). Consumers must lowercase before comparing.
+# Images only, no video.
+LINKEDIN_MULTI_IMAGE_FORMATS: frozenset[str] = frozenset({"jpg", "jpeg", "gif", "png"})
+# Maximum frames in an animated GIF.
+LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES = 250
+# Maximum altText length per image, in characters (LinkedIn recommends under 120).
+LINKEDIN_MULTI_IMAGE_MAX_ALT_TEXT_CHARS = 4086
 
 # Regex for URL detection matching X's t.co wrapping behavior.
 # Same pattern used by the onboarding link detector.

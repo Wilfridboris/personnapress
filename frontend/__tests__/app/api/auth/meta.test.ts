@@ -18,6 +18,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
   process.env.NEXT_PUBLIC_META_APP_ID = "test-meta-app-id";
+  process.env.NEXT_PUBLIC_META_OAUTH_CONFIG_ID = "test-meta-config-id";
   process.env.APP_URL = "http://localhost:3000";
   process.env.BACKEND_URL = "http://localhost:8000";
 });
@@ -40,6 +41,18 @@ describe("GET /api/auth/meta (initiation)", () => {
     );
     const res = await GET(req);
     expect(res.status).toBe(500);
+  });
+
+  it("returns 500 when NEXT_PUBLIC_META_OAUTH_CONFIG_ID is not configured", async () => {
+    delete process.env.NEXT_PUBLIC_META_OAUTH_CONFIG_ID;
+    const { GET } = await import("@/app/api/auth/meta/route");
+    const req = new NextRequest(
+      "http://localhost:3000/api/auth/meta?client_id=client-abc"
+    );
+    const res = await GET(req);
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toBe("Meta OAuth is not configured");
   });
 
   it("sets httpOnly oauth_state_meta cookie with state and clientId", async () => {
@@ -73,20 +86,16 @@ describe("GET /api/auth/meta (initiation)", () => {
     expect(location).toContain("facebook.com/v25.0/dialog/oauth");
   });
 
-  it("redirect URL includes all required Meta scopes", async () => {
+  it("redirect URL carries config_id and no scope param", async () => {
+    // Facebook Login for Business: permissions live on the config_id, never in a scope param.
     const { GET } = await import("@/app/api/auth/meta/route");
     const req = new NextRequest(
       "http://localhost:3000/api/auth/meta?client_id=client-abc"
     );
     const res = await GET(req);
-    const location = decodeURIComponent(res.headers.get("location") ?? "");
-    expect(location).toContain("instagram_basic");
-    expect(location).toContain("instagram_content_publish");
-    expect(location).toContain("pages_show_list");
-    expect(location).toContain("pages_read_engagement");
-    expect(location).toContain("pages_manage_posts");
-    expect(location).toContain("threads_basic");
-    expect(location).toContain("threads_content_publish");
+    const url = new URL(res.headers.get("location") ?? "");
+    expect(url.searchParams.get("config_id")).toBe("test-meta-config-id");
+    expect(url.searchParams.has("scope")).toBe(false);
   });
 
   it("redirect URL includes correct redirect_uri pointing to callback", async () => {
@@ -268,12 +277,16 @@ describe("GET /api/auth/meta/callback — success path", () => {
     );
   });
 
-  it("redirects with error when backend returns non-ok response", async () => {
+  it("redirects with a sanitized error when backend returns non-ok response", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
         ok: false,
-        json: async () => ({ detail: { error: { message: "Meta token invalid" } } }),
+        json: async () => ({
+          detail: {
+            error: { code: "TOKEN_EXCHANGE_FAILED", message: "Meta token invalid" },
+          },
+        }),
       })
     );
 
@@ -292,7 +305,34 @@ describe("GET /api/auth/meta/callback — success path", () => {
     expect(res.status).toBe(307);
     const location = decodeURIComponent(res.headers.get("location") ?? "");
     expect(location).toContain("error=");
-    expect(location).toContain("Meta token invalid");
+    expect(location).toContain("Meta authorization failed. Please try connecting again.");
+    expect(location).not.toContain("Meta token invalid");
+  });
+
+  it("redirects with the generic message when backend error code is unknown", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        json: async () => ({ detail: { error: { message: "raw upstream detail" } } }),
+      })
+    );
+
+    const { GET } = await import("@/app/api/auth/meta/callback/route");
+    const state = "valid-state-abc";
+    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const req = new NextRequest(
+      `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
+      {
+        headers: {
+          cookie: `oauth_state_meta=${encodeURIComponent(cookieValue)}`,
+        },
+      }
+    );
+    const res = await GET(req);
+    const location = decodeURIComponent(res.headers.get("location") ?? "");
+    expect(location).toContain("Meta connection failed. Please try again.");
+    expect(location).not.toContain("raw upstream detail");
   });
 
   it("redirects with generic error when backend fetch throws", async () => {

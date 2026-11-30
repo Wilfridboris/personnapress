@@ -1001,3 +1001,34 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-11-format-aware-approval-gate-preview-for-thread-and-poll.md`
   summary: The test "X counter returns to graphite when below 267" fails at baseline (pre-existing) because it asserts 266 chars is not the danger state, but dangerThreshold("x") = floor(280*0.95) = 266 and the counter treats >= threshold as danger.
   evidence: SocialPostEditors.test.tsx:89-97 is byte-identical at baseline a88014a and fails there too; the diff touched only the three preview lines. Off-by-one between the test boundary (should be 265) and the threshold math in lib/platformLimits.ts. Fix the test boundary or the threshold, not in this story's scope.
+
+## Deferred from: 28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
+  summary: Instagram carousel item limit drift. Meta's content publishing doc now states a carousel limit of 20 items, while the epic and PRD say 2 to 10. Story 28.3 must decide which upper bound to enforce before wiring its validation rule.
+  evidence: https://developers.facebook.com/docs/instagram-platform/content-publishing (checked 2026-11-30). Planning artifacts were intentionally not edited (doing so invalidates the cached epic context); escalate to architecture if the bound changes.
+- source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
+  summary: Meta Graph API version drift. Code uses v25.0 (backend META_API_VERSION and the frontend OAuth dialog URL); the epic targets v26.0; the latest is v27.0 (2026-11-04).
+  evidence: https://developers.facebook.com/docs/graph-api/changelog. v25.0 stays available until 2028-07-29, so nothing breaks now; a bump is a separate, coordinated change (backend constant plus frontend dialog URL plus tests).
+- source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
+  summary: LinkedIn-Version 202602 will sunset roughly one year after release (202601 sunsets 2027-01-15). Plan a LinkedIn version bump before early 2027.
+  evidence: Deprecation banner on https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api (checked 2026-11-30). MultiImage docs cover 202601 to 202611, so 28.5 needs no bump.
+- source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
+  summary: OQ-4 resolved with no remediation. The Facebook Login config uses instagram_basic and instagram_content_publish, which are the current Facebook Login permission family; the instagram_business_* rename applies only to Instagram Login. A regression test (backend/tests/test_pre_phase_verifications.py) blocks a mistaken switch.
+  evidence: https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/overview and https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/migration-guide (no migration required for Facebook Login apps, no end date announced). Recorded for traceability; nothing to do.
+- source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
+  summary: Fold the 28.1 results back into the planning artifacts. The PRD still lists OQ-3 and OQ-4 as OPEN with the "2 to 20 [ASSUMPTION]" text on FR-10 and the mistaken "Meta renamed instagram_basic" premise (prd.md section 9 and AR-18 in the epics file). Mark OQ-3 resolved (2 to 20) and OQ-4 resolved (no rename for Facebook Login), then regenerate or touch epic-28-context.md so its cache stays valid and its Verification Results section is carried over.
+  evidence: Story 28.1 was barred from editing planning artifacts because a newer planning file invalidates the cached epic context and a regeneration would drop the hand-recorded results. Planning owner (PM or architect) should apply it at a convenient point.
+- source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
+  summary: Re-verify the X media upload flow before Story 28.4. The epic describes the command-style chunked `/2/media/upload` INIT/APPEND/FINALIZE flow; X v2 may now expose separate initialize, append, and finalize endpoints.
+  evidence: Not checked in 28.1 (outside OQ-3 and OQ-4). The current twitter.py upload path works for single images today; 28.4 should confirm against the X API v2 media docs before reusing it per image.
+
+### Needs live account verification (Story 28.1)
+
+Docs alone cannot settle these; check them with a real connected account before or during the dependent story.
+
+- LinkedIn Multi-image on an organization page under the current Development tier (volume limits and whether `w_organization_social` is enough without Community Management Standard approval). Dependent story: 28.5.
+- LinkedIn Multi-image GIF behavior (250-frame cap) and the exact error returned for an image at or above 36,152,320 pixels, so 28.5 can map it to a plain-language message.
+- Whether the live Meta app's config_id actually includes `instagram_basic`, `instagram_content_publish`, and `pages_read_engagement`, and whether `ads_management` and `ads_read` are required for test users who hold a Business Manager role on the Page. Dependent stories: 28.3, 28.6.
+- Instagram content publishing rate limit: Meta's content publishing doc states 100 posts per 24 hours in one section and 50 in another. Confirm with `GET /{ig-user-id}/content_publishing_limit` on a live account. Dependent stories: 28.3, 28.6.
+- The real carousel item cap accepted by the live API (10 versus 20). Dependent story: 28.3.
