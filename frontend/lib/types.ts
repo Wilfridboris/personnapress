@@ -84,6 +84,17 @@ export function isSingleVideoPostFormat(format: string | null | undefined): form
   return (SINGLE_VIDEO_POST_FORMATS as readonly string[]).includes(format ?? "");
 }
 
+/**
+ * Legs whose one item may be an image OR a video (Story 29.5): the Instagram
+ * Story. The server decides by the selected item's media type; the Facebook
+ * Story joins in Story 29.7. Mirrors `VIDEO_OR_IMAGE_PAIRS` in the backend.
+ */
+export const IMAGE_OR_VIDEO_LEGS: readonly (readonly [string, PostFormat])[] = [["instagram", "story"]];
+
+export function takesImageOrVideo(platform: string, format: string | null | undefined): boolean {
+  return IMAGE_OR_VIDEO_LEGS.some(([p, f]) => p === platform && f === format);
+}
+
 /** Reel content (Story 29.4): the caption and whether the Reel also shows in the Feed. */
 export interface ReelContent {
   caption: string;

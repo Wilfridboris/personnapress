@@ -21,6 +21,8 @@ human-facing rules a format must satisfy before it can reach a platform:
            Stories publish the image only, so text is reported, never dropped.
            A Facebook Story image must also be a file type Meta accepts
            (Story 28.7: a WEBP from the pool is blocked, never converted).
+           An Instagram Story takes one image or one video (Story 29.5); a
+           video is checked against the constraint-map's Story rules.
   DOCUMENT (Story 28.9) -- LinkedIn Document title, post text, slide count,
            and per-slide heading and text lengths from ``platform_limits``.
 
@@ -79,6 +81,7 @@ from app.services.post_formats import (
     is_format_publishable,
     is_media_selection_format,
     is_single_video_format,
+    is_video_or_image_format,
     media_post_subject,
     platform_display_name,
     takes_video,
@@ -226,8 +229,9 @@ def _validate_media_post(
     if count_range is not None and not count_range.contains(count):
         subject = media_post_subject(platform, fmt)
         if count_range.min_items == count_range.max_items:
-            # A fixed count (a Story takes exactly one image).
-            messages.append(f"{subject} needs exactly {_images(count_range.min_items)}.")
+            # A fixed count (a Story takes exactly one image, or for an
+            # Instagram Story one image or one video, Story 29.5).
+            messages.append(f"{subject} needs exactly {_fixed_items(platform, fmt, count_range.min_items)}.")
         elif count > count_range.max_items:
             messages.append(
                 f"{subject} can have at most {count_range.max_items} images."
@@ -280,6 +284,13 @@ def _validate_media_post(
 
 
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four"}
+
+
+def _fixed_items(platform: str, post_format, count: int) -> str:
+    """The fixed-count phrase: "one image", or "one image or one video" for a Story that takes either."""
+    if count == 1 and is_video_or_image_format(platform, post_format):
+        return "one image or one video"
+    return _images(count)
 
 
 def _images(count: int) -> str:
@@ -436,9 +447,10 @@ async def video_selection_violations(
     """
     fmt = post_format.value if hasattr(post_format, "value") else post_format
     single = is_single_video_format(platform, fmt)
-    if single and len(media_refs or []) != 1:
+    if len(media_refs or []) != 1 and (single or is_video_or_image_format(platform, fmt)):
         # The count message comes from validate_post; per-item messages
-        # next to it would only repeat the problem.
+        # next to it would only repeat the problem (a Reel, or a Story that
+        # takes one image or one video, Story 29.5).
         return []
     ids: list[uuid.UUID | None] = []
     for ref in media_refs or []:
@@ -454,6 +466,12 @@ async def video_selection_violations(
     for item_id in ids:
         item = by_id.get(item_id) if item_id is not None else None
         if item is None or not (item.url or "").strip():
+            blank_video = item is not None and (item.media_type or "image") == "video"
+            if not single and not blank_video:
+                # A Story that takes an image or a video (Story 29.5): a
+                # missing item may have been an image, so the publisher reports
+                # it with its own plain reason, exactly as for image Stories.
+                continue
             messages.append(
                 f"The video for {subject} is no longer available. Choose a video again."
             )
@@ -530,7 +548,7 @@ def media_count_violation(platform: str, post_format, count: int) -> str | None:
         return None
     subject = media_post_subject(platform, post_format)
     if count_range.min_items == count_range.max_items:
-        return f"{subject} needs exactly {_images(count_range.max_items)}."
+        return f"{subject} needs exactly {_fixed_items(platform, post_format, count_range.max_items)}."
     return f"{subject} can have at most {count_range.max_items} images."
 
 

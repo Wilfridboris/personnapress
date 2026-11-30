@@ -20,6 +20,11 @@ interface LegVideoPickerProps {
   platformLabel: string;
   formatState: CampaignPostFormatState;
   readOnly: boolean;
+  /**
+   * False for a format that publishes the video only (a Story, Story 29.5): no
+   * caption field and no Feed choice; choosing a video saves an empty caption.
+   */
+  withCaption?: boolean;
 }
 
 function fitFor(item: VideoAsset, platform: string, postFormat: string): VideoFormatFit | undefined {
@@ -79,11 +84,21 @@ function videoFacts(item: VideoAsset): string {
  * The video for one single-video leg (Story 29.4, an Instagram Reel; reused by
  * the Facebook Reel and other video formats). Choose one of the Campaign's
  * ready videos (from the Campaign video panel's data), see whether it fits
- * this format from the API, and edit the caption and the Feed choice. Read-only
- * or locked, it shows the chosen video, caption, and checks only; the full
- * playable preview is Story 29.11.
+ * this format from the API, and edit the caption and the Feed choice. With
+ * `withCaption={false}` (a video Story, Story 29.5) there is no caption or
+ * Feed choice; a choice saves an empty caption, and leftover text gets a
+ * Remove text button. Read-only or locked, it shows the chosen video, its
+ * caption (when the format has one), and checks only; the full playable
+ * preview is Story 29.11.
  */
-export function LegVideoPicker({ campaignId, platform, platformLabel, formatState, readOnly }: LegVideoPickerProps) {
+export function LegVideoPicker({
+  campaignId,
+  platform,
+  platformLabel,
+  formatState,
+  readOnly,
+  withCaption = true,
+}: LegVideoPickerProps) {
   const editable = !readOnly && !formatState.locked;
   const postFormat = formatState.post_format;
   const formatName = FORMAT_LABELS[postFormat] ?? postFormat;
@@ -128,8 +143,9 @@ export function LegVideoPicker({ campaignId, platform, platformLabel, formatStat
       {
         platform,
         items: id ? [{ media_item_id: id }] : [],
-        caption: update.caption,
-        shareToFeed: update.shareToFeed,
+        // A video-only format (a Story) never carries text: clear any left over.
+        caption: withCaption ? update.caption : "",
+        shareToFeed: withCaption ? update.shareToFeed : undefined,
       },
       {
         onError: (err) => {
@@ -240,6 +256,7 @@ export function LegVideoPicker({ campaignId, platform, platformLabel, formatStat
         ) : null}
       </fieldset>
 
+      {withCaption ? (
       <div className="space-y-1">
         <label htmlFor={captionId} className="text-xs font-mono uppercase tracking-widest text-graphite">
           Caption
@@ -280,8 +297,23 @@ export function LegVideoPicker({ campaignId, platform, platformLabel, formatStat
           </p>
         )}
       </div>
+      ) : null}
 
-      {"share_to_feed" in content ? (
+      {!withCaption && editable && savedCaption.trim() !== "" ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm text-ink">This {formatName} still holds text it will not show.</p>
+          <button
+            type="button"
+            onClick={() => save({ caption: "" })}
+            disabled={busy || !loaded}
+            className="inline-flex min-h-11 items-center px-4 border border-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Remove text
+          </button>
+        </div>
+      ) : null}
+
+      {withCaption && "share_to_feed" in content ? (
         editable ? (
           <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-ink">
             <input

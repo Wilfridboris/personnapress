@@ -396,6 +396,39 @@ async def create_instagram_reel_container(
     return container_id
 
 
+async def create_instagram_video_story_container(
+    instagram_user_id: str,
+    page_access_token: str,
+    video_url: str,
+) -> str:
+    """Create a video Story container (``media_type=STORIES``) from a public video URL.
+
+    Story 29.5. ONE call, verified 2026-11-30 against the IG User Media
+    reference (no page date, API v27.0): a video Story takes ``media_type=STORIES``
+    and ``video_url`` (optional ``user_tags``, not sent); Stories take no
+    ``caption``, so none is sent. Instagram pulls the video and processes it
+    asynchronously, so the container is published only after its status reads
+    FINISHED. The token goes in the Authorization header (FN-2). Returns the
+    container id.
+    """
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{instagram_user_id}/media",
+            data={"media_type": "STORIES", "video_url": video_url},
+            headers=_bearer(page_access_token),
+        )
+    if resp.status_code != 200:
+        raise _instagram_video_error(resp)
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    container_id = body.get("id", "") if isinstance(body, dict) else ""
+    if not container_id:
+        raise PlatformError("instagram", 200, "video story container creation returned no id")
+    return container_id
+
+
 async def get_instagram_container_status(container_id: str, page_access_token: str) -> str:
     """Return a container's ``status_code`` (FINISHED, IN_PROGRESS, ERROR, EXPIRED, PUBLISHED)."""
     async with httpx.AsyncClient(timeout=15.0) as client:

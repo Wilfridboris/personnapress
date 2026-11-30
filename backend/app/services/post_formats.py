@@ -47,9 +47,17 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 SINGLE_VIDEO_PAIRS: frozenset[tuple[str, str]] = frozenset(
     {(Platform.instagram.value, PostFormat.reel.value)}
 )
-# Pairs whose one selected item may be an image OR a video (a Story: 29.5
-# Instagram, 29.7 Facebook). Empty until those stories land.
-VIDEO_OR_IMAGE_PAIRS: frozenset[tuple[str, str]] = frozenset()
+# Pairs whose one selected item may be an image OR a video (a Story). Story
+# 29.5 adds the Instagram Story; 29.7 adds the Facebook Story. The publisher
+# branches on the selected item's ``media_type``.
+VIDEO_OR_IMAGE_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {(Platform.instagram.value, PostFormat.story.value)}
+)
+
+
+def is_video_or_image_format(platform: str, post_format) -> bool:
+    """True when the leg's one item may be an image or a video (an Instagram Story, Story 29.5)."""
+    return (platform, _format_value(post_format)) in VIDEO_OR_IMAGE_PAIRS
 
 # Formats the dispatcher can actually publish today, per platform. Feed
 # everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image

@@ -496,26 +496,42 @@ async def instagram_story_step(
     instagram_user_id: str,
     image_url: Optional[str] = None,
     creation_id: Optional[str] = None,
+    video_url: Optional[str] = None,
 ) -> PublishStepResult:
-    """Run one step of an Instagram image Story publish (Story 28.6).
+    """Run one step of an Instagram Story publish (image Story 28.6, video Story 29.5).
 
     One registered step per ``(instagram, story)`` dispatching on ``action``,
     each action ONE thin integration call:
 
-    - ``container``: create the ``media_type=STORIES`` container from ``image_url``.
-    - ``await_ready``: bounded status poll of ``creation_id`` until FINISHED.
+    - ``container``: create the ``media_type=STORIES`` container from
+      ``image_url`` (image Story) or ``video_url`` (video Story); exactly one.
+    - ``await_ready``: bounded status poll of ``creation_id`` until FINISHED
+      (image Story only).
+    - ``status``: ONE status read of a video container for the durable wait
+      (video Story, a ``processing_wait`` step, 29.3 PULL recipe).
     - ``publish``: publish ``creation_id``; the ref is the Instagram media id.
 
     No caption and no alt text are sent (Stories take neither). Holds no
     orchestration or state and writes nothing to ``campaign_posts``.
     """
     if action == "container":
+        if video_url and image_url:
+            raise ValueError("instagram story container step takes an image_url or a video_url, not both")
+        if video_url:
+            ref = await meta_integration.create_instagram_video_story_container(
+                instagram_user_id, access_token, video_url
+            )
+            return PublishStepResult(ref=ref)
         if not image_url:
-            raise ValueError("instagram story container step needs an image_url")
+            raise ValueError("instagram story container step needs an image_url or a video_url")
         ref = await meta_integration.create_instagram_story_container(
             instagram_user_id, access_token, image_url
         )
         return PublishStepResult(ref=ref)
+    if action == "status":
+        if not creation_id:
+            raise ValueError("instagram story status step needs a creation_id")
+        return await instagram_video_container_status(creation_id, access_token, kind="story")
     if action == "await_ready":
         if not creation_id:
             raise ValueError("instagram story await_ready step needs a creation_id")

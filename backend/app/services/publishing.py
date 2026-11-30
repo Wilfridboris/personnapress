@@ -1815,8 +1815,13 @@ async def _active_instagram_story_leg(db: AsyncSession, campaign_id: UUID) -> Op
 _IG_STORY_STEP_PREFIX = "ig_story_"
 _IG_STORY_PUBLISH_PREFIX = "ig_story_publish_"
 
-_IG_STORY_IMAGE_MISSING = "The image in this Instagram Story is no longer available."
-_IG_STORY_NOT_IMAGE = "An Instagram Story can only include an image."
+# Story 29.5: a Story holds one image or one video, and a deleted item can no
+# longer tell which, so the missing message names both.
+_IG_STORY_IMAGE_MISSING = (
+    "The image or video in this Instagram Story is no longer available. Choose one again."
+)
+_IG_STORY_NOT_IMAGE = "An Instagram Story takes one image or one video."
+_IG_STORY_COUNT = "An Instagram Story needs exactly one image or one video."
 _IG_STORY_UNEXPECTED = "Instagram Story publishing failed unexpectedly. Try publishing again."
 _IG_STORY_FORMAT_CHANGED = "This Instagram post is no longer a Story. Review it and publish again."
 # The Graph API value that marks a published media object as a Story.
@@ -1904,9 +1909,16 @@ def _instagram_story_permalink_resolver(access_token: str, campaign_id):
 
 
 async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, story_leg) -> str:
-    """Publish an active Instagram image Story leg through the resumable engine (Story 28.6).
+    """Publish an active Instagram Story leg through the resumable engine (Stories 28.6 and 29.5).
 
-    Re-validates the leg (exactly one image, no caption or image text),
+    Lock first, then stamp a Story publish already recorded on the leg (this
+    plan or an earlier one, image or video, FN-10) instead of posting again.
+    Then branch on the ONE selected item's media type: a video hands off to
+    ``_publish_instagram_video_story`` (durable PULL recipe, Story 29.5, which
+    can also return ``"processing"`` or another engine token); an image takes
+    the 28.6 path below.
+
+    Image path: re-validates the leg (exactly one image, no caption or image text),
     resolves the image from the media pool, re-checks ``published`` under the
     row lock, stamps a publish recorded for an earlier plan instead of posting
     again, prunes stale or out-of-plan progress, then runs
@@ -1944,6 +1956,30 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
     content = source.content or {}
     media_refs = list(source.media_refs or [])
 
+    # Story 29.5: a leg can now switch between an image and a video, so a Story
+    # that already went live for either is stamped before any validation.
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_IG_STORY_PUBLISH_PREFIX,
+        require_ref=True,
+        permalink_resolver=_instagram_story_permalink_resolver(creds.get("page_access_token", ""), campaign.id),
+    ):
+        return "already_published"
+
+    try:
+        is_video = await _selected_item_is_video(db, campaign, media_refs)
+    except Exception as exc:
+        logger.error(
+            "Instagram Story media lookup failed campaign=%s: %s", campaign.id, str(exc)[:200], exc_info=True,
+        )
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=_IG_STORY_UNEXPECTED
+        )
+        return _IG_STORY_UNEXPECTED
+    if is_video:
+        # Story 29.5: the same ``story`` key, told apart by the selected item's
+        # media type. The video Story runs the durable PULL recipe of 29.3.
+        return await _publish_instagram_video_story(db, campaign, creds, source)
+
     guard = await _reject_if_invalid(
         db, campaign, fmt, content, platform=platform, media_refs=media_refs
     )
@@ -1973,7 +2009,7 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
             return await _fail(missing)
         if len(images) != 1:
             # Validation guarantees one image; never publish only the first.
-            return await _fail("An Instagram Story needs exactly one image.")
+            return await _fail(_IG_STORY_COUNT)
 
         step_calls = build_instagram_story_step_calls(
             access_token=access_token,
@@ -2076,6 +2112,183 @@ async def _resolve_selected_video(
     if meta.get("status") != "ready":
         return None, not_ready_reason
     return item, None
+
+
+async def _selected_item_is_video(db: AsyncSession, campaign, media_refs: list) -> bool:
+    """True when a Story's ONE selected item is a video (Story 29.5).
+
+    A Story that takes an image or a video branches on this. Anything else (no
+    ref, several refs, a malformed or missing ref, an image) stays on the image
+    path, which reports those cases with its own plain reasons (Story 28.6).
+    """
+    if len(media_refs) != 1:
+        return False
+    try:
+        item_id = UUID(str(media_refs[0]))
+    except (TypeError, ValueError):
+        return False
+    items = await get_media_items_by_ids(db, campaign.id, [item_id])
+    return bool(items) and (items[0].media_type or "image") == "video"
+
+
+# Instagram video Story (Story 29.5). It shares the ``ig_story_`` step and
+# publish prefixes with the image Story, so a Story recorded as published for
+# either media type is stamped, never posted a second time; the fingerprint
+# carries a ``video`` marker, so an image plan never resumes onto a video one.
+_IG_VIDEO_STORY_MISSING = "The video in this Instagram Story is no longer available. Choose a video again."
+_IG_VIDEO_STORY_NOT_VIDEO = "This Instagram Story no longer holds a video. Review it and publish again."
+_IG_VIDEO_STORY_NOT_READY = (
+    "The video for this Instagram Story is not ready yet. Wait until the upload is checked, then publish."
+)
+_IG_VIDEO_STORY_UNEXPECTED = "Instagram Story publishing failed unexpectedly. Try publishing again."
+
+
+def _video_story_fingerprint(media_id: str, video_url: str, instagram_user_id: str) -> str:
+    """Short stable hash of the account and the one video (a Story sends no text)."""
+    hasher = hashlib.sha256()
+    hasher.update(f"video\x1d{instagram_user_id}\x1d{media_id}\x1f{video_url}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_instagram_video_story_step_calls(
+    *,
+    access_token: str,
+    instagram_user_id: str,
+    media_id: str,
+    video_url: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for an Instagram video Story (Story 29.5, PULL recipe).
+
+    ``container`` (``media_type=STORIES`` with the public ``video_url``, no
+    caption), the durable ``status`` wait (``processing_wait``, policy from the
+    constraint-map), then ``publish`` (``non_idempotent``). Tokens live only in
+    kwargs, never in step names, recorded progress, or logs.
+    """
+    fingerprint = _video_story_fingerprint(media_id, video_url, instagram_user_id)
+    base = {"access_token": access_token, "instagram_user_id": instagram_user_id}
+    container = f"{_IG_STORY_STEP_PREFIX}container_{fingerprint}"
+    return [
+        {"name": container, "kwargs": {**base, "action": "container", "video_url": video_url}},
+        {
+            "name": f"{_IG_STORY_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"creation_id": container},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_IG_STORY_PUBLISH_PREFIX}{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"creation_id": container},
+            "non_idempotent": True,
+        },
+    ]
+
+
+async def _publish_instagram_video_story(db: AsyncSession, campaign, creds: dict, source) -> str:
+    """Publish an Instagram video Story through the durable engine (Story 29.5).
+
+    Called by ``_publish_instagram_story`` with the LOCKED row when its one
+    selected item is a video, after it stamped any recorded Story publish (this
+    plan or an earlier one, image or video). Follows the Reel publisher shape
+    (29.4): re-check the business rules (one item, no
+    caption or text), check the connection, resolve the ready video, prune
+    stale or out-of-plan progress (containers older than 23 hours are rebuilt),
+    and run ``run_resumable_publish``. The video's fit to the Story rules was
+    checked at approval and in the publish gate, never here at fire time (AD-9).
+
+    Returns ``"success"``, ``"already_published"``, ``"processing"`` (the job
+    continues later), another engine token, or a plain failure reason after
+    marking the leg ``failed``. Writes ``campaign_posts`` only.
+    """
+    platform = Platform.instagram.value
+    fmt = PostFormat.story.value
+    access_token = creds.get("page_access_token", "")
+    resolver = _instagram_media_permalink_resolver(
+        access_token, campaign.id, expected_product_type=_IG_STORY_PRODUCT_TYPE, label="Story"
+    )
+    # The caller already stamped a recorded Story publish (FN-10) under the lock.
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    instagram_user_id = creds.get("instagram_user_id")
+    if not instagram_user_id or not access_token:
+        logger.warning("Instagram video Story blocked campaign=%s: connection details missing", campaign.id)
+        return await _fail(_IG_REEL_NO_CONNECTION)
+
+    try:
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_IG_VIDEO_STORY_MISSING,
+            not_video_reason=_IG_VIDEO_STORY_NOT_VIDEO,
+            not_ready_reason=_IG_VIDEO_STORY_NOT_READY,
+            count_reason=_IG_STORY_COUNT,
+        )
+        if missing is not None:
+            logger.warning("Instagram video Story blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_instagram_video_story_step_calls(
+            access_token=access_token,
+            instagram_user_id=instagram_user_id,
+            media_id=str(item.id),
+            video_url=item.url,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_instagram_story_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.story,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except InstagramVideoProcessingError as pe:
+        # ERROR, EXPIRED, or PUBLISHED from the status wait: already plain.
+        logger.error("Instagram video Story publish failed campaign=%s: %s", campaign.id, pe.message)
+        await _discard_dead_instagram_containers(
+            db, campaign, pe, fmt=fmt, step_prefix=_IG_STORY_STEP_PREFIX,
+            publish_prefix=_IG_STORY_PUBLISH_PREFIX,
+        )
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError, InstagramMediaRefusedError) as pe:
+        # Plain messages PersonnaPress words itself (a timed-out wait, a
+        # refused video with a known Meta subcode).
+        logger.error("Instagram video Story publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error("Instagram video Story publish failed campaign=%s: %s", campaign.id, reason)
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "Instagram video Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_IG_VIDEO_STORY_UNEXPECTED)
 
 
 async def _active_instagram_reel_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:

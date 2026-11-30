@@ -16,7 +16,8 @@ import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
 import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
 import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
-import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
+import { isMediaPostFormat, isSingleVideoPostFormat, takesImageOrVideo } from "@/lib/types";
+import { StoryMediaChooser } from "@/components/campaigns/StoryMediaChooser";
 import type { CampaignPostFormatState, PostFormat, PollContent, ThreadContent } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
@@ -648,6 +649,14 @@ export const SocialPostEditors = forwardRef<
           )}
           {instagramIsVideo && instagramFormatState ? (
             <LegVideoPicker
+              campaignId={campaignId}
+              platform="instagram"
+              platformLabel="Instagram"
+              formatState={instagramFormatState}
+              readOnly={readOnly}
+            />
+          ) : instagramIsMedia && instagramFormatState && takesImageOrVideo("instagram", instagramFormatState.post_format) ? (
+            <StoryMediaChooser
               campaignId={campaignId}
               platform="instagram"
               platformLabel="Instagram"

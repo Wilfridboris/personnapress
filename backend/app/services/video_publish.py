@@ -543,7 +543,17 @@ ACTIVITY_STALE_AFTER_SECONDS = 30 * 60
 
 
 def _is_video_pair(platform: str, post_format: str) -> bool:
+    """True for a pair whose leg is always a video (a Reel).
+
+    A Story can hold an image (Stories 28.6 and 28.7, Story 29.5), so a Story
+    leg counts as a video publish only through its durable meta keys; a
+    published or failed image Story never reads as "video published".
+    """
+    from app.services.post_formats import selection_media_types
+
     try:
+        if selection_media_types(platform, post_format) != frozenset({"video"}):
+            return False
         return video_constraints(platform, post_format) is not None
     except Exception:  # pragma: no cover - defensive
         return False

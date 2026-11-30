@@ -776,6 +776,16 @@ describe("SocialPostEditors", () => {
       expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
     });
 
+    it("renders the Story image-or-video chooser for an Instagram Story (Story 29.5)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "story" }) as never);
+      renderEditors({ metaContext: { instagram: true } });
+      const section = await screen.findByRole("group", { name: "Media for this Instagram Story" });
+      expect(section.closest("[data-social-section='instagram']")).not.toBeNull();
+      expect(screen.getByRole("radio", { name: "Image" })).toBeChecked();
+      expect(screen.getByTestId("media-manager-instagram")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+    });
+
     it("saves dirty feed edits before switching Instagram into a Reel", async () => {
       const states = mediaStates();
       states.posts[0].available_formats = ["feed", "carousel", "reel"];

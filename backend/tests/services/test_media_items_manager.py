@@ -565,7 +565,7 @@ async def test_put_selection_story_second_image_message():
     with pytest.raises(HTTPException) as exc:
         await _put(_campaign(), uuid.uuid4(), [leg], _pool(*ids), _body(ids))
     assert exc.value.status_code == 422
-    assert exc.value.detail["error"]["message"] == "An Instagram Story needs exactly one image."
+    assert exc.value.detail["error"]["message"] == "An Instagram Story needs exactly one image or one video."
 
 
 @pytest.mark.asyncio

@@ -1547,3 +1547,20 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - A Reel caption typed but not saved in `LegVideoPicker` is lost on leaving the page or switching format (it is outside the feed editors' dirty state). Reason: the picker saves per action like `MediaItemsManager`; a shared unsaved-changes guard for all leg editors is a wider change.
 - The publish and schedule HTTP routes and the approve action are not tested with a Reel; the shared `validate_campaign_for_publish` and the review state builder are. Reason: those routes are unchanged and call the same function; a route-level test harness for every format is a wider change.
 
+
+## Story 29.5: Publish Instagram Video Story (2026-11-30)
+
+### Needs live account verification (Story 29.5)
+
+- Publish a real video Story end to end from a Business account (`instagram_basic`, `instagram_content_publish`, `pages_read_engagement`): `media_type=STORIES` container from our public `campaign-videos` URL with no caption, status IN_PROGRESS then FINISHED, `media_publish`, read-back `media_product_type=STORY` and the permalink form.
+- Whether Stories count toward the 100 API-published posts per 24 hours limit (`GET /{ig-id}/content_publishing_limit` before and after a Story); the docs do not say.
+- Real video Story processing time against the 300 s maximum wait from the constraint-map.
+- What a Story permalink opens after the Story expires (24 hours).
+
+### Other deferred items (Story 29.5)
+
+- A published or failed video Story no longer shows the 29.3 "video published" or "failed" status line (`video_publish._is_video_pair` now excludes Story pairs so image Stories never read as video). Reason: `publish_activity` has no media lookup; record the media type in the leg meta at publish if the line is wanted for video Stories.
+- The image-or-video rule is mirrored by hand in `frontend/lib/types.ts` (`IMAGE_OR_VIDEO_LEGS`). Reason: the post-format state carries no selection media types; expose them from the API (for example with 29.7) instead of a second list.
+- A 200 container answer without an id shows developer wording ("instagram returned 200: ... returned no id"). Reason: the same pattern exists in every Instagram container call (28.3, 28.6, 29.4); fix all at once.
+- Four near-identical Instagram container POST helpers in `meta.py`. Reason: a shared helper is a refactor across 28.x and 29.4 code; do it with 29.7 or 29.10.
+- Story permalink expiry (from 28.6): no UI shows a Story permalink today, so nothing was relabelled. Reason: whoever first shows a Story link (29.11 preview, analytics) must label it as expired 24 hours after `published_at` instead of linking.
