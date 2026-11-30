@@ -1160,3 +1160,48 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
   summary: The 375px zero-overflow check was measured in a browser on the 18 public routes only. Authenticated routes (calendar, roadmap, Approval Gate, clients, account, settings) were covered by a static audit and component tests.
   evidence: App routes redirect to login without the FastAPI backend. Run the scrollWidth check with a seeded backend, or add a Playwright check. Medium.
+
+## Deferred from: 28-4-publish-x-multi-image (2026-11-30)
+
+Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.4)"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: RESOLVED. The X `/2/media/upload` flow shape flagged by 28.1 was re-verified on 2026-11-30 against docs.x.com (chunked upload guide, Create Post reference). The existing `twitter.upload_media` (initialize, append, finalize as separate v2 endpoints) already matches and is reused unchanged. Create Post attaches `media.media_ids` in the order given, up to 4 photos.
+  evidence: https://docs.x.com/x-api/media/quickstart/media-upload-chunked ; https://docs.x.com/x-api/posts/create-post
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: RESOLVED. Per-image text (`content.slides[i].caption`) is never sent to X, as decided in 28.2. `(x, multi_image)` has its own `SLIDE_CAPTION_LIMITS` entry (`X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS = 280`) and a `SLIDE_CAPTION_HINTS` note that X shows no caption per image.
+  evidence: `app/services/platform_limits.py`.
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: X per-image alt text is not published. X v2 offers a media metadata endpoint (alt text up to 1,000 characters) that would give the same accessibility role as Instagram carousel `alt_text`. Publishing it would reverse the 28.2 decision ("ignore it") and needs a product decision plus a new thin call per image.
+  evidence: 28.2 Decisions and API Surface "Slide captions per publisher". Enhancement, not a defect. Low.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: A lost response after X created the tweet (timeout after the 201) leaves the post live but unrecorded; a retry posts again or X rejects it as duplicate content and the leg stays failed. Same engine design as X thread and poll (commit after each recorded step, no post lookup).
+  evidence: `create_tweet_with_media_ids` 15 s timeout; `run_resumable_publish` records only after the step returns. Pre-existing engine gap shared with 27.9 and 27.10.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: No run-level lock across a whole publish: two overlapping runs of one X Multi-image leg can both upload and post. 28.4 narrows it by re-checking `published` and re-reading progress under `for_update`, like 28.3.
+  evidence: Same item as the 28.3 run-level lock entry above.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: If X rejects recorded media ids at post time (for example expired early), every retry reuses them until the 23 hour reuse window passes. Uploads are not discarded on a post-step 400.
+  evidence: `prune_x_multi_image_progress` drops by age only. Low until live behavior is known.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: The "posted for an earlier plan" path (shared helper `_stamp_published_from_earlier_plan`, also Instagram) stamps the leg with the current edited `content`, not the content that went live.
+  evidence: Inherited from the 28.3 carousel path. Low.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
+  summary: X calls use two hosts (`api.twitter.com/2/tweets` for posts, `api.x.com/2/media/upload` for uploads) and only some error shapes are read. Pre-existing across `integrations/twitter.py`; a shared base URL and error parser would tidy it.
+  evidence: `integrations/twitter.py`. Low.
+  severity: low
+
+### Needs live account verification (Story 28.4)
+
+- That a real X account accepts a 2 to 4 image post through `create_tweet_with_media_ids` with the scopes existing connections hold (the single-image feed path already uploads media through the same `upload_media`), and that the order shown on X matches `media_refs`.
+- Whether image FINALIZE ever returns `processing_info` for `tweet_image` (docs say poll STATUS only when it does; the code does not poll).
+- The real `expires_after_secs` for uploaded images, to confirm the 23 hour reuse window.
+- The live error for a reused or expired media id, and for duplicate content after a lost response.

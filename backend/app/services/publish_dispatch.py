@@ -14,6 +14,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
+import httpx
+
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import PostFormat, Platform
 from app.integrations import meta as meta_integration
@@ -248,3 +250,103 @@ async def instagram_carousel_step(
         )
         return PublishStepResult(ref=ref)
     raise ValueError(f"unknown instagram carousel step action: {action}")
+
+
+class XMultiImageError(PlatformError):
+    """An X Multi-image failure whose ``message`` is already plain language.
+
+    Raised for problems PersonnaPress detects itself (an image that cannot be
+    loaded from storage), so the publisher shows the message alone instead of
+    an internal status code.
+    """
+
+    def __init__(self, message: str):
+        super().__init__("X", 422, message)
+
+
+X_MULTI_IMAGE_LOAD_FAILED = "An image in this X Multi-image post could not be loaded. Try publishing again."
+X_MULTI_IMAGE_UNSUPPORTED = "Each image in an X Multi-image post must be a PNG, JPG, or WEBP file under 5 MB."
+# X photo limit for ``tweet_image`` (docs.x.com media upload guide, 2026-11-30).
+X_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# Image types the media pool accepts (PNG, JPG, WEBP); X takes all three for
+# ``tweet_image``. Anything else falls back to JPEG, the existing feed default.
+_X_IMAGE_MIME_BY_EXTENSION = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+}
+_X_IMAGE_MIMES = frozenset(_X_IMAGE_MIME_BY_EXTENSION.values())
+
+
+def _x_image_mime(content_type: str, url: str) -> str:
+    """Pick the upload ``media_type`` from the storage response, then the URL."""
+    declared = (content_type or "").split(";")[0].strip().lower()
+    if declared in _X_IMAGE_MIMES:
+        return declared
+    path = url.split("?", 1)[0].split("#", 1)[0]
+    extension = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    return _X_IMAGE_MIME_BY_EXTENSION.get(extension, "image/jpeg")
+
+
+async def _load_x_image(image_url: str) -> tuple[bytes, str]:
+    """Read one image from PersonnaPress storage for an X upload.
+
+    A storage read, not an X call. Any failure becomes ``XMultiImageError``
+    with a plain message; the URL and the underlying error go to the logs only
+    through the publisher.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(image_url)
+        resp.raise_for_status()
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise XMultiImageError(X_MULTI_IMAGE_LOAD_FAILED) from exc
+    if not resp.content:
+        raise XMultiImageError(X_MULTI_IMAGE_LOAD_FAILED)
+    declared = (resp.headers.get("content-type", "") or "").split(";")[0].strip().lower()
+    # A declared type must be an image X accepts here (an HTML error page or a
+    # GIF is refused before any upload); a missing or generic type falls back
+    # to the URL extension.
+    if declared and declared != "application/octet-stream" and declared not in _X_IMAGE_MIMES:
+        raise XMultiImageError(X_MULTI_IMAGE_UNSUPPORTED)
+    if len(resp.content) > X_IMAGE_MAX_BYTES:
+        raise XMultiImageError(X_MULTI_IMAGE_UNSUPPORTED)
+    return resp.content, _x_image_mime(declared, image_url)
+
+
+@register_step(Platform.x.value, PostFormat.multi_image)
+async def x_multi_image_step(
+    action: str,
+    access_token: str,
+    image_url: Optional[str] = None,
+    text: str = "",
+    media_ids: Optional[list[str]] = None,
+) -> PublishStepResult:
+    """Run one step of an X Multi-image publish (Story 28.4).
+
+    The engine resolves one step per ``(platform, format)``, so this step
+    dispatches on ``action``:
+
+    - ``upload``: read ``image_url`` from storage, then upload it to X through
+      the existing chunked v2 flow (``upload_media``: initialize, append,
+      finalize). The ref is the X media id.
+    - ``post``: create ONE post with ``text`` and the ordered ``media_ids``.
+      The ref is the tweet id.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "upload":
+        if not image_url:
+            raise ValueError("x multi_image upload step needs an image_url")
+        image_bytes, mime_type = await _load_x_image(image_url)
+        media_id = await twitter_integration.upload_media(access_token, image_bytes, mime_type)
+        return PublishStepResult(ref=media_id, extra={"media_type": mime_type})
+    if action == "post":
+        if not media_ids:
+            raise ValueError("x multi_image post step needs media_ids")
+        tweet_id = await twitter_integration.create_tweet_with_media_ids(
+            access_token, text, list(media_ids)
+        )
+        return PublishStepResult(ref=tweet_id, extra={"media_ids": list(media_ids)})
+    raise ValueError(f"unknown x multi_image step action: {action}")

@@ -42,7 +42,7 @@ from app.db.repositories.campaign_posts import (
     upsert_campaign_post,
 )
 from app.schemas import content_schemas
-from app.services.publish_dispatch import InstagramCarouselError, resolve_step
+from app.services.publish_dispatch import InstagramCarouselError, XMultiImageError, resolve_step
 from app.services.pre_publish_validation import validate_post
 from app.services.post_formats import (
     available_formats,
@@ -878,25 +878,77 @@ def _record_time(record: dict) -> Optional[datetime]:
     return stamp
 
 
-def prune_instagram_carousel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
-    """Return the progress records a carousel retry may safely resume from.
+def _prune_media_progress(
+    progress: list, plan_names: set[str], now: datetime, *, terminal_prefix: str, reuse_window: timedelta
+) -> list:
+    """Return the progress records a media publish retry may safely resume from.
 
-    Records outside the current plan (an edited selection) are dropped. When the
-    carousel has not been published, the whole plan is rebuilt if any of its
-    records is older than the container reuse window or has no readable time,
-    because Instagram expires containers after 24 hours and a partly rebuilt
-    plan could publish a container that was never checked. A recorded publish
-    step is never dropped by age.
+    Shared by the Instagram Carousel (28.3) and X Multi-image (28.4)
+    publishers. Records outside the current plan (an edited selection) are
+    dropped. Until the terminal step (``terminal_prefix``) is recorded, the
+    whole plan is rebuilt when any record is older than ``reuse_window`` or has
+    no readable time, because the platform expires the intermediate ids
+    (containers, uploaded media) and a partly rebuilt plan could mix fresh and
+    expired ones. A recorded terminal step is never dropped by age.
     """
     kept = [record for record in progress if record.get("step") in plan_names]
-    if any(record["step"].startswith(_IG_CAROUSEL_PUBLISH_PREFIX) for record in kept):
+    if any(record["step"].startswith(terminal_prefix) for record in kept):
         return kept
-    cutoff = now - _INSTAGRAM_CONTAINER_REUSE_WINDOW
+    cutoff = now - reuse_window
     for record in kept:
         stamp = _record_time(record)
         if stamp is None or stamp < cutoff:
             return []
     return kept
+
+
+def prune_instagram_carousel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a carousel retry may safely resume from.
+
+    Instagram expires containers after 24 hours; see ``_prune_media_progress``.
+    """
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_IG_CAROUSEL_PUBLISH_PREFIX,
+        reuse_window=_INSTAGRAM_CONTAINER_REUSE_WINDOW,
+    )
+
+
+async def _resolve_media_images(
+    db: AsyncSession,
+    campaign,
+    media_refs: list,
+    slides: list,
+    *,
+    missing_reason: str,
+    not_image_reason: str,
+) -> tuple[Optional[list[tuple[str, str, Optional[str]]]], Optional[str]]:
+    """Resolve ``media_refs`` to ``(id, url, slide_text)`` in order, or a plain reason.
+
+    ``slide_text`` is ``slides[i].caption`` stripped (None when blank); each
+    publisher decides what it means (Instagram alt text, ignored on X).
+    """
+    ids: list[UUID] = []
+    for ref in media_refs:
+        try:
+            ids.append(UUID(str(ref)))
+        except (TypeError, ValueError):
+            return None, missing_reason
+    items = await get_media_items_by_ids(db, campaign.id, ids)
+    by_id = {item.id: item for item in items}
+    images: list[tuple[str, str, Optional[str]]] = []
+    for index, (ref, item_id) in enumerate(zip(media_refs, ids)):
+        item = by_id.get(item_id)
+        if item is None or not (item.url or "").strip():
+            return None, missing_reason
+        if (item.media_type or "image") != "image":
+            return None, not_image_reason
+        slide = slides[index] if index < len(slides) else None
+        text = ((slide.caption if slide is not None else None) or "").strip() or None
+        images.append((str(ref), item.url, text))
+    return images, None
 
 
 async def _resolve_carousel_images(
@@ -907,25 +959,44 @@ async def _resolve_carousel_images(
     ``slides[i].caption`` becomes image i's alt text: Instagram has no visible
     per-image caption, but carousel images accept ``alt_text``.
     """
-    ids: list[UUID] = []
-    for ref in media_refs:
-        try:
-            ids.append(UUID(str(ref)))
-        except (TypeError, ValueError):
-            return None, _IG_CAROUSEL_IMAGE_MISSING
-    items = await get_media_items_by_ids(db, campaign.id, ids)
-    by_id = {item.id: item for item in items}
-    images: list[tuple[str, str, Optional[str]]] = []
-    for index, (ref, item_id) in enumerate(zip(media_refs, ids)):
-        item = by_id.get(item_id)
-        if item is None or not (item.url or "").strip():
-            return None, _IG_CAROUSEL_IMAGE_MISSING
-        if (item.media_type or "image") != "image":
-            return None, _IG_CAROUSEL_NOT_IMAGE
-        slide = slides[index] if index < len(slides) else None
-        alt = ((slide.caption if slide is not None else None) or "").strip() or None
-        images.append((str(ref), item.url, alt))
-    return images, None
+    return await _resolve_media_images(
+        db,
+        campaign,
+        media_refs,
+        slides,
+        missing_reason=_IG_CAROUSEL_IMAGE_MISSING,
+        not_image_reason=_IG_CAROUSEL_NOT_IMAGE,
+    )
+
+
+async def _stamp_published_from_earlier_plan(
+    db: AsyncSession, campaign, *, platform: str, fmt: str, content: dict, post_id: str, permalink_resolver
+) -> None:
+    """Stamp a leg published with a post an EARLIER plan already created.
+
+    Used when ``publish_progress`` holds a terminal record from a plan that no
+    longer matches (the selection was edited after the post went live): the
+    leg must never post a second time and must not stay pending or failed.
+    Permalink resolution is best effort.
+    """
+    permalink = None
+    try:
+        permalink = await permalink_resolver(post_id)
+    except Exception:
+        permalink = None
+    await upsert_campaign_post(
+        db,
+        campaign_id=campaign.id,
+        client_id=campaign.client_id,
+        platform=platform,
+        post_format=fmt,
+        content=content,
+        status=CampaignPostStatus.published.value,
+        platform_post_id=post_id,
+        permalink=permalink,
+        published_at=utcnow(),
+    )
+    await clear_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt)
 
 
 async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, carousel_leg) -> str:
@@ -997,6 +1068,7 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
             record for record in progress
             if str(record.get("step", "")).startswith(_IG_CAROUSEL_PUBLISH_PREFIX)
             and record.get("step") not in plan_names
+            and record.get("ref")
         ]
         if published_elsewhere:
             # A carousel was already posted for an earlier version of this leg;
@@ -1007,25 +1079,12 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
                 "Instagram carousel already published for an earlier plan campaign=%s media_id=%s",
                 campaign.id, media_id,
             )
-            permalink = None
-            try:
-                permalink = await meta_integration.fetch_instagram_permalink(media_id, access_token)
-            except Exception:
-                permalink = None
-            await upsert_campaign_post(
-                db,
-                campaign_id=campaign.id,
-                client_id=campaign.client_id,
-                platform=platform,
-                post_format=fmt,
-                content=content,
-                status=CampaignPostStatus.published.value,
-                platform_post_id=media_id,
-                permalink=permalink,
-                published_at=utcnow(),
-            )
-            await clear_publish_failure(
-                db, campaign_id=campaign.id, platform=platform, post_format=fmt
+            async def _ig_permalink(post_id: str) -> Optional[str]:
+                return await meta_integration.fetch_instagram_permalink(post_id, access_token)
+
+            await _stamp_published_from_earlier_plan(
+                db, campaign, platform=platform, fmt=fmt, content=content,
+                post_id=media_id, permalink_resolver=_ig_permalink,
             )
             return "already_published"
         pruned = prune_instagram_carousel_progress(progress, plan_names, utcnow())
@@ -1072,16 +1131,236 @@ async def _active_instagram_carousel_leg(db: AsyncSession, campaign_id: UUID) ->
     to an active feed row never hijacks a feed publish. Only real
     ``CampaignPost`` rows count.
     """
+    return await _active_leg_with_format(db, campaign_id, Platform.instagram.value, PostFormat.carousel)
+
+
+async def _active_leg_with_format(
+    db: AsyncSession, campaign_id: UUID, platform: str, post_format: PostFormat
+) -> Optional[CampaignPost]:
+    """Return the platform's ONE active leg when its format is ``post_format``, else None.
+
+    Stray-safe: ``pick_active_campaign_post`` (published row first, else the
+    oldest) over the platform's real ``CampaignPost`` rows, so a stray media
+    row next to an active feed, poll, or thread row never hijacks that publish.
+    """
     rows: list[CampaignPost] = []
-    for fmt in available_formats(Platform.instagram.value):
-        leg = await get_campaign_post(db, campaign_id, Platform.instagram.value, fmt.value)
+    for fmt in available_formats(platform):
+        leg = await get_campaign_post(db, campaign_id, platform, fmt.value)
         if isinstance(leg, CampaignPost):
             rows.append(leg)
     active = pick_active_campaign_post(rows)
     if active is None:
         return None
     fmt_value = active.post_format.value if hasattr(active.post_format, "value") else active.post_format
-    return active if fmt_value == PostFormat.carousel.value else None
+    return active if fmt_value == post_format.value else None
+
+
+async def _active_x_multi_image_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the X leg when its ONE active format is multi_image, else None (Story 28.4)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.x.value, PostFormat.multi_image)
+
+
+# X Multi-image (Story 28.4). Uploaded media ids expire (the initialize and
+# finalize responses carry ``expires_after_secs``); like Instagram containers,
+# unposted uploads older than 23 hours are rebuilt rather than reused.
+_X_MEDIA_REUSE_WINDOW = timedelta(hours=23)
+_X_MULTI_IMAGE_STEP_PREFIX = "x_multi_image_"
+_X_MULTI_IMAGE_POST_PREFIX = "x_multi_image_post_"
+
+_X_MULTI_IMAGE_IMAGE_MISSING = "An image in this X Multi-image post is no longer available."
+_X_MULTI_IMAGE_NOT_IMAGE = "An X Multi-image post can only include images."
+_X_MULTI_IMAGE_UNEXPECTED = "X Multi-image publishing failed unexpectedly. Try publishing again."
+
+
+def _x_multi_image_fingerprint(images: list[tuple[str, str, Optional[str]]], caption: str, account: str) -> str:
+    """Short stable hash of the X account, ordered images, and caption.
+
+    Per-image text is not part of it: X never receives it, so editing it must
+    not discard recorded uploads.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"{account}\x1d".encode("utf-8"))
+    for media_id, url, _text in images:
+        hasher.update(f"{media_id}\x1f{url}\x1e".encode("utf-8"))
+    hasher.update((caption or "").encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_x_multi_image_step_calls(
+    *,
+    access_token: str,
+    account: str,
+    images: list[tuple[str, str, Optional[str]]],
+    caption: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for an X Multi-image post (Story 28.4).
+
+    ``images`` is ``[(media_item_id, image_url, _), ...]`` in ``media_refs``
+    order. One ``upload`` step per image, then ONE ``post`` step whose
+    ``media_ids`` the engine injects from the upload refs in that order.
+    ``account`` (the X handle) only feeds the fingerprint. Tokens live only in
+    kwargs, never in step names or recorded progress.
+    """
+    fingerprint = _x_multi_image_fingerprint(images, caption, account)
+    upload_names: list[str] = []
+    step_calls: list[dict] = []
+    for index, (_media_id, url, _text) in enumerate(images):
+        name = f"{_X_MULTI_IMAGE_STEP_PREFIX}upload_{index}_{fingerprint}"
+        upload_names.append(name)
+        step_calls.append(
+            {"name": name, "kwargs": {"action": "upload", "access_token": access_token, "image_url": url}}
+        )
+    step_calls.append(
+        {
+            "name": f"{_X_MULTI_IMAGE_POST_PREFIX}{fingerprint}",
+            "kwargs": {"action": "post", "access_token": access_token, "text": caption},
+            "refs_from": {"media_ids": upload_names},
+        }
+    )
+    return step_calls
+
+
+def prune_x_multi_image_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records an X Multi-image retry may safely resume from."""
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_X_MULTI_IMAGE_POST_PREFIX,
+        reuse_window=_X_MEDIA_REUSE_WINDOW,
+    )
+
+
+async def _publish_x_multi_image(db: AsyncSession, campaign, creds: dict, multi_leg) -> str:
+    """Publish an active X Multi-image leg through the resumable engine (Story 28.4).
+
+    Re-validates the leg (1 to 4 images from ``X_MULTI_IMAGE_RANGE``, caption
+    limit), resolves the ordered images from the media pool, prunes stale or
+    out-of-plan progress, then runs ``run_resumable_publish`` with the plan
+    from ``build_x_multi_image_step_calls``: N chunked uploads, then ONE post
+    with the ordered ``media_ids``. The engine stamps the tweet id, permalink,
+    and ``published`` on ``campaign_posts``; a retry never re-uploads a
+    recorded image or posts twice. Per-image text is never sent to X.
+
+    Returns ``"success"``; ``"already_published"`` for a published leg or a
+    post recorded under an earlier plan (the leg is then stamped with that
+    tweet); or a plain failure reason after marking the leg ``failed``. Writes
+    no ``PublishedPost`` row. ``creds`` is already decrypted and refreshed.
+    """
+    platform = Platform.x.value
+    fmt = PostFormat.multi_image.value
+    content = multi_leg.content or {}
+    media_refs = list(multi_leg.media_refs or [])
+
+    leg_status = multi_leg.status.value if hasattr(multi_leg.status, "value") else multi_leg.status
+    if leg_status == CampaignPostStatus.published.value:
+        return "already_published"
+
+    guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform, media_refs=media_refs)
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
+        return reason
+
+    try:
+        access_token = creds["access_token"]
+        handle = creds.get("handle")
+
+        async def _permalink_resolver(tweet_id: str) -> Optional[str]:
+            resolved_handle = handle
+            if not resolved_handle:
+                resolved_handle = await twitter_integration.get_user_handle(access_token)
+            # "unknown" is get_user_handle's failure sentinel; never stamp it.
+            if not resolved_handle or resolved_handle == "unknown":
+                return None
+            return f"https://x.com/{resolved_handle}/status/{tweet_id}"
+
+        parsed = content_schemas.parse_content(PostFormat.multi_image, content)
+        images, missing = await _resolve_media_images(
+            db,
+            campaign,
+            media_refs,
+            list(parsed.slides or []),
+            missing_reason=_X_MULTI_IMAGE_IMAGE_MISSING,
+            not_image_reason=_X_MULTI_IMAGE_NOT_IMAGE,
+        )
+        if missing is not None:
+            logger.warning("X multi-image blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        # The account feeds the plan fingerprint, so a reconnected X account
+        # never reuses media ids another account uploaded. Creds normally carry
+        # the handle; otherwise look it up once ("unknown" is the failure value).
+        account = handle
+        if not account:
+            looked_up = await twitter_integration.get_user_handle(access_token)
+            account = looked_up if looked_up and looked_up != "unknown" else ""
+            handle = account or None
+        step_calls = build_x_multi_image_step_calls(
+            access_token=access_token,
+            account=account,
+            images=images,
+            caption=parsed.caption,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        # Re-read the leg under a row lock so pruning works from the latest
+        # recorded progress, not the snapshot the dispatcher loaded.
+        fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+        source = fresh if isinstance(fresh, CampaignPost) else multi_leg
+        fresh_status = source.status.value if hasattr(source.status, "value") else source.status
+        if fresh_status == CampaignPostStatus.published.value:
+            # Another run published it after the dispatcher's snapshot.
+            return "already_published"
+        progress = list((source.meta or {}).get("publish_progress", []))
+        posted_elsewhere = [
+            record for record in progress
+            if str(record.get("step", "")).startswith(_X_MULTI_IMAGE_POST_PREFIX)
+            and record.get("step") not in plan_names
+            and record.get("ref")
+        ]
+        if posted_elsewhere:
+            tweet_id = posted_elsewhere[-1].get("ref")
+            logger.warning(
+                "X multi-image already posted for an earlier plan campaign=%s tweet_id=%s",
+                campaign.id, tweet_id,
+            )
+            await _stamp_published_from_earlier_plan(
+                db, campaign, platform=platform, fmt=fmt, content=content,
+                post_id=tweet_id, permalink_resolver=_permalink_resolver,
+            )
+            return "already_published"
+        pruned = prune_x_multi_image_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.multi_image,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except XMultiImageError as xe:
+        logger.error("X multi-image publish failed campaign=%s: %s", campaign.id, xe.message)
+        return await _fail(xe.message)
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error("X multi-image publish failed campaign=%s: %s", campaign.id, reason)
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "X multi-image publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_X_MULTI_IMAGE_UNEXPECTED)
 
 
 async def _capture_meta_post(
@@ -1633,6 +1912,13 @@ async def dispatch_publish_for_platform(
         elif platform == "webflow":
             await webflow_integration.publish_post(creds, campaign)
         elif platform == "x":
+            # An active Multi-image leg (Story 28.4) routes through the
+            # resumable engine first. The lookup is stray-safe, so a stray
+            # multi_image row never hijacks an active feed, poll, or thread.
+            multi_leg = await _active_x_multi_image_leg(db, campaign_id)
+            if multi_leg is not None:
+                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                return {platform: await _publish_x_multi_image(db, campaign, creds, multi_leg)}
             # Poll detection runs at the TOP of the x branch, before the legacy
             # feed logic. A non-None (c, x, poll) leg is proof poll is the active
             # X format (one-active-row, Story 27.6), so route it through the
@@ -1856,6 +2142,13 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 await webflow_integration.publish_post(creds, campaign)
 
             elif platform == "x":
+                # An active Multi-image leg (Story 28.4) routes through the
+                # resumable engine first; the lookup is stray-safe.
+                multi_leg = await _active_x_multi_image_leg(db, campaign_id)
+                if multi_leg is not None:
+                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    results[platform] = await _publish_x_multi_image(db, campaign, creds, multi_leg)
+                    continue
                 # Poll detection runs at the TOP of the x branch, before the
                 # legacy feed logic. A non-None (c, x, poll) leg is proof poll is
                 # the active X format (one-active-row, Story 27.6), so route it

@@ -816,7 +816,8 @@ def test_slide_caption_limits_and_hints():
     hint = slide_caption_hint("instagram", "carousel")
     assert "alt text" in hint
     assert "—" not in hint and "--" not in hint and "!" not in hint
-    assert slide_caption_hint("x", "multi_image") is None
+    # Story 28.4: X Multi-image has its own entry (per-image text is not published).
+    assert slide_caption_hint("x", "multi_image") is not None
 
 
 def test_validate_instagram_alt_text_boundary():

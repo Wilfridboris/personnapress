@@ -114,10 +114,16 @@ def media_count_range(platform: str, post_format) -> MediaCountRange | None:
 # text of image i and is capped here, below the 2,200 post caption limit.
 INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS = 1000
 
+# X Multi-image per-image text (Story 28.4). X has no per-image caption and the
+# publisher never sends ``content.slides[i].caption`` to X; only the post
+# caption becomes the tweet text. The note stays bounded at the X post length.
+X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS = 280
+
 # Per-image text limit for media formats whose per-image text has its own cap.
 # Pairs absent here fall back to the platform text hard limit.
 SLIDE_CAPTION_LIMITS: dict[tuple[str, str], int] = {
     ("instagram", "carousel"): INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS,
+    ("x", "multi_image"): X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS,
 }
 
 # Plain-language note shown next to the per-image text fields when the platform
@@ -126,6 +132,10 @@ SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
     ("instagram", "carousel"): (
         "Instagram does not show a caption on each image. The text you add to an "
         "image is published as its alt text, the description screen readers announce."
+    ),
+    ("x", "multi_image"): (
+        "X does not show a caption on each image. Only the post caption is published "
+        "on X; the text you add to an image stays in PersonnaPress as a note."
     ),
 }
 

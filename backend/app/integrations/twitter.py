@@ -199,6 +199,54 @@ async def create_tweet_with_media(access_token: str, text: str, media_id: str) -
     return tweet_id
 
 
+async def create_tweet_with_media_ids(access_token: str, text: str, media_ids: list[str]) -> str:
+    """Post one tweet attaching several uploaded images (Story 28.4). Returns the tweet ID.
+
+    One X v2 call: ``POST /2/tweets`` with ``media.media_ids``. X attaches the
+    media "in the order given" (Create Post reference, checked 2026-11-30), so
+    the caller passes the ids in ``media_refs`` order. X allows up to 4 photos
+    per post; the count is validated before this call. Mirrors ``create_tweet``'s
+    status handling and ``data.id`` extraction.
+    """
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://api.twitter.com/2/tweets",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "text": text or "",
+                "media": {"media_ids": list(media_ids)},
+            },
+        )
+    if resp.status_code == 429:
+        raise PlatformError("X", 429, "rate limit exceeded, please retry later")
+    if resp.status_code == 401:
+        raise PlatformError("X", 401, "X connection expired - reconnect your X account in Connections")
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        body = {}
+    if resp.status_code != 201:
+        errors = body.get("errors")
+        first_error = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+        detail = (
+            body.get("detail")
+            or body.get("title")
+            or first_error.get("message")
+            or "multi-image post creation failed"
+        )
+        raise PlatformError("X", resp.status_code, str(detail))
+    data = body.get("data")
+    tweet_id = data.get("id", "") if isinstance(data, dict) else ""
+    if not tweet_id:
+        raise PlatformError("X", 201, "multi-image post created but response missing data.id")
+    return tweet_id
+
+
 async def get_user_handle(access_token: str) -> str:
     """Fetch the authenticated user's Twitter handle."""
     async with httpx.AsyncClient(timeout=10.0) as client:

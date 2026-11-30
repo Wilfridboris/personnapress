@@ -4,6 +4,7 @@
 <!-- The "Verification Results (Story 28.1, 2026-11-30)" section and the inline notes that point to it are hand-recorded epic notes, not derived from planning docs. Carry them over verbatim on any regeneration (also recorded in 28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md). -->
 <!-- The "Decisions and API Surface (Story 28.2, 2026-11-30)" section and the inline notes that point to it are also hand-recorded; carry them over verbatim on any regeneration (also recorded in 28-2-media-items-manager-for-ordered-multi-image-posts.md and deferred-work.md). -->
 <!-- The "Decisions and API Surface (Story 28.3, 2026-11-30)" section is also hand-recorded; carry it over verbatim on any regeneration (also recorded in 28-3-publish-instagram-carousel.md and deferred-work.md). -->
+<!-- The "Decisions and API Surface (Story 28.4, 2026-11-30)" section is also hand-recorded; carry it over verbatim on any regeneration (also recorded in 28-4-publish-x-multi-image.md and deferred-work.md). -->
 
 Glossary: OQ-3 and OQ-4 are PRD open questions (LinkedIn multi-image range; Meta `config_id` scope names). FR-10 is the PRD requirement for LinkedIn multi-image publishing, built in Story 28.5. "Needs live account verification" is a list in `deferred-work.md` under the Story 28.1 section.
 
@@ -140,3 +141,22 @@ Editable campaign statuses for every write below: `pending_approval`, `approved`
 **Capture.** Non-feed: `campaign_posts` only (no `PublishedPost`). The engine stamps `platform_post_id` = the published Instagram media id (terminal publish step), `permalink` from `meta.fetch_instagram_permalink`, status `published`, and clears any stale `publish_failure`.
 
 **28.11 note.** Per-image text on Instagram is alt text, not a visible caption; the Approval Gate preview should label it as image description for Instagram.
+
+## Decisions and API Surface (Story 28.4, 2026-11-30)
+
+**X Multi-image is publishable.** `(x, multi_image)` is in `PUBLISHABLE_FORMATS_BY_PLATFORM` (`unpublishable_formats("x") == []`), with its `register_step` entry and routing in both dispatcher chains. Range stays 1 to 4 from `X_MULTI_IMAGE_RANGE`; over 4 is blocked pre-publish with "An X Multi-image post can have at most 4 images." Only LinkedIn multi_image is still gated (28.5).
+
+**X flow (re-verified 2026-11-30, settles the 28.1 open point).** Sources: [chunked media upload guide](https://docs.x.com/x-api/media/quickstart/media-upload-chunked) and [Create Post reference](https://docs.x.com/x-api/posts/create-post). Upload is three v2 endpoints, not `command=` params: `POST /2/media/upload/initialize` (JSON `media_type`, `total_bytes`, `media_category=tweet_image`; 5 MB photo limit), `POST /2/media/upload/{id}/append` (multipart `segment_index`, `media`, segments at most 5 MB), `POST /2/media/upload/{id}/finalize`; STATUS polling only when FINALIZE returns `processing_info`. The existing `twitter.upload_media` already does exactly this and is reused unchanged (contract test added). The post is `POST /2/tweets` with `media.media_ids` "in the order given"; the schema says up to 20 ids but the prose limit is 4 photos, which is what `X_MULTI_IMAGE_RANGE` enforces.
+
+**Per-image text.** Never sent to X. `SLIDE_CAPTION_LIMITS[("x", "multi_image")] = X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS` (280) and a `SLIDE_CAPTION_HINTS` note ("X does not show a caption on each image..."), surfaced through `media_limits` as in 28.3; no frontend code changed. X alt text through the media metadata endpoint is a deferred enhancement.
+
+**Pieces added (reusable for 28.5 LinkedIn Multi-image).**
+- `twitter.create_tweet_with_media_ids(access_token, text, media_ids)`: one call; reads `detail`, `title`, or `errors[0].message` from error bodies.
+- `publish_dispatch.x_multi_image_step` (one registered step, `action` = `upload` | `post`). `upload` reads the image from storage with `_load_x_image` (follows redirects; refuses empty, non-image, GIF, or over 5 MB bodies with a plain `XMultiImageError`; mime from Content-Type, else URL extension) then calls `upload_media`. 28.5 can mirror this: `upload` per image (LinkedIn image upload) then one `post` with `refs_from={"images": [...]}`.
+- Shared helpers in `services/publishing.py`, now used by both 28.3 and 28.4: `_active_leg_with_format(db, campaign_id, platform, post_format)` (stray-safe active-leg routing; 28.5 calls it with `linkedin`), `_resolve_media_images(..., missing_reason=, not_image_reason=)`, `_prune_media_progress(progress, plan_names, now, terminal_prefix=, reuse_window=)`, and `_stamp_published_from_earlier_plan(...)`. The Instagram wrappers keep their names and behavior.
+- X plan: `build_x_multi_image_step_calls` (N `x_multi_image_upload_{i}_{fp}` steps then `x_multi_image_post_{fp}` with `refs_from={"media_ids": [...]}`); fingerprint covers the X handle (looked up once when creds lack it), ordered image ids and URLs, and caption, but NOT per-image text (never sent). `prune_x_multi_image_progress` rebuilds unposted uploads older than 23 hours (X media ids expire).
+- `_publish_x_multi_image`: returns `already_published` for a published leg, re-checks `published` after the locked re-read, ignores earlier-plan post records without a ref, maps `XMultiImageError` to its plain message, `PlatformError` to "X returned N: ...", anything else to a fixed plain message. Token refresh happens in the dispatcher before the call, as for poll and thread.
+
+**Routing.** The X branch of `dispatch_publish` and `dispatch_publish_for_platform` checks `_active_x_multi_image_leg` FIRST (before the poll and thread checks), so a stray multi_image row never hijacks an active feed, poll, or thread leg.
+
+**Capture.** `campaign_posts` only: `platform_post_id` = tweet id, `permalink` = `https://x.com/{handle}/status/{id}` (None when the handle is unknown), status `published`, stale `publish_failure` cleared.

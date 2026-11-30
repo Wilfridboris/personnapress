@@ -65,10 +65,12 @@ def test_publish_readiness_and_messages():
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True
     assert is_format_publishable("instagram", "feed") is True
-    # Story 28.3: Instagram Carousel is publishable; multi_image waits for 28.4/28.5.
+    # Story 28.3: Instagram Carousel is publishable; Story 28.4: X Multi-image
+    # too. LinkedIn Multi-image waits for 28.5.
     assert is_format_publishable("instagram", "carousel") is True
     assert is_format_publishable("linkedin", "multi_image") is False
-    assert is_format_publishable("x", "multi_image") is False
+    assert is_format_publishable("x", "multi_image") is True
+    assert unpublishable_formats("x") == []
     assert is_format_publishable("wordpress", "feed") is True
     assert unpublishable_formats("instagram") == []
     assert unpublishable_formats("linkedin") == [PostFormat.multi_image]
@@ -809,34 +811,35 @@ def _conn(platform, creds):
 
 @pytest.mark.asyncio
 async def test_dispatch_publish_fails_multi_image_leg_and_posts_nothing():
-    # Story 28.3 made Instagram Carousel publishable; X Multi-image stays gated
-    # until Story 28.4, so it proves the dispatcher guard on dispatch_publish.
+    # Stories 28.3 and 28.4 made Instagram Carousel and X Multi-image
+    # publishable; LinkedIn Multi-image stays gated until Story 28.5, so it
+    # proves the dispatcher guard on dispatch_publish.
     from app.services.publishing import dispatch_publish
 
     campaign = _dispatch_campaign()
-    campaign.x_post = "X text"
-    leg = _cp("x", "multi_image", ["a", "b"], {"caption": "c"})
+    campaign.linkedin_post = "LI text"
+    leg = _cp("linkedin", "multi_image", ["a", "b"], {"caption": "c"})
 
     async def _get_leg(db, campaign_id, platform, post_format, for_update=False):
-        return leg if (platform, post_format) == ("x", "multi_image") else None
+        return leg if (platform, post_format) == ("linkedin", "multi_image") else None
 
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch(
             "app.services.publishing.get_connections_for_client",
-            AsyncMock(return_value=[_conn("x", {"access_token": "t"})]),
+            AsyncMock(return_value=[_conn("linkedin", {"access_token": "t"})]),
         ),
         patch("app.services.publishing.get_campaign_post", AsyncMock(side_effect=_get_leg)),
         patch("app.services.publishing.set_publish_failure", AsyncMock()) as fail,
-        patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock()) as tweet,
+        patch("app.services.publishing.linkedin_integration.create_ugc_post", AsyncMock()) as ugc,
     ):
         results = await dispatch_publish(AsyncMock(), campaign.id, uuid.uuid4())
 
-    assert results == {"x": "X Multi-image publishing is not available yet."}
-    tweet.assert_not_awaited()
+    assert results == {"linkedin": "LinkedIn Multi-image publishing is not available yet."}
+    ugc.assert_not_awaited()
     fail.assert_awaited_once()
     assert fail.await_args.kwargs["post_format"] == "multi_image"
-    assert fail.await_args.kwargs["reason"] == "X Multi-image publishing is not available yet."
+    assert fail.await_args.kwargs["reason"] == "LinkedIn Multi-image publishing is not available yet."
 
 
 @pytest.mark.asyncio
@@ -951,7 +954,9 @@ async def test_dispatch_stray_carousel_row_does_not_block_active_feed():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_x_multi_image_leg_is_blocked():
+async def test_dispatch_x_multi_image_leg_is_no_longer_blocked():
+    # Story 28.4: an X Multi-image leg routes to its publisher, never to the
+    # 28.2 "not available yet" guard and never to the legacy feed tweet.
     from app.services.publishing import dispatch_publish
 
     campaign = _dispatch_campaign()
@@ -969,16 +974,17 @@ async def test_dispatch_x_multi_image_leg_is_blocked():
         ),
         patch("app.services.publishing.get_campaign_post", AsyncMock(side_effect=_get_leg)),
         patch("app.services.publishing.set_publish_failure", AsyncMock()) as fail,
+        patch("app.services.publishing._publish_x_multi_image", AsyncMock(return_value="success")) as pub,
         patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock()) as tweet,
         patch("app.services.publishing.twitter_integration.create_tweet_with_media", AsyncMock()) as tweet_media,
     ):
         results = await dispatch_publish(AsyncMock(), campaign.id, uuid.uuid4())
 
-    assert results == {"x": "X Multi-image publishing is not available yet."}
+    assert results == {"x": "success"}
+    pub.assert_awaited_once()
     tweet.assert_not_awaited()
     tweet_media.assert_not_awaited()
-    fail.assert_awaited_once()
-    assert fail.await_args.kwargs["post_format"] == "multi_image"
+    fail.assert_not_awaited()
 
 
 @pytest.mark.asyncio

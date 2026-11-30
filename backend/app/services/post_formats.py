@@ -36,10 +36,13 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 )
 
 # Formats the dispatcher can actually publish today, per platform. Feed
-# everywhere, X poll and thread, and Instagram carousel (Story 28.3). Stories
-# 28.4 and 28.5 add multi_image here together with their registry steps.
+# everywhere, X poll and thread, Instagram carousel (Story 28.3), and X
+# multi_image (Story 28.4). Story 28.5 adds LinkedIn multi_image here together
+# with its registry step.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
-    Platform.x.value: frozenset({PostFormat.feed, PostFormat.poll, PostFormat.thread}),
+    Platform.x.value: frozenset(
+        {PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image}
+    ),
     Platform.linkedin.value: frozenset({PostFormat.feed}),
     Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel}),
     Platform.facebook_page.value: frozenset({PostFormat.feed}),
