@@ -53,7 +53,6 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const draggingRef = useRef(false);
-  const listRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLElement | null>(null);
   const currentIndexRef = useRef(-1);
   const wordsRef = useRef(words);
@@ -193,7 +192,6 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
         <p className="mt-4 text-sm text-graphite">No words to show yet.</p>
       ) : (
         <div
-          ref={listRef}
           role="listbox"
           aria-multiselectable="true"
           aria-label="Transcript words"
@@ -229,6 +227,7 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
               <p className="text-sm leading-relaxed text-ink break-words">
                 {line.words.map((w) => {
                   const position = positionByIndex.get(w.i) ?? -1;
+                  if (position < 0) return <span key={w.i}>{w.text} </span>;
                   const selected = span !== null && position >= span.first && position <= span.last;
                   return (
                     <span key={w.i}>

@@ -330,7 +330,7 @@ async def restore_recording_clip(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> ClipResponse:
-    """Restore a discarded clip: a suggestion goes back to review, a manual clip to accepted."""
+    """Restore a discarded clip as accepted (a restored suggestion is kept, never replaced by a new run)."""
     return await _change_status(client_id, recording_id, clip_id, current_user, db, clip_review.restore_clip)
 
 
@@ -390,6 +390,8 @@ async def edit_recording_clip(
     changed = clip_review.set_text(clip, title=title, hook=hook, hook_set=hook_set)
     response = ClipResponse.model_validate(clip)
     await _finish(db, changed)
+    if changed:
+        logger.info("clip text edited clip=%s", clip_id)
     return response
 
 
@@ -411,11 +413,7 @@ async def create_recording_clip(
         else:
             start, end = body.start_seconds, body.end_seconds
         start, end = clip_review.snap_and_bound(transcript, start, end)
-        title = (
-            clip_review.clean_title(body.title)
-            if body.title is not None and body.title.strip()
-            else clip_review.first_words_title(transcript, start, end)
-        )
+        title = clip_review.manual_title(body.title, transcript, start, end)
         hook = clip_review.clean_hook(body.hook)
     except ClipReviewError as exc:
         raise _review_http(exc)
@@ -436,4 +434,3 @@ async def create_recording_clip(
 
 
 __all__ = ["router"]
-

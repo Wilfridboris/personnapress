@@ -13,6 +13,9 @@ from app.services.clipping_limits import (
     PAUSE_THRESHOLD_MIN_SECONDS,
 )
 
+#: Upper bound for any source time in a request (a day; recordings are at most 4 hours).
+_MAX_SOURCE_SECONDS = 86_400.0
+
 ClipStatusValue = Literal["suggested", "accepted", "discarded"]
 ClipOriginValue = Literal["suggested", "manual"]
 
@@ -80,8 +83,10 @@ class PauseCleanupRequest(BaseModel):
 class ClipRangeRequest(BaseModel):
     """New trim range in source seconds (Story 31.5); the server snaps it to whole words."""
 
-    start_seconds: float = Field(ge=0, allow_inf_nan=False)
-    end_seconds: float = Field(gt=0, allow_inf_nan=False)
+    model_config = ConfigDict(extra="forbid")
+
+    start_seconds: float = Field(ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
+    end_seconds: float = Field(gt=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
 
 
 class ClipTextRequest(BaseModel):
@@ -102,8 +107,8 @@ class ManualClipRequest(BaseModel):
     #: Inclusive word indexes in the whole transcript (``TranscriptWord.i``).
     first_word: Optional[int] = Field(default=None, ge=0)
     last_word: Optional[int] = Field(default=None, ge=0)
-    start_seconds: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
-    end_seconds: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    start_seconds: Optional[float] = Field(default=None, ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
+    end_seconds: Optional[float] = Field(default=None, gt=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
     title: Optional[str] = Field(default=None, max_length=2000)
     hook: Optional[str] = Field(default=None, max_length=2000)
 

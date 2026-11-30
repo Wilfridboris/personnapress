@@ -1523,3 +1523,16 @@ Deferred from the Story 31.6 review. Decisions and API surface are in `epic-31-c
 - A pause cleanup change while `export_state` is `exporting` sets `export_stale`, but the running export (31.9 or 31.13) may finish and clear the flag with a file built from the old segments. 31.9 must snapshot the edit description (or its `updated_at`) at export start and keep `export_stale` true when the clip changed meanwhile; or refuse edits while exporting. Belongs to the export job, which does not exist yet. Severity medium.
 - No route calls `recompute_pause_cleanup_for_trim` yet: the trim route is Story 31.5. Until it ships no trim path exists, so nothing can drift; 31.5 must call it after setting the new range and turn `PauseCleanupError` into a 422 with the plain message (contract and tests are in `backend/tests/services/test_pause_cleanup.py`). Severity medium.
 - Like 31.2 to 31.4, the routes are tested by direct calls with a mocked session; no HTTP-level or PostgreSQL test exercises the row lock, the 422 body validation, or JSONB storage of `keep_segments`. Severity low.
+
+## Story 31.5: Clip review and trim
+
+Deferred from the Story 31.5 build and review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.5).
+
+- No real-browser check of the review workspace was run (time budget): real `<video>` seeking over removed pauses, the codec message on a file the element cannot play, pointer dragging of trim handles in Chromium, a screen reader on the handles, and the layout at 375 px. Only jsdom tests with a fake media element ran. Do it with a temporary harness page when 31.12 mounts the workspace. Severity medium.
+- Discarded clips count toward `MAX_CLIPS_PER_RECORDING` (200) and there is no route to delete a clip, so a recording at the cap cannot get another manual clip. A delete route (or not counting discarded clips) belongs with the Clips library (31.12). Severity low.
+- The suggestion run (`replace_suggested_clips`, 31.4) inserts clips without taking the recording row lock that the manual clip route takes, so a manual create racing a run's write can pass the 200 cap by the run's size. The run already caps itself at 20 candidates. Fix in the 31.4 job: lock the recording row before replacing. Severity low.
+- `POST .../clips` has no idempotency key: a double submit makes two identical manual clips (both can be discarded). Severity low.
+- `ReviewTranscript` renders every word of the transcript as one span (content-visibility skips off-screen layout) and re-renders the list on each selection change; very long recordings (40,000 words) may feel slow when selecting by keyboard. Virtualise or memoise lines if measured slow. Severity low.
+- A clip that is exported or linked to a Campaign can still be trimmed or discarded; only `export_stale` is set. 31.9 and 31.10 should decide whether to warn or block. Severity low.
+- `CLIP_MIN_SECONDS`/`CLIP_MAX_SECONDS` (`clipRange.ts`) and `TITLE_MAX`/`HOOK_MAX` (`ClipDetailsForm.tsx`) are hand copies of backend constants with no drift test (the server stays the authority and refuses with a plain message). Severity low.
+- One unidentified flaky failure appeared in a single full vitest run under load (859 tests; the rerun passed 859 of 859). Severity low.

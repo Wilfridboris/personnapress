@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Save, Undo2 } from "lucide-react";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
@@ -59,6 +59,10 @@ export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipT
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dragRef = useRef<"start" | "end" | null>(null);
+  const clipIdRef = useRef(clip.id);
+  useEffect(() => {
+    clipIdRef.current = clip.id;
+  }, [clip.id]);
   // A new clip, a newly saved range or newly loaded words reset the handles to the saved range.
   const rangeKey = `${clip.id}:${clip.start_seconds}:${clip.end_seconds}:${words.length}`;
   const [seenKey, setSeenKey] = useState(rangeKey);
@@ -73,14 +77,19 @@ export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipT
     }
   }
 
-  if (words.length === 0 || !savedSpan || !span) {
-    return <p className="text-sm text-graphite">The transcript words for this clip are still loading.</p>;
+  if (words.length === 0) {
+    return <p className="text-sm text-graphite">Trim needs the transcript words, which are not loaded.</p>;
+  }
+  if (!savedSpan || !span) {
+    return <p className="text-sm text-graphite">This clip&apos;s range has no transcript words, so it cannot be trimmed here.</p>;
   }
 
   const range = spanRange(words, span);
   const saved = spanRange(words, savedSpan);
-  const windowStart = Math.max(words[0].start, Math.min(saved.start, range.start) - CONTEXT_SECONDS);
-  const windowEnd = Math.min(words[words.length - 1].end, Math.max(saved.end, range.end) + CONTEXT_SECONDS);
+  // The window is the saved range plus context; it only grows to include a handle moved
+  // past it by keyboard, never by its own padding, so a drag never rescales the track under the pointer.
+  const windowStart = Math.max(words[0].start, Math.min(saved.start - CONTEXT_SECONDS, range.start));
+  const windowEnd = Math.min(words[words.length - 1].end, Math.max(saved.end + CONTEXT_SECONDS, range.end));
   const windowLength = Math.max(0.001, windowEnd - windowStart);
   const percent = (t: number) => ((t - windowStart) / windowLength) * 100;
   const changed = span.first !== savedSpan.first || span.last !== savedSpan.last;
@@ -139,15 +148,17 @@ export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipT
 
   async function save() {
     if (!span || problem || !changed) return;
+    const savingFor = clip.id;
     setSaving(true);
     setError(null);
     try {
       const result = await onSave(range.start, range.end);
+      if (clipIdRef.current !== savingFor) return; // another clip is shown now
       const snapped = wordSpanForRange(words, result.start_seconds, result.end_seconds);
       if (snapped) setSpan(snapped);
       setMessage(`Saved: ${formatSource(result.start_seconds)} to ${formatSource(result.end_seconds)}.`);
     } catch (e) {
-      setError(e instanceof APIError ? e.message : SAVE_ERROR);
+      if (clipIdRef.current === savingFor) setError(e instanceof APIError ? e.message : SAVE_ERROR);
     } finally {
       setSaving(false);
     }

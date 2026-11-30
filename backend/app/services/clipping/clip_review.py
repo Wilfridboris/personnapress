@@ -8,8 +8,11 @@ Status machine (``clips.status``)::
     accept   suggested -> accepted, accepted -> accepted (no change)
              discarded -> refused (restore first)
     discard  suggested | accepted -> discarded, discarded -> discarded (no change)
-    restore  discarded -> suggested (origin suggested) or accepted (origin manual);
-             any other status is returned unchanged
+    restore  discarded -> accepted; any other status is returned unchanged
+
+Restore keeps the clip (accepted): restoring is a choice to keep it, and a
+clip put back to ``suggested`` would be deleted by the next suggestion run,
+losing any trim or title made before it was discarded.
 
 Editing a ``suggested`` clip (trim, title, hook) accepts it: a later "Find
 clips again" run replaces only untouched suggestions (31.4), so the user's
@@ -24,7 +27,7 @@ from __future__ import annotations
 import math
 from typing import Optional
 
-from app.db.repositories.models import Clip, ClipOrigin, ClipStatus, utcnow
+from app.db.repositories.models import Clip, ClipStatus, utcnow
 from app.services.clipping.clip_time import round_time, to_micros
 from app.services.clipping.pause_cleanup import export_exists
 from app.services.clipping.suggestion_validation import HOOK_MAX_CHARS, TITLE_MAX_CHARS, sanitize_text
@@ -78,12 +81,10 @@ def discard_clip(clip: Clip) -> bool:
 
 
 def restore_clip(clip: Clip) -> bool:
-    """Bring a discarded clip back: a suggestion to review again, a manual clip as accepted."""
+    """Bring a discarded clip back as accepted (kept), whatever its origin."""
     if clip.status != ClipStatus.discarded.value:
         return False
-    clip.status = (
-        ClipStatus.accepted.value if clip.origin == ClipOrigin.manual.value else ClipStatus.suggested.value
-    )
+    clip.status = ClipStatus.accepted.value
     _touch(clip)
     return True
 
@@ -161,6 +162,11 @@ def set_text(clip: Clip, *, title: Optional[str] = None, hook: Optional[str] = N
         _accept_on_edit(clip)
         _touch(clip)
     return changed
+
+
+def manual_title(value: Optional[str], transcript: StoredTranscript, start: float, end: float) -> str:
+    """The given title cleaned, or the clip's first words when nothing is left after cleaning."""
+    return sanitize_text(value, TITLE_MAX_CHARS) or first_words_title(transcript, start, end)
 
 
 def first_words_title(transcript: StoredTranscript, start: float, end: float) -> str:

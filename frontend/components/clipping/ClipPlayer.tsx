@@ -65,13 +65,22 @@ export function ClipPlayer({
     onTimeRef.current = onSourceTime;
   });
 
+  // Keyed on the values that shape the timeline, so a saved title or status
+  // (a new clip object with the same range) does not rewind the preview.
+  const timelineKey = JSON.stringify([clip.id, clip.start_seconds, clip.end_seconds, clip.keep_segments]);
   const timeline = useMemo<ClipTimeline | null>(() => {
     try {
-      return timelineForClip(clip);
+      const [, start_seconds, end_seconds, keep_segments] = JSON.parse(timelineKey) as [
+        string,
+        number,
+        number,
+        Clip["keep_segments"],
+      ];
+      return timelineForClip({ start_seconds, end_seconds, keep_segments });
     } catch {
       return null;
     }
-  }, [clip]);
+  }, [timelineKey]);
   const timelineRef = useRef(timeline);
   useEffect(() => {
     timelineRef.current = timeline;
@@ -182,6 +191,9 @@ export function ClipPlayer({
     const target = event.target as HTMLElement;
     const onButton = target.tagName === "BUTTON";
     const onSlider = target instanceof HTMLInputElement && target.type === "range";
+    // Typing in a field (for example inside an overlay) keeps its own keys.
+    const typing = target.isContentEditable || (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) && !onSlider);
+    if (typing) return;
     if (event.key === " " && !onButton) {
       event.preventDefault();
       togglePlay();

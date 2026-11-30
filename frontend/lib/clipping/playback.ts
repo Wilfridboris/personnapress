@@ -6,9 +6,9 @@
  * `ClipTimeline` (CA-3); nothing here re-derives the mapping.
  *
  * Accuracy limits (documented in the epic context):
- * - The player polls the playhead once per animation frame (or per presented
- *   frame through `requestVideoFrameCallback`), about every 16 to 33 ms, and
- *   `timeupdate` alone fires only every 250 ms or so. A piece end can
+ * - The player polls the playhead once per animation frame (about every
+ *   16 ms at 60 Hz) while playing; `timeupdate` alone fires only every 250 ms
+ *   or so. A piece end can
  *   therefore be overshot by about one frame: up to ~33 ms of the removed
  *   pause is heard. Cuts keep 80 ms of padding on each speech side, so a word
  *   is never clipped by this; the jump is never made before the piece end.
@@ -66,6 +66,7 @@ export function displayClipTime(timeline: ClipTimeline, t: number): number {
 
 /** `0:07.3` style clip time (tenths). */
 export function formatClipTime(seconds: number): string {
+  if (!Number.isFinite(seconds)) seconds = 0;
   const tenths = Math.max(0, Math.round(seconds * 10));
   const m = Math.floor(tenths / 600);
   const s = (tenths - m * 600) / 10;

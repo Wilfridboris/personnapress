@@ -108,6 +108,8 @@ export function ClipReviewWorkspace({
   const [localFile, setLocalFile] = useState<File | null>(file);
   const [fileError, setFileError] = useState<string | null>(null);
   const [checkingFile, setCheckingFile] = useState(false);
+  const [recordingFailed, setRecordingFailed] = useState(false);
+  const [recordingAttempt, setRecordingAttempt] = useState(0);
   const transcriptRef = useRef<ReviewTranscriptHandle>(null);
   const genRef = useRef(0);
 
@@ -146,6 +148,8 @@ export function ClipReviewWorkspace({
       let offset: number | null = 0;
       while (offset !== null && gen === genRef.current) {
         const page = await transcriptApi.transcript(clientId, recordingId, { offset, limit: transcriptPageSize });
+        // A page that does not move forward ends the read (never loop).
+        if (page.next_offset !== null && page.next_offset <= offset) throw new Error("transcript paging stalled");
         all.push(...page.words);
         for (const s of page.segments) {
           if (seen.has(s.first_word)) continue;
@@ -183,6 +187,9 @@ export function ClipReviewWorkspace({
     setNotice(null);
     setLocalFile(file);
     setFileError(null);
+    setBusyIds(new Set());
+    setCheckingFile(false);
+    setRecordingFailed(false);
   }
 
   useEffect(() => {
@@ -190,16 +197,21 @@ export function ClipReviewWorkspace({
     const gen = genRef.current;
     recordingApi
       .get(clientId, recordingId)
-      .then((r) => {
-        if (gen === genRef.current) setRecording(r);
-      })
-      .catch(() => undefined);
+      .then(
+        (r) => {
+          if (gen === genRef.current) setRecording(r);
+        },
+        () => {
+          if (gen === genRef.current) setRecordingFailed(true);
+        },
+      );
     void loadClips();
     void loadTranscript();
     return () => {
       genRef.current += 1;
     };
-  }, [recordingApi, clientId, recordingId, loadClips, loadTranscript]);
+    // recordingAttempt: "Try again" after a failed recording read re-runs the loads.
+  }, [recordingApi, clientId, recordingId, loadClips, loadTranscript, recordingAttempt]);
 
   const clipList = clips.state === "ready" ? clips.value : [];
   const selected = clipList.find((c) => c.id === selectedId) ?? null;
@@ -373,6 +385,22 @@ export function ClipReviewWorkspace({
                 <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
                   {checkingFile ? "Checking the file." : ""}
                 </p>
+                {recordingFailed && (
+                  <div role="alert" className="space-y-3 text-sm text-ink">
+                    <p>The recording details could not be loaded, so the file cannot be checked.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecordingFailed(false);
+                        setRecordingAttempt((n) => n + 1);
+                      }}
+                      className={BUTTON + " bg-paper text-ink hover:bg-ink hover:text-paper"}
+                    >
+                      <RotateCcw className="size-4" aria-hidden="true" />
+                      Load the recording again
+                    </button>
+                  </div>
+                )}
                 {fileError && (
                   <p role="alert" className="text-sm text-ink">
                     {fileError}

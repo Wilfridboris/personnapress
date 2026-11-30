@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Save } from "lucide-react";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
@@ -32,19 +32,31 @@ export function ClipDetailsForm({ clip, onSave, disabled = false }: ClipDetailsF
     setSeenKey(savedKey);
     setTitle(clip.title);
     setHook(clip.hook ?? "");
+    if (!seenKey.startsWith(`${clip.id}:`)) setMessage(null);
   }
+  const clipIdRef = useRef(clip.id);
+  useEffect(() => {
+    clipIdRef.current = clip.id;
+  }, [clip.id]);
   const changed = title !== clip.title || hook !== (clip.hook ?? "");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!changed || saving) return;
+    const savingFor = clip.id;
     setSaving(true);
     setMessage(null);
     try {
-      await onSave({ title, hook });
+      const saved = await onSave({ title, hook });
+      if (clipIdRef.current !== savingFor) return;
+      // The server cleans the text (no emoji or dashes); show what it stored.
+      setTitle(saved.title);
+      setHook(saved.hook ?? "");
       setMessage("Title and hook saved.");
     } catch (e) {
-      setMessage(e instanceof APIError ? e.message : "The title and hook could not be saved. Try again.");
+      if (clipIdRef.current === savingFor) {
+        setMessage(e instanceof APIError ? e.message : "The title and hook could not be saved. Try again.");
+      }
     } finally {
       setSaving(false);
     }

@@ -12,7 +12,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.db.repositories.models import Clip, SourceRecording, utcnow
+from app.db.repositories.models import Clip, SourceRecording
 from app.schemas.clip import ClipRangeRequest, ClipTextRequest, ManualClipRequest
 from app.services.clipping import clip_review
 from app.services.clipping.clip_review import ClipReviewError
@@ -105,7 +105,7 @@ async def _call(patches, coro_factory):
         ("discard", "suggested", "suggested", "discarded", True),
         ("discard", "accepted", "manual", "discarded", True),
         ("discard", "discarded", "suggested", "discarded", False),
-        ("restore", "discarded", "suggested", "suggested", True),
+        ("restore", "discarded", "suggested", "accepted", True),
         ("restore", "discarded", "manual", "accepted", True),
         ("restore", "accepted", "suggested", "accepted", False),
     ],
@@ -372,6 +372,7 @@ async def test_manual_clip_from_times_with_title_and_recording_lock(owner, db):
         (dict(first_word=0, last_word=239), "CLIP_TOO_LONG"),
         (dict(first_word=200, last_word=400), "INVALID_RANGE"),
         (dict(start_seconds=200.0, end_seconds=230.0), "RANGE_NO_WORDS"),
+        (dict(first_word=20, last_word=60, title=" \U0001F680 "), None),
     ],
 )
 async def test_manual_clip_refusals(owner, db, body, code):
@@ -379,6 +380,11 @@ async def test_manual_clip_refusals(owner, db, body, code):
 
     user_id, client = owner
     rec = _recording(client.id, user_id)
+    if code is None:  # a title cleaned to nothing falls back to the first words
+        res, _ = await _call(_patches(client, rec), lambda: create_recording_clip(
+            client.id, rec.id, ManualClipRequest(**body), _user(user_id), db))
+        assert res.title.startswith("w20 w21")
+        return
     with pytest.raises(HTTPException) as exc:
         await _call(_patches(client, rec), lambda: create_recording_clip(
             client.id, rec.id, ManualClipRequest(**body), _user(user_id), db))
@@ -414,7 +420,8 @@ async def test_manual_clip_without_transcript_is_409(owner, db):
 @pytest.mark.parametrize(
     "body",
     [dict(), dict(first_word=1), dict(start_seconds=1.0), dict(first_word=1, last_word=2, start_seconds=0, end_seconds=5),
-     dict(first_word=-1, last_word=2), dict(start_seconds=float("nan"), end_seconds=5)],
+     dict(first_word=-1, last_word=2), dict(start_seconds=float("nan"), end_seconds=5),
+     dict(start_seconds=0, end_seconds=1e305)],
 )
 def test_manual_clip_request_needs_exactly_one_complete_range(body):
     with pytest.raises(ValidationError):
@@ -422,6 +429,28 @@ def test_manual_clip_request_needs_exactly_one_complete_range(body):
 
 
 # ── Pure rules ──────────────────────────────────────────────────────────────
+
+
+def test_range_request_rejects_huge_times_and_unknown_fields():
+    for body in (dict(start_seconds=0, end_seconds=1e305), dict(start_seconds=0, end_seconds=20, status="accepted")):
+        with pytest.raises(ValidationError):
+            ClipRangeRequest(**body)
+
+
+async def test_edit_with_an_omitted_hook_keeps_it_and_discarded_is_409(owner, db):
+    from app.routers.clips import edit_recording_clip
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _clip(rec)
+    res, _ = await _call(_patches(client, rec, clip), lambda: edit_recording_clip(
+        client.id, rec.id, clip.id, ClipTextRequest(title="New"), _user(user_id), db))
+    assert res.title == "New" and res.hook == "Listen"
+    gone = _clip(rec, status="discarded")
+    with pytest.raises(HTTPException) as exc:
+        await _call(_patches(client, rec, gone), lambda: edit_recording_clip(
+            client.id, rec.id, gone.id, ClipTextRequest(title="New"), _user(user_id), db))
+    assert exc.value.status_code == 409 and exc.value.detail["error"]["code"] == "CLIP_DISCARDED"
 
 
 def test_snap_and_bound_rejects_reversed_and_negative_ranges():
