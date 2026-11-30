@@ -109,6 +109,42 @@ def document_post_recorded(leg) -> bool:
         for record in meta.get("publish_progress") or []
         if isinstance(record, dict)
     )
+
+
+# FN-6: plain refusal while a LinkedIn Document publish is running.
+DOCUMENT_PUBLISH_IN_FLIGHT_MESSAGE = (
+    "The PDF cannot be created again while this LinkedIn Document is being published. "
+    "Wait for publishing to finish."
+)
+_DOCUMENT_STEP_PREFIX = "li_document_"
+
+
+def document_publish_in_flight(leg, now_epoch: Optional[float] = None) -> bool:
+    """True when a LinkedIn Document publish has started on this leg and not settled (FN-6).
+
+    Any of: an unexpired run-level claim, an attempt marker, or a recorded
+    Document step (upload, ready or post). A publish failure keeps its upload
+    and ready records for the next retry, so the PDF stays pinned to them
+    until the leg is switched away from Document or the upload is discarded.
+    """
+    meta = leg.meta if isinstance(getattr(leg, "meta", None), dict) else {}
+    claim = meta.get("publish_claim")
+    if isinstance(claim, dict):
+        now_epoch = now_epoch if now_epoch is not None else datetime.now(timezone.utc).timestamp()
+        try:
+            if float(claim.get("expires_at", 0)) > now_epoch:
+                return True
+        except (TypeError, ValueError):
+            pass
+    if meta.get("publish_attempt"):
+        return True
+    return any(
+        str(record.get("step", "")).startswith(_DOCUMENT_STEP_PREFIX)
+        for record in meta.get("publish_progress") or []
+        if isinstance(record, dict)
+    )
+
+
 DOCUMENT_PDF_MISSING_MESSAGE = (
     "The LinkedIn Document PDF is no longer attached to this post. Create the PDF again, then publish."
 )
@@ -251,6 +287,14 @@ async def _reference_render(db, campaign, platform, content, rendered, fingerpri
     # format or regenerated meanwhile (the content no longer matches).
     await lock_campaign_media(db, campaign.id)
     locked = await lock_document_leg(db, campaign.id, platform)
+    locked_status = getattr(getattr(locked, "status", None), "value", getattr(locked, "status", None))
+    if locked is not None and (locked_status == "published" or document_publish_in_flight(locked)):
+        # FN-6: never repoint a published leg, or one a publish is uploading
+        # or posting, at a new PDF (the old one may be live on LinkedIn).
+        logger.info("document render: leg is published or publishing, discarding campaign=%s", campaign.id)
+        if render_state(locked).get("url") != url:
+            await _delete_objects_quietly([object_path])
+        return False
     if locked is None or content_fingerprint(locked.content or {}) != fingerprint:
         logger.info("document render: leg changed during render, discarding campaign=%s", campaign.id)
         current = render_state(locked) if locked is not None else {}

@@ -55,6 +55,8 @@ from app.services.document_render import (
     RENDER_PENDING,
     RENDER_READY,
     DOCUMENT_PDF_STALE_MESSAGE,
+    DOCUMENT_PUBLISH_IN_FLIGHT_MESSAGE,
+    document_publish_in_flight,
     document_publish_blocker,
     drop_document_items,
     lock_document_leg,
@@ -628,6 +630,10 @@ _DOCUMENT_REGENERATE_STATUSES = frozenset(
 )
 
 
+# Job statuses of a publish that has not settled yet.
+_ACTIVE_JOB_STATUSES = frozenset({"pending", "in_progress"})
+
+
 def _format_is_locked(status) -> bool:
     """A platform's Post Format is immutable once that leg is published."""
     value = status.value if hasattr(status, "value") else status
@@ -1150,6 +1156,19 @@ async def regenerate_campaign_document(
         # Re-read under the row lock so a render finishing right now cannot
         # overwrite this request's pending state afterwards.
         row = await lock_document_leg(db, campaign_id, platform) or row
+        # FN-6: a publish uploading or posting this PDF pins it until it settles.
+        publish_job = await get_publish_job_for_campaign(db, campaign_id)
+        job_active = publish_job is not None and getattr(publish_job, "status", None) in _ACTIVE_JOB_STATUSES
+        if _format_is_locked(row.status) or job_active or document_publish_in_flight(row):
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={"error": {
+                    "code": "DOCUMENT_PUBLISHING",
+                    "message": DOCUMENT_PUBLISH_IN_FLIGHT_MESSAGE,
+                    "detail": {},
+                }},
+            )
         if redraft:
             row.content = {}
         mark_render_pending(row)

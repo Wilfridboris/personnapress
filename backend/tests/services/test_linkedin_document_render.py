@@ -598,13 +598,14 @@ def _route_campaign(status="pending_approval"):
     return SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status=status)
 
 
-def _route_patches(campaign, user_id, rows, job=None):
+def _route_patches(campaign, user_id, rows, job=None, publish_job=None):
     return (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))),
         patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=rows)),
         patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=job)),
         patch("app.routers.campaigns.post_format_file_messages", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.get_publish_job_for_campaign", AsyncMock(return_value=publish_job)),
     )
 
 
@@ -931,3 +932,83 @@ def test_pdf_rendered_before_the_layout_polish_still_publishes():
     meta["document_render"]["client_name"] = "Northwind Studio"
     named = _state_for(_doc_leg(meta=meta, media_refs=[item_id]), job_active=False)
     assert named.document.client_name == "Northwind Studio"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta,publish_job",
+    [
+        ({"publish_progress": [{"step": "li_document_upload_abc", "ref": "urn:li:document:D1", "done_at": "x"}]}, None),
+        ({"publish_claim": {"token": "t", "expires_at": 9_999_999_999, "claimed_at": "x"}}, None),
+        ({"publish_attempt": {"step": "li_document_post_abc", "started_at": "x"}}, None),
+        ({}, SimpleNamespace(status="in_progress")),
+        ({}, SimpleNamespace(status="pending")),
+    ],
+    ids=["upload-recorded", "claim-held", "attempt-marker", "job-running", "job-queued"],
+)
+async def test_regenerate_is_refused_while_a_publish_is_in_flight(meta, publish_job):
+    """FN-6: the PDF a publish is uploading or posting cannot be replaced."""
+    from contextlib import ExitStack
+
+    from fastapi import HTTPException
+
+    from app.routers.campaigns import regenerate_campaign_document
+    from app.schemas.campaign import RegenerateDocumentRequest
+    from app.services.document_render import DOCUMENT_PUBLISH_IN_FLIGHT_MESSAGE
+
+    user_id = uuid.uuid4()
+    campaign = _route_campaign(status="approved")
+    leg = _doc_leg(meta={"document_render": {"status": "ready"}, **meta})
+    with ExitStack() as stack:
+        for p in _route_patches(campaign, user_id, [leg], publish_job=publish_job):
+            stack.enter_context(p)
+        stack.enter_context(patch("app.routers.campaigns.lock_document_leg", AsyncMock(return_value=leg)))
+        create = stack.enter_context(patch("app.routers.campaigns.create_job", AsyncMock()))
+        with pytest.raises(HTTPException) as exc:
+            await regenerate_campaign_document(
+                campaign_id=campaign.id, platform="linkedin", background_tasks=MagicMock(),
+                body=RegenerateDocumentRequest(redraft=False),
+                current_user={"user_id": str(user_id)}, db=AsyncMock(),
+            )
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["message"] == DOCUMENT_PUBLISH_IN_FLIGHT_MESSAGE
+    assert leg.meta["document_render"]["status"] == "ready"
+    create.assert_not_awaited()
+
+
+def test_publish_in_flight_ignores_an_expired_claim():
+    from app.services.document_render import document_publish_in_flight
+
+    leg = SimpleNamespace(meta={"publish_claim": {"token": "t", "expires_at": 100.0}})
+    assert document_publish_in_flight(leg, now_epoch=200.0) is False
+    assert document_publish_in_flight(leg, now_epoch=50.0) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,meta",
+    [
+        ("published", {}),
+        ("pending", {"publish_progress": [{"step": "li_document_ready_abc", "ref": "urn:li:document:D1"}]}),
+    ],
+    ids=["published", "publishing"],
+)
+async def test_reference_render_never_repoints_a_published_or_publishing_leg(status, meta):
+    """FN-6: a render finishing during a publish leaves the leg and its PDF alone."""
+    from app.services import document_render as dr
+
+    leg = _doc_leg(meta={"document_render": {"status": "ready", "url": "https://s/old.pdf"}, **meta},
+                   media_refs=["old-id"])
+    leg.status = status
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4())
+    with patch.object(dr, "lock_campaign_media", AsyncMock()), \
+            patch.object(dr, "lock_document_leg", AsyncMock(return_value=leg)), \
+            patch.object(dr, "create_media_item", AsyncMock()) as create, \
+            patch.object(dr, "_delete_objects_quietly", AsyncMock()) as delete:
+        written = await dr._reference_render(
+            AsyncMock(), campaign, "linkedin", MagicMock(), MagicMock(), "fp", "https://s/new.pdf", "c/new.pdf"
+        )
+    assert written is False
+    create.assert_not_awaited()
+    delete.assert_awaited_once_with(["c/new.pdf"])
+    assert leg.media_refs == ["old-id"]
