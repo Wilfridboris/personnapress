@@ -77,6 +77,10 @@ function makeCampaign(overrides: Partial<Campaign> = {}): Campaign {
     roadmap_id: null,
     created_at: "2026-07-01T10:00:00Z",
     updated_at: "2026-07-01T10:00:00Z",
+    generation_job_status: null,
+    instagram_caption: null,
+    facebook_post: null,
+    threads_post: null,
     ...overrides,
   };
 }
