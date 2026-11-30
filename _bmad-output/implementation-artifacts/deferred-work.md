@@ -940,10 +940,12 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-5-resumable-multi-step-publish-orchestration.md`
   summary: `run_resumable_publish` has no concurrency guard, so two overlapping runs for the same `(campaign_id, platform, post_format)` can both read the same `publish_progress`, both execute the same step, and double-post.
   evidence: Raised by the blind + edge-case reviews. Not exposed today because the engine is not yet wired into the live dispatcher/workers (single-job execution per campaign). Address when 27.9/27.10 wire the engine live: add an advisory lock or `SELECT ... FOR UPDATE` on the leg before the resume read.
+  status: FIXED by engine hardening (206175b, 2026-11-30): run-level lease claim in meta.publish_claim; a second run raises PublishAlreadyRunningError before any platform call.
 
 - source_spec: `_bmad-output/implementation-artifacts/27-5-resumable-multi-step-publish-orchestration.md`
   summary: Publish-then-record is at-least-once, not exactly-once: a crash between a successful external step call and its `set_publish_progress` commit re-runs that step on resume (the step is not yet in `publish_progress`), double-posting that one leg.
   evidence: Inherent to any external-call + local-record design without platform idempotency; the spec's "never double-post" guarantee covers steps already recorded, not a step whose external call succeeded but whose progress commit was lost. Reviewers (blind, edge-case, verification-gap) flagged the non-atomic boundary. Fix belongs to live wiring (27.9/27.10) via a platform idempotency key or client-side dedup on the X API call.
+  status: PARTLY FIXED (206175b, 31a2e99): the post step now writes meta.publish_attempt before the call, so a crash or lost answer never re-posts silently; the run stops with outcome_unknown until reconcile or an explicit "Post again anyway". Exactly-once is still impossible without a platform idempotency key.
 
 - source_spec: `_bmad-output/implementation-artifacts/27-5-resumable-multi-step-publish-orchestration.md`
   summary: No live-DB integration test proves `set_publish_progress`'s `jsonb_set` actually round-trips `publish_progress` and leaves sibling `meta` keys intact; coverage is compiled-SQL-string assertions plus mocked-writer unit tests.
@@ -977,6 +979,7 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-9-publish-x-poll.md`
   summary: A campaign_posts leg marked failed (meta.publish_failure set) that later succeeds on retry is correctly stamped status=published, but the stale meta.publish_failure block is not cleared, so a published leg can retain a misleading failure record.
   evidence: run_resumable_publish's terminal success path upserts status=published without touching meta, and _publish_x_poll only writes publish_failure on the failure path. No current reader consumes publish_failure (status is the source of truth), but the format-aware Approval Gate / retry UX in Story 27.11 may surface it. Fixing cleanly means clearing meta.publish_failure on a successful stamp, which touches the engine boundary 27.9 was scoped not to modify. Low severity observability only.
+  status: FIXED earlier by f9e5dcb (clear_publish_failure on the published stamp); re-verified 2026-11-30.
 
 - source_spec: `_bmad-output/implementation-artifacts/27-10-publish-x-thread-with-partial-failure-handling.md`
   summary: Thread publishing fires every post as a back-to-back X write with no inter-post pacing, so a long thread can hit a 429 mid-sequence; the legacy feed path paces X writes at ~2s but run_resumable_publish does not.
@@ -984,6 +987,7 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-10-publish-x-thread-with-partial-failure-handling.md`
   summary: The resumable engine's per-step tweet call and its set_publish_progress write are not atomic, so a crash after a successful create_tweet but before the progress commit can re-post that tweet on retry, duplicating it mid-thread.
   evidence: run_resumable_publish posts a tweet, then persists publish_progress; the window between the two is where crash-recovery can replay a step. This is an inherent Story 27.5 engine property (poll has the same single-step window); thread's N steps widen the exposure to N windows. No X idempotency key is used. The crash-safety comment claims "no duplicates" which holds only for a clean process; a hard crash in the window can duplicate.
+  status: PARTLY FIXED (206175b): each thread post is flagged non_idempotent, so a lost answer stops the thread with outcome_unknown instead of re-posting; confirmation clears it.
 - source_spec: `_bmad-output/implementation-artifacts/27-10-publish-x-thread-with-partial-failure-handling.md`
   summary: Thread length is unbounded. ThreadContent validates only non-empty posts, so a pathologically large thread fires an unbounded number of sequential X writes and grows publish_progress/content JSONB without a ceiling; X's own thread/reply limits are not pre-flighted.
   evidence: schemas/content_schemas.py ThreadContent enforces posts non-empty only; 27.10's frozen Boundaries mark "max posts" as Ask-First / out of scope and defer structural business rules to the 27.8 validation framework. A max-posts rule belongs in 27.8's pre-publish validation so an over-long thread is blocked before any tweet is posted rather than failing mid-sequence.
@@ -1101,14 +1105,17 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
   summary: No run-level lock across a whole resumable publish. Two overlapping runs of the same leg (scheduled fire plus manual retry) can both create containers. Pre-existing engine design shared with X poll and thread; 28.3 narrows it by re-reading progress under `for_update` before pruning.
   evidence: `run_resumable_publish` commits after every step (releasing the row lock); the publish routes create one job per request.
+  status: FIXED (206175b): run-level claim across the whole publish, renewed before every step.
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
   summary: A crash or lost response between a successful `media_publish` and its progress record leaves the carousel live but unrecorded. The retry then sees the parent container as PUBLISHED and fails the leg with a plain "already published, check your profile" message (no duplicate post, but the media id and permalink are not captured). Recovering the media id needs live verification of what the container or `/{ig-user-id}/media` returns.
   evidence: `_await_instagram_container_ready` maps PUBLISHED to a plain error; `publish_instagram_container` is one call with no pre-check.
+  status: PARTLY FIXED (206175b): Instagram reconcile reads the container status (FINISHED means safe to publish again); PUBLISHED still cannot recover the media id without live verification, so the user is asked to check.
   severity: low
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
   summary: The readiness wait (up to 4 minutes) runs inline in the publish job, so platforms dispatched after Instagram in the same job wait for it. No DB row lock is held during the wait. A deferred re-check job would remove the wait.
   evidence: `dispatch_publish` loops platforms sequentially; `INSTAGRAM_CONTAINER_POLL_*` in `app/services/publish_dispatch.py`.
+  status: OPEN, owned by Epic 29 Story 29.3 (durable processing-aware job).
   severity: low
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
   summary: Child containers are not polled before the parent is created; only the parent is polled. Fine for images per Meta's flow; video children (out of scope) would need per-child readiness.
@@ -1181,10 +1188,12 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
   summary: A lost response after X created the tweet (timeout after the 201) leaves the post live but unrecorded; a retry posts again or X rejects it as duplicate content and the leg stays failed. Same engine design as X thread and poll (commit after each recorded step, no post lookup).
   evidence: `create_tweet_with_media_ids` 15 s timeout; `run_resumable_publish` records only after the step returns. Pre-existing engine gap shared with 27.9 and 27.10.
+  status: FIXED (206175b, 31a2e99): unknown outcome guard; a retry needs "Post again anyway". No X reconcile (no existing lookup call).
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
   summary: No run-level lock across a whole publish: two overlapping runs of one X Multi-image leg can both upload and post. 28.4 narrows it by re-checking `published` and re-reading progress under `for_update`, like 28.3.
   evidence: Same item as the 28.3 run-level lock entry above.
+  status: FIXED (206175b).
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-4-publish-x-multi-image.md`
   summary: If X rejects recorded media ids at post time (for example expired early), every retry reuses them until the 23 hour reuse window passes. Uploads are not discarded on a post-step 400.
@@ -1232,10 +1241,12 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
   summary: A lost response after LinkedIn created the post (timeout after the 201) leaves it unrecorded; a retry posts again. Same engine design as X multi-image, poll and thread.
   evidence: `run_resumable_publish` records only after the step returns. Medium.
+  status: FIXED (206175b, 31a2e99): unknown outcome guard; no LinkedIn reconcile (no existing lookup call).
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
   summary: No run-level lock across a whole publish, and the leg row lock is taken before up to 20 uploads plus the post. Same pattern as 28.3 and 28.4.
   evidence: `_publish_linkedin_multi_image` re-read with `for_update=True`. Medium.
+  status: FIXED (206175b) for the run-level part.
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
   summary: Uploads are fingerprinted as one ordered set, so swapping or removing one image re-uploads every image. A per-image fingerprint would let a retry keep unchanged uploads.
@@ -1339,6 +1350,7 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/28-7-publish-facebook-image-story.md`
   summary: A timeout after Meta accepted `photo_stories` (response lost) records no publish step, so a retry can post a second Story. Reconcile on retry by listing `GET /{page-id}/stories` for the recorded photo (`media_id`) before posting again.
   evidence: The resumable engine records a step only after a response; the same lost-response window exists for every Instagram, X, and LinkedIn terminal step (pre-existing engine-wide pattern), so fix it in the engine for all publishers.
+  status: PARTLY FIXED (206175b): the Story post step is guarded (outcome_unknown, confirmation). Reconcile by listing /{page-id}/stories is NOT built: needs live verification.
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-7-publish-facebook-image-story.md`
   summary: Unpublished Page photos are left behind when a Story post fails and is never retried, or when an unposted photo older than 23 hours is uploaded again.
@@ -1403,15 +1415,15 @@ Open items:
 - The render time bound (`asyncio.wait_for` around `to_thread`, `DOCUMENT_RENDER_TIMEOUT_SECONDS`) marks the leg failed but cannot stop the worker thread [backend/app/services/document_render.py _render_with_bounds]. Reason: renders take well under a second at the 20 page cap; a killable subprocess pool is not worth it yet.
 - Rendered PDFs live in the public `campaign-documents` bucket before approval [backend/app/services/document_render.py DOCUMENT_BUCKET]. Reason: same model as the public image pool; URLs are unguessable (UUIDs plus content hash); signed URLs need a refresh path in the review UI and the 28.10 publisher.
 - Format jobs past the 15 minute stale window are hidden from `get_active_format_generation_job` but never marked failed [backend/app/db/repositories/jobs.py]. Reason: part of the existing "no reaper for orphaned jobs" item.
-- Campaign deletion through `delete_client` and `_delete_user_data` can fail on the `campaign_posts`, `media_items`, and `published_posts` foreign keys (no ON DELETE CASCADE, rows never deleted) [backend/app/db/repositories/clients.py, backend/app/workers/cleanup.py]. Reason: pre-existing since Story 27.1; the 28.9 PDF cleanup runs only after a successful commit and inherits it. Needs a focused fix with the AD-15 contract migration.
+- Campaign deletion through `delete_client` and `_delete_user_data` can fail on the `campaign_posts`, `media_items`, and `published_posts` foreign keys (no ON DELETE CASCADE, rows never deleted) [backend/app/db/repositories/clients.py, backend/app/workers/cleanup.py]. Reason: pre-existing since Story 27.1; the 28.9 PDF cleanup runs only after a successful commit and inherits it. Needs a focused fix with the AD-15 contract migration. **FIXED (4b91d4b, 2026-11-30): explicit ordered deletes via delete_campaign_children in both paths; no CASCADE migration.**
 - `POST /campaigns/{id}/post-formats/{platform}/document/regenerate` has no rate limit or debounce; each Create new slides click starts an LLM drafting job [backend/app/routers/campaigns.py]. Reason: belongs with a shared generation rate-limit policy.
 - PDF cleanup on client deletion runs on the request path before the 204 [backend/app/routers/clients.py delete_client_detail]. Reason: bounded and best effort; moving it to BackgroundTasks changes a route signature existing tests call.
 
 ## Deferred from: Story 28.10 upload and publish a LinkedIn Document post (2026-11-30)
 
-- Two concurrent publishes of one Document leg could both post: the engine commits (and releases the row lock) after the upload step, before the readiness wait [backend/app/services/publishing.py run_resumable_publish]. Reason: the same engine-wide gap as the carousel and Story waits; belongs with the run-level publish lock already deferred in 28.3 and 28.4. Severity medium.
-- A Document post call that times out after LinkedIn created the post records nothing, so a retry can post again [backend/app/services/publish_dispatch.py linkedin_document_step]. Reason: shared lost-response gap across every engine publisher (28.3, 28.4); needs an idempotency or read-back design. Severity medium.
-- The readiness wait (up to `LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS`, 300 s) runs inline and delays the Campaign's other platforms [backend/app/services/publish_dispatch.py _await_linkedin_document_ready]. Reason: same inline pattern as the Instagram container wait; moving waits to a follow-up job is an engine change. Severity low.
+- Two concurrent publishes of one Document leg could both post: the engine commits (and releases the row lock) after the upload step, before the readiness wait [backend/app/services/publishing.py run_resumable_publish]. Reason: the same engine-wide gap as the carousel and Story waits; belongs with the run-level publish lock already deferred in 28.3 and 28.4. Severity medium. **FIXED (206175b): run-level claim.**
+- A Document post call that times out after LinkedIn created the post records nothing, so a retry can post again [backend/app/services/publish_dispatch.py linkedin_document_step]. Reason: shared lost-response gap across every engine publisher (28.3, 28.4); needs an idempotency or read-back design. Severity medium. **FIXED (206175b, 31a2e99): attempt marker, outcome_unknown, Post again anyway.**
+- The readiness wait (up to `LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS`, 300 s) runs inline and delays the Campaign's other platforms [backend/app/services/publish_dispatch.py _await_linkedin_document_ready]. Reason: same inline pattern as the Instagram container wait; moving waits to a follow-up job is an engine change. Severity low. **OPEN: Epic 29 Story 29.3.**
 - LinkedIn Document posts are not in Epic 25 analytics (analytics read `PublishedPost` only). Reason: `campaign_posts` only by design, as for the other non-feed LinkedIn formats. Severity low.
 
 ### Needs live account verification (Story 28.10)
@@ -1427,3 +1439,12 @@ Open items:
 - Poll duration labels are still kept in the frontend (`POLL_DURATION_LABELS`, `LINKEDIN_POLL_DURATION_LABELS`) [frontend/components/campaigns/FormatDraftPreview.tsx]. Reason: carried from 28.8; reading them from the payload needs a new per-leg state field plus a `FormatDraftPreview` prop, not a small change inside this story. Severity low.
 - No page-level test renders the previews through `ApprovalGateClient` and its mobile tab strip [frontend/__tests__/app/campaigns/ApprovalGateClient.test.tsx]. Reason: component tests cover each preview and the `SocialPostEditors` mounting; the 375px and desktop checks ran in a real browser on a temporary harness page, not on the authenticated gate with live data. Severity low.
 
+## Deferred from: engine hardening of the shared publish engine (2026-11-30)
+
+- The run-level claim and the attempt marker are verified only against mocked sessions and compiled SQL; no test runs two concurrent conditional UPDATEs on real Postgres. Add with the live-DB harness (F15).
+- No reconcile for X, LinkedIn, or Facebook Story: no existing integration call finds a created post, and new platform calls (X user timeline, LinkedIn posts by author, /{page-id}/stories) need live verification first. Unknown outcomes there always ask the user to check.
+- Exceptions that are not HTTP errors during a post call (for example a KeyError while reading a 201) are treated as definite failures; only transport errors, 5xx, 408, unreadable 2xx, and JSON decode errors count as unknown.
+- The lease is renewed only between steps: a step longer than claim_ttl_seconds (15 minutes) could let a second run in. Epic 29 video waits must pass a larger TTL or move the wait to Story 29.3's job.
+- A run that loses the claim records "already_publishing" on the shared job; if the winning run finishes first, the loser's job write can overwrite it. Rare (the loser returns before any platform call).
+- Client deletion still fails on other foreign keys to clients and campaigns without cascade (articles.campaign_id and client_id, roadmaps, delivery_tokens, post_metrics.client_id rows not tied to a deleted published post). Media item files in storage (images) are not removed on deletion; only rendered Document PDFs are.
+- Out of scope, unchanged: inline long waits (Epic 29 Story 29.3), analytics for new formats (Epic 30), unifying the two dispatcher chains (F5/F6), F11 all-skipped re-publish.
