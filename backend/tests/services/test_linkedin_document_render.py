@@ -521,6 +521,7 @@ def test_state_ready_links_the_pdf_and_flags_stale_slides():
     assert state.document.status == "ready"
     assert state.document.url == "https://cdn/x.pdf"
     assert state.document.stale is False
+    assert state.document.stale_message is None  # Story 28.11
     assert state.publish_ready is True  # Story 28.10
     assert "document" in state.publishable_formats
 
@@ -528,6 +529,11 @@ def test_state_ready_links_the_pdf_and_flags_stale_slides():
     state = _state_for(edited, job_active=False)
     assert state.document.stale is True
     assert any("changed after the PDF was made" in m for m in state.validation.messages)
+    # Story 28.11: the gate reads the stale sentence from the payload; it is the
+    # same single-sourced message the validation list carries.
+    from app.services.document_render import DOCUMENT_PDF_STALE_MESSAGE
+    assert state.document.stale_message == DOCUMENT_PDF_STALE_MESSAGE
+    assert DOCUMENT_PDF_STALE_MESSAGE in state.validation.messages
 
 
 def test_state_pending_without_a_live_job_reads_as_failed_never_stuck():

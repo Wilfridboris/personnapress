@@ -157,6 +157,9 @@ class DocumentRenderInfo(BaseModel):
     rendered_at: Optional[str] = None
     error: Optional[str] = None
     stale: bool = False
+    # Story 28.11: the plain sentence to show when ``stale`` is True, so the
+    # Approval Gate reads it from the API instead of keeping its own copy.
+    stale_message: Optional[str] = None
     replaced_characters: int = 0
     published: bool = False
     permalink: Optional[str] = None

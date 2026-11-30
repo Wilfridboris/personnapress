@@ -725,6 +725,7 @@ def document_render_info(row, *, job_active: bool) -> Optional[DocumentRenderInf
             byte_size=state.get("byte_size"),
             rendered_at=state.get("rendered_at"),
             stale=stale,
+            stale_message=DOCUMENT_PDF_STALE_MESSAGE if stale else None,
             replaced_characters=int(state.get("replaced_characters") or 0),
             **outcome,
         )

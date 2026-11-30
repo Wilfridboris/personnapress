@@ -46,6 +46,11 @@ vi.mock("@/components/campaigns/MediaItemsManager", () => ({
     </div>
   ),
 }));
+vi.mock("@/components/campaigns/MediaFormatPreview", () => ({
+  MediaFormatPreview: ({ platform, checks }: { platform: string; checks?: string }) => (
+    <div data-testid={`media-preview-${platform}`}>media preview {platform} {checks}</div>
+  ),
+}));
 vi.mock("@/components/campaigns/FormatDraftPreview", () => ({
   FormatDraftPreview: ({ format, platform }: { format: string; platform?: string }) => (
     <div data-testid="draft-preview">preview {format} {platform ?? "x"}</div>
@@ -688,6 +693,10 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByTestId("media-manager-instagram")).toBeInTheDocument();
       expect(screen.getByTestId("media-manager-linkedin")).toBeInTheDocument();
       expect(screen.getByTestId("media-manager-x")).toBeInTheDocument();
+      // Story 28.11: the preview sits above the editable manager, with a summary verdict.
+      expect(screen.getByTestId("media-preview-instagram")).toHaveTextContent("summary");
+      expect(screen.getByTestId("media-preview-linkedin")).toBeInTheDocument();
+      expect(screen.getByTestId("media-preview-x")).toBeInTheDocument();
       expect(screen.queryByLabelText("Instagram caption content")).not.toBeInTheDocument();
       expect(screen.queryByLabelText("LinkedIn post content")).not.toBeInTheDocument();
       expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
@@ -695,13 +704,22 @@ describe("SocialPostEditors", () => {
       expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
     });
 
-    it("renders the manager read-only for a reviewer", async () => {
+    // Story 28.11: read-only shows the format preview alone, with every check listed.
+    it("renders the preview alone, with full checks, for a reviewer", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(
-        mediaStates({ instagram: "carousel" }) as never
+        mediaStates({ instagram: "carousel", x: "multi_image", linkedin: "multi_image" }) as never
       );
       renderEditors({ metaContext: { instagram: true }, readOnly: true });
 
-      expect(await screen.findByTestId("media-manager-instagram")).toHaveTextContent("read-only");
+      expect(await screen.findByTestId("media-preview-instagram")).toHaveTextContent("full");
+      expect(screen.getByTestId("media-preview-x")).toBeInTheDocument();
+      expect(screen.getByTestId("media-preview-linkedin")).toBeInTheDocument();
+      expect(screen.queryByTestId("media-manager-instagram")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("media-manager-x")).not.toBeInTheDocument();
+      // Inside the Epic 22 mobile tab sections.
+      expect(
+        document.querySelector('[data-social-section="instagram"] [data-testid="media-preview-instagram"]')
+      ).not.toBeNull();
       expect(screen.queryByRole("radiogroup", { name: "Post format for instagram" })).not.toBeInTheDocument();
     });
 
@@ -755,6 +773,16 @@ describe("SocialPostEditors", () => {
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
     });
 
+    it("shows only the preview for a locked (published) leg in an editable gate", async () => {
+      const states = mediaStates({ x: "multi_image" });
+      (states.posts[2] as { locked: boolean }).locked = true;
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(states as never);
+      renderEditors({});
+
+      expect(await screen.findByTestId("media-preview-x")).toHaveTextContent("full");
+      expect(screen.queryByTestId("media-manager-x")).not.toBeInTheDocument();
+    });
+
     // Story 28.7: the Facebook Page image Story.
     function facebookStates(postFormat = "feed") {
       return {
@@ -794,11 +822,12 @@ describe("SocialPostEditors", () => {
       expect(section).not.toBeNull();
     });
 
-    it("renders the Facebook Story manager read-only for a reviewer", async () => {
+    it("renders the Facebook Story preview alone for a reviewer", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(facebookStates("story") as never);
       renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
 
-      expect(await screen.findByTestId("media-manager-facebook_page")).toHaveTextContent("read-only");
+      expect(await screen.findByTestId("media-preview-facebook_page")).toHaveTextContent("full");
+      expect(screen.queryByTestId("media-manager-facebook_page")).not.toBeInTheDocument();
       expect(screen.queryByRole("radiogroup", { name: "Post format for Facebook" })).not.toBeInTheDocument();
     });
   });

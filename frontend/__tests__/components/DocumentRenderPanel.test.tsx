@@ -12,6 +12,7 @@ vi.mock("@/hooks/useJobStatus", async (importOriginal) => {
 });
 
 const mutate = vi.fn();
+const STALE = "The slides changed after the PDF was made. Create the PDF again before publishing.";
 
 const CONTENT = {
   title: "Ship a month of content",
@@ -71,7 +72,8 @@ describe("DocumentRenderPanel", () => {
 
   it("shows the title, slide count, and a link that opens the PDF", () => {
     renderPanel();
-    expect(screen.getByText("Ship a month of content")).toBeInTheDocument();
+    // The title shows in the header and on the cover slide of the preview (28.11).
+    expect(screen.getAllByText("Ship a month of content").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/2 slides, 3 PDF pages with the cover/)).toBeInTheDocument();
     const link = screen.getByRole("link", { name: /Open the PDF/ });
     expect(link).toHaveAttribute("href", "https://cdn.example/doc.pdf");
@@ -111,18 +113,86 @@ describe("DocumentRenderPanel", () => {
     expect(mutate).toHaveBeenCalledWith({ platform: "linkedin", redraft: true }, expect.any(Object));
     unmount();
     renderPanel({ readOnly: true });
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Create new slides|Try again/ })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open the PDF/ })).toBeInTheDocument();
   });
 
   it("says when characters were replaced and when the slides changed", () => {
     renderPanel({
       formatState: state({
-        document: { status: "ready", url: "u", page_count: 3, stale: true, replaced_characters: 2 },
+        document: {
+          status: "ready",
+          url: "u",
+          page_count: 3,
+          stale: true,
+          stale_message: STALE,
+          replaced_characters: 2,
+        },
+        validation: { valid: false, messages: [STALE] },
+        publish_ready: true,
+        publishable_formats: ["feed", "multi_image", "poll", "document"],
       }),
     });
     expect(screen.getByText(/show as a question mark/)).toBeInTheDocument();
-    expect(screen.getByText(/The slides changed after the PDF was made/)).toBeInTheDocument();
+    expect(screen.getByText(/Needs attention before publishing/)).toBeInTheDocument();
+    expect(screen.getByText(/The PDF was made from an earlier version/)).toBeInTheDocument();
+    // Story 28.11: the sentence comes from the payload and shows once, not again
+    // in the validation list.
+    expect(screen.getAllByText(STALE)).toHaveLength(1);
+  });
+
+  it("shows the stale wording the API sends, whatever it says", () => {
+    renderPanel({
+      formatState: state({
+        document: { status: "ready", url: "u", stale: true, stale_message: "Payload stale wording." },
+        validation: { valid: false, messages: ["Payload stale wording."] },
+      }),
+    });
+    expect(screen.getAllByText("Payload stale wording.")).toHaveLength(1);
+    expect(screen.queryByText(/The slides changed after the PDF was made/)).not.toBeInTheDocument();
+  });
+
+  // Story 28.11: slide-by-slide preview built from content.title and slides.
+  it("previews the cover and each slide with keyboard and button navigation", () => {
+    renderPanel({ readOnly: true });
+    const viewer = screen.getByRole("region", { name: "LinkedIn Document slides" });
+    expect(screen.getByTestId("slide-position")).toHaveTextContent("Page 1 of 3");
+    expect(viewer).toHaveTextContent("Cover");
+    // The viewer itself takes focus so arrow keys work without a button first.
+    expect(viewer).toHaveAttribute("tabindex", "0");
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByTestId("slide-position")).toHaveTextContent("Page 2 of 3");
+    expect(viewer).toHaveTextContent("Slide 1");
+    expect(viewer).toHaveTextContent("One");
+    expect(viewer).toHaveTextContent("A");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Next page" }), { key: "End" });
+    expect(screen.getByTestId("slide-position")).toHaveTextContent("Page 3 of 3");
+    expect(screen.getByRole("button", { name: "Next page" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+    expect(screen.getByTestId("slide-position")).toHaveTextContent("Page 2 of 3");
+    expect(screen.getByTestId("slide-position")).toHaveAttribute("aria-live", "polite");
+    // The PDF link and the published block survive the redesign.
+    expect(screen.getByRole("link", { name: /Open the PDF/ })).toBeInTheDocument();
+  });
+
+  it("gives the summary verdict once for a failed render and a failed publish", () => {
+    renderPanel({
+      formatState: state({
+        status: "failed",
+        publish_ready: true,
+        document: { status: "failed", error: "The PDF could not be created. Try again in a moment.", publish_error: null },
+        validation: { valid: false, messages: ["The PDF could not be created. Try again in a moment."] },
+      }),
+    });
+    expect(screen.getAllByText("The PDF could not be created. Try again in a moment.")).toHaveLength(1);
+    expect(screen.getByText(/Needs attention before publishing/)).toBeInTheDocument();
+    // The panel's own alert carries a publish failure; the verdict does not repeat it.
+    expect(screen.queryByText(/The last attempt to publish/)).not.toBeInTheDocument();
+  });
+
+  it("says plainly when the Document is ready to publish", () => {
+    renderPanel({ formatState: state({ publish_ready: true }) });
+    expect(screen.getByText(/Ready to publish/)).toBeInTheDocument();
   });
 
   it("uses no em-dash or double-dash in its copy", () => {
@@ -146,6 +216,7 @@ describe("DocumentRenderPanel", () => {
       }),
     });
     expect(screen.getByText("Published on LinkedIn")).toBeInTheDocument();
+    expect(document.querySelector("[data-document-published]")).not.toBeNull();
     const link = screen.getByRole("link", { name: /View the post on LinkedIn/ });
     expect(link).toHaveAttribute("href", "https://www.linkedin.com/feed/update/urn:li:share:1");
     expect(link).toHaveAttribute("target", "_blank");

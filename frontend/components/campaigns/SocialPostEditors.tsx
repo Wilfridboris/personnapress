@@ -11,9 +11,10 @@ import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIn
 import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
 import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
+import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
 import { isMediaPostFormat } from "@/lib/types";
-import type { PostFormat, PollContent, ThreadContent } from "@/lib/types";
+import type { CampaignPostFormatState, PostFormat, PollContent, ThreadContent } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
 // Canonical hard limits imported from the single source of truth.
@@ -28,6 +29,43 @@ const LINKEDIN_DANGER_THRESHOLD = dangerThreshold("linkedin");
 const INSTAGRAM_DANGER_THRESHOLD = dangerThreshold("instagram");
 const FACEBOOK_DANGER_THRESHOLD = dangerThreshold("facebook_page");
 const THREADS_DANGER_THRESHOLD = dangerThreshold("threads");
+
+interface MediaPostSectionProps {
+  campaignId: string;
+  platform: string;
+  platformLabel: string;
+  formatState: CampaignPostFormatState;
+  readOnly: boolean;
+}
+
+/**
+ * A media-format leg (carousel, multi-image, Story) in the Approval Gate
+ * (Story 28.11): the format-aware preview, and below it the Media Items
+ * manager while the post can still change. Read-only or locked, the preview
+ * stands alone and lists every publish check itself.
+ */
+function MediaPostSection({ campaignId, platform, platformLabel, formatState, readOnly }: MediaPostSectionProps) {
+  const editable = !readOnly && !formatState.locked;
+  return (
+    <div className="space-y-6">
+      <MediaFormatPreview
+        campaignId={campaignId}
+        platform={platform}
+        platformLabel={platformLabel}
+        formatState={formatState}
+        checks={editable ? "summary" : "full"}
+      />
+      {editable && (
+        <MediaItemsManager
+          campaignId={campaignId}
+          platform={platform}
+          platformLabel={platformLabel}
+          formatState={formatState}
+        />
+      )}
+    </div>
+  );
+}
 
 interface MetaContext {
   threads?: boolean;
@@ -386,7 +424,7 @@ export const SocialPostEditors = forwardRef<
             </p>
           ) : null}
           {xIsMedia && xFormatState ? (
-            <MediaItemsManager
+            <MediaPostSection
               campaignId={campaignId}
               platform="x"
               platformLabel="X"
@@ -483,7 +521,7 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {linkedinIsMedia && linkedinFormatState ? (
-            <MediaItemsManager
+            <MediaPostSection
               campaignId={campaignId}
               platform="linkedin"
               platformLabel="LinkedIn"
@@ -598,7 +636,7 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {instagramIsMedia && instagramFormatState ? (
-            <MediaItemsManager
+            <MediaPostSection
               campaignId={campaignId}
               platform="instagram"
               platformLabel="Instagram"
@@ -666,7 +704,7 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {facebookIsMedia && facebookFormatState ? (
-            <MediaItemsManager
+            <MediaPostSection
               campaignId={campaignId}
               platform="facebook_page"
               platformLabel="Facebook"

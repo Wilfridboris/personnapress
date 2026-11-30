@@ -1420,3 +1420,10 @@ Open items:
 - That `uploadUrl` is always an https `*.linkedin.com` host (the sample shows `www.linkedin.com/dms-uploads`); any other host is refused before the token is sent.
 - Typical processing time for a PersonnaPress PDF (at most 20 pages), to tune `LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS` (5) and `LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS` (300).
 - How the document `title` shows on the post, and whether an empty commentary is accepted.
+
+## Deferred from: Story 28.11 format-aware Approval Gate preview for carousel and multi-image (2026-11-30)
+
+- `DocumentRenderPanel` still filters the hard-coded sentence "The PDF is still being created." out of the validation list [frontend/components/campaigns/DocumentRenderPanel.tsx otherMessages]. Reason: pre-existing from 28.9; the same single-sourcing as `stale_message` (a payload field from `_document_messages`) would fix it, but only the stale sentence was in scope. Severity low.
+- Poll duration labels are still kept in the frontend (`POLL_DURATION_LABELS`, `LINKEDIN_POLL_DURATION_LABELS`) [frontend/components/campaigns/FormatDraftPreview.tsx]. Reason: carried from 28.8; reading them from the payload needs a new per-leg state field plus a `FormatDraftPreview` prop, not a small change inside this story. Severity low.
+- No page-level test renders the previews through `ApprovalGateClient` and its mobile tab strip [frontend/__tests__/app/campaigns/ApprovalGateClient.test.tsx]. Reason: component tests cover each preview and the `SocialPostEditors` mounting; the 375px and desktop checks ran in a real browser on a temporary harness page, not on the authenticated gate with live data. Severity low.
+

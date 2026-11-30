@@ -42,6 +42,11 @@ export interface DocumentRenderInfo {
   error?: string | null;
   /** True when the slides changed after the PDF was made. */
   stale?: boolean;
+  /**
+   * Story 28.11: the plain sentence to show when `stale` is true, read from the
+   * API so the stale wording has one source (the backend).
+   */
+  stale_message?: string | null;
   /** Characters the slide font cannot draw (shown as a question mark). */
   replaced_characters?: number;
   /** Story 28.10: the Document post is live on LinkedIn. */

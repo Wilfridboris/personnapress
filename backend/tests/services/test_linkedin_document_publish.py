@@ -443,6 +443,7 @@ def test_review_state_reports_missing_pdf_and_publish_outcome():
     assert state.document.published is True
     assert state.document.permalink == "https://www.linkedin.com/feed/update/urn:li:share:1"
     assert state.document.stale is False
+    assert state.document.stale_message is None  # Story 28.11
     assert state.validation.messages == []
 
 

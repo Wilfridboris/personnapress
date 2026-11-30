@@ -2,6 +2,8 @@
 
 import { CircleCheck, ExternalLink, FileText, RefreshCw } from "lucide-react";
 import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
+import { DocumentSlidePreview } from "@/components/campaigns/DocumentSlidePreview";
+import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
 import { useRegenerateDocument } from "@/hooks/useCampaignPostFormats";
 import { APIError } from "@/lib/api";
 import type { CampaignPostFormatState, DocumentContent } from "@/lib/types";
@@ -36,9 +38,10 @@ function isDocumentContent(value: unknown): value is DocumentContent {
 }
 
 /**
- * Minimal LinkedIn Document state (Story 28.9): drafting indicator, slide
- * count, a link to open the rendered PDF, and plain errors with a retry.
- * The full slide preview is Story 28.11.
+ * LinkedIn Document state (Story 28.9): drafting indicator, slide count, a
+ * link to open the rendered PDF, and plain errors with a retry. Story 28.11
+ * adds the slide-by-slide preview and the publish readiness verdict; the stale
+ * sentence now comes from the API (`document.stale_message`).
  */
 export function DocumentRenderPanel({
   campaignId,
@@ -82,12 +85,11 @@ export function DocumentRenderPanel({
   }
 
   const slideCount = content?.slides.length ?? render?.slide_count ?? 0;
+  const showStale = !render?.published && render?.status === "ready" && !!render.stale;
+  const staleMessage = showStale ? render?.stale_message ?? null : null;
   // The PDF state messages are already shown above; list only content rules.
   const otherMessages = (formatState.validation?.messages ?? []).filter(
-    (m) =>
-      m !== render?.error &&
-      m !== "The PDF is still being created." &&
-      !m.startsWith("The slides changed after the PDF was made")
+    (m) => m !== render?.error && m !== "The PDF is still being created." && m !== staleMessage
   );
   const busy = regenerate.isPending;
 
@@ -108,6 +110,17 @@ export function DocumentRenderPanel({
         </div>
       </div>
 
+      {content && content.slides.length > 0 && (
+        <>
+          {staleMessage && (
+            <p className="text-sm text-graphite">
+              This preview shows the current slides. The PDF was made from an earlier version.
+            </p>
+          )}
+          <DocumentSlidePreview content={content} />
+        </>
+      )}
+
       {render?.status === "ready" && render.url && (
         <a
           href={render.url}
@@ -119,6 +132,16 @@ export function DocumentRenderPanel({
           Open the PDF
           <span className="sr-only">(opens in a new tab)</span>
         </a>
+      )}
+
+      {!render?.published && render?.status !== "rendering" && (
+        <PublishReadiness
+          formatState={formatState}
+          platformLabel="LinkedIn"
+          formatTitle="LinkedIn Document"
+          variant="summary"
+          showFailure={false}
+        />
       )}
 
       {render?.published && (
@@ -149,11 +172,7 @@ export function DocumentRenderPanel({
         </div>
       )}
 
-      {!render?.published && render?.status === "ready" && render.stale && (
-        <p className="text-sm text-danger">
-          The slides changed after the PDF was made. Create the PDF again before publishing.
-        </p>
-      )}
+      {staleMessage && <p className="text-sm text-danger">{staleMessage}</p>}
 
       {render?.status === "ready" && (render.replaced_characters ?? 0) > 0 && (
         <p className="text-sm text-graphite">
