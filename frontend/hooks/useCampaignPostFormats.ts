@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { campaignsApi } from "@/lib/api";
 import type { PostFormat } from "@/lib/types";
+import { videoPublishRefetchInterval } from "@/lib/videoPublish";
 
 export const postFormatsKey = (campaignId: string) => ["campaign-post-formats", campaignId] as const;
 
@@ -12,6 +13,10 @@ export function useCampaignPostFormats(campaignId: string, enabled = true) {
     queryFn: () => campaignsApi.getPostFormats(campaignId),
     enabled: enabled && !!campaignId,
     staleTime: 30_000,
+    // Poll only while a video leg is uploading or processing (Story 29.3): it
+    // stops at every terminal state, and a read-only view with nothing in
+    // flight never polls.
+    refetchInterval: (query) => videoPublishRefetchInterval(query.state.data),
   });
 }
 

@@ -49,6 +49,7 @@ from app.schemas.campaign import (
 )
 from app.services import image as image_service
 from app.services.video_constraints import video_limits_payload
+from app.services.video_publish import publish_activity
 from app.services.document_pdf import content_fingerprint
 from app.services.document_render import (
     RENDER_FAILED,
@@ -857,6 +858,7 @@ def build_post_format_state(
             fmt.value for fmt in options if is_format_publishable(platform, fmt.value)
         ],
         document=document,
+        publish_activity=publish_activity(row),
     )
 
 

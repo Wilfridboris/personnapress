@@ -12,8 +12,11 @@ from app.services.articles import create_or_update_article_from_campaign
 from app.services.publishing import (
     derive_campaign_status,
     dispatch_publish_for_platform,
+    has_publish_continuation,
     has_publish_in_flight,
 )
+from app.services.video_publish import publish_job_context
+from app.workers.publish import hold_publish_for_continuation
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +32,14 @@ async def run_publish_retry(job_id: UUID, campaign_id: UUID, platform: str) -> N
                 logger.error("run_publish_retry: job %s not found", job_id)
                 return
             existing = json.loads(job.error_details or "{}")
-            result = await dispatch_publish_for_platform(db, campaign_id, platform)
+            with publish_job_context(job_id):
+                result = await dispatch_publish_for_platform(db, campaign_id, platform)
             merged = {**existing, **result}
+            if has_publish_continuation(result):
+                # The video leg is uploading or processing (Story 29.3): the same
+                # job continues later; never derive a status from it yet.
+                await hold_publish_for_continuation(db, job_id, campaign_id, merged)
+                return
             if has_publish_in_flight(result):
                 # Another run holds this leg's publish claim and owns its
                 # outcome: record the plain token, but never derive a Campaign

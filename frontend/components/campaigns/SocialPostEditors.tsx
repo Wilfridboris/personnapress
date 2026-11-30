@@ -12,6 +12,7 @@ import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
 import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
+import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
 import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
 import { isMediaPostFormat } from "@/lib/types";
@@ -385,6 +386,8 @@ export const SocialPostEditors = forwardRef<
       <div data-campaign-video>
         <CampaignVideoPanel campaignId={campaignId} readOnly={readOnly} />
       </div>
+      {/* Story 29.3: per-leg durable video publish status (uploading, processing, result). */}
+      <VideoPublishStatus formatStates={formatStates} />
       {showXSectionEffective && (
         <div data-social-section="x">
           <div className="flex items-center justify-between mb-2">

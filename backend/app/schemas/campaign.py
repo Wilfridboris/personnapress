@@ -207,6 +207,23 @@ class RegenerateDocumentRequest(BaseModel):
     redraft: bool = False
 
 
+class PublishActivity(BaseModel):
+    """Where a leg's durable video publish stands (Story 29.3).
+
+    ``phase``: uploading, processing, published, failed, or timed_out.
+    ``percent`` is set while uploading (and while processing when the platform
+    reports one); ``reason`` is the plain failure reason; ``next_check_at`` is
+    when the processing check runs next (UTC ISO). ``in_flight`` is true while
+    uploading or processing, the only states the UI polls for.
+    """
+
+    phase: Literal["uploading", "processing", "published", "failed", "timed_out"]
+    in_flight: bool = False
+    percent: Optional[int] = None
+    reason: Optional[str] = None
+    next_check_at: Optional[str] = None
+
+
 class CampaignPostFormatState(BaseModel):
     platform: str
     post_format: str
@@ -238,6 +255,8 @@ class CampaignPostFormatState(BaseModel):
     publishable_formats: list[str] = Field(default_factory=list)
     # LinkedIn Document PDF state (Story 28.9); None for every other format.
     document: Optional[DocumentRenderInfo] = None
+    # Durable video publish state (Story 29.3); None when nothing to report.
+    publish_activity: Optional[PublishActivity] = None
 
 
 class CampaignPostFormatsResponse(BaseModel):

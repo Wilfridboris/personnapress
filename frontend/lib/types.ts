@@ -280,6 +280,17 @@ export interface CampaignPostFormatState {
   publishable_formats?: PostFormat[];
   /** LinkedIn Document PDF state (Story 28.9); null for every other format. */
   document?: DocumentRenderInfo | null;
+  /** Durable video publish state (Story 29.3); null when there is nothing to report. */
+  publish_activity?: PublishActivity | null;
+}
+
+/** Where a leg's durable video publish stands (Story 29.3). */
+export interface PublishActivity {
+  phase: "uploading" | "processing" | "published" | "failed" | "timed_out";
+  in_flight: boolean;
+  percent?: number | null;
+  reason?: string | null;
+  next_check_at?: string | null;
 }
 
 export interface User {

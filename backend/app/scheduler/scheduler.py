@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.workers.analytics import metrics_poll
 from app.workers.cleanup import subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
+from app.workers.publish_continuation import recover_publish_continuations
 from app.workers.reengagement import trial_reengagement_check
 
 
@@ -60,6 +61,20 @@ def create_scheduler() -> AsyncIOScheduler:
         id="scheduled_publish_catchup",
         replace_existing=True,
         misfire_grace_time=300,
+        next_run_time=datetime.now(timezone.utc),
+    )
+
+    # Durable video publish (Story 29.3): continue processing waits and
+    # chunked uploads whose APScheduler continuation was lost (a deploy wiped
+    # the job store, or the worker died mid-slice). Every 2 minutes and once
+    # shortly after startup.
+    scheduler.add_job(
+        recover_publish_continuations,
+        trigger="interval",
+        minutes=2,
+        id="publish_continuation_recovery",
+        replace_existing=True,
+        misfire_grace_time=120,
         next_run_time=datetime.now(timezone.utc),
     )
 

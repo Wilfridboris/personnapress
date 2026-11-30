@@ -128,6 +128,9 @@ def resolve_step(platform: "str | Platform", post_format: PostFormat) -> Publish
 # "over_limit", they are machine tokens the frontend maps to plain copy.
 PUBLISH_IN_PROGRESS_RESULT = "already_publishing"
 PUBLISH_OUTCOME_UNKNOWN_RESULT = "outcome_unknown"
+# Story 29.3: the leg is uploading or the platform is still processing it; a
+# continuation of the same durable job is scheduled. Neutral and in flight.
+PUBLISH_PROCESSING_RESULT = "processing"
 
 PUBLISH_IN_PROGRESS_MESSAGE = (
     "This post is already being published. Wait a few minutes, then check the result."
@@ -169,6 +172,28 @@ class PublishAlreadyRunningError(PublishHalted):
     def __init__(self, message: str = PUBLISH_IN_PROGRESS_MESSAGE):
         super().__init__(message)
         self.message = message
+
+
+class PublishContinuationScheduled(PublishHalted):
+    """The run stopped on purpose to continue later (Story 29.3).
+
+    Raised by the engine when a processing wait is still running after its
+    inline slice, or a chunked upload used up its time budget. Progress, the
+    chunk checkpoint, and ``meta.publish_continuation`` (when to run again)
+    are already persisted and the claim is released, so the worker is free.
+    Publishers return ``"processing"``: a neutral, in-flight result that never
+    fails the leg; the worker keeps the same ``jobs`` record ``in_progress``
+    and schedules its continuation through APScheduler.
+    """
+
+    result = PUBLISH_PROCESSING_RESULT
+
+    def __init__(self, *, step: str, kind: str, run_at_epoch: float):
+        self.step = step
+        self.kind = kind
+        self.run_at_epoch = run_at_epoch
+        self.message = "processing"
+        super().__init__(self.message)
 
 
 class PublishOutcomeUnknownError(PublishHalted):

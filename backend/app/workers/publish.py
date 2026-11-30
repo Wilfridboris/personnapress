@@ -23,10 +23,12 @@ from app.services.publishing import (
     derive_campaign_status,
     dispatch_publish,
     generate_github_post_file,
+    has_publish_continuation,
     has_publish_in_flight,
     _refresh_token_if_needed,
 )
 from app.db.repositories.articles import get_article_by_campaign_id
+from app.services.video_publish import publish_job_context
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +119,66 @@ async def publish_github_job(
             await db.commit()
 
 
+async def finalize_publish_results(db, job_id, campaign_id, results: dict) -> None:
+    """Derive the Campaign status from a FINAL result set and close the job.
+
+    Shared by ``run_publish`` and the video continuation worker (Story 29.3),
+    so a job that finished in a later continuation ends exactly like one that
+    finished inline. The caller has already checked that no leg is still
+    uploading or processing.
+    """
+    campaign_status = derive_campaign_status(results)
+    # A leg another run is still publishing makes this result set not
+    # final: leave the Campaign status to the run that holds the claim.
+    in_flight = has_publish_in_flight(results)
+    if in_flight:
+        logger.info("run_publish: a leg is already being published campaign=%s", campaign_id)
+    if campaign_status == CampaignStatus.published and not in_flight:
+        await update_campaign_status(db, campaign_id, campaign_status.value)
+        await update_campaign_scheduled_at(db, campaign_id, None)
+        await update_job(db, job_id, status="complete", error_details=json.dumps(results), completed_at=utcnow())
+        await db.commit()
+        campaign = await get_campaign(db, campaign_id)
+        if campaign is not None:
+            try:
+                await create_or_update_article_from_campaign(db, campaign)
+                await db.commit()
+            except Exception:
+                logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
+    else:
+        if not in_flight:
+            await update_campaign_status(db, campaign_id, campaign_status.value)
+        await update_campaign_scheduled_at(db, campaign_id, None)
+        await update_job(
+            db,
+            job_id,
+            status="failed",
+            error_details=json.dumps(results),
+            completed_at=utcnow(),
+        )
+    await db.commit()
+
+
+async def hold_publish_for_continuation(db, job_id, campaign_id, results: dict) -> None:
+    """Keep the job ``in_progress`` while a video leg uploads or processes (Story 29.3).
+
+    The partial results are stored on the job (the continuation merges into
+    them), the Campaign status is left as it is (never failed or published
+    early), ``scheduled_at`` is cleared so the catch-up never re-dispatches the
+    whole Campaign, and one APScheduler continuation is scheduled.
+    """
+    from app.workers.publish_continuation import schedule_publish_continuation
+
+    await update_campaign_scheduled_at(db, campaign_id, None)
+    await update_job(db, job_id, status="in_progress", error_details=json.dumps(results))
+    await db.commit()
+    try:
+        await schedule_publish_continuation(db, job_id, campaign_id)
+    except Exception:
+        # The job and legs stay in flight; the recovery sweep schedules it.
+        logger.error("could not schedule the publish continuation job=%s", job_id, exc_info=True)
+
+
 async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | None = None) -> None:
     """BackgroundTask entry point for multi-platform publishing."""
     if platforms is None:
@@ -125,37 +187,12 @@ async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | No
         await update_job(db, job_id, status="in_progress", started_at=utcnow())
         await db.commit()
         try:
-            results = await dispatch_publish(db, campaign_id, job_id, platforms)
-            campaign_status = derive_campaign_status(results)
-            # A leg another run is still publishing makes this result set not
-            # final: leave the Campaign status to the run that holds the claim.
-            in_flight = has_publish_in_flight(results)
-            if in_flight:
-                logger.info("run_publish: a leg is already being published campaign=%s", campaign_id)
-            if campaign_status == CampaignStatus.published and not in_flight:
-                await update_campaign_status(db, campaign_id, campaign_status.value)
-                await update_campaign_scheduled_at(db, campaign_id, None)
-                await update_job(db, job_id, status="complete", error_details=json.dumps(results), completed_at=utcnow())
-                await db.commit()
-                campaign = await get_campaign(db, campaign_id)
-                if campaign is not None:
-                    try:
-                        await create_or_update_article_from_campaign(db, campaign)
-                        await db.commit()
-                    except Exception:
-                        logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
-            else:
-                if not in_flight:
-                    await update_campaign_status(db, campaign_id, campaign_status.value)
-                await update_campaign_scheduled_at(db, campaign_id, None)
-                await update_job(
-                    db,
-                    job_id,
-                    status="failed",
-                    error_details=json.dumps(results),
-                    completed_at=utcnow(),
-                )
-            await db.commit()
+            with publish_job_context(job_id):
+                results = await dispatch_publish(db, campaign_id, job_id, platforms)
+            if has_publish_continuation(results):
+                await hold_publish_for_continuation(db, job_id, campaign_id, results)
+                return
+            await finalize_publish_results(db, job_id, campaign_id, results)
         except Exception as exc:
             logger.error("Fatal publish error job=%s: %s", job_id, exc, exc_info=True)
             await update_campaign_status(db, campaign_id, "failed")

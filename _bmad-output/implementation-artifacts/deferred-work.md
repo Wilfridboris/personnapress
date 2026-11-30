@@ -1518,3 +1518,12 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - `video_limits` on image Story legs (Story 29.1 deferral) is still not gated by media type. Reason: no leg can select a video until the 29.5 and 29.7 format stories widen the selection PUT; they gate it then.
 - `test_mp4_probe` uses generated box fixtures, not real encoder output (iPhone MOV, Premiere MP4, edit lists). Reason: no binary videos are committed; run the probe against a few real exports during the 29.4 live publish check.
 - No test renders the panel inside `SocialPostEditors` or `ApprovalGateClient`; on mobile the panel sits outside the Epic 22 per-platform tabs, so it shows on every tab. Reason: the video is campaign-wide, not per platform; 29.11 owns the format-aware Approval Gate layout and its page-level tests.
+
+## Story 29.3: Durable, processing-aware video publish job (2026-11-30)
+
+- Move the LinkedIn Document readiness wait (28.10) and the Instagram Carousel and image Story container waits (28.3, 28.6) onto the `processing_wait` step flag so they stop holding a worker for up to 5 minutes. Reason: out of time budget; both are live and stable, and the change needs their publisher tests reworked. First follow-up.
+- Multi-process scheduling: each process runs its own APScheduler, so the recovery sweep could reschedule the same continuation from two processes (the claim still prevents a double post; `_RUNNING` guards one process only). Reason: the app runs one scheduler process today; more would need a DB lease on the job.
+- The post-formats query is not invalidated when a publish starts, so the status line appears on the next refetch (mount, focus, or the 30 s stale time). Reason: the publish trigger lives in the gate's publish flow, which this story did not touch; a format story can invalidate `postFormatsKey` on publish.
+- No single test drives worker, APScheduler and engine together; they are covered in parts (engine with the fake platform, workers with mocks). Reason: no APScheduler or Postgres harness.
+- `set_publish_meta`, `clear_publish_meta` and `list_legs_with_continuation` are verified by compiling SQL only; run them against a live Postgres before the first format story ships. Reason: no live-Postgres harness.
+- Continuation state writes are not predicated on the claim token in SQL (the engine renews the claim right before each write). Reason: same lease model as `set_publish_progress`; a token predicate on every writer is a wider change.

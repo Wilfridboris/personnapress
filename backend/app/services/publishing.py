@@ -40,8 +40,13 @@ from app.services.document_render import (
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
+    PUBLISH_CHECKPOINT_KEY,
+    PUBLISH_CONTINUATION_KEY,
+    PUBLISH_TIMEOUT_KEY,
     acquire_publish_claim,
     clear_publish_attempt,
+    clear_publish_meta,
+    set_publish_meta,
     pick_active_campaign_post,
     release_publish_claim,
     set_publish_attempt,
@@ -63,7 +68,9 @@ from app.services.publish_dispatch import (
     LinkedInPublishError,
     PUBLISH_IN_PROGRESS_RESULT,
     PUBLISH_OUTCOME_UNKNOWN_RESULT,
+    PUBLISH_PROCESSING_RESULT,
     PublishAlreadyRunningError,
+    PublishContinuationScheduled,
     PublishHalted,
     PublishOutcomeUnknownError,
     XMultiImageError,
@@ -92,6 +99,7 @@ from app.integrations import twitter as twitter_integration
 from app.integrations import webflow as webflow_integration
 from app.integrations import wordpress as wordpress_integration
 from app.integrations import wordpress_com as wordpress_com_integration
+from app.services import video_publish as vp
 from app.services.platform_limits import (
     LINKEDIN_POLL_DURATION_LABELS,
     linkedin_poll_duration_enum,
@@ -119,11 +127,15 @@ _SUCCESS_RESULTS = frozenset({"success", "success_text_only", "already_published
 # A neutral result: the platform had no content for this format. Never a
 # destination, never a failure. "already_publishing" (another run holds the
 # leg's claim) is neutral too: that run owns the outcome.
-_NEUTRAL_RESULTS = frozenset({"skipped", PUBLISH_IN_PROGRESS_RESULT})
+# "processing" (Story 29.3) is neutral too: a video leg is uploading or the
+# platform is processing it, and a continuation of the same job will finish it.
+_NEUTRAL_RESULTS = frozenset({"skipped", PUBLISH_IN_PROGRESS_RESULT, PUBLISH_PROCESSING_RESULT})
 
 # The run-level publish claim lease (engine hardening). Must exceed the longest
 # single step: the LinkedIn Document readiness wait is 300 seconds and the
-# Instagram container wait 4 minutes. Renewed before every step.
+# Instagram container wait 4 minutes. Renewed before every step, between the
+# inline polls of a processing wait, and after every chunk of a chunked upload
+# (Story 29.3), whose slices (``video_publish``) stay far below it.
 PUBLISH_CLAIM_TTL_SECONDS = 15 * 60
 
 
@@ -134,6 +146,16 @@ def has_publish_in_flight(results: Mapping[str, str]) -> bool:
     deriving a status from a result set that is not final.
     """
     return any(value == PUBLISH_IN_PROGRESS_RESULT for value in results.values())
+
+
+def has_publish_continuation(results: Mapping[str, str]) -> bool:
+    """True when a leg is still uploading or processing (Story 29.3).
+
+    The result set is not final: the worker keeps the same ``jobs`` record
+    ``in_progress``, leaves the Campaign status alone, and schedules a
+    continuation that finishes the leg and then derives the status.
+    """
+    return any(value == PUBLISH_PROCESSING_RESULT for value in results.values())
 
 
 async def _publish_halted(db: AsyncSession, campaign, *, platform: str, fmt: str, halt: PublishHalted) -> str:
@@ -153,6 +175,13 @@ async def _publish_halted(db: AsyncSession, campaign, *, platform: str, fmt: str
             db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=halt.message
         )
         return PUBLISH_OUTCOME_UNKNOWN_RESULT
+    if isinstance(halt, PublishContinuationScheduled):
+        # Progress and the continuation are persisted; the leg stays pending.
+        logger.info(
+            "publish continues later campaign=%s platform=%s format=%s kind=%s",
+            campaign.id, platform, fmt, halt.kind,
+        )
+        return PUBLISH_PROCESSING_RESULT
     logger.warning(
         "publish skipped, already being published campaign=%s platform=%s format=%s",
         campaign.id, platform, fmt,
@@ -460,6 +489,13 @@ async def run_resumable_publish(
     if len(names) != len(set(names)):
         raise ValueError("run_resumable_publish step_calls names must be unique")
     for position, step_call in enumerate(step_calls):
+        if step_call.get("non_idempotent") and (
+            step_call.get("processing_wait") or step_call.get("chunked_upload")
+        ):
+            # A post-creating step is never a wait or an upload (Story 29.3).
+            raise ValueError(
+                "run_resumable_publish non_idempotent steps cannot be processing_wait or chunked_upload"
+            )
         earlier = set(names[:position])
         refs_from = step_call.get("refs_from") or {}
         static_kwargs = set(step_call.get("kwargs", {}))
@@ -624,6 +660,29 @@ async def _run_claimed_steps(
             # version may be live and there is nothing to reconcile it against.
             raise PublishOutcomeUnknownError(platform_value, str(attempted))
 
+    # Durable video publish state (Story 29.3): when a processing wait or a
+    # chunked upload continues in a later run, these carry where it stands.
+    continuation = meta.get(PUBLISH_CONTINUATION_KEY)
+    continuation = continuation if isinstance(continuation, dict) else None
+    checkpoint = meta.get(PUBLISH_CHECKPOINT_KEY)
+    checkpoint = checkpoint if isinstance(checkpoint, dict) else None
+    engine_keys_present = bool(continuation or checkpoint or meta.get(PUBLISH_TIMEOUT_KEY))
+    if meta.get(PUBLISH_TIMEOUT_KEY):
+        # A new run is a new attempt: an earlier timeout no longer describes
+        # this leg (a later failure must never read as "timed out").
+        await clear_publish_meta(db, **leg_keys, keys=(PUBLISH_TIMEOUT_KEY,))
+
+    async def _renew() -> None:
+        still_held = await acquire_publish_claim(
+            db, **leg_keys, token=claim_token, ttl_seconds=claim_ttl_seconds,
+        )
+        if not still_held:
+            logger.warning(
+                "run_resumable_publish: claim lost mid-step campaign=%s platform=%s",
+                campaign_id, platform_value,
+            )
+            raise PublishAlreadyRunningError()
+
     async def _record(name: str, ref: str) -> None:
         record = {"step": name, "ref": ref, "done_at": utcnow().isoformat()}
         progress.append(record)
@@ -696,9 +755,49 @@ async def _run_claimed_steps(
 
         if non_idempotent:
             await set_publish_attempt(db, **leg_keys, step=name)
+        kind = vp.step_kind(step_call)
+        step_started = vp.monotonic()
+        durable = bool(step_call.get("processing_wait") or step_call.get("chunked_upload"))
+        if durable:
+            engine_keys_present = True
+
+        def _metric(outcome: str, error: Optional[BaseException] = None) -> None:
+            try:
+                vp.record_step(
+                    platform=platform_value, post_format=post_format_value, step=kind,
+                    outcome=outcome, duration_seconds=vp.monotonic() - step_started,
+                    campaign_id=campaign_id, error=error,
+                )
+            except Exception:  # metrics never break a publish
+                logger.debug("publish step metric failed", exc_info=True)
+
         try:
-            result = await step(**kwargs)
+            if step_call.get("processing_wait"):
+                result = await _run_processing_wait(
+                    db, step=step, kwargs=kwargs, name=name, leg_keys=leg_keys,
+                    platform_value=platform_value, post_format_value=post_format_value,
+                    continuation=continuation, renew=_renew,
+                )
+            elif step_call.get("chunked_upload"):
+                result = await _run_chunked_step(
+                    db, step=step, kwargs=kwargs, name=name, leg_keys=leg_keys,
+                    platform_value=platform_value, post_format_value=post_format_value,
+                    continuation=continuation, checkpoint=checkpoint, renew=_renew,
+                )
+            else:
+                result = await step(**kwargs)
+        except PublishContinuationScheduled:
+            _metric("continued")
+            raise
+        except PublishHalted as halt:
+            _metric("halted", halt)
+            raise
+        except vp.ProcessingTimeoutError as exc:
+            _metric("timeout", exc)
+            raise
         except Exception as exc:
+            unknown = non_idempotent and is_outcome_unknown(exc)
+            _metric("unknown" if unknown else "failed", exc)
             if not non_idempotent:
                 raise
             if not is_outcome_unknown(exc):
@@ -723,8 +822,13 @@ async def _run_claimed_steps(
                 await clear_publish_attempt(db, **leg_keys)
                 raise
             raise PublishOutcomeUnknownError(platform_value, name) from exc
+        _metric("ok")
         terminal_ref = result.ref
         await _record(name, result.ref)
+        if step_call.get("chunked_upload"):
+            # Only now that the step is recorded may its chunk checkpoint go:
+            # a crash in between resumes from the record, never from zero.
+            await clear_publish_meta(db, **leg_keys, keys=(PUBLISH_CHECKPOINT_KEY,))
         if non_idempotent:
             await clear_publish_attempt(db, **leg_keys)
 
@@ -778,6 +882,225 @@ async def _run_claimed_steps(
         platform=platform_value,
         post_format=post_format_value,
     )
+    if engine_keys_present:
+        # The durable video state is finished with (Story 29.3).
+        await clear_publish_meta(
+            db, **leg_keys,
+            keys=(PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY, PUBLISH_TIMEOUT_KEY),
+        )
+
+
+def _continuation_record(
+    *, kind: str, step: str, started_at: float, next_run_at: float, polls: int = 0,
+    continuations: int = 0, deadline_at: Optional[float] = None, percent: Optional[int] = None,
+) -> dict:
+    """The ``meta.publish_continuation`` value: no token, credential or URL."""
+    record = {
+        "kind": kind,
+        "step": step,
+        "started_at": started_at,
+        "next_run_at": next_run_at,
+        "polls": polls,
+        "continuations": continuations,
+        "job_id": vp.current_publish_job_id(),
+        "updated_at": vp.wall_now(),
+    }
+    if deadline_at is not None:
+        record["deadline_at"] = deadline_at
+    if percent is not None:
+        record["percent"] = percent
+    return record
+
+
+async def _run_processing_wait(
+    db: AsyncSession,
+    *,
+    step,
+    kwargs: dict,
+    name: str,
+    leg_keys: dict,
+    platform_value: str,
+    post_format_value: str,
+    continuation: Optional[dict],
+    renew,
+):
+    """Poll a thin status-check step without holding the worker for minutes (Story 29.3).
+
+    Polls for at most the policy's inline slice (claim renewed between polls).
+    Still processing after it: records ``meta.publish_continuation`` (next run
+    time from the backoff cadence, clamped to the deadline) and raises
+    ``PublishContinuationScheduled``; the worker schedules the continuation of
+    the same job. A check at or past ``started_at + max_wait_seconds`` that is
+    still processing raises ``ProcessingTimeoutError`` and records
+    ``meta.publish_timeout``. A watchdog continuation is recorded before the
+    first poll, so a worker that dies mid-slice is picked up by the recovery
+    sweep once its claim expires.
+    """
+    policy = vp.processing_wait_policy(platform_value, post_format_value)
+    now = vp.wall_now()
+    state = (
+        continuation
+        if continuation is not None
+        and continuation.get("step") == name
+        and continuation.get("kind") == "processing"
+        else None
+    )
+
+    async def _save(record: dict) -> None:
+        await set_publish_meta(db, **leg_keys, key=PUBLISH_CONTINUATION_KEY, value=record)
+
+    if state is None:
+        # A fresh wait: a timeout marker from an earlier attempt no longer applies.
+        await clear_publish_meta(db, **leg_keys, keys=(PUBLISH_TIMEOUT_KEY,))
+        started_at, polls, continuations = now, 0, 0
+        if policy.initial_delay_seconds > 0:
+            run_at = now + policy.initial_delay_seconds
+            await _save(_continuation_record(
+                kind="processing", step=name, started_at=started_at, next_run_at=run_at,
+                deadline_at=started_at + policy.max_wait_seconds, continuations=1,
+            ))
+            raise PublishContinuationScheduled(step=name, kind="processing", run_at_epoch=run_at)
+    else:
+        started_at = float(state.get("started_at") or now)
+        polls = int(state.get("polls") or 0)
+        continuations = int(state.get("continuations") or 0)
+        scheduled_for = state.get("next_run_at")
+        if (
+            continuations > 0
+            and isinstance(scheduled_for, (int, float))
+            and scheduled_for > now + 1
+        ):
+            # A run that arrives before the recorded time (a retry, a second
+            # trigger) keeps the cadence: no early poll against rate limits.
+            raise PublishContinuationScheduled(step=name, kind="processing", run_at_epoch=float(scheduled_for))
+    deadline = started_at + policy.max_wait_seconds
+    slice_end = vp.monotonic() + policy.inline_slice_seconds
+    await _save(_continuation_record(
+        kind="processing", step=name, started_at=started_at, polls=polls,
+        continuations=continuations, deadline_at=deadline,
+        next_run_at=now + policy.inline_slice_seconds,
+    ))
+    try:
+        while True:
+            poll_started = vp.monotonic()
+            result = await step(**kwargs)
+            polls += 1
+            if not vp.is_processing_pending(result):
+                await clear_publish_meta(db, **leg_keys, keys=(PUBLISH_CONTINUATION_KEY,))
+                return result
+            now = vp.wall_now()
+            if now >= deadline:
+                await set_publish_meta(
+                    db, **leg_keys, key=PUBLISH_TIMEOUT_KEY,
+                    value={"step": name, "at": now, "polls": polls, "waited_seconds": int(now - started_at)},
+                )
+                raise vp.ProcessingTimeoutError(platform_value)
+            vp.record_step(
+                platform=platform_value, post_format=post_format_value, step="processing_check",
+                outcome="pending", duration_seconds=vp.monotonic() - poll_started,
+                campaign_id=leg_keys.get("campaign_id"), polls=polls,
+            )
+            retry_after = result.extra.get("retry_after_seconds")
+            inline_delay = max(float(policy.poll_interval_seconds), float(retry_after or 0))
+            if vp.monotonic() + inline_delay <= slice_end:
+                await vp.sleep(inline_delay)
+                await renew()
+                continue
+            run_at = min(now + policy.continuation_interval(continuations, retry_after), deadline)
+            continuations += 1
+            await renew()  # never write state for a leg another run took over
+            await _save(_continuation_record(
+                kind="processing", step=name, started_at=started_at, polls=polls,
+                continuations=continuations, deadline_at=deadline, next_run_at=run_at,
+                percent=result.extra.get("percent"),
+            ))
+            raise PublishContinuationScheduled(step=name, kind="processing", run_at_epoch=run_at)
+    except (PublishContinuationScheduled, PublishAlreadyRunningError):
+        raise
+    except Exception:
+        # A definite failure or a timeout: the leg is not in flight any more.
+        await _clear_continuation_quietly(db, leg_keys)
+        raise
+
+
+async def _run_chunked_step(
+    db: AsyncSession,
+    *,
+    step,
+    kwargs: dict,
+    name: str,
+    leg_keys: dict,
+    platform_value: str,
+    post_format_value: str,
+    continuation: Optional[dict],
+    checkpoint: Optional[dict],
+    renew,
+):
+    """Run a chunked-upload step with a checkpoint, claim renewal, and a time budget (Story 29.3).
+
+    The step calls ``video_publish.push_upload``, which reads the
+    ``StepContext`` set here. Its checkpoint is committed after every
+    confirmed chunk (the claim is renewed with it). When the budget runs out
+    the run records a continuation a few seconds out and stops; the next run
+    resumes from the checkpoint. A watchdog continuation is recorded first so
+    a crash mid-upload is recovered by the sweep.
+    """
+    now = vp.wall_now()
+    state = (
+        continuation
+        if continuation is not None and continuation.get("step") == name and continuation.get("kind") == "uploading"
+        else None
+    )
+    started_at = float(state.get("started_at") or now) if state else now
+    continuations = int(state.get("continuations") or 0) if state else 0
+    step_checkpoint = checkpoint if checkpoint is not None and checkpoint.get("step") == name else None
+
+    async def _save_continuation(next_run_at: float, count: int) -> None:
+        await set_publish_meta(
+            db, **leg_keys, key=PUBLISH_CONTINUATION_KEY,
+            value=_continuation_record(
+                kind="uploading", step=name, started_at=started_at, next_run_at=next_run_at,
+                continuations=count, percent=vp.upload_percent(ctx.checkpoint),
+            ),
+        )
+
+    async def _save_checkpoint(data: dict) -> None:
+        await renew()
+        await set_publish_meta(db, **leg_keys, key=PUBLISH_CHECKPOINT_KEY, value={**data, "step": name})
+
+    ctx = vp.StepContext(
+        platform=platform_value,
+        post_format=post_format_value,
+        step=name,
+        checkpoint=step_checkpoint,
+        budget_seconds=vp.UPLOAD_STEP_BUDGET_SECONDS,
+        _renew=renew,
+        _save=_save_checkpoint,
+    )
+    await _save_continuation(now + vp.UPLOAD_STEP_BUDGET_SECONDS, continuations)
+    with vp.step_context(ctx):
+        try:
+            result = await step(**kwargs)
+        except vp.UploadSliceExhausted:
+            run_at = vp.wall_now() + vp.UPLOAD_CONTINUATION_DELAY_SECONDS
+            await _save_continuation(run_at, continuations + 1)
+            raise PublishContinuationScheduled(step=name, kind="uploading", run_at_epoch=run_at)
+        except PublishAlreadyRunningError:
+            raise
+        except Exception:
+            # Keep the checkpoint (a retry resumes from the last confirmed
+            # chunk); the leg is no longer in flight.
+            await _clear_continuation_quietly(db, leg_keys)
+            raise
+    await clear_publish_meta(db, **leg_keys, keys=(PUBLISH_CONTINUATION_KEY,))
+    return result
+
+
+async def _clear_continuation_quietly(db: AsyncSession, leg_keys: dict) -> None:
+    try:
+        await clear_publish_meta(db, **leg_keys, keys=(PUBLISH_CONTINUATION_KEY,))
+    except Exception:
+        logger.warning("could not clear the publish continuation", exc_info=True)
 
 
 async def _reject_unpublishable_format(db: AsyncSession, campaign, platform: str) -> Optional[str]:
