@@ -11,9 +11,10 @@ interface NavItemProps {
   icon: LucideIcon;
   onClick?: () => void;
   forceLabel?: boolean;
+  labelClassName?: string;
 }
 
-export function NavItem({ href, label, icon: Icon, onClick, forceLabel }: NavItemProps) {
+export function NavItem({ href, label, icon: Icon, onClick, forceLabel, labelClassName }: NavItemProps) {
   const pathname = usePathname();
   const active = pathname === href || pathname.startsWith(href + "/");
 
@@ -39,7 +40,7 @@ export function NavItem({ href, label, icon: Icon, onClick, forceLabel }: NavIte
         )}
         aria-hidden="true"
       />
-      <span className={cn("truncate", forceLabel ? "block" : "hidden lg:block")}>
+      <span className={cn("truncate", forceLabel ? "block" : "hidden lg:block", labelClassName)}>
         {label}
       </span>
       {!forceLabel && (

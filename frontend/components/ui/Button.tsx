@@ -37,7 +37,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         className={twMerge(
           clsx(
             "inline-flex items-center justify-center gap-2",
-            "rounded-none px-[1.25rem] py-[0.625rem]",
+            "rounded-none px-[1.25rem] py-[0.625rem] max-md:min-h-[44px]",
             "text-sm font-medium",
             "transition-all duration-150",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",

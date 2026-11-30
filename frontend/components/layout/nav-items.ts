@@ -20,3 +20,7 @@ export const ACCOUNT_NAV_ITEM: NavItemConfig = {
   label: "Account",
   icon: Settings,
 };
+
+/** DOM ids shared by MobileTopBar (trigger) and MobileDrawer (dialog). */
+export const MOBILE_NAV_TRIGGER_ID = "mobile-nav-trigger";
+export const MOBILE_NAV_DRAWER_ID = "mobile-nav-drawer";

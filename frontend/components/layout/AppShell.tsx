@@ -19,6 +19,7 @@ interface AppShellProps {
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
   const closeMobileDrawer = useUIStore((s) => s.closeMobileDrawer);
+  const isMobileDrawerOpen = useUIStore((s) => s.isMobileDrawerOpen);
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -68,8 +69,11 @@ export function AppShell({ children }: AppShellProps) {
       <MobileDrawer />
       <TrialNudgeToast />
       <UpgradePromptModal />
-      <main className="md:ml-14 lg:ml-60 pt-14 lg:pt-0 min-h-screen">
-        <div className="max-w-5xl px-8 lg:px-12 py-8 mx-auto">
+      <main
+        inert={isMobileDrawerOpen}
+        className="md:ml-14 lg:ml-60 pt-14 md:pt-0 min-h-screen"
+      >
+        <div className="max-w-5xl px-4 md:px-8 lg:px-12 py-8 mx-auto">
           {children}
         </div>
       </main>

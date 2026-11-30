@@ -828,7 +828,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
                 <button
                   type="button"
                   onClick={handleRestoreDraft}
-                  className="text-sm text-[#111111] underline hover:no-underline focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
+                  className="max-md:min-h-[44px] max-md:min-w-[44px] text-sm text-[#111111] underline hover:no-underline focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
                 >
                   Restore
                 </button>
@@ -836,7 +836,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
                   type="button"
                   onClick={() => setShowRestoreBanner(false)}
                   aria-label="Dismiss draft restore banner"
-                  className="text-sm text-[#555555] hover:text-[#111111] focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
+                  className="max-md:min-h-[44px] max-md:min-w-[44px] text-sm text-[#555555] hover:text-[#111111] focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
                 >
                   Dismiss
                 </button>
@@ -940,7 +940,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
               <p className="text-sm font-mono text-danger">{step3Error}</p>
               <button
                 type="button"
-                className="text-sm font-mono text-danger underline hover:no-underline mt-1"
+                className="max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:min-w-[44px] text-sm font-mono text-danger underline hover:no-underline mt-1"
                 onClick={() => setStep3Error(null)}
               >
                 Try again

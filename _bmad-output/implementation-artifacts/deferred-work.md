@@ -1001,3 +1001,9 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/27-11-format-aware-approval-gate-preview-for-thread-and-poll.md`
   summary: The test "X counter returns to graphite when below 267" fails at baseline (pre-existing) because it asserts 266 chars is not the danger state, but dangerThreshold("x") = floor(280*0.95) = 266 and the counter treats >= threshold as danger.
   evidence: SocialPostEditors.test.tsx:89-97 is byte-identical at baseline a88014a and fails there too; the diff touched only the three preview lines. Off-by-one between the test boundary (should be 265) and the threshold math in lib/platformLimits.ts. Fix the test boundary or the threshold, not in this story's scope.
+
+## Deferred from: code review of 22-1-mobile-navigation-global-touch-targets (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-1-mobile-navigation-global-touch-targets.md`
+  summary: Fixed mobile chrome (top bar, pt-14 main, full-height drawer) ignores env(safe-area-inset-*) on notched iPhones in standalone/PWA mode.
+  evidence: MobileTopBar is fixed top-0 h-14 and the drawer is fixed inset-0; neither pads for safe-area insets and the root layout sets no viewport-fit=cover. Pre-existing shell behaviour; out of Epic 22 scope (no new CSS, no viewport meta changes requested). Low severity.

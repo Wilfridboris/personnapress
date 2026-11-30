@@ -147,7 +147,7 @@ function DestinationChip({
       title={disabled && disabledReason ? disabledReason : undefined}
       aria-label={disabled && disabledReason ? `${label}: ${disabledReason}` : undefined}
       className={cn(
-        "inline-flex items-center gap-1.5 px-3 py-1.5 text-sm border transition-colors duration-150",
+        "inline-flex items-center gap-1.5 px-3 py-1.5 max-md:min-h-[44px] text-sm border transition-colors duration-150",
         "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none",
         "disabled:opacity-50 disabled:cursor-not-allowed",
         selected

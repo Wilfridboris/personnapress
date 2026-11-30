@@ -15,7 +15,7 @@ export function TagChip({ label, onRemove, readOnly = false }: TagChipProps) {
           type="button"
           onClick={onRemove}
           aria-label={`Remove: ${label}`}
-          className="text-[#555555] hover:text-[#111111] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#111111] leading-none"
+          className="max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px] max-md:min-w-[44px] text-[#555555] hover:text-[#111111] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#111111] leading-none"
         >
           ×
         </button>
