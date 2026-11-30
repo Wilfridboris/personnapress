@@ -993,27 +993,27 @@ async def test_x_publish_with_image_calls_upload_and_tweet_with_media():
     x_conn = _make_connection("x", creds=x_creds)
     db = AsyncMock()
 
-    fake_image_resp = MagicMock()
-    fake_image_resp.content = b"imgdata"
-    fake_image_resp.raise_for_status = MagicMock()
+    from app.core.safe_fetch import FetchedMedia
+
+    fetch = AsyncMock(return_value=FetchedMedia(data=b"imgdata", content_type="image/png"))
+    upload = AsyncMock(return_value="media_id_123")
 
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[x_conn])),
         patch("app.services.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
         patch("app.services.publishing.get_campaign_post", AsyncMock(return_value=None)),
-        patch("app.services.publishing.httpx.AsyncClient") as mock_httpx,
-        patch("app.services.publishing.twitter_integration.upload_media", AsyncMock(return_value="media_id_123")),
+        patch("app.services.publishing.fetch_media", fetch),
+        patch("app.services.publishing.twitter_integration.upload_media", upload),
         patch("app.services.publishing.twitter_integration.create_tweet_with_media", AsyncMock(return_value="tweet_id")),
         patch("app.services.publishing.twitter_integration.create_tweet") as mock_tweet,
     ):
-        mock_httpx.return_value.__aenter__ = AsyncMock(return_value=mock_httpx.return_value)
-        mock_httpx.return_value.__aexit__ = AsyncMock(return_value=False)
-        mock_httpx.return_value.get = AsyncMock(return_value=fake_image_resp)
         results = await dispatch_publish(db, campaign.id, uuid.uuid4())
 
     assert results.get("x") == "success"
     mock_tweet.assert_not_called()
+    fetch.assert_awaited_once()
+    assert upload.await_args.args[1] == b"imgdata"
 
 
 @pytest.mark.asyncio

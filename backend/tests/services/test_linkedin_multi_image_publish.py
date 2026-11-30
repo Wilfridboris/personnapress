@@ -331,24 +331,21 @@ def test_image_dimensions(data, fmt, expected):
 
 
 def _storage_client(response_factory, seen=None):
-    class _Client:
-        def __init__(self, *a, **kwargs):
-            if seen is not None:
-                seen.update(kwargs)
+    """A stand-in for ``fetch_media`` built from an httpx response factory."""
+    from app.core.safe_fetch import FAILED, FetchedMedia, MediaFetchError
 
-        async def __aenter__(self):
-            return self
+    async def fake(url, *, max_bytes, timeout=15.0):
+        if seen is not None:
+            seen.update({"url": url, "max_bytes": max_bytes})
+        resp = response_factory(url)
+        if not resp.is_success:
+            raise MediaFetchError(FAILED)
+        return FetchedMedia(data=resp.content, content_type=resp.headers.get("content-type", ""))
 
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return response_factory(url)
-
-    return _Client
+    return fake
 
 
-async def test_load_image_detects_type_from_bytes_and_follows_redirects():
+async def test_load_image_detects_type_from_bytes_through_safe_fetch():
     from app.services import publish_dispatch
 
     seen: dict = {}
@@ -359,9 +356,9 @@ async def test_load_image_detects_type_from_bytes_and_follows_redirects():
         ),
         seen,
     )
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", client):
         assert await publish_dispatch._load_linkedin_image("https://cdn/photo.png") == (body, "image/jpeg")
-    assert seen.get("follow_redirects") is True
+    assert seen["max_bytes"] == publish_dispatch.MEDIA_FETCH_MAX_IMAGE_BYTES
 
 
 @pytest.mark.parametrize(
@@ -382,7 +379,7 @@ async def test_load_image_refusals_are_plain_errors(status, content, expected):
     client = _storage_client(
         lambda url: httpx.Response(status, content=content, request=httpx.Request("GET", url))
     )
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", client):
         with pytest.raises(publish_dispatch.LinkedInMultiImageError) as exc:
             await publish_dispatch._load_linkedin_image("https://cdn/a.png")
     assert exc.value.message == getattr(publish_dispatch, expected)
@@ -396,7 +393,7 @@ async def test_load_image_just_under_pixel_limit_passes():
     assert 7061 * 5120 == LINKEDIN_MULTI_IMAGE_MAX_PIXELS
     body = _gif(7061, 5119)
     client = _storage_client(lambda url: httpx.Response(200, content=body, request=httpx.Request("GET", url)))
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", client):
         assert await publish_dispatch._load_linkedin_image("https://cdn/a.gif") == (body, "image/gif")
 
 
@@ -405,7 +402,26 @@ async def test_load_image_malformed_url_is_plain_error():
 
     with pytest.raises(publish_dispatch.LinkedInMultiImageError) as exc:
         await publish_dispatch._load_linkedin_image("http://[invalid")
-    assert exc.value.message == publish_dispatch.LINKEDIN_MULTI_IMAGE_LOAD_FAILED
+    assert exc.value.message == publish_dispatch.linkedin_image_message("not_stored")
+
+
+@pytest.mark.parametrize(
+    "kind,message_kind",
+    [("not_allowed", "not_stored"), ("blocked_address", "not_stored"), ("too_large", "too_many_bytes"), ("failed", "load")],
+)
+async def test_load_image_safe_fetch_refusals_are_plain_errors(kind, message_kind):
+    """FN-1: a refused or oversize fetch becomes a plain message naming the image."""
+    from app.core.safe_fetch import MediaFetchError
+    from app.services import publish_dispatch
+
+    async def refuse(url, *, max_bytes, timeout=15.0):
+        raise MediaFetchError(kind)
+
+    with patch.object(publish_dispatch, "fetch_media", refuse):
+        with pytest.raises(publish_dispatch.LinkedInMultiImageError) as exc:
+            await publish_dispatch._load_linkedin_image("https://cdn/a.png", 3)
+    assert exc.value.message == publish_dispatch.linkedin_image_message(message_kind, 3)
+    assert "https://" not in exc.value.message
 
 
 # ---------------------------------------------------------------------------
@@ -997,7 +1013,7 @@ async def test_load_image_enforces_gif_frame_limit_naming_the_image(frames, ok):
 
     body = _gif_frames(frames)
     client = _storage_client(lambda url: httpx.Response(200, content=body, request=httpx.Request("GET", url)))
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", client):
         if ok:
             assert await publish_dispatch._load_linkedin_image("https://cdn/a.gif", 4) == (body, "image/gif")
         else:
@@ -1010,7 +1026,7 @@ async def test_upload_refusal_names_the_image_position():
     from app.services import publish_dispatch
 
     client = _storage_client(lambda url: httpx.Response(200, content=WEBP, request=httpx.Request("GET", url)))
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", client):
         with pytest.raises(publish_dispatch.LinkedInMultiImageError) as exc:
             await publish_dispatch.linkedin_multi_image_step(
                 action="upload", access_token="t", image_url="https://cdn/x", image_number=2
@@ -1038,7 +1054,7 @@ async def test_unreadable_dimensions_pass_to_linkedin():
 
     body = b"\xff\xd8\xff\xe0\x00\x10" + b"\x00" * 14
     client = _storage_client(lambda url: httpx.Response(200, content=body, request=httpx.Request("GET", url)))
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", client):
         assert await publish_dispatch._load_linkedin_image("https://cdn/a.jpg") == (body, "image/jpeg")
 
 

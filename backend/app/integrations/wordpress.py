@@ -5,6 +5,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.exceptions import PlatformError
+from app.core.safe_fetch import MEDIA_FETCH_MAX_IMAGE_BYTES, fetch_media
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +40,8 @@ async def _upload_featured_image(
 ) -> int | None:
     """Download image from URL and upload to WordPress media library."""
     try:
-        img_resp = await client.get(image_url, timeout=20.0)
-        img_resp.raise_for_status()
-        content_type = img_resp.headers.get("content-type", "image/png")
+        fetched = await fetch_media(image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES, timeout=20.0)
+        content_type = fetched.content_type or "image/png"
         media_headers = {
             **headers,
             "Content-Disposition": 'attachment; filename="featured.png"',
@@ -50,7 +50,7 @@ async def _upload_featured_image(
         media_resp = await client.post(
             f"{site_url}/wp-json/wp/v2/media",
             headers=media_headers,
-            content=img_resp.content,
+            content=fetched.data,
         )
         if media_resp.status_code in (200, 201):
             return media_resp.json().get("id")

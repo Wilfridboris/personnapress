@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_credential, encrypt_credential
 from app.core.exceptions import PlatformError
+from app.core.safe_fetch import MEDIA_FETCH_MAX_IMAGE_BYTES, fetch_media
 from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.models import (
     CampaignPost,
@@ -3502,10 +3503,8 @@ async def dispatch_publish_for_platform(
             creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
             if campaign.image_url:
                 try:
-                    async with httpx.AsyncClient(timeout=15.0) as _img_client:
-                        img_resp = await _img_client.get(campaign.image_url)
-                    img_resp.raise_for_status()
-                    media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.content)
+                    img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
+                    media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.data)
                     await twitter_integration.create_tweet_with_media(creds["access_token"], campaign.x_post, media_id)
                 except Exception as exc:
                     logger.warning(
@@ -3546,15 +3545,13 @@ async def dispatch_publish_for_platform(
             li_post_urn: str = ""
             if campaign.image_url:
                 try:
-                    async with httpx.AsyncClient(timeout=15.0) as _img_client:
-                        img_resp = await _img_client.get(campaign.image_url)
-                    img_resp.raise_for_status()
+                    img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
                     if li_org_id is None:
                         async with httpx.AsyncClient(timeout=15.0) as _li_client:
                             author_urn = await linkedin_integration._get_linkedin_author_urn(creds["access_token"], _li_client)
                     else:
                         author_urn = ""
-                    image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.content, org_id=li_org_id)
+                    image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.data, org_id=li_org_id)
                     # create_post_with_image uses /rest/posts and returns a share URN
                     # (urn:li:share:{id}) via x-restli-id â€” preferred for per-post stats.
                     li_post_urn = await linkedin_integration.create_post_with_image(
@@ -3767,10 +3764,8 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                     await asyncio.sleep(2.0 - (now - last_x_publish_time))
                 if campaign.image_url:
                     try:
-                        async with httpx.AsyncClient(timeout=15.0) as _img_client:
-                            img_resp = await _img_client.get(campaign.image_url)
-                        img_resp.raise_for_status()
-                        media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.content)
+                        img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
+                        media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.data)
                         await twitter_integration.create_tweet_with_media(creds["access_token"], campaign.x_post, media_id)
                     except Exception as exc:
                         logger.warning(
@@ -3833,15 +3828,13 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 li_post_urn: str = ""
                 if campaign.image_url:
                     try:
-                        async with httpx.AsyncClient(timeout=15.0) as _img_client:
-                            img_resp = await _img_client.get(campaign.image_url)
-                        img_resp.raise_for_status()
+                        img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
                         if li_org_id is None:
                             async with httpx.AsyncClient(timeout=15.0) as _li_client:
                                 author_urn = await linkedin_integration._get_linkedin_author_urn(creds["access_token"], _li_client)
                         else:
                             author_urn = ""
-                        image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.content, org_id=li_org_id)
+                        image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.data, org_id=li_org_id)
                         # create_post_with_image uses /rest/posts and returns a share URN
                         # (urn:li:share:{id}) via x-restli-id â€” preferred for per-post stats.
                         li_post_urn = await linkedin_integration.create_post_with_image(

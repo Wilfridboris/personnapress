@@ -22,6 +22,14 @@ from typing import Awaitable, Callable, Optional
 import httpx
 
 from app.core.exceptions import PlatformError
+from app.core.safe_fetch import (
+    BLOCKED_ADDRESS,
+    MEDIA_FETCH_MAX_IMAGE_BYTES,
+    NOT_ALLOWED,
+    TOO_LARGE,
+    MediaFetchError,
+    fetch_media,
+)
 from app.db.repositories.models import PostFormat, Platform
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
@@ -563,6 +571,10 @@ class XMultiImageError(PlatformError):
 
 X_MULTI_IMAGE_LOAD_FAILED = "An image in this X Multi-image post could not be loaded. Try publishing again."
 X_MULTI_IMAGE_UNSUPPORTED = "Each image in an X Multi-image post must be a PNG, JPG, or WEBP file under 5 MB."
+X_MULTI_IMAGE_NOT_STORED = (
+    "An image in this X Multi-image post is not stored in PersonnaPress. "
+    "Upload it again in Media Items, then publish."
+)
 # X photo limit for ``tweet_image`` (docs.x.com media upload guide, 2026-11-30).
 X_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 # Image types the media pool accepts (PNG, JPG, WEBP); X takes all three for
@@ -594,22 +606,22 @@ async def _load_x_image(image_url: str) -> tuple[bytes, str]:
     through the publisher.
     """
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(image_url)
-        resp.raise_for_status()
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        fetched = await fetch_media(image_url, max_bytes=X_IMAGE_MAX_BYTES)
+    except MediaFetchError as exc:
+        if exc.kind == TOO_LARGE:
+            raise XMultiImageError(X_MULTI_IMAGE_UNSUPPORTED) from exc
+        if exc.kind in (NOT_ALLOWED, BLOCKED_ADDRESS):
+            raise XMultiImageError(X_MULTI_IMAGE_NOT_STORED) from exc
         raise XMultiImageError(X_MULTI_IMAGE_LOAD_FAILED) from exc
-    if not resp.content:
+    if not fetched.data:
         raise XMultiImageError(X_MULTI_IMAGE_LOAD_FAILED)
-    declared = (resp.headers.get("content-type", "") or "").split(";")[0].strip().lower()
+    declared = (fetched.content_type or "").split(";")[0].strip().lower()
     # A declared type must be an image X accepts here (an HTML error page or a
     # GIF is refused before any upload); a missing or generic type falls back
     # to the URL extension.
     if declared and declared != "application/octet-stream" and declared not in _X_IMAGE_MIMES:
         raise XMultiImageError(X_MULTI_IMAGE_UNSUPPORTED)
-    if len(resp.content) > X_IMAGE_MAX_BYTES:
-        raise XMultiImageError(X_MULTI_IMAGE_UNSUPPORTED)
-    return resp.content, _x_image_mime(declared, image_url)
+    return fetched.data, _x_image_mime(declared, image_url)
 
 
 @register_step(Platform.x.value, PostFormat.multi_image)
@@ -689,6 +701,14 @@ _LI_IMAGE_MESSAGES = {
     "too_many_frames": (
         "{image} in this LinkedIn Multi-image post has more than "
         f"{LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES} animation frames, the LinkedIn limit for a GIF."
+    ),
+    "too_many_bytes": (
+        "{image} in this LinkedIn Multi-image post is larger than "
+        f"{MEDIA_FETCH_MAX_IMAGE_BYTES // (1024 * 1024)} MB. Replace it to publish on LinkedIn."
+    ),
+    "not_stored": (
+        "{image} in this LinkedIn Multi-image post is not stored in PersonnaPress. "
+        "Upload it again in Media Items, then publish."
     ),
 }
 
@@ -816,12 +836,13 @@ async def _load_linkedin_image(image_url: str, image_number: Optional[int] = Non
     and logged. Returns ``(bytes, mime_type)``.
     """
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(image_url)
-        resp.raise_for_status()
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        raise LinkedInMultiImageError(linkedin_image_message("load", image_number)) from exc
-    data = resp.content
+        fetched = await fetch_media(image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
+    except MediaFetchError as exc:
+        kind = {TOO_LARGE: "too_many_bytes", NOT_ALLOWED: "not_stored", BLOCKED_ADDRESS: "not_stored"}.get(
+            exc.kind, "load"
+        )
+        raise LinkedInMultiImageError(linkedin_image_message(kind, image_number)) from exc
+    data = fetched.data
     if not data:
         raise LinkedInMultiImageError(linkedin_image_message("load", image_number))
     image_format = _sniff_image_format(data)
@@ -984,12 +1005,12 @@ async def _load_linkedin_document(
             data = b""
     if not data and url:
         try:
-            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-                resp = await client.get(url)
-            resp.raise_for_status()
-            data = resp.content
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            fetched = await fetch_media(url, max_bytes=LINKEDIN_DOCUMENT_MAX_BYTES, timeout=60.0)
+        except MediaFetchError as exc:
+            if exc.kind == TOO_LARGE:
+                raise LinkedInDocumentError(LINKEDIN_DOCUMENT_TOO_LARGE) from exc
             raise LinkedInDocumentError(LINKEDIN_DOCUMENT_LOAD_FAILED) from exc
+        data = fetched.data
     if not data:
         raise LinkedInDocumentError(LINKEDIN_DOCUMENT_LOAD_FAILED)
     # Nothing is uploaded yet at this point; these checks refuse before any

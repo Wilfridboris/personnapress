@@ -1089,7 +1089,7 @@ def test_sanitize_blog_html_strips_srcset():
 
 # ── PATCH /campaigns/{id}/image: happy path ───────────────────────────────────
 
-async def test_patch_campaign_image_updates_image_url_and_alt():
+async def test_patch_campaign_image_updates_image_url_and_alt(storage_url):
     from app.routers.campaigns import patch_campaign_image, CampaignImagePatch
 
     user_id = uuid.uuid4()
@@ -1099,7 +1099,7 @@ async def test_patch_campaign_image_updates_image_url_and_alt():
     campaign.image_alt = "old alt"
 
     db = AsyncMock()
-    body = CampaignImagePatch(image_url="https://example.com/new.png", image_alt="new alt")
+    body = CampaignImagePatch(image_url="https://proj.supabase.co/storage/v1/object/public/article-images/c/new.png", image_alt="new alt")
 
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
@@ -1113,12 +1113,12 @@ async def test_patch_campaign_image_updates_image_url_and_alt():
             db=db,
         )
 
-    assert result.image_url == "https://example.com/new.png"
+    assert result.image_url == "https://proj.supabase.co/storage/v1/object/public/article-images/c/new.png"
     assert result.image_alt == "new alt"
     db.commit.assert_awaited_once()
     # Story 28.2: the new legacy image joins the Campaign media pool.
     ensure.assert_awaited_once()
-    assert ensure.await_args.kwargs["url"] == "https://example.com/new.png"
+    assert ensure.await_args.kwargs["url"] == "https://proj.supabase.co/storage/v1/object/public/article-images/c/new.png"
     assert ensure.await_args.kwargs["campaign_id"] == campaign.id
 
 
@@ -1149,7 +1149,7 @@ async def test_patch_campaign_image_updates_only_alt_when_url_absent():
     db.commit.assert_awaited_once()
 
 
-async def test_patch_campaign_image_works_regardless_of_status():
+async def test_patch_campaign_image_works_regardless_of_status(storage_url):
     """Image patch is unrestricted by campaign status (unlike content patch)."""
     from app.routers.campaigns import patch_campaign_image, CampaignImagePatch
 
@@ -1161,7 +1161,7 @@ async def test_patch_campaign_image_works_regardless_of_status():
     campaign.image_alt = None
 
     db = AsyncMock()
-    body = CampaignImagePatch(image_url="https://example.com/img.png")
+    body = CampaignImagePatch(image_url="https://proj.supabase.co/storage/v1/object/public/article-images/c/img.png")
 
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
@@ -1175,7 +1175,7 @@ async def test_patch_campaign_image_works_regardless_of_status():
             db=db,
         )
 
-    assert result.image_url == "https://example.com/img.png"
+    assert result.image_url == "https://proj.supabase.co/storage/v1/object/public/article-images/c/img.png"
     db.commit.assert_awaited_once()
 
 
@@ -1932,3 +1932,36 @@ async def test_get_published_platforms_for_campaigns_filters_status_type_and_ids
     assert "jobs.status" in sql and "complete" in sql
     assert "jobs.job_type" in sql and "publish" in sql
     assert "jobs.campaign_id" in sql
+
+
+@pytest.fixture
+def storage_url(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://proj.supabase.co")
+    monkeypatch.setattr(settings, "MEDIA_FETCH_EXTRA_HOSTS", "")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/new.png",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://proj.supabase.co/storage/v1/object/public/article-images/c/a.png",
+        "https://proj.supabase.co/storage/v1/object/public/campaign-documents/c/a.pdf",
+    ],
+)
+def test_campaign_image_patch_refuses_urls_outside_storage(storage_url, url):
+    """FN-1: only our own stored media can become the campaign (and pool) image."""
+    from pydantic import ValidationError
+
+    from app.routers.campaigns import CampaignImagePatch
+
+    with pytest.raises(ValidationError):
+        CampaignImagePatch(image_url=url)
+
+
+def test_campaign_image_patch_allows_clearing_the_image(storage_url):
+    from app.routers.campaigns import CampaignImagePatch
+
+    assert CampaignImagePatch(image_url=None).image_url is None

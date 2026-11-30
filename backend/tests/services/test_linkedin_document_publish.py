@@ -742,24 +742,32 @@ async def test_wait_retries_transient_errors_and_discards_missing_or_unreceived_
 async def test_load_falls_back_to_the_public_url_when_storage_fails():
     from app.services import publish_dispatch as pd
 
-    class _Client:
-        def __init__(self, *a, **k):
-            pass
+    from app.core.safe_fetch import FetchedMedia, MediaFetchError
 
-        async def __aenter__(self):
-            return self
+    seen: dict = {}
 
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return httpx.Response(200, content=PDF_BYTES, request=httpx.Request("GET", url))
+    async def fetch(url, *, max_bytes, timeout=15.0):
+        seen.update({"url": url, "max_bytes": max_bytes})
+        return FetchedMedia(data=PDF_BYTES, content_type="application/pdf")
 
     with (
         patch("app.integrations.supabase_storage.download_file", AsyncMock(side_effect=RuntimeError("no bucket"))),
-        patch("app.services.publish_dispatch.httpx.AsyncClient", _Client),
+        patch("app.services.publish_dispatch.fetch_media", fetch),
     ):
         assert await pd._load_linkedin_document("p.pdf", "https://cdn.example/doc.pdf", PDF_SHA) == PDF_BYTES
+    # The public-URL fallback goes through the safe fetch with the LinkedIn cap (FN-1).
+    assert seen == {"url": "https://cdn.example/doc.pdf", "max_bytes": pd.LINKEDIN_DOCUMENT_MAX_BYTES}
+
+    async def refuse(url, *, max_bytes, timeout=15.0):
+        raise MediaFetchError("not_allowed")
+
+    with (
+        patch("app.integrations.supabase_storage.download_file", AsyncMock(side_effect=RuntimeError("no bucket"))),
+        patch("app.services.publish_dispatch.fetch_media", refuse),
+    ):
+        with pytest.raises(pd.LinkedInDocumentError) as exc:
+            await pd._load_linkedin_document("p.pdf", "https://elsewhere.example/doc.pdf", PDF_SHA)
+    assert exc.value.message == pd.LINKEDIN_DOCUMENT_LOAD_FAILED
     with patch("app.integrations.supabase_storage.download_file", AsyncMock(side_effect=RuntimeError("no bucket"))):
         with pytest.raises(pd.LinkedInDocumentError) as exc:
             await pd._load_linkedin_document("p.pdf", None, PDF_SHA)

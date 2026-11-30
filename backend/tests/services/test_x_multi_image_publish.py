@@ -13,6 +13,9 @@ from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+
+from app.core import safe_fetch
+from app.core.safe_fetch import FetchedMedia, MediaFetchError
 import pytest
 
 from app.core.exceptions import PlatformError
@@ -249,60 +252,48 @@ def test_image_mime_prefers_storage_header_then_extension(content_type, url, exp
     assert _x_image_mime(content_type, url) == expected
 
 
-async def test_load_image_failure_is_plain_x_multi_image_error():
+def _fetch_returning(data, content_type, seen=None):
+    async def fake(url, *, max_bytes, timeout=15.0):
+        if seen is not None:
+            seen.update({"url": url, "max_bytes": max_bytes})
+        return FetchedMedia(data=data, content_type=content_type)
+
+    return fake
+
+
+def _fetch_raising(kind):
+    async def fake(url, *, max_bytes, timeout=15.0):
+        raise MediaFetchError(kind)
+
+    return fake
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        (safe_fetch.FAILED, "X_MULTI_IMAGE_LOAD_FAILED"),
+        (safe_fetch.TOO_LARGE, "X_MULTI_IMAGE_UNSUPPORTED"),
+        (safe_fetch.NOT_ALLOWED, "X_MULTI_IMAGE_NOT_STORED"),
+        (safe_fetch.BLOCKED_ADDRESS, "X_MULTI_IMAGE_NOT_STORED"),
+    ],
+)
+async def test_load_image_failure_is_plain_x_multi_image_error(kind, expected):
     from app.services import publish_dispatch
 
-    class _Failing:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return httpx.Response(404, request=httpx.Request("GET", url))
-
-    with patch.object(publish_dispatch.httpx, "AsyncClient", _Failing):
+    with patch.object(publish_dispatch, "fetch_media", _fetch_raising(kind)):
         with pytest.raises(publish_dispatch.XMultiImageError) as exc:
             await publish_dispatch._load_x_image("https://cdn/gone.png")
-    assert exc.value.message == publish_dispatch.X_MULTI_IMAGE_LOAD_FAILED
+    assert exc.value.message == getattr(publish_dispatch, expected)
     assert "https://" not in exc.value.message
 
 
-def _storage_client(response_factory, seen=None):
-    class _Client:
-        def __init__(self, *a, **kwargs):
-            if seen is not None:
-                seen.update(kwargs)
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return response_factory(url)
-
-    return _Client
-
-
-async def test_load_image_success_uses_storage_header_and_follows_redirects():
+async def test_load_image_success_uses_safe_fetch_with_the_x_cap():
     from app.services import publish_dispatch
 
     seen: dict = {}
-    client = _storage_client(
-        lambda url: httpx.Response(
-            200, content=b"webp-bytes", headers={"content-type": "image/webp"}, request=httpx.Request("GET", url)
-        ),
-        seen,
-    )
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", _fetch_returning(b"webp-bytes", "image/webp", seen)):
         assert await publish_dispatch._load_x_image("https://cdn/no-extension") == (b"webp-bytes", "image/webp")
-    assert seen.get("follow_redirects") is True
+    assert seen == {"url": "https://cdn/no-extension", "max_bytes": publish_dispatch.X_IMAGE_MAX_BYTES}
 
 
 @pytest.mark.parametrize(
@@ -311,19 +302,13 @@ async def test_load_image_success_uses_storage_header_and_follows_redirects():
         (b"", "image/png", "X_MULTI_IMAGE_LOAD_FAILED"),
         (b"<html>", "text/html", "X_MULTI_IMAGE_UNSUPPORTED"),
         (b"gif", "image/gif", "X_MULTI_IMAGE_UNSUPPORTED"),
-        (b"x" * (5 * 1024 * 1024 + 1), "image/png", "X_MULTI_IMAGE_UNSUPPORTED"),
     ],
-    ids=["empty", "html", "gif", "oversized"],
+    ids=["empty", "html", "gif"],
 )
-async def test_load_image_rejects_empty_non_image_and_oversized_bodies(content, content_type, expected):
+async def test_load_image_rejects_empty_and_non_image_bodies(content, content_type, expected):
     from app.services import publish_dispatch
 
-    client = _storage_client(
-        lambda url: httpx.Response(
-            200, content=content, headers={"content-type": content_type}, request=httpx.Request("GET", url)
-        )
-    )
-    with patch.object(publish_dispatch.httpx, "AsyncClient", client):
+    with patch.object(publish_dispatch, "fetch_media", _fetch_returning(content, content_type)):
         with pytest.raises(publish_dispatch.XMultiImageError) as exc:
             await publish_dispatch._load_x_image("https://cdn/a.png")
     assert exc.value.message == getattr(publish_dispatch, expected)
@@ -334,7 +319,7 @@ async def test_load_image_malformed_url_is_plain_error():
 
     with pytest.raises(publish_dispatch.XMultiImageError) as exc:
         await publish_dispatch._load_x_image("http://[invalid")
-    assert exc.value.message == publish_dispatch.X_MULTI_IMAGE_LOAD_FAILED
+    assert exc.value.message == publish_dispatch.X_MULTI_IMAGE_NOT_STORED
 
 
 async def test_existing_upload_media_matches_documented_chunked_flow():

@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # Supabase Storage (for brand content files)
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
+    # Extra hosts (comma-separated, e.g. an older Supabase project) whose media
+    # the server may still fetch for publishing. The SUPABASE_URL host is
+    # always allowed; nothing else is (see app/core/safe_fetch.py).
+    MEDIA_FETCH_EXTRA_HOSTS: str = ""
 
     # GitHub App (required in production — register at github.com/settings/apps)
     GITHUB_APP_ID: str = ""
