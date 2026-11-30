@@ -825,3 +825,39 @@ def test_publish_error_hidden_once_a_newer_pdf_exists():
     assert document_render_info(leg, job_active=False).publish_error is None
     leg.meta["document_render"] = {"status": "pending"}
     assert document_render_info(leg, job_active=True).publish_error is None
+
+
+async def test_wait_keeps_the_upload_when_no_status_was_ever_read():
+    """FN-4: an outage on every check must not throw away a possibly good upload."""
+    from app.services import publish_dispatch as pd
+
+    status = AsyncMock(side_effect=PlatformError("LinkedIn", 503, "busy"))
+    with patch("app.integrations.linkedin.get_document_status", status), patch.object(pd.asyncio, "sleep", AsyncMock()):
+        with pytest.raises(pd.LinkedInDocumentError) as exc:
+            await pd._await_linkedin_document_ready("tok", "urn:li:document:D1")
+    assert exc.value.message == pd.LINKEDIN_DOCUMENT_TIMEOUT
+    assert not exc.value.discard_upload
+
+
+async def test_wait_enforces_a_total_deadline_including_slow_checks():
+    """FN-4: slow status calls cannot stretch the wait past the deadline."""
+    import asyncio
+    import time
+
+    from app.services import publish_dispatch as pd
+
+    async def slow_status(token, urn):
+        await asyncio.sleep(5)
+        return "PROCESSING"
+
+    with (
+        patch("app.integrations.linkedin.get_document_status", slow_status),
+        patch.object(pd, "LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS", 0.2),
+        patch.object(pd, "LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS", 0.05),
+    ):
+        started = time.monotonic()
+        with pytest.raises(pd.LinkedInDocumentError) as exc:
+            await pd._await_linkedin_document_ready("tok", "urn:li:document:D1")
+        elapsed = time.monotonic() - started
+    assert elapsed < 2
+    assert exc.value.message == pd.LINKEDIN_DOCUMENT_TIMEOUT and not exc.value.discard_upload

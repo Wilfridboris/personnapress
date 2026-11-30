@@ -1034,22 +1034,41 @@ async def _load_linkedin_document(
 
 
 async def _await_linkedin_document_ready(access_token: str, document_urn: str) -> str:
-    """Poll a document's status until AVAILABLE, within a fixed bound (Story 28.10).
+    """Poll a document's status until AVAILABLE, within a total deadline (Story 28.10, FN-4).
 
     Each check is ONE call to the thin ``get_document_status``; this loop is the
-    only polling in the Document flow. PROCESSING_FAILED raises a plain
-    ``LinkedInDocumentError`` that discards the upload; running out of time
-    raises the distinct timeout message (the upload is kept, so a retry checks
-    it again). No database lock is held while it waits: the engine commits
-    after every recorded step.
+    only polling in the Document flow. The whole wait, HTTP time included, is
+    bounded by ``LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS``: each check gets at
+    most the time left. PROCESSING_FAILED (or a 404) raises a plain
+    ``LinkedInDocumentError`` that discards the upload. Running out of time
+    raises the distinct timeout message; the upload is discarded only when
+    LinkedIn read back WAITING_UPLOAD (the bytes never arrived). When no
+    status was ever read (every check failed transiently), the upload is kept
+    so a retry checks it again. The publisher commits before this wait, so no
+    row lock or open transaction is held while it runs.
     """
-    checks = 1 + LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS // LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS
-    last_status = ""
-    for attempt in range(checks):
-        if attempt > 0:
-            await asyncio.sleep(LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS
+    # The check count is bounded too, so the wait ends even if the clock stalls.
+    max_checks = 1 + int(LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS // LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS)
+    last_status: Optional[str] = None
+    first = True
+    for _check in range(max_checks):
+        if not first:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS, remaining))
+        first = False
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            break
         try:
-            status = await linkedin_integration.get_document_status(access_token, document_urn)
+            status = await asyncio.wait_for(
+                linkedin_integration.get_document_status(access_token, document_urn), timeout=remaining
+            )
+        except asyncio.TimeoutError:
+            break
         except PlatformError as exc:
             if exc.status_code == 404:
                 # The document is gone (expired or never created): upload again.
@@ -1065,10 +1084,10 @@ async def _await_linkedin_document_ready(access_token: str, document_urn: str) -
             return status
         if status == LINKEDIN_DOCUMENT_PROCESSING_FAILED:
             raise LinkedInDocumentError(LINKEDIN_DOCUMENT_PROCESSING_FAILED_MESSAGE, discard_upload=True)
-    # Still WAITING_UPLOAD (or no readable status) after the whole wait means the
-    # bytes never arrived: that upload can never be posted, so a retry uploads
-    # again. Still PROCESSING keeps the upload so a retry checks it again.
-    discard = last_status in ("", LINKEDIN_DOCUMENT_WAITING_UPLOAD)
+    # WAITING_UPLOAD read back after the whole wait means the bytes never
+    # arrived: that upload can never be posted, so a retry uploads again. Still
+    # PROCESSING, or no status ever read (an outage), keeps the upload.
+    discard = last_status == LINKEDIN_DOCUMENT_WAITING_UPLOAD
     raise LinkedInDocumentError(LINKEDIN_DOCUMENT_TIMEOUT, discard_upload=discard)
 
 
