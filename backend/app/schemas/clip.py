@@ -3,7 +3,15 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.services.clipping.clip_time import effective_duration_seconds as _effective_duration
+from app.services.clipping.clip_time import trim_duration_seconds
+from app.services.clipping_limits import (
+    PAUSE_THRESHOLD_DEFAULT_SECONDS,
+    PAUSE_THRESHOLD_MAX_SECONDS,
+    PAUSE_THRESHOLD_MIN_SECONDS,
+)
 
 ClipStatusValue = Literal["suggested", "accepted", "discarded"]
 ClipOriginValue = Literal["suggested", "manual"]
@@ -40,8 +48,33 @@ class ClipResponse(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def duration_seconds(self) -> float:
-        """Length of the trim range (31.6 adds the effective length after pause cuts)."""
+        """Length of the trim range."""
         return round(max(0.0, self.end_seconds - self.start_seconds), 6)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def effective_duration_seconds(self) -> float:
+        """Length after pause cuts (31.6); the trim length when cleanup is off."""
+        return _effective_duration(self.start_seconds, self.end_seconds, self.keep_segments)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def removed_seconds(self) -> float:
+        """Pause time removed by cleanup (31.6); 0 when cleanup is off."""
+        trim = trim_duration_seconds(self.start_seconds, self.end_seconds)
+        return round(max(0.0, trim - self.effective_duration_seconds), 6)
+
+
+class PauseCleanupRequest(BaseModel):
+    """Turn pause cleanup on, or change its threshold (Story 31.6)."""
+
+    #: Silences longer than this many seconds are removed.
+    threshold_seconds: float = Field(
+        default=PAUSE_THRESHOLD_DEFAULT_SECONDS,
+        ge=PAUSE_THRESHOLD_MIN_SECONDS,
+        le=PAUSE_THRESHOLD_MAX_SECONDS,
+        allow_inf_nan=False,
+    )
 
 
 class ClipListResponse(BaseModel):

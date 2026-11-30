@@ -6,4 +6,6 @@
 - ``suggestion_llm``: the provider adapter (Anthropic or Gemini, ``LLM_PROVIDER``).
 - ``suggestion_usage``: the monthly run count (cost guard; Story 31.11 sets it per plan).
 - ``suggestion_job``: the durable ``clip_suggestion`` job.
+- ``pause_cleanup`` (31.6): keep-segments from word timings, enable, disable, trim recompute.
+- ``clip_time`` (31.6): microsecond rounding and effective duration, shared with the schema.
 """

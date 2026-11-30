@@ -273,3 +273,232 @@ async def test_routes_are_registered():
     paths = {r.path for r in app.routes}
     base = "/api/v1/clients/{client_id}/recordings/{recording_id}"
     assert {f"{base}/clip-suggestions", f"{base}/clips", f"{base}/clips/{{clip_id}}"} <= paths
+
+
+# ── Pause cleanup (Story 31.6) ───────────────────────────────────────────────
+
+
+def _stored(words):
+    from app.services.transcription.store import StoredTranscript
+
+    return StoredTranscript(
+        starts=[w[0] for w in words], ends=[w[1] for w in words], raw=["w"] * len(words),
+        text=["w"] * len(words), segments=[],
+    )
+
+
+def _paused_transcript():
+    words = [(round(0.5 * k, 6), round(0.5 * k + 0.4, 6)) for k in range(17)]
+    words += [(round(10.4 + 0.5 * k, 6), round(10.8 + 0.5 * k, 6)) for k in range(40)]
+    return _stored(words)
+
+
+def _cleanup_clip(rec, status="accepted", **kw):
+    clip = _clip(rec, 80, 0.0, status=status)
+    clip.end_seconds = 20.0
+    for k, v in kw.items():
+        setattr(clip, k, v)
+    return clip
+
+
+async def test_pause_cleanup_routes_are_404_for_foreign_tenants(owner, db):
+    from app.routers.clips import delete_clip_pause_cleanup, set_clip_pause_cleanup
+    from app.schemas.clip import PauseCleanupRequest
+
+    user_id, client = owner
+    stranger = _user(uuid.uuid4())
+    with patch(f"{R}.get_client", AsyncMock(return_value=client)):
+        for call in (
+            set_clip_pause_cleanup(client.id, uuid.uuid4(), uuid.uuid4(), PauseCleanupRequest(), stranger, db),
+            delete_clip_pause_cleanup(client.id, uuid.uuid4(), uuid.uuid4(), stranger, db),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await call
+            assert exc.value.status_code == 404
+    rec = _recording(client.id, user_id)
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(side_effect=[None, rec])),
+        patch(f"{C}.get_clip", AsyncMock(return_value=None)) as get_clip,
+    ):
+        with pytest.raises(HTTPException) as exc:  # recording of another Client
+            await set_clip_pause_cleanup(client.id, rec.id, uuid.uuid4(), PauseCleanupRequest(), _user(user_id), db)
+        assert exc.value.detail["error"]["code"] == "RECORDING_NOT_FOUND"
+        with pytest.raises(HTTPException) as exc:  # unknown clip
+            await delete_clip_pause_cleanup(client.id, rec.id, uuid.uuid4(), _user(user_id), db)
+        assert exc.value.status_code == 404 and exc.value.detail["error"]["code"] == "CLIP_NOT_FOUND"
+    assert get_clip.await_args.args[1] == client.id and get_clip.await_args.kwargs["for_update"] is True
+    db.commit.assert_not_awaited()
+
+
+async def test_enable_pause_cleanup_returns_effective_and_removed_seconds(owner, db):
+    from app.routers.clips import set_clip_pause_cleanup
+    from app.schemas.clip import PauseCleanupRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec, export_state="exported")
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+        patch(f"{C}.load_transcript", AsyncMock(return_value=_paused_transcript())) as load,
+    ):
+        res = await set_clip_pause_cleanup(client.id, rec.id, clip.id, PauseCleanupRequest(), _user(user_id), db)
+    assert load.await_args.args[1:] == (client.id, rec.id)
+    assert res.keep_segments == [[0.0, 8.48], [10.32, 20.0]] and res.pause_threshold == 0.6
+    assert res.duration_seconds == 20.0 and res.effective_duration_seconds == 18.16
+    assert res.removed_seconds == 1.84 and res.export_stale is True
+    db.commit.assert_awaited()
+
+
+@pytest.mark.parametrize("kind,code", [("none", "CLEANUP_NO_WORDS"), ("short", "CLEANUP_TOO_SHORT")])
+async def test_enable_pause_cleanup_refusals_are_422_and_change_nothing(owner, db, kind, code):
+    from app.routers.clips import set_clip_pause_cleanup
+    from app.schemas.clip import PauseCleanupRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec)
+    words = []
+    if kind == "short":
+        words = [(0.5 * k, 0.5 * k + 0.4) for k in range(12)] + [(15.0 + 0.5 * k, 15.4 + 0.5 * k) for k in range(10)]
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+        patch(f"{C}.load_transcript", AsyncMock(return_value=_stored(words))),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await set_clip_pause_cleanup(client.id, rec.id, clip.id, PauseCleanupRequest(), _user(user_id), db)
+    assert exc.value.status_code == 422 and exc.value.detail["error"]["code"] == code
+    msg = exc.value.detail["error"]["message"]
+    assert msg and "—" not in msg and "--" not in msg
+    assert clip.keep_segments is None and clip.pause_threshold is None
+    db.commit.assert_not_awaited()
+    db.rollback.assert_awaited()
+
+
+async def test_disable_pause_cleanup_returns_the_continuous_clip(owner, db):
+    from app.routers.clips import delete_clip_pause_cleanup
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec, keep_segments=[[0.0, 8.48], [10.32, 20.0]], pause_threshold=0.6,
+                         export_state="exported", export_stale=False)
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+    ):
+        res = await delete_clip_pause_cleanup(client.id, rec.id, clip.id, _user(user_id), db)
+    assert res.keep_segments is None and res.pause_threshold is None
+    assert res.effective_duration_seconds == 20.0 and res.removed_seconds == 0.0 and res.export_stale is True
+    db.commit.assert_awaited()
+
+
+async def test_discarded_clip_cannot_change_pause_cleanup(owner, db):
+    from app.routers.clips import delete_clip_pause_cleanup, set_clip_pause_cleanup
+    from app.schemas.clip import PauseCleanupRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec, status="discarded")
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+        patch(f"{C}.load_transcript", AsyncMock(return_value=None)),
+    ):
+        for call in (
+            set_clip_pause_cleanup(client.id, rec.id, clip.id, PauseCleanupRequest(), _user(user_id), db),
+            delete_clip_pause_cleanup(client.id, rec.id, clip.id, _user(user_id), db),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await call
+            assert exc.value.status_code == 409 and exc.value.detail["error"]["code"] == "CLIP_DISCARDED"
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("value", [0.19, 3.01, float("nan")])
+def test_pause_cleanup_request_bounds_the_threshold(value):
+    from pydantic import ValidationError
+
+    from app.schemas.clip import PauseCleanupRequest
+
+    assert PauseCleanupRequest().threshold_seconds == 0.6
+    assert PauseCleanupRequest(threshold_seconds=0.2).threshold_seconds == 0.2
+    assert PauseCleanupRequest(threshold_seconds=3.0).threshold_seconds == 3.0
+    with pytest.raises(ValidationError):
+        PauseCleanupRequest(threshold_seconds=value)
+
+
+async def test_pause_cleanup_route_is_registered():
+    from app.main import app
+
+    methods = {(r.path, m) for r in app.routes for m in getattr(r, "methods", set())}
+    path = "/api/v1/clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/pause-cleanup"
+    assert {(path, "PUT"), (path, "DELETE")} <= methods
+
+
+async def test_a_new_threshold_reaches_the_service_and_changes_the_cuts(owner, db):
+    from app.routers.clips import set_clip_pause_cleanup
+    from app.schemas.clip import PauseCleanupRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec)
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+        patch(f"{C}.load_transcript", AsyncMock(return_value=_paused_transcript())),
+    ):
+        wide = await set_clip_pause_cleanup(
+            client.id, rec.id, clip.id, PauseCleanupRequest(threshold_seconds=3.0), _user(user_id), db
+        )
+        assert wide.keep_segments == [[0.0, 20.0]] and wide.pause_threshold == 3.0 and wide.removed_seconds == 0
+        tight = await set_clip_pause_cleanup(
+            client.id, rec.id, clip.id, PauseCleanupRequest(threshold_seconds=0.6), _user(user_id), db
+        )
+    assert tight.keep_segments == [[0.0, 8.48], [10.32, 20.0]] and tight.pause_threshold == 0.6
+
+
+@pytest.mark.parametrize(
+    "code,http_code",
+    [("invalid_range", "CLEANUP_INVALID_RANGE"), ("invalid_threshold", "CLEANUP_INVALID_THRESHOLD")],
+)
+async def test_cleanup_error_codes_map_to_http(owner, db, code, http_code):
+    from app.routers.clips import set_clip_pause_cleanup
+    from app.schemas.clip import PauseCleanupRequest
+    from app.services.clipping.pause_cleanup import PauseCleanupError
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec)
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+        patch(f"{C}.load_transcript", AsyncMock(return_value=_paused_transcript())),
+        patch(f"{C}.enable_pause_cleanup", AsyncMock(side_effect=PauseCleanupError(code))),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await set_clip_pause_cleanup(client.id, rec.id, clip.id, PauseCleanupRequest(), _user(user_id), db)
+    assert exc.value.status_code == 422 and exc.value.detail["error"]["code"] == http_code
+
+
+async def test_list_and_get_include_the_effective_length(owner, db):
+    from app.routers.clips import get_recording_clip
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _cleanup_clip(rec, keep_segments=[[0.0, 8.48], [10.32, 20.0]], pause_threshold=0.6)
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
+        patch(f"{C}.get_clip", AsyncMock(return_value=clip)),
+    ):
+        one = await get_recording_clip(client.id, rec.id, clip.id, _user(user_id), db)
+    body = one.model_dump()
+    assert body["effective_duration_seconds"] == 18.16 and body["removed_seconds"] == 1.84

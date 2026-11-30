@@ -100,6 +100,28 @@ SUGGESTION_LOST_PENDING_MINUTES = 5
 #: Clips one recording may hold (suggested plus manual).
 MAX_CLIPS_PER_RECORDING = 200
 
+# ── Pause cleanup (Story 31.6) ───────────────────────────────────────────────
+# Mirrored in ``frontend/lib/clipping/clipsApi.ts`` (PAUSE_THRESHOLD_*) and in
+# ``shared/fixtures/clipping/pause_cleanup_cases.json``; tests on both sides
+# compare against the fixture.
+
+#: Silences longer than the threshold (seconds) are removed; the user picks it.
+PAUSE_THRESHOLD_DEFAULT_SECONDS = 0.6
+PAUSE_THRESHOLD_MIN_SECONDS = 0.2
+PAUSE_THRESHOLD_MAX_SECONDS = 3.0
+#: Slider step in the control. The server accepts any value inside the bounds
+#: (rounded to whole microseconds); the step is a UI choice kept here so the
+#: mirror check covers it.
+PAUSE_THRESHOLD_STEP_SECONDS = 0.1
+#: Silence kept next to speech on each side of a cut, so words never clip.
+PAUSE_PADDING_SECONDS = 0.08
+#: Longest plausible spoken word. Whisper often stretches a word's end into
+#: the pause after it; the end used for cutting is capped at start + this.
+PAUSE_MAX_WORD_SECONDS = 1.2
+#: A removed piece shorter than this is not cut (the segments around it stay
+#: one segment), so a cut always removes something noticeable.
+PAUSE_MIN_CUT_SECONDS = 0.04
+
 # ── Transcription job (Story 31.3) ───────────────────────────────────────────
 
 #: Parts sent to the provider at once. The API host only streams bytes (no

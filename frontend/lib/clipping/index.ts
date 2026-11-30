@@ -8,6 +8,7 @@
  */
 
 export * from "./timeline";
+export * from "./clipTimeline";
 export * from "./outputSpec";
 export * from "./capabilities";
 export * from "./engine";

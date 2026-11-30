@@ -1516,3 +1516,10 @@ Deferred from the Story 31.4 review. Decisions and API surface are in `epic-31-c
 - A reply cut off at the output token limit (Anthropic `stop_reason == "max_tokens"`, a Gemini safety block or empty text) is handled as an unreadable reply: one repair request, then the window counts as answered with no candidates. The integrations do not log the stop reason separately. Revisit if live runs show truncated windows (`SUGGESTION_MAX_OUTPUT_TOKENS` is 4096 for at most 8 candidates). Severity low.
 - Persistence, the worker entry point, and the routes are tested with fake sessions, compiled SQL, and direct route calls; no HTTP-level or PostgreSQL test runs the migration, the CHECK constraints, the advisory lock, or the JSONB lookup. Same gap as 31.2 and 31.3. Severity low.
 - No live LLM run has been made: prompt quality (clip choice, title and hook tone) is unmeasured. Run one real transcript per provider before 31.5 ships. Severity medium.
+## Story 31.6 Pause cleanup (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.6 review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.6).
+
+- A pause cleanup change while `export_state` is `exporting` sets `export_stale`, but the running export (31.9 or 31.13) may finish and clear the flag with a file built from the old segments. 31.9 must snapshot the edit description (or its `updated_at`) at export start and keep `export_stale` true when the clip changed meanwhile; or refuse edits while exporting. Belongs to the export job, which does not exist yet. Severity medium.
+- No route calls `recompute_pause_cleanup_for_trim` yet: the trim route is Story 31.5. Until it ships no trim path exists, so nothing can drift; 31.5 must call it after setting the new range and turn `PauseCleanupError` into a 422 with the plain message (contract and tests are in `backend/tests/services/test_pause_cleanup.py`). Severity medium.
+- Like 31.2 to 31.4, the routes are tested by direct calls with a mocked session; no HTTP-level or PostgreSQL test exercises the row lock, the 422 body validation, or JSONB storage of `keep_segments`. Severity low.

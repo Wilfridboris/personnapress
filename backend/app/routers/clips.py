@@ -4,13 +4,16 @@ POST /clients/{client_id}/recordings/{recording_id}/clip-suggestions   start (or
 GET  /clients/{client_id}/recordings/{recording_id}/clip-suggestions   run state, plain failure reason, monthly runs
 GET  /clients/{client_id}/recordings/{recording_id}/clips              clips, best score first (?status= filters)
 GET  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}    one clip
+PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/pause-cleanup  turn pause cleanup on or change its threshold (31.6)
+DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/pause-cleanup  turn pause cleanup off (31.6)
 
 Same prefix as ``app/routers/recordings.py`` and the same ownership helpers:
 every route returns 404 for a Client, recording or clip the caller does not
 own (CA-7). The LLM is never called on the request path; the run is the
 durable ``clip_suggestion`` job (``app/services/clipping/suggestion_job.py``).
-Story 31.5 adds accept, discard, trim and manual clips here; 31.6 adds pause
-cleanup.
+Story 31.5 adds accept, discard, trim and manual clips here; its trim route
+must call ``recompute_pause_cleanup_for_trim`` (``app/services/clipping/pause_cleanup.py``)
+after setting the new range, and roll back with a 422 on ``PauseCleanupError``.
 """
 import logging
 import uuid
@@ -23,9 +26,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clips import count_clips, get_clip, list_clips
+from app.db.repositories.source_transcripts import load_transcript
 from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecordingStatus
 from app.routers.recordings import _error, _get_owned_recording, _user_id
-from app.schemas.clip import ClipListResponse, ClipResponse, ClipStatusValue, SuggestionStatusResponse
+from app.schemas.clip import (
+    ClipListResponse,
+    ClipResponse,
+    ClipStatusValue,
+    PauseCleanupRequest,
+    SuggestionStatusResponse,
+)
+from app.services.clipping.pause_cleanup import PauseCleanupError, disable_pause_cleanup, enable_pause_cleanup
 from app.services.clipping.suggestion_job import (
     ACTIVE_JOB_STATUSES,
     SuggestionStartError,
@@ -49,6 +60,14 @@ _START_ERROR_STATUS = {
     "SUGGESTIONS_UNAVAILABLE": 503,
 }
 _CLIP_NOT_FOUND = _error("CLIP_NOT_FOUND", "Clip not found.")
+_CLIP_DISCARDED = _error("CLIP_DISCARDED", "This clip was discarded. Restore it before editing.")
+#: Pause cleanup refusals: error code returned to the client.
+_CLEANUP_ERROR_CODES = {
+    "no_words": "CLEANUP_NO_WORDS",
+    "too_short": "CLEANUP_TOO_SHORT",
+    "invalid_threshold": "CLEANUP_INVALID_THRESHOLD",
+    "invalid_range": "CLEANUP_INVALID_RANGE",
+}
 
 
 async def _suggestion_status(
@@ -157,6 +176,66 @@ async def get_recording_clip(
     if clip is None:
         raise HTTPException(status_code=404, detail=_CLIP_NOT_FOUND)
     return ClipResponse.model_validate(clip)
+
+
+async def _get_editable_clip(
+    client_id: uuid.UUID, recording_id: uuid.UUID, clip_id: uuid.UUID, current_user: dict, db: AsyncSession
+):
+    """The caller's clip, locked for the edit; 404 when foreign or unknown, 409 when discarded."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    clip = await get_clip(db, client_id, recording_id, clip_id, for_update=True)
+    if clip is None:
+        raise HTTPException(status_code=404, detail=_CLIP_NOT_FOUND)
+    if clip.status == ClipStatus.discarded.value:
+        raise HTTPException(status_code=409, detail=_CLIP_DISCARDED)
+    return clip
+
+
+@router.put("/{recording_id}/clips/{clip_id}/pause-cleanup", response_model=ClipResponse)
+async def set_clip_pause_cleanup(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: PauseCleanupRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Remove pauses longer than the threshold (default 0.6 s). The clip is unchanged on a refusal."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    # Read the transcript before locking the clip, so the row lock stays short.
+    transcript = await load_transcript(db, client_id, recording_id)
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    try:
+        changed = await enable_pause_cleanup(db, clip, body.threshold_seconds, transcript=transcript)
+    except PauseCleanupError as exc:
+        await db.rollback()
+        logger.info("pause cleanup refused clip=%s code=%s", clip_id, exc.code)
+        raise HTTPException(
+            status_code=422, detail=_error(_CLEANUP_ERROR_CODES.get(exc.code, "CLEANUP_FAILED"), exc.message)
+        )
+    response = ClipResponse.model_validate(clip)
+    await db.commit()
+    if changed:
+        logger.info("pause cleanup set clip=%s threshold=%s", clip_id, response.pause_threshold)
+    return response
+
+
+@router.delete("/{recording_id}/clips/{clip_id}/pause-cleanup", response_model=ClipResponse)
+async def delete_clip_pause_cleanup(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Turn pause cleanup off: the clip plays its continuous range again."""
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    changed = disable_pause_cleanup(clip)
+    response = ClipResponse.model_validate(clip)
+    await db.commit()
+    if changed:
+        logger.info("pause cleanup off clip=%s", clip_id)
+    return response
 
 
 __all__ = ["router"]

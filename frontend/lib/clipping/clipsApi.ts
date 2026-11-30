@@ -2,8 +2,8 @@
  * Typed calls to the clips and clip suggestion API (Epic 31, Story 31.4).
  * Routes live under `/clients/{clientId}/recordings/{recordingId}` (backend
  * `app/routers/clips.py`). Injected as `ClipsApi` so components are tested
- * without a network. Story 31.5 adds accept, discard, trim and manual clips;
- * 31.6 adds pause cleanup.
+ * without a network. Story 31.5 adds accept, discard, trim and manual clips.
+ * Pause cleanup (31.6) is `pauseCleanupApi` below.
  */
 
 import { fetchAPI } from "@/lib/api";
@@ -22,6 +22,10 @@ export interface Clip {
   end_seconds: number;
   /** Length of the trim range (`end_seconds - start_seconds`). */
   duration_seconds: number;
+  /** Length after pause cuts (31.6); equals `duration_seconds` when cleanup is off. */
+  effective_duration_seconds: number;
+  /** Pause time removed by cleanup (31.6); 0 when cleanup is off. */
+  removed_seconds: number;
   title: string;
   hook: string | null;
   /** 0 to 100 for suggested clips; null for manual clips. */
@@ -29,6 +33,7 @@ export interface Clip {
   reason: string | null;
   /** `[[start, end], ...]` source seconds kept inside the range (31.6), or null for continuous. */
   keep_segments: [number, number][] | null;
+  /** Pause length in seconds used by cleanup; null means cleanup is off. */
   pause_threshold: number | null;
   crop: Record<string, unknown> | null;
   captions: Record<string, unknown> | null;
@@ -87,6 +92,38 @@ export const clipsApi: ClipsApi = {
   },
   getClip: (clientId, recordingId, clipId) =>
     fetchAPI(`${one(clientId, recordingId)}/clips/${encodeURIComponent(clipId)}`),
+};
+
+/**
+ * Pause cleanup bounds in seconds. Mirrors `backend/app/services/clipping_limits.py`
+ * (`PAUSE_THRESHOLD_*`); both sides are checked against
+ * `shared/fixtures/clipping/pause_cleanup_cases.json`.
+ */
+export const PAUSE_THRESHOLD_DEFAULT = 0.6;
+export const PAUSE_THRESHOLD_MIN = 0.2;
+export const PAUSE_THRESHOLD_MAX = 3.0;
+/** Slider step; mirrors `PAUSE_THRESHOLD_STEP_SECONDS` (the server accepts any value in bounds). */
+export const PAUSE_THRESHOLD_STEP = 0.1;
+
+/** Pause cleanup calls (Story 31.6). Refusals are `APIError`s with a plain message. */
+export interface PauseCleanupApi {
+  /** Turn cleanup on, or change the pause length; returns the updated clip. */
+  enablePauseCleanup(clientId: string, recordingId: string, clipId: string, thresholdSeconds: number): Promise<Clip>;
+  /** Turn cleanup off; the clip returns to its continuous range. */
+  disablePauseCleanup(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
+}
+
+const cleanupPath = (clientId: string, recordingId: string, clipId: string) =>
+  `${one(clientId, recordingId)}/clips/${encodeURIComponent(clipId)}/pause-cleanup`;
+
+export const pauseCleanupApi: PauseCleanupApi = {
+  enablePauseCleanup: (clientId, recordingId, clipId, thresholdSeconds) =>
+    fetchAPI(cleanupPath(clientId, recordingId, clipId), {
+      method: "PUT",
+      body: JSON.stringify({ threshold_seconds: thresholdSeconds }),
+    }),
+  disablePauseCleanup: (clientId, recordingId, clipId) =>
+    fetchAPI(cleanupPath(clientId, recordingId, clipId), { method: "DELETE" }),
 };
 
 /** A run is active and the status should be polled. */
