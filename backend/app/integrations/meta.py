@@ -217,7 +217,8 @@ async def publish_instagram_feed_post(
 # https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media :
 # children are image containers with is_carousel_item=true (no caption; alt_text
 # up to 1,000 characters is supported on carousel images); the parent takes
-# media_type=CAROUSEL, children (comma-separated ids, up to 20) and the caption;
+# media_type=CAROUSEL, children (comma-separated ids; the app caps a carousel at
+# 10, INSTAGRAM_CAROUSEL_RANGE) and the caption;
 # the parent is published with media_publish(creation_id). Each function below is
 # a thin step: ONE external call, no polling, no retries, no state.
 

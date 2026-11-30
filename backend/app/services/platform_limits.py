@@ -80,10 +80,12 @@ LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES = 250
 # Maximum altText length per image, in characters (LinkedIn recommends under 120).
 LINKEDIN_MULTI_IMAGE_MAX_ALT_TEXT_CHARS = 4086
 
-# Instagram Carousel (Story 28.2). Meta's content publishing docs (checked
-# 2026-11-30, see epic-28-context Verification Results) allow 2 to 20 items per
-# carousel; the older planning value of 10 is superseded by the platform docs.
-INSTAGRAM_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=20)
+# Instagram Carousel (Story 28.2; capped by Epic 28 retro FN-12). Meta's docs
+# (checked 2026-11-30) mention up to 20 items, but no live account has
+# confirmed more than 10, and above the real cap every child is created before
+# the parent fails. Held at the Story 28.3 AC range of 2 to 10 until a live
+# 11-image carousel succeeds (live verification list, Instagram item 1).
+INSTAGRAM_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=10)
 
 # X Multi-image (Story 28.2). X API v2 ``media.media_ids`` accepts 1 to 4 ids.
 X_MULTI_IMAGE_RANGE = MediaCountRange(min_items=1, max_items=4)

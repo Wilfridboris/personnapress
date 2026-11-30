@@ -4,7 +4,7 @@ Covers the I/O & Edge-Case Matrix:
   - upload to pool (201 appended; bad type 400 with the existing message)
   - select and order (media_refs and aligned content.slides; caption kept)
   - id not in pool / duplicate id (422)
-  - over max (422 "An Instagram Carousel can have at most 20 images.")
+  - over max (422 "An Instagram Carousel can have at most 10 images.")
   - wrong format (feed or poll leg, 422)
   - published leg (409 "Images cannot change after publishing.")
   - under min (review validation names the 2 to 20 range; publish gate 422)
@@ -57,7 +57,7 @@ def test_media_count_ranges():
         media_count_range,
     )
 
-    assert (INSTAGRAM_CAROUSEL_RANGE.min_items, INSTAGRAM_CAROUSEL_RANGE.max_items) == (2, 20)
+    assert (INSTAGRAM_CAROUSEL_RANGE.min_items, INSTAGRAM_CAROUSEL_RANGE.max_items) == (2, 10)
     assert (X_MULTI_IMAGE_RANGE.min_items, X_MULTI_IMAGE_RANGE.max_items) == (1, 4)
     assert media_count_range("instagram", "carousel") is INSTAGRAM_CAROUSEL_RANGE
     assert media_count_range("x", PostFormat.multi_image) is X_MULTI_IMAGE_RANGE
@@ -112,7 +112,7 @@ def test_validate_under_min_names_range():
     from app.services.pre_publish_validation import validate_post
 
     messages = validate_post("instagram", PostFormat.carousel, {"caption": "hi"}, ["a"])
-    assert messages == ["An Instagram Carousel needs between 2 and 20 images."]
+    assert messages == ["An Instagram Carousel needs between 2 and 10 images."]
 
 
 def test_validate_counts_even_with_empty_content():
@@ -129,7 +129,7 @@ def test_validate_over_max():
 
     refs = [str(i) for i in range(21)]
     assert validate_post("instagram", "carousel", {"caption": ""}, refs) == [
-        "An Instagram Carousel can have at most 20 images."
+        "An Instagram Carousel can have at most 10 images."
     ]
 
 
@@ -181,7 +181,7 @@ async def test_publish_gate_reports_not_publishable_and_range():
         {
             "platform": "instagram",
             "post_format": "carousel",
-            "messages": ["An Instagram Carousel needs between 2 and 20 images."],
+            "messages": ["An Instagram Carousel needs between 2 and 10 images."],
         },
         {
             "platform": "linkedin",
@@ -463,7 +463,7 @@ async def test_put_selection_orders_refs_and_aligns_slides_keeping_caption():
     }
     db.commit.assert_awaited_once()
     assert resp.media_refs == [str(b), str(a)]
-    assert resp.media_limits.min_items == 2 and resp.media_limits.max_items == 20
+    assert resp.media_limits.min_items == 2 and resp.media_limits.max_items == 10
     # Story 28.3: Instagram Carousel publishes.
     assert resp.publish_ready is True
     assert resp.validation.valid is True
@@ -513,7 +513,7 @@ async def test_put_selection_over_max_message():
     with pytest.raises(HTTPException) as exc:
         await _put(_campaign(), uuid.uuid4(), [leg], _pool(*ids), _body(ids))
     assert exc.value.status_code == 422
-    assert exc.value.detail["error"]["message"] == "An Instagram Carousel can have at most 20 images."
+    assert exc.value.detail["error"]["message"] == "An Instagram Carousel can have at most 10 images."
 
 
 @pytest.mark.asyncio
@@ -821,7 +821,7 @@ async def test_switch_feed_to_carousel_seeds_caption_and_keeps_refs():
     assert row.content == {"caption": "IG text", "slides": [{"caption": None}, {"caption": None}]}
     assert row.media_refs == ["m2", "m1"]
     assert resp.media_refs == ["m2", "m1"]
-    assert resp.media_limits.max_items == 20
+    assert resp.media_limits.max_items == 10
     cj.assert_not_awaited()  # no LLM drafting for media formats
 
 
@@ -1223,13 +1223,13 @@ async def test_get_post_formats_exposes_media_fields():
         )
     state = resp.posts[0]
     assert state.media_refs == ["m1"]
-    assert (state.media_limits.min_items, state.media_limits.max_items) == (2, 20)
+    assert (state.media_limits.min_items, state.media_limits.max_items) == (2, 10)
     assert state.publish_ready is True
     assert state.publishable_formats == ["feed", "carousel", "story"]
     # Story 28.3: per-image text is Instagram alt text, capped at 1,000.
     assert state.media_limits.slide_caption_max_chars == 1000
     assert "alt text" in state.media_limits.slide_caption_hint
-    assert state.validation.messages == ["An Instagram Carousel needs between 2 and 20 images."]
+    assert state.validation.messages == ["An Instagram Carousel needs between 2 and 10 images."]
 
 
 @pytest.mark.asyncio
@@ -1306,7 +1306,7 @@ async def test_publish_now_rejects_out_of_range_carousel_leg_422():
             )
     assert exc.value.status_code == 422
     message = exc.value.detail["error"]["message"]
-    assert "An Instagram Carousel needs between 2 and 20 images." in message
+    assert "An Instagram Carousel needs between 2 and 10 images." in message
     assert "not available yet" not in message
     create_job.assert_not_awaited()
     background_tasks.add_task.assert_not_called()

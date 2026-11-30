@@ -692,13 +692,13 @@ async def test_unexpected_error_reports_plain_reason_without_internals():
     assert repo.failures[-1]["reason"] == result
 
 
-@pytest.mark.parametrize("count", [1, 21])
+@pytest.mark.parametrize("count", [1, 11, 21])
 async def test_out_of_range_count_fails_before_any_meta_call(count):
     ids = [uuid.uuid4() for _ in range(count)]
     leg = _carousel_leg([str(i) for i in ids], {"caption": "c"})
     mocks = _meta_mocks()
     result, repo = await _run_publisher(leg, [_media(i, "https://cdn/x.jpg") for i in ids], mocks)
-    assert "between 2 and 20" in result or "at most 20" in result
+    assert "between 2 and 10" in result or "at most 10" in result
     mocks["create_instagram_carousel_item"].assert_not_awaited()
     assert repo.failures[-1]["platform"] == "instagram"
 
