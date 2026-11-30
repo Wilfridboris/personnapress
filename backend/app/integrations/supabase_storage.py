@@ -28,6 +28,8 @@ def _content_type_for_path(path: str) -> str:
         return "image/jpeg"
     if lower.endswith(".webp"):
         return "image/webp"
+    if lower.endswith(".pdf"):
+        return "application/pdf"
     return "application/octet-stream"
 
 
@@ -185,6 +187,57 @@ async def upload_image_bytes(image_bytes: bytes, storage_path: str) -> str:
 
     await upload_file(bucket, object_path, image_bytes)
     return public_object_url(bucket, object_path)
+
+
+async def upload_public_bytes(bucket: str, object_path: str, data: bytes) -> str:
+    """Upload ``data`` to a public bucket and return its public CDN URL.
+
+    The bucket is created public on first use. Used for rendered LinkedIn
+    Document PDFs (Story 28.9). Raises when storage is not configured.
+    """
+    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+        raise RuntimeError("Supabase storage not configured, cannot store the file")
+    await upload_file(bucket, object_path, data, public=True)
+    return public_object_url(bucket, object_path)
+
+
+async def delete_prefix(bucket: str, prefix: str, *, max_files: int = 500) -> int:
+    """Delete every object directly under ``prefix`` (best effort, bounded).
+
+    Returns the number of objects deleted. Re-lists (``list_files`` returns
+    up to 100 entries) until nothing is left, a listing repeats (a file could
+    not be deleted), or ``max_files`` is reached, so one call never runs
+    unbounded. A missing bucket or prefix deletes nothing; one failed delete
+    is logged and the rest continue. Folder entries (no ``id``) are skipped.
+    """
+    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+        return 0
+    deleted = 0
+    attempted: set[str] = set()
+    prefix = prefix.rstrip("/")
+    while deleted < max_files:
+        try:
+            entries = await list_files(bucket, prefix)
+        except httpx.HTTPStatusError as exc:
+            logger.info("delete_prefix: nothing to list in %s/%s (%s)", bucket, prefix, exc.response.status_code)
+            break
+        names = [
+            e["name"] for e in entries
+            if isinstance(e, dict) and e.get("name") and e.get("id") is not None
+        ]
+        fresh = [n for n in names if n not in attempted]
+        if not fresh:
+            break
+        for name in fresh:
+            attempted.add(name)
+            try:
+                await delete_file(bucket, f"{prefix}/{name}")
+                deleted += 1
+            except Exception as exc:
+                logger.warning("delete_prefix: could not delete %s/%s/%s: %s", bucket, prefix, name, exc)
+            if deleted >= max_files:
+                break
+    return deleted
 
 
 async def delete_file(bucket: str, path: str) -> None:

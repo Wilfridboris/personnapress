@@ -38,11 +38,27 @@ from app.schemas.campaign import (
     CampaignPostFormatsResponse,
     CampaignPostFormatState,
     CampaignResponse,
+    DocumentRenderInfo,
     MediaLimits,
     PostValidation,
+    RegenerateDocumentRequest,
     SetPostFormatRequest,
 )
 from app.services import image as image_service
+from app.services.document_pdf import content_fingerprint
+from app.services.document_render import (
+    RENDER_FAILED,
+    RENDER_FAILED_MESSAGE,
+    RENDER_INTERRUPTED_MESSAGE,
+    RENDER_PENDING,
+    RENDER_READY,
+    drop_document_items,
+    lock_document_leg,
+    mark_render_pending,
+    needs_render,
+    render_state,
+    with_render_state,
+)
 from app.services.platform_limits import (
     media_count_range,
     media_text_note,
@@ -599,6 +615,13 @@ _POST_FORMAT_PLATFORM_NOT_CONNECTED = {
 }
 
 
+# Campaign statuses in which the LinkedIn Document PDF can be created again
+# (Story 28.9): the review states, matching the media pool's editable set.
+_DOCUMENT_REGENERATE_STATUSES = frozenset(
+    {"pending_approval", "approved", "failed", "partially_published"}
+)
+
+
 def _format_is_locked(status) -> bool:
     """A platform's Post Format is immutable once that leg is published."""
     value = status.value if hasattr(status, "value") else status
@@ -639,6 +662,53 @@ async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, pl
         return []
 
 
+def document_render_info(row, *, job_active: bool) -> Optional[DocumentRenderInfo]:
+    """Derive the review-surface PDF state for a document leg (Story 28.9).
+
+    A render requested but with no live job reads as failed with a retry
+    message, so the leg never looks stuck generating.
+    """
+    if row is None:
+        return None
+    active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+    if active != PostFormat.document.value:
+        return None
+    state = render_state(row)
+    status = state.get("status")
+    if status == RENDER_READY:
+        stale = bool(row.content) and state.get("content_hash") != content_fingerprint(row.content)
+        return DocumentRenderInfo(
+            status="ready",
+            url=state.get("url"),
+            page_count=state.get("page_count"),
+            slide_count=state.get("slide_count"),
+            byte_size=state.get("byte_size"),
+            rendered_at=state.get("rendered_at"),
+            stale=stale,
+            replaced_characters=int(state.get("replaced_characters") or 0),
+        )
+    if status == RENDER_FAILED:
+        return DocumentRenderInfo(status="failed", error=state.get("error") or RENDER_FAILED_MESSAGE)
+    if job_active:
+        return DocumentRenderInfo(status="rendering")
+    # Pending with no live job (the worker died or the job went stale), or no
+    # render recorded at all: say so plainly and offer a retry.
+    return DocumentRenderInfo(status="failed", error=RENDER_INTERRUPTED_MESSAGE)
+
+
+def _document_messages(info: Optional[DocumentRenderInfo]) -> list[str]:
+    """Inline review messages for a document leg's PDF (Story 28.9)."""
+    if info is None:
+        return []
+    if info.status == "ready" and info.stale:
+        return ["The slides changed after the PDF was made. Create the PDF again before publishing."]
+    if info.status == "failed":
+        return [info.error or RENDER_FAILED_MESSAGE]
+    if info.status == "rendering":
+        return ["The PDF is still being created."]
+    return []
+
+
 def build_post_format_state(
     platform: str,
     options: list,
@@ -667,12 +737,17 @@ def build_post_format_state(
         status = None
         content = None
         media_refs = []
+    document = document_render_info(row, job_active=job_id is not None)
     validation = None
     if include_validation:
         # Pre-publish format validation (Stories 27.8 and 28.2): surface
         # violations inline on the review surface. Additive and non-destructive;
         # publish is the hard gate. feed and not-yet-draftable legs read as valid.
-        messages = validate_post(platform, active, content, media_refs) + list(extra_messages or [])
+        messages = (
+            validate_post(platform, active, content, media_refs)
+            + list(extra_messages or [])
+            + _document_messages(document)
+        )
         validation = PostValidation(valid=not messages, messages=messages)
     return CampaignPostFormatState(
         platform=platform,
@@ -689,6 +764,7 @@ def build_post_format_state(
         publishable_formats=[
             fmt.value for fmt in options if is_format_publishable(platform, fmt.value)
         ],
+        document=document,
     )
 
 
@@ -738,6 +814,11 @@ async def get_campaign_post_formats(
             active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
             # Report the in-flight draft job only for a non-feed leg still empty.
             if active in ("thread", "poll") and not row.content:
+                job_id = active_format_job_id
+            # A document leg is in flight while drafting or rendering (Story 28.9).
+            if active == PostFormat.document.value and (
+                not row.content or render_state(row).get("status") == RENDER_PENDING
+            ):
                 job_id = active_format_job_id
         states.append(
             build_post_format_state(
@@ -815,6 +896,13 @@ async def set_campaign_post_format(
             },
         )
 
+    previous_format = None
+    if platform_posts:
+        previous = platform_posts[0]
+        previous_format = (
+            previous.post_format.value if hasattr(previous.post_format, "value") else previous.post_format
+        )
+
     # The format change and the media caption seed below commit together in
     # ONE transaction, so a reader never sees a media leg with empty content.
     try:
@@ -828,6 +916,23 @@ async def set_campaign_post_format(
         )
 
         active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+
+        # LinkedIn Document (Story 28.9): the leg's media_refs hold only its
+        # rendered PDF, never pool images, so a switch into or out of document
+        # starts the selection empty (set_post_format preserves media_refs).
+        # This runs BEFORE the media seed so seeded slides match the refs. A
+        # PDF left behind by a switch out of document is removed with its row.
+        document = PostFormat.document.value
+        if previous_format != active and document in (previous_format, active):
+            old_refs = [str(r) for r in (row.media_refs if isinstance(row.media_refs, list) else [])]
+            if previous_format == document and old_refs:
+                await drop_document_items(db, campaign_id, old_refs)
+            row.media_refs = []
+            row.meta = with_render_state(row.meta, None)
+            db.add(row)
+        if active == document and not row.content:
+            mark_render_pending(row)
+            db.add(row)
 
         # Seed a media format's caption (Story 28.2). A switch into carousel or
         # multi_image resets content to {}; seed it with the text a feed publish
@@ -858,16 +963,41 @@ async def set_campaign_post_format(
     await db.refresh(row)
     active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
 
-    # Auto-draft thread/poll content (Story 27.7). Only when the surviving leg's
-    # content is empty: a re-select of the same already-drafted format is a no-op
-    # and must not re-draft (the matrix's "re-select same -> no-op").
+    # Auto-draft thread/poll/document content (Stories 27.7 and 28.9). Only when
+    # the surviving leg's content is empty: a re-select of the same
+    # already-drafted format is a no-op and must not re-draft (the matrix's
+    # "re-select same -> no-op").
+    job_id = await _ensure_format_job(db, background_tasks, campaign_id, active, row)
+
+    return build_post_format_state(
+        platform, options, row, job_id=job_id,
+        extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
+    )
+
+
+async def _ensure_format_job(
+    db: AsyncSession,
+    background_tasks: BackgroundTasks,
+    campaign_id: uuid.UUID,
+    active: str,
+    row,
+) -> Optional[uuid.UUID]:
+    """Enqueue (or reuse) the campaign's format_generation job when a leg needs it."""
     job_id = None
-    if active in ("thread", "poll") and not row.content:
+    needs_job = (active in ("thread", "poll", "document") and not row.content) or (
+        active == "document" and needs_render(row)
+    )
+    if needs_job:
         # Reuse an already in-flight draft job rather than stacking a second one
         # on rapid format toggles: the worker derives its target from the live
         # rows, so one job drafts whatever format is current when it runs.
         existing_job = await get_active_format_generation_job(db, campaign_id)
-        if existing_job is not None:
+        # A document render request needs a job that has not yet picked its
+        # targets: a job already running may have passed this leg by.
+        reusable = existing_job is not None and (
+            active != "document" or getattr(existing_job, "status", None) == "pending"
+        )
+        if reusable:
             job_id = existing_job.id
         else:
             new_job = await create_job(
@@ -879,7 +1009,101 @@ async def set_campaign_post_format(
             await db.commit()
             job_id = new_job.id
             background_tasks.add_task(run_format_generation, new_job.id)
+    return job_id
 
+
+@router.post(
+    "/{campaign_id}/post-formats/{platform}/document/regenerate",
+    response_model=CampaignPostFormatState,
+    status_code=202,
+)
+async def regenerate_campaign_document(
+    campaign_id: uuid.UUID,
+    platform: str,
+    background_tasks: BackgroundTasks,
+    body: Optional[RegenerateDocumentRequest] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> CampaignPostFormatState:
+    """Create the LinkedIn Document PDF again, before approval (Story 28.9).
+
+    ``redraft`` False re-renders the current slides (the retry after a failed
+    render); True drafts new slides in the Client's voice first. Either way the
+    work runs in the campaign's durable format_generation job; the response
+    carries its ``job_id`` to poll. 409 once the campaign is past review or the
+    leg is published; 422 when the platform's active format is not Document.
+    """
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+
+    campaign = await get_campaign(db, campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    client = await get_client(db, campaign.client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    options = available_formats(platform)
+    if not options:
+        raise HTTPException(status_code=404, detail=_POST_FORMAT_PLATFORM_NOT_CONNECTED)
+
+    if campaign.status not in _DOCUMENT_REGENERATE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {
+                "code": "DOCUMENT_LOCKED",
+                "message": "The PDF cannot be created again while the campaign is in this state.",
+                "detail": {},
+            }},
+        )
+
+    posts = await list_campaign_posts_for_campaign(db, campaign_id)
+    row = next(
+        (
+            p for p in posts
+            if p.platform == platform
+            and (p.post_format.value if hasattr(p.post_format, "value") else p.post_format)
+            == PostFormat.document.value
+        ),
+        None,
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": {
+                "code": "DOCUMENT_NOT_SELECTED",
+                "message": "Choose the Document format before creating a PDF.",
+                "detail": {},
+            }},
+        )
+    if _format_is_locked(row.status):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {
+                "code": "DOCUMENT_LOCKED",
+                "message": "The PDF cannot change after publishing.",
+                "detail": {},
+            }},
+        )
+
+    redraft = bool(body and body.redraft)
+    try:
+        # Re-read under the row lock so a render finishing right now cannot
+        # overwrite this request's pending state afterwards.
+        row = await lock_document_leg(db, campaign_id, platform) or row
+        if redraft:
+            row.content = {}
+        mark_render_pending(row)
+        db.add(row)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    await db.refresh(row)
+
+    job_id = await _ensure_format_job(db, background_tasks, campaign_id, PostFormat.document.value, row)
     return build_post_format_state(
         platform, options, row, job_id=job_id,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),

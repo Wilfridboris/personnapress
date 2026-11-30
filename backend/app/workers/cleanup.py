@@ -12,6 +12,7 @@ from app.db.repositories.models import (
     Campaign, Client, GenerationLog, Job, PlatformConnection, Subscription, User,
 )
 from app.integrations.email import send_deletion_warning_email
+from app.services.document_render import delete_campaign_documents
 
 logger = logging.getLogger(__name__)
 BATCH_LIMIT = 50
@@ -87,9 +88,12 @@ async def _phase2_delete(db: AsyncSession) -> None:
     for sub in subs:
         try:
             user_id = sub.user_id
-            await _delete_user_data(db, user_id)
+            campaign_ids = await _delete_user_data(db, user_id)
             await _anonymize_user(db, user_id)
             await db.commit()
+            # Rendered LinkedIn Document PDFs go with their Campaigns
+            # (Story 28.9), best effort and only after the rows are gone.
+            await delete_campaign_documents(campaign_ids or [])
             user_id_str = str(user_id)
             sentry_sdk.capture_message(
                 f"Account deleted (audit): user_id={user_id_str}",
@@ -102,8 +106,12 @@ async def _phase2_delete(db: AsyncSession) -> None:
             logger.error("Phase2 delete failed for subscription %s: %s", str(sub.id), exc)
 
 
-async def _delete_user_data(db: AsyncSession, user_id) -> None:
-    """Delete all data rows for the user except the users row itself."""
+async def _delete_user_data(db: AsyncSession, user_id) -> list:
+    """Delete all data rows for the user except the users row itself.
+
+    Returns the deleted Campaign ids so stored files can be removed after commit.
+    """
+    campaign_ids: list = []
     # Delete order: generation_logs → jobs → campaigns → platform_connections → clients → subscriptions
     clients_result = await db.execute(
         select(Client.id).where(Client.user_id == user_id)
@@ -139,6 +147,7 @@ async def _delete_user_data(db: AsyncSession, user_id) -> None:
         Subscription.__table__.delete().where(Subscription.user_id == user_id)
     )
     await db.flush()
+    return campaign_ids
 
 
 async def _anonymize_user(db: AsyncSession, user_id) -> None:

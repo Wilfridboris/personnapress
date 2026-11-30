@@ -962,7 +962,7 @@ def test_linkedin_slide_caption_entries_and_publishable():
     assert "alt text" in hint and "JPG, PNG, or GIF" in hint
     assert "—" not in hint and "--" not in hint and "!" not in hint
     assert is_format_publishable("linkedin", "multi_image") is True
-    assert unpublishable_formats("linkedin") == []
+    assert unpublishable_formats("linkedin") == [PostFormat.document]  # LinkedIn Document is selectable but gated until Story 28.10
 
 
 # ---------------------------------------------------------------------------

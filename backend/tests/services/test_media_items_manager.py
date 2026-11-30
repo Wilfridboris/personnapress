@@ -89,10 +89,10 @@ def test_publish_readiness_and_messages():
     assert unpublishable_formats("x") == []
     assert is_format_publishable("wordpress", "feed") is True
     assert unpublishable_formats("instagram") == []
-    assert unpublishable_formats("linkedin") == []
+    assert unpublishable_formats("linkedin") == [PostFormat.document]  # LinkedIn Document is selectable but gated until Story 28.10
     with _gate_linkedin_multi_image():
         assert is_format_publishable("linkedin", "multi_image") is False
-        assert unpublishable_formats("linkedin") == [PostFormat.multi_image]
+        assert unpublishable_formats("linkedin") == [PostFormat.multi_image, PostFormat.document]
     assert unpublishable_formats("facebook_page") == []
     assert (
         format_not_publishable_message("instagram", "carousel")

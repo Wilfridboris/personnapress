@@ -247,7 +247,7 @@ def test_linkedin_poll_is_selectable_and_publishable():
     assert PostFormat.poll in available_formats("linkedin")
     assert is_format_valid("linkedin", "poll")
     assert is_format_publishable("linkedin", "poll")
-    assert unpublishable_formats("linkedin") == []
+    assert unpublishable_formats("linkedin") == [PostFormat.document]  # LinkedIn Document is selectable but gated until Story 28.10
 
 
 # ---------------------------------------------------------------------------

@@ -25,7 +25,8 @@ from app.db.repositories.campaign_posts import (
 )
 from app.db.repositories.models import Campaign, Client, Job, PostFormat
 from app.schemas.content_schemas import validate_content
-from app.services.platform_limits import nearest_poll_duration, poll_limits
+from app.services.document_render import needs_render, render_document_leg
+from app.services.platform_limits import DOCUMENT_SLIDE_RANGE, nearest_poll_duration, poll_limits
 from app.services.pre_publish_validation import validate_post
 from app.services.articles import _extract_excerpt
 from app.services.publishing import _extract_meta_description
@@ -634,13 +635,48 @@ def normalize_poll_draft(drafted, platform: str):
 _FORMAT_GENERATORS = {
     PostFormat.thread: "generate_thread",
     PostFormat.poll: "generate_poll",
+    PostFormat.document: "generate_document",
 }
 
 
-async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
-    """Draft rich-format (thread/poll) content for a campaign's non-feed X legs.
+def normalize_document_draft(drafted):
+    """Fit a drafted document to the slide range (Story 28.9).
 
-    Story 27.7. The worker derives its target from ``campaign_posts`` at run
+    Keeps at most ``DOCUMENT_SLIDE_RANGE.max_items`` slides (the extra slides
+    are dropped) and drops slides without a heading, which the content schema
+    would reject. Text within a slide is never cut: an overlong heading or body is
+    shrunk or continued by the renderer, and validation reports it plainly.
+    """
+    if not isinstance(drafted, dict):
+        return drafted
+    result = dict(drafted)
+    slides = result.get("slides")
+    if isinstance(slides, list):
+        kept = [
+            s for s in slides
+            if isinstance(s, dict) and isinstance(s.get("title"), str) and s["title"].strip()
+        ]
+        result["slides"] = kept[: DOCUMENT_SLIDE_RANGE.max_items]
+    return result
+
+
+def _is_format_target(leg) -> bool:
+    """A leg this job works on: an empty thread/poll/document leg, or a
+    drafted document leg whose PDF render was requested (Story 28.9)."""
+    if leg.post_format not in _FORMAT_GENERATORS:
+        return False
+    if not leg.content:
+        return True
+    return leg.post_format is PostFormat.document and needs_render(leg)
+
+
+async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
+    """Draft rich-format content (thread, poll, LinkedIn document) for a campaign.
+
+    Stories 27.7, 28.8, and 28.9. A LinkedIn Document leg is drafted (slides
+    in the Client's voice) and then rendered to a stored PDF; a drafted
+    document whose render was requested is rendered without redrafting. A
+    render failure is recorded on the leg and never fails the job. The worker derives its target from ``campaign_posts`` at run
     time: every leg whose ``post_format`` is thread or poll and whose ``content``
     is still empty is drafted in the Client's brand voice, validated against the
     Story 27.3 content-schema registry, and written via
@@ -689,11 +725,7 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
 
     try:
         posts = await list_campaign_posts_for_campaign(db, campaign.id)
-        targets = [
-            p
-            for p in posts
-            if (p.post_format in _FORMAT_GENERATORS) and not p.content
-        ]
+        targets = [p for p in posts if _is_format_target(p)]
 
         if not targets:
             logger.info(
@@ -706,6 +738,9 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
             return
 
         for leg in targets:
+            if leg.content:
+                # A drafted document whose PDF is requested: render only.
+                continue
             fn_name = _FORMAT_GENERATORS[leg.post_format]
             fn = getattr(_llm, fn_name)
             logger.info(
@@ -755,6 +790,8 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
                     else:
                         if len(validate_post(leg.platform, PostFormat.poll, retry)) <= len(first_violations):
                             drafted = retry
+            if leg.post_format is PostFormat.document:
+                drafted = normalize_document_draft(drafted)
             # Shape-validate through the registry before writing (fails the job on violation).
             validated = validate_content(leg.post_format, drafted)
             # Write only if the leg still exists with this format and empty content.
@@ -778,6 +815,22 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
                 )
 
         await db.commit()
+
+        # Render requested LinkedIn Document PDFs (Story 28.9) from the live
+        # rows, so a format switched away during drafting renders nothing. A
+        # render failure is recorded on the leg (plain message, retryable) and
+        # never fails the job or blocks the Campaign's other legs.
+        if any(t.post_format is PostFormat.document for t in targets):
+            for leg in await list_campaign_posts_for_campaign(db, campaign.id):
+                if leg.post_format is not PostFormat.document:
+                    continue
+                # The draft was written by a guarded SQL UPDATE: reload the row
+                # so the render reads the committed content.
+                await db.refresh(leg)
+                if needs_render(leg):
+                    await render_document_leg(db, campaign, leg)
+                    await db.commit()
+
         logger.info(
             "run_format_generation: processed %d format leg(s) for campaign %s",
             len(targets), campaign.id,

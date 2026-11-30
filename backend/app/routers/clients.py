@@ -9,6 +9,8 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Re
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.document_render import delete_campaign_documents
+
 logger = logging.getLogger(__name__)
 
 from app.core.dependencies import get_current_user
@@ -309,8 +311,11 @@ async def delete_client_detail(
     if client.user_id != user_id:
         raise HTTPException(status_code=403, detail=_FORBIDDEN)
 
-    await delete_client(db, client_id)
+    campaign_ids = await delete_client(db, client_id)
     await db.commit()
+    # Rendered LinkedIn Document PDFs go with their Campaigns (Story 28.9),
+    # best effort and only after the rows are gone.
+    await delete_campaign_documents(campaign_ids)
 
     return Response(status_code=204)
 

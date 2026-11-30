@@ -1,12 +1,17 @@
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from app.db.repositories.models import Job
+from app.db.repositories.models import Job, utcnow
+
+# A format_generation job (drafting plus, for a LinkedIn Document, a render
+# bounded at DOCUMENT_RENDER_TIMEOUT_SECONDS) finishes in a few minutes; one
+# still in flight after this window is dead.
+FORMAT_JOB_STALE_AFTER = timedelta(minutes=15)
 
 
 async def create_job(
@@ -181,14 +186,19 @@ async def get_active_format_generation_job(
 ) -> Optional[Job]:
     """Return the most recent in-flight format_generation job for a campaign (Story 27.7).
 
-    Used so a reloaded composer can resume polling an in-progress draft.
+    Used so a reloaded composer can resume polling an in-progress draft. A job
+    created more than ``FORMAT_JOB_STALE_AFTER`` ago is treated as dead (the
+    worker crashed or the process restarted): it is never reported or reused,
+    so no leg looks stuck drafting or rendering forever (Story 28.9).
     """
+    cutoff = utcnow() - FORMAT_JOB_STALE_AFTER
     result = await session.execute(
         select(Job)
         .where(
             Job.campaign_id == campaign_id,
             Job.job_type == "format_generation",
             Job.status.in_(["pending", "in_progress"]),
+            Job.created_at >= cutoff,
         )
         .order_by(Job.created_at.desc())
         .limit(1)

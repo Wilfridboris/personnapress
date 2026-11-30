@@ -26,7 +26,9 @@ from app.db.repositories.models import PostFormat
 # Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
 # multi_image share ``CarouselContent`` (Story 28.2); 3 = story uses
 # ``StoryContent`` (Story 28.6).
-CONTENT_SCHEMA_VERSION: int = 3
+CONTENT_SCHEMA_VERSION: int = 4
+# 4 = document uses ``DocumentContent`` (Story 28.9): the AD-13 ``title, text``
+# shape plus ordered ``slides`` rendered into the LinkedIn Document PDF.
 
 
 class UnsupportedFormatError(Exception):
@@ -152,8 +154,56 @@ class StoryContent(CarouselContent):
     """
 
 
+class DocumentSlide(BaseModel):
+    """One slide of a LinkedIn Document (Story 28.9): a heading and its body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    body: str = ""
+
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("slide title must not be empty")
+        return v
+
+
+class DocumentContent(BaseModel):
+    """LinkedIn Document content (Story 28.9), key ``(linkedin, document)`` per AD-14.
+
+    ``title`` is the document title (the cover page, and the ``content.media.title``
+    LinkedIn shows on the post); ``text`` is the post commentary above the
+    document; ``slides`` are rendered in order, one page each after the cover.
+    The rendered PDF itself is never in ``content``: it is a ``media_items`` row
+    (``media_type="document"``) referenced by the leg's ``media_refs``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    text: str = ""
+    slides: list[DocumentSlide]
+
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("title must not be empty")
+        return v
+
+    @field_validator("slides")
+    @classmethod
+    def slides_not_empty(cls, v: list[DocumentSlide]) -> list[DocumentSlide]:
+        if not v:
+            raise ValueError("slides must not be empty")
+        return v
+
+
 # The registry: canonical PostFormat -> its content model.
 CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
+    PostFormat.document: DocumentContent,
     PostFormat.feed: FeedContent,
     PostFormat.thread: ThreadContent,
     PostFormat.poll: PollContent,

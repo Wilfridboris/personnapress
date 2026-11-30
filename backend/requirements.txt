@@ -59,5 +59,11 @@ lxml==6.1.1
 python-multipart
 python-docx
 
+# LinkedIn Document PDF rendering (Story 28.9): pure Python, no system
+# libraries, no Pillow. pydyf is BSD-3-Clause (PDF writer); fontTools is MIT
+# (font metrics and subsetting of the bundled OFL Geist font).
+pydyf==0.13.0
+fonttools==4.69.1
+
 # Observability
 sentry-sdk

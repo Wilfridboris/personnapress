@@ -862,6 +862,112 @@ Return ONLY a valid JSON object (no markdown):
 """
 
 
+_LINKEDIN_DOCUMENT_PROMPT = """You are an expert LinkedIn writer turning one professional's ideas into a LinkedIn document carousel: a short deck of slides people swipe through in the feed.
+
+BRAND VOICE PROFILE:
+{bvp_json}
+{linkedin_voice_section}{samples_block}
+{brain_dump_section}TASK: Write the slides and the short post that introduces them, in the Client's brand voice.
+
+RULES:
+- "title" is the deck title shown on the cover: at most {max_title_chars} characters, specific and concrete.
+- Write between {min_slides} and {max_slides} slides. Aim for 5 to 8 unless the ideas call for fewer.
+- Each slide has a "title" (the one idea of the slide, at most {max_slide_title_chars} characters) and a "body" (at most {max_slide_body_chars} characters, two to four short sentences or a few short lines that each start on a new line).
+- The slides follow one line of thought: a hook, the substance in order, and a closing takeaway on the last slide.
+- "text" is the LinkedIn post above the document: two to four short paragraphs, at most {max_text_chars} characters, that make people open the deck. Do not repeat the slides word for word.
+- Write in the Client's brand voice above. Plain words, no jargon the Client would not use.
+- No hashtags, no emoji, no slide numbers, no "swipe" instructions.
+- Never use an em-dash or a double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
+- Never use exclamation marks.
+
+Return ONLY a valid JSON object (no markdown):
+{{
+  "title": "<deck title>",
+  "text": "<the post introducing the deck>",
+  "slides": [
+    {{"title": "<slide heading>", "body": "<slide body>"}}
+  ]
+}}
+"""
+
+
+def build_document_prompt(
+    bvp: dict | None,
+    brain_dump: str,
+    samples_block: str,
+) -> str:
+    """Build the LinkedIn Document drafting prompt (Story 28.9).
+
+    Every bound comes from ``platform_limits``; the voice is the Client's
+    LinkedIn-surface voice, as for the LinkedIn poll.
+    """
+    from app.services.platform_limits import (
+        DOCUMENT_DRAFT_MIN_SLIDES,
+        DOCUMENT_MAX_SLIDE_BODY_CHARS,
+        DOCUMENT_MAX_SLIDE_TITLE_CHARS,
+        DOCUMENT_MAX_TITLE_CHARS,
+        DOCUMENT_POST_TEXT_TARGET_CHARS,
+        DOCUMENT_SLIDE_RANGE,
+    )
+
+    bvp = bvp or {}
+    bvp_json = json.dumps({k: v for k, v in bvp.items() if k != "voice_brief"}) if bvp else _DEFAULT_VOICE
+    brain_dump_section = f"BRAIN DUMP (the source ideas):\n{brain_dump}\n\n" if brain_dump and brain_dump.strip() else ""
+    li_built = build_voice_for_surface(bvp, "linkedin")
+    return _LINKEDIN_DOCUMENT_PROMPT.format(
+        bvp_json=bvp_json,
+        linkedin_voice_section=f"{li_built}\n" if li_built else "",
+        samples_block=(samples_block + "\n") if samples_block else "",
+        brain_dump_section=brain_dump_section,
+        max_title_chars=DOCUMENT_MAX_TITLE_CHARS,
+        min_slides=DOCUMENT_DRAFT_MIN_SLIDES,
+        max_slides=DOCUMENT_SLIDE_RANGE.max_items,
+        max_slide_title_chars=DOCUMENT_MAX_SLIDE_TITLE_CHARS,
+        max_slide_body_chars=DOCUMENT_MAX_SLIDE_BODY_CHARS,
+        max_text_chars=DOCUMENT_POST_TEXT_TARGET_CHARS,
+    )
+
+
+def parse_document_draft(raw: str, fn_name: str) -> dict:
+    """Parse and clean a drafted document (shared by both providers, Story 28.9).
+
+    Returns ``{"title", "text", "slides": [{"title", "body"}]}``. Em-dashes and
+    double-dashes are rewritten; empty slides are dropped. Raises ValueError on
+    a missing or malformed shape. Registry validation happens in the caller.
+    """
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{fn_name}: model returned invalid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{fn_name}: expected a JSON object")
+
+    def _clean(value) -> str:
+        if isinstance(value, list):
+            # A body returned as a list of lines keeps every line.
+            value = "\n".join(str(v) for v in value if isinstance(v, str))
+        text = value if isinstance(value, str) else ""
+        return text.replace("—", ", ").replace("--", ", ").strip()
+
+    title = _clean(data.get("title"))
+    if not title:
+        raise ValueError(f"{fn_name}: 'title' must be a non-empty string")
+    slides_raw = data.get("slides")
+    if not isinstance(slides_raw, list) or not slides_raw:
+        raise ValueError(f"{fn_name}: 'slides' must be a non-empty list")
+    slides = []
+    for slide in slides_raw:
+        if not isinstance(slide, dict):
+            continue
+        slide_title = _clean(slide.get("title"))
+        if not slide_title:
+            continue
+        slides.append({"title": slide_title, "body": _clean(slide.get("body"))})
+    if not slides:
+        raise ValueError(f"{fn_name}: no slide had a title")
+    return {"title": title, "text": _clean(data.get("text")), "slides": slides}
+
+
 def _poll_duration_choices(durations: dict[int, str]) -> str:
     """Render "60 (1 hour), 360 (6 hours), or 10080 (7 days)" from a limits map."""
     parts = [f"{minutes} ({label})" for minutes, label in sorted(durations.items())]

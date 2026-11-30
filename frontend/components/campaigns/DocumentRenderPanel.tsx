@@ -1,0 +1,184 @@
+"use client";
+
+import { ExternalLink, FileText, RefreshCw } from "lucide-react";
+import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
+import { useRegenerateDocument } from "@/hooks/useCampaignPostFormats";
+import { APIError } from "@/lib/api";
+import type { CampaignPostFormatState, DocumentContent } from "@/lib/types";
+
+interface DocumentRenderPanelProps {
+  campaignId: string;
+  platform: string;
+  formatState: CampaignPostFormatState;
+  readOnly?: boolean;
+  /** The format_generation job drafting or rendering this document, when one runs. */
+  jobId: string | null;
+  /** A regenerate request started a job; the parent tracks it like a format switch. */
+  onJobStarted: (jobId: string) => void;
+  /** The job settled (complete or failed); the parent clears it and refetches. */
+  onJobSettled: (errorMessage?: string) => void;
+}
+
+const buttonClass =
+  "inline-flex items-center gap-2 min-h-[44px] px-4 py-2 border border-ink text-sm font-medium transition-colors hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed";
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function isDocumentContent(value: unknown): value is DocumentContent {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    typeof (value as DocumentContent).title === "string" &&
+    Array.isArray((value as DocumentContent).slides)
+  );
+}
+
+/**
+ * Minimal LinkedIn Document state (Story 28.9): drafting indicator, slide
+ * count, a link to open the rendered PDF, and plain errors with a retry.
+ * The full slide preview is Story 28.11.
+ */
+export function DocumentRenderPanel({
+  campaignId,
+  platform,
+  formatState,
+  readOnly = false,
+  jobId,
+  onJobStarted,
+  onJobSettled,
+}: DocumentRenderPanelProps) {
+  const regenerate = useRegenerateDocument(campaignId);
+  const render = formatState.document ?? null;
+  const content = isDocumentContent(formatState.content) ? formatState.content : null;
+  const working = !readOnly && !!jobId && (render?.status === "rendering" || !content);
+
+  function start(redraft: boolean) {
+    regenerate.mutate(
+      { platform, redraft },
+      {
+        onSuccess: (data) => {
+          if (data.job_id) onJobStarted(data.job_id);
+        },
+        onError: (err) => {
+          const message =
+            err instanceof APIError ? err.message : "The PDF could not be requested. Try again in a moment.";
+          onJobSettled(message);
+        },
+      }
+    );
+  }
+
+  if (working) {
+    return (
+      <FormatDraftingIndicator
+        jobId={jobId as string}
+        format="document"
+        onComplete={() => onJobSettled()}
+        onError={(message) => onJobSettled(message)}
+      />
+    );
+  }
+
+  const slideCount = content?.slides.length ?? render?.slide_count ?? 0;
+  // The PDF state messages are already shown above; list only content rules.
+  const otherMessages = (formatState.validation?.messages ?? []).filter(
+    (m) =>
+      m !== render?.error &&
+      m !== "The PDF is still being created." &&
+      !m.startsWith("The slides changed after the PDF was made")
+  );
+  const busy = regenerate.isPending;
+
+  return (
+    <div className="border border-border bg-white p-4 space-y-3" data-document-panel="">
+      <div className="flex items-start gap-3">
+        <FileText className="size-5 shrink-0 mt-0.5 text-graphite" aria-hidden="true" />
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-ink break-words">
+            {content?.title || "LinkedIn Document"}
+          </p>
+          <p className="text-xs font-mono text-graphite mt-1">
+            {slideCount > 0 ? plural(slideCount, "slide", "slides") : "No slides yet"}
+            {render?.status === "ready" && render.page_count
+              ? `, ${plural(render.page_count, "PDF page", "PDF pages")} with the cover`
+              : ""}
+          </p>
+        </div>
+      </div>
+
+      {render?.status === "ready" && render.url && (
+        <a
+          href={render.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={buttonClass}
+        >
+          <ExternalLink className="size-4" aria-hidden="true" />
+          Open the PDF
+          <span className="sr-only">(opens in a new tab)</span>
+        </a>
+      )}
+
+      {render?.status === "ready" && render.stale && (
+        <p className="text-sm text-danger">
+          The slides changed after the PDF was made. Create the PDF again before publishing.
+        </p>
+      )}
+
+      {render?.status === "ready" && (render.replaced_characters ?? 0) > 0 && (
+        <p className="text-sm text-graphite">
+          Some characters are not in the slide font and show as a question mark in the PDF.
+        </p>
+      )}
+
+      {render?.status === "rendering" && (
+        <p className="text-sm text-graphite" role="status">
+          The PDF is being created.
+        </p>
+      )}
+
+      {render?.status === "failed" && (
+        <p role="alert" className="text-sm text-danger">
+          {render.error || "The PDF could not be created. Try again in a moment."}
+        </p>
+      )}
+
+      {otherMessages.length > 0 && (
+        <ul className="text-sm text-danger list-disc pl-5 space-y-1">
+          {otherMessages.map((message) => (
+            <li key={message}>{message}</li>
+          ))}
+        </ul>
+      )}
+
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          {(render?.status === "failed" || render?.stale) && (
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={busy}
+              onClick={() => start(!content)}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              Try again
+            </button>
+          )}
+          {render?.status !== "rendering" && content && (
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={busy}
+              onClick={() => start(true)}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              Create new slides
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

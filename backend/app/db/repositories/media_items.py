@@ -163,10 +163,19 @@ async def get_media_items_by_ids(
     return list(result.scalars().all())
 
 
+# Rendered LinkedIn Document PDFs (Story 28.9) live in media_items too (AD-2),
+# but they are generated files, not pool images: the image pool list and the
+# pool size cap never include them.
+DOCUMENT_MEDIA_TYPE = "document"
+
+
 async def count_media_items(session: AsyncSession, campaign_id: uuid.UUID) -> int:
-    """Return the number of items in a Campaign's media pool."""
+    """Return the number of images in a Campaign's media pool (documents excluded)."""
     result = await session.execute(
-        sa.select(sa.func.count()).select_from(MediaItem).where(MediaItem.campaign_id == campaign_id)
+        sa.select(sa.func.count()).select_from(MediaItem).where(
+            MediaItem.campaign_id == campaign_id,
+            MediaItem.media_type != DOCUMENT_MEDIA_TYPE,
+        )
     )
     return int(result.scalar_one_or_none() or 0)
 
@@ -181,10 +190,16 @@ async def list_media_items_for_campaign(
     session: AsyncSession,
     campaign_id: uuid.UUID,
 ) -> list[MediaItem]:
-    """Return all media_items for a campaign ordered by position then created_at."""
+    """Return a campaign's pool images ordered by position then created_at.
+
+    Rendered document PDFs (Story 28.9) are excluded: they are not pool images.
+    """
     result = await session.execute(
         sa.select(MediaItem)
-        .where(MediaItem.campaign_id == campaign_id)
+        .where(
+            MediaItem.campaign_id == campaign_id,
+            MediaItem.media_type != DOCUMENT_MEDIA_TYPE,
+        )
         .order_by(MediaItem.position, MediaItem.created_at)
     )
     return list(result.scalars().all())

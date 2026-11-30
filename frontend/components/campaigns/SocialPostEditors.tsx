@@ -9,6 +9,7 @@ import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { FormatSelector } from "@/components/campaigns/FormatSelector";
 import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
 import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
+import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
 import { isMediaPostFormat } from "@/lib/types";
@@ -168,6 +169,9 @@ export const SocialPostEditors = forwardRef<
   // LinkedIn Poll (Story 28.8): drafted by the same format job as the X poll
   // and shown read-only through FormatDraftPreview with LinkedIn's durations.
   const linkedinIsPoll = linkedinActiveFormat === "poll";
+  // LinkedIn Document (Story 28.9): slides drafted and rendered to a PDF by the
+  // same format job; a minimal read-only state until Story 28.11's preview.
+  const linkedinIsDocument = linkedinActiveFormat === "document";
   const linkedinDraftJobId = draftJobs.linkedin ?? linkedinFormatState?.job_id ?? null;
   const linkedinContent = (linkedinFormatState?.content ?? null) as PollContent | null;
   const linkedinHasDraft = !!linkedinContent && Object.keys(linkedinContent).length > 0;
@@ -257,7 +261,7 @@ export const SocialPostEditors = forwardRef<
   // Same rule as X for a drafted LinkedIn Poll leg: the legacy linkedin_post is
   // not its content, so a social-only poll is never hidden.
   const showLinkedInSectionEffective =
-    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft);
+    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft) || linkedinIsDocument;
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
@@ -461,7 +465,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="linkedin">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={linkedinIsMedia || linkedinIsPoll ? undefined : "linkedin-post"}
+              htmlFor={linkedinIsMedia || linkedinIsPoll || linkedinIsDocument ? undefined : "linkedin-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
               LinkedIn
@@ -485,6 +489,24 @@ export const SocialPostEditors = forwardRef<
               platformLabel="LinkedIn"
               formatState={linkedinFormatState}
               readOnly={readOnly}
+            />
+          ) : linkedinIsDocument && linkedinFormatState ? (
+            <DocumentRenderPanel
+              campaignId={campaignId}
+              platform="linkedin"
+              formatState={linkedinFormatState}
+              readOnly={readOnly}
+              jobId={linkedinDraftJobId}
+              onJobStarted={(jobId) => setDraftJobs((prev) => ({ ...prev, linkedin: jobId }))}
+              onJobSettled={(message) => {
+                setDraftJobs((prev) => {
+                  const next = { ...prev };
+                  delete next.linkedin;
+                  return next;
+                });
+                if (message) addToast(message, "error");
+                invalidatePostFormats();
+              }}
             />
           ) : linkedinIsPoll ? (
             linkedinIsDrafting ? (

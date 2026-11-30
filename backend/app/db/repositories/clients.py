@@ -87,7 +87,12 @@ async def update_client(
 async def delete_client(
     session: AsyncSession,
     client_id: uuid.UUID,
-) -> None:
+) -> list[uuid.UUID]:
+    """Delete a client and its rows; return the deleted Campaign ids.
+
+    The ids let the caller remove stored files (rendered LinkedIn Document
+    PDFs, Story 28.9) after the transaction commits.
+    """
     # Collect campaign IDs for this client to handle grandchild dependencies
     campaign_ids_result = await session.execute(
         select(Campaign.id).where(Campaign.client_id == client_id)
@@ -121,3 +126,4 @@ async def delete_client(
 
     # Delete the client
     await session.execute(delete(Client).where(Client.id == client_id))
+    return campaign_ids

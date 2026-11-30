@@ -23,8 +23,10 @@ from app.integrations.generation_prompts import (
     _SOCIAL_STANDALONE_ASSIST_PROMPT,
     _SOCIAL_STANDALONE_PROMPT,
     _WEEK_PLAN_PROMPT,
+    build_document_prompt,
     build_poll_prompt,
     build_thread_prompt,
+    parse_document_draft,
     _build_samples_block,
     _build_seo_section,
     _build_social_universal_rules,
@@ -772,6 +774,27 @@ async def generate_poll(
         "options": clean_options,
         "duration_minutes": duration,
     }
+
+
+async def generate_document(
+    brain_dump: str,
+    brand_voice_profile: dict | None,
+    voice_samples: list[dict] | None = None,
+) -> dict:
+    """Draft LinkedIn Document slides in the Client's voice (Story 28.9).
+
+    Returns ``{"title": str, "text": str, "slides": [{"title": str, "body": str}]}``.
+    Mirrors integrations/gemini.generate_document. Shape validation against the
+    registry happens in the caller (services/generation.py).
+    """
+    samples_block = _build_samples_block(voice_samples, max_count=2, prefer_short=True)
+    prompt = build_document_prompt(brand_voice_profile, brain_dump, samples_block)
+    raw = _strip_fences((await _call(prompt, max_tokens=4096)).strip())
+    try:
+        return parse_document_draft(raw, "generate_document")
+    except ValueError:
+        logger.error("generate_document: Anthropic returned an unusable draft: %r", raw[:200])
+        raise
 
 
 async def generate_week_plan(

@@ -18,6 +18,8 @@ human-facing rules a format must satisfy before it can reach a platform:
            Stories publish the image only, so text is reported, never dropped.
            A Facebook Story image must also be a file type Meta accepts
            (Story 28.7: a WEBP from the pool is blocked, never converted).
+  DOCUMENT (Story 28.9) -- LinkedIn Document title, post text, slide count,
+           and per-slide heading and text lengths from ``platform_limits``.
 
 The publish gate additionally rejects a selectable format that has no
 publisher yet (``post_formats.is_format_publishable``), so it is never
@@ -42,12 +44,17 @@ from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
 from app.db.repositories.models import PostFormat
 from app.schemas.content_schemas import (
     CarouselContent,
+    DocumentContent,
     PollContent,
     ThreadContent,
     parse_content,
 )
 from app.db.repositories.media_items import get_media_items_by_ids
 from app.services.platform_limits import (
+    DOCUMENT_MAX_SLIDE_BODY_CHARS,
+    DOCUMENT_MAX_SLIDE_TITLE_CHARS,
+    DOCUMENT_MAX_TITLE_CHARS,
+    DOCUMENT_SLIDE_RANGE,
     HARD_LIMITS,
     count_chars,
     facebook_story_url_supported,
@@ -132,9 +139,40 @@ def validate_post(
         return _validate_thread(parsed, platform)
     if fmt is PostFormat.poll and isinstance(parsed, PollContent):
         return _validate_poll(parsed, platform)
+    if fmt is PostFormat.document and isinstance(parsed, DocumentContent):
+        return _validate_document(parsed, platform)
 
     # feed and any other format carry no Phase 1 business rule.
     return []
+
+
+def _validate_document(parsed: DocumentContent, platform: str) -> list[str]:
+    """Plain-language rules for LinkedIn Document content (Story 28.9).
+
+    Every bound comes from ``platform_limits``. The renderer also shrinks or
+    continues text so a slide never overflows; these rules keep slides legible.
+    """
+    messages: list[str] = []
+    if len(parsed.title) > DOCUMENT_MAX_TITLE_CHARS:
+        messages.append(f"The document title is over the {DOCUMENT_MAX_TITLE_CHARS} character limit.")
+    limit = HARD_LIMITS.get(platform)
+    if limit is not None and over_limit(platform, parsed.text or "") > 0:
+        messages.append(f"The post text is over the {limit} character limit.")
+    if not DOCUMENT_SLIDE_RANGE.contains(len(parsed.slides)):
+        messages.append(
+            f"A {platform_display_name(platform)} Document needs between "
+            f"{DOCUMENT_SLIDE_RANGE.min_items} and {DOCUMENT_SLIDE_RANGE.max_items} slides."
+        )
+    for index, slide in enumerate(parsed.slides, start=1):
+        if len(slide.title) > DOCUMENT_MAX_SLIDE_TITLE_CHARS:
+            messages.append(
+                f"The heading of slide {index} is over the {DOCUMENT_MAX_SLIDE_TITLE_CHARS} character limit."
+            )
+        if len(slide.body or "") > DOCUMENT_MAX_SLIDE_BODY_CHARS:
+            messages.append(
+                f"The text of slide {index} is over the {DOCUMENT_MAX_SLIDE_BODY_CHARS} character limit."
+            )
+    return messages
 
 
 def _media_count(media_refs) -> int:

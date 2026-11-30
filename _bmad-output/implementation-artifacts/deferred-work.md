@@ -1397,3 +1397,12 @@ Open items:
 - Whether LinkedIn counts the 140 and 30 character limits in UTF-16 units or code points (PersonnaPress counts code points).
 - Whether a blank `commentary` is accepted for a poll (it would remove the duplicated question), and how the escaped commentary renders.
 - Whether duplicate options are refused.
+
+## Deferred from: Story 28.9 render Campaign content into a LinkedIn Document PDF (2026-11-30)
+
+- The render time bound (`asyncio.wait_for` around `to_thread`, `DOCUMENT_RENDER_TIMEOUT_SECONDS`) marks the leg failed but cannot stop the worker thread [backend/app/services/document_render.py _render_with_bounds]. Reason: renders take well under a second at the 20 page cap; a killable subprocess pool is not worth it yet.
+- Rendered PDFs live in the public `campaign-documents` bucket before approval [backend/app/services/document_render.py DOCUMENT_BUCKET]. Reason: same model as the public image pool; URLs are unguessable (UUIDs plus content hash); signed URLs need a refresh path in the review UI and the 28.10 publisher.
+- Format jobs past the 15 minute stale window are hidden from `get_active_format_generation_job` but never marked failed [backend/app/db/repositories/jobs.py]. Reason: part of the existing "no reaper for orphaned jobs" item.
+- Campaign deletion through `delete_client` and `_delete_user_data` can fail on the `campaign_posts`, `media_items`, and `published_posts` foreign keys (no ON DELETE CASCADE, rows never deleted) [backend/app/db/repositories/clients.py, backend/app/workers/cleanup.py]. Reason: pre-existing since Story 27.1; the 28.9 PDF cleanup runs only after a successful commit and inherits it. Needs a focused fix with the AD-15 contract migration.
+- `POST /campaigns/{id}/post-formats/{platform}/document/regenerate` has no rate limit or debounce; each Create new slides click starts an LLM drafting job [backend/app/routers/campaigns.py]. Reason: belongs with a shared generation rate-limit policy.
+- PDF cleanup on client deletion runs on the request path before the 204 [backend/app/routers/clients.py delete_client_detail]. Reason: bounded and best effort; moving it to BackgroundTasks changes a route signature existing tests call.

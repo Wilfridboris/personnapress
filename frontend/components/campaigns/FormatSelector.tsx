@@ -11,6 +11,7 @@ const FORMAT_LABELS: Record<PostFormat, string> = {
   carousel: "Carousel",
   multi_image: "Multi-image",
   story: "Story",
+  document: "Document",
 };
 
 interface FormatSelectorProps {

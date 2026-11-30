@@ -345,6 +345,41 @@ def nearest_poll_duration(platform: str, duration_minutes) -> int:
     return min(choices, key=lambda value: (abs(value - duration_minutes), value))
 
 
+# LinkedIn Document posts (Story 28.9). Verified 2026-11-30 against the
+# LinkedIn Documents API page on learn.microsoft.com (versions li-lms-2026-01
+# to 2026-11, so the code's 202602 is in range; page updated 2026-06-24):
+# "The file size can't exceed 100MB and 300 pages. The following file types
+# are supported: PPT, PPTX, DOC, DOCX, and PDF." The post is
+# ``POST /rest/posts`` with ``content.media {title, id: urn:li:document:...}``.
+# 100MB is read as 100,000,000 bytes, the stricter reading.
+LINKEDIN_DOCUMENT_MAX_BYTES = 100_000_000
+LINKEDIN_DOCUMENT_MAX_PAGES = 300
+LINKEDIN_DOCUMENT_FILE_TYPES: frozenset[str] = frozenset({"ppt", "pptx", "doc", "docx", "pdf"})
+
+# PersonnaPress's own document bounds, far inside LinkedIn's: a carousel
+# reads best at a handful of slides, and the renderer runs on a small API
+# host. ``DOCUMENT_SLIDE_RANGE`` bounds the drafted slides; the rendered PDF
+# adds one cover page and may split an overlong slide onto a continuation
+# page, never past ``DOCUMENT_MAX_RENDERED_PAGES``.
+DOCUMENT_SLIDE_RANGE = MediaCountRange(min_items=1, max_items=10)
+DOCUMENT_MAX_RENDERED_PAGES = 20
+DOCUMENT_MAX_TITLE_CHARS = 120
+DOCUMENT_MAX_SLIDE_TITLE_CHARS = 90
+DOCUMENT_MAX_SLIDE_BODY_CHARS = 500
+# Drafting targets (the prompt), inside the validation bounds above: a deck of
+# at least three slides, and post text in LinkedIn's readable range (the hard
+# cap stays HARD_LIMITS["linkedin"]).
+DOCUMENT_DRAFT_MIN_SLIDES = 3
+DOCUMENT_POST_TEXT_TARGET_CHARS = 1300
+# Wall-clock bound for one render (seconds); a render past it fails plainly.
+DOCUMENT_RENDER_TIMEOUT_SECONDS = 60
+
+
+def document_page_limit() -> int:
+    """The page cap the renderer enforces: ours, never above LinkedIn's."""
+    return min(DOCUMENT_MAX_RENDERED_PAGES, LINKEDIN_DOCUMENT_MAX_PAGES)
+
+
 def image_url_extension(url: str) -> str:
     """Return the lowercase file extension of an image URL, or "" when it has none.
 

@@ -136,6 +136,31 @@ class MediaLimits(BaseModel):
     text_note: Optional[str] = None
 
 
+class DocumentRenderInfo(BaseModel):
+    """The rendered LinkedIn Document PDF for a document leg (Story 28.9).
+
+    ``status`` is ``rendering`` (a job is drafting or rendering it), ``ready``
+    (``url`` opens the PDF), or ``failed`` (``error`` says why, plainly; the
+    user can try again). ``stale`` is True when the slides changed after the
+    PDF was made. ``replaced_characters`` counts characters the slide font
+    cannot draw, which appear as a question mark.
+    """
+    status: str
+    url: Optional[str] = None
+    page_count: Optional[int] = None
+    slide_count: Optional[int] = None
+    byte_size: Optional[int] = None
+    rendered_at: Optional[str] = None
+    error: Optional[str] = None
+    stale: bool = False
+    replaced_characters: int = 0
+
+
+class RegenerateDocumentRequest(BaseModel):
+    """``redraft`` True drafts new slides first; False re-renders the current slides."""
+    redraft: bool = False
+
+
 class CampaignPostFormatState(BaseModel):
     platform: str
     post_format: str
@@ -159,6 +184,8 @@ class CampaignPostFormatState(BaseModel):
     # Formats the dispatcher can publish today for this platform (a subset of
     # available_formats), so the UI can mark the others "Publishing soon".
     publishable_formats: list[str] = Field(default_factory=list)
+    # LinkedIn Document PDF state (Story 28.9); None for every other format.
+    document: Optional[DocumentRenderInfo] = None
 
 
 class CampaignPostFormatsResponse(BaseModel):

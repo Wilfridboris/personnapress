@@ -17,7 +17,34 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
-export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story";
+export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story" | "document";
+
+/** LinkedIn Document content (Story 28.9): a title, the post text, and ordered slides. */
+export interface DocumentSlide {
+  title: string;
+  body: string;
+}
+
+export interface DocumentContent {
+  title: string;
+  text: string;
+  slides: DocumentSlide[];
+}
+
+/** The rendered LinkedIn Document PDF for a document leg (Story 28.9). */
+export interface DocumentRenderInfo {
+  status: "rendering" | "ready" | "failed";
+  url?: string | null;
+  page_count?: number | null;
+  slide_count?: number | null;
+  byte_size?: number | null;
+  rendered_at?: string | null;
+  error?: string | null;
+  /** True when the slides changed after the PDF was made. */
+  stale?: boolean;
+  /** Characters the slide font cannot draw (shown as a question mark). */
+  replaced_characters?: number;
+}
 
 /** Formats whose post holds an ordered media selection (Stories 28.2 and 28.6). */
 export type MediaPostFormat = Extract<PostFormat, "carousel" | "multi_image" | "story">;
@@ -106,7 +133,7 @@ export interface CampaignPostFormatState {
   available_formats: PostFormat[];
   locked: boolean;
   /** Rich-format drafted content (Story 27.7), present once drafting completes. */
-  content?: ThreadContent | PollContent | CarouselContent | Record<string, never> | null;
+  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | Record<string, never> | null;
   status?: string | null;
   /** In-flight format_generation job to poll, when a draft is running. */
   job_id?: string | null;
@@ -120,6 +147,8 @@ export interface CampaignPostFormatState {
   publish_ready?: boolean;
   /** Formats the platform can publish today; others show "Publishing soon". */
   publishable_formats?: PostFormat[];
+  /** LinkedIn Document PDF state (Story 28.9); null for every other format. */
+  document?: DocumentRenderInfo | null;
 }
 
 export interface User {

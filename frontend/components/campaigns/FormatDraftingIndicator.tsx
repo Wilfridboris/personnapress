@@ -5,7 +5,12 @@ import { TypewriterAnimation } from "@/components/campaigns/TypewriterAnimation"
 import { useJobStatus, isJobTerminal } from "@/hooks/useJobStatus";
 import type { PostFormat } from "@/lib/types";
 
-const DRAFT_MESSAGES: Record<"thread" | "poll", string[]> = {
+const DRAFT_MESSAGES: Record<"thread" | "poll" | "document", string[]> = {
+  document: [
+    "Drafting your slides...",
+    "Writing each slide in your voice...",
+    "Laying out the PDF...",
+  ],
   thread: [
     "Drafting your thread...",
     "Shaping each post in your voice...",
@@ -20,7 +25,7 @@ const DRAFT_MESSAGES: Record<"thread" | "poll", string[]> = {
 
 interface FormatDraftingIndicatorProps {
   jobId: string;
-  format: Extract<PostFormat, "thread" | "poll">;
+  format: Extract<PostFormat, "thread" | "poll" | "document">;
   /** Called once when the draft job reaches a terminal state (so the parent can refetch). */
   onComplete?: () => void;
   /** Called when the draft job fails, with a plain-language message. */
@@ -47,6 +52,11 @@ export function FormatDraftingIndicator({
   const notifiedRef = useRef(false);
 
   const messages = DRAFT_MESSAGES[format];
+  // A LinkedIn Document (Story 28.9) is retried from its own panel.
+  const failureMessage =
+    format === "document"
+      ? "Creating the document did not finish. Use Try again to create it."
+      : "Drafting did not finish. Please choose the format again to retry.";
   const failed = (isJobTerminal(job) && job?.status === "failed") || !!error;
 
   // Notify the parent exactly once when the job settles. A ref guard keeps this
@@ -58,16 +68,16 @@ export function FormatDraftingIndicator({
     if (!isJobTerminal(job) && !error) return;
     notifiedRef.current = true;
     if (job?.status === "failed" || error) {
-      onError?.("Drafting did not finish. Please choose the format again to retry.");
+      onError?.(failureMessage);
     } else {
       onComplete?.();
     }
-  }, [job, error, onComplete, onError]);
+  }, [job, error, onComplete, onError, failureMessage]);
 
   if (failed) {
     return (
       <p role="alert" className="text-sm text-danger py-2">
-        Drafting did not finish. Please choose the format again to retry.
+        {failureMessage}
       </p>
     );
   }

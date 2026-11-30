@@ -200,6 +200,12 @@ export const campaignsApi = {
       `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}`,
       { method: "PATCH", body: JSON.stringify({ post_format }) }
     ),
+  /** Create the LinkedIn Document PDF again (Story 28.9); redraft also redrafts the slides. */
+  regenerateDocument: (id: string, platform: string, redraft = false) =>
+    apiFetch<CampaignPostFormatState>(
+      `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}/document/regenerate`,
+      { method: "POST", body: JSON.stringify({ redraft }) }
+    ),
 };
 
 /** Campaign media pool and per-post ordered media selection (Story 28.2). */
