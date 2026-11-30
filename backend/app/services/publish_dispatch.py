@@ -392,8 +392,9 @@ async def _await_instagram_container_ready(
     ``InstagramPublishError`` with a plain message (worded for ``kind``:
     ``carousel`` or ``story``) on ERROR, EXPIRED, PUBLISHED, or when the bound
     runs out. An unknown ``kind`` is a programming error (ValueError, before
-    any call). No database lock is held while it waits: the engine commits
-    after every recorded step.
+    any call). No row lock or open transaction is held while it waits: the
+    engine commits its claim renewal immediately before every step, a resumed
+    wait included (FN-5).
     """
     if kind not in _INSTAGRAM_CONTAINER_FAILED_BY_KIND:
         raise ValueError(f"unknown instagram container kind: {kind}")
@@ -1044,8 +1045,9 @@ async def _await_linkedin_document_ready(access_token: str, document_urn: str) -
     raises the distinct timeout message; the upload is discarded only when
     LinkedIn read back WAITING_UPLOAD (the bytes never arrived). When no
     status was ever read (every check failed transiently), the upload is kept
-    so a retry checks it again. The publisher commits before this wait, so no
-    row lock or open transaction is held while it runs.
+    so a retry checks it again. No row lock or open transaction is held while
+    it runs: the engine commits its claim renewal immediately before every
+    step, a resumed wait included (FN-5).
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS

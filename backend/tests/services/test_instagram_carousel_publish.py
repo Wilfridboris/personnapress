@@ -861,3 +861,40 @@ def test_validate_instagram_alt_text_boundary():
     assert validate_post("instagram", "carousel", over, refs) == [
         "The caption for image 2 is over the 1000 character limit."
     ]
+
+
+async def test_resume_at_the_ready_step_commits_before_the_wait():
+    """FN-5: a retry that resumes at the readiness wait holds no row lock through it.
+
+    The publisher and engine read the leg FOR UPDATE; the engine's claim
+    renewal commits right before each step, so the transaction holding that
+    lock ends before the (possibly minutes long) status polling starts.
+    """
+    from contextlib import ExitStack
+
+    from app.services.publishing import _publish_instagram_carousel
+
+    leg, pool, _ = _three_image_leg()
+    failing = _meta_mocks()
+    failing["get_instagram_container_status"] = AsyncMock(return_value="IN_PROGRESS")
+    await _run_publisher(leg, pool, failing)
+    assert len(leg.meta["publish_progress"]) == 4  # items and parent recorded, wait timed out
+
+    events: list[str] = []
+    db = AsyncMock()
+    db.commit = AsyncMock(side_effect=lambda: events.append("commit"))
+
+    async def status(*args, **kwargs):
+        events.append("status")
+        return "FINISHED"
+
+    retry = _meta_mocks()
+    retry["get_instagram_container_status"] = AsyncMock(side_effect=status)
+    repo = _Repo(leg)
+    with ExitStack() as stack:
+        for p in _publisher_patches(repo, pool, retry):
+            stack.enter_context(p)
+        result = await _publish_instagram_carousel(db, _campaign(), dict(CREDS), leg)
+    assert result == "success"
+    assert "status" in events
+    assert "commit" in events[: events.index("status")]
