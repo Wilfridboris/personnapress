@@ -1028,3 +1028,15 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/spec-22-4-connections-client-switcher-modals-mobile.md`
   summary: Client switcher `role="listbox"` (desktop dropdown and mobile sheet) has no listbox keyboard model: no Arrow Up/Down, Home/End or typeahead, no roving tabindex or aria-activedescendant; options are plain buttons reached with Tab.
   evidence: Pre-existing in ClientSwitcher.tsx before Epic 22; Story 22.4 only moved the list into a mobile bottom sheet. Either implement the WAI-ARIA listbox pattern or drop the listbox/option roles in favour of a plain list of buttons. Medium a11y.
+
+## Deferred from: code review of 22-5-calendar-roadmap-mobile-reflow (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
+  summary: Safe-area items from 22.1, 22.2 and 22.3 are partly resolved. Every fixed mobile bottom bar (Approval Gate footers, Brain Dump submit bar, CampaignList FAB, roadmap approve footer, PostEditPanel bar, Modal action bar, client switcher sheet) now pads by env(safe-area-inset-bottom). Still open: enabling viewport-fit=cover, without which those insets resolve to 0.
+  evidence: No viewport export sets viewportFit. Turning on cover also needs left/right inset handling for the shell and the top bar in landscape, which is shell-wide work and was not small enough for 22.5. Low.
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
+  summary: Body scroll locks are copied into each overlay (overflow:hidden save and restore in MobileDrawer, Modal, RevoiceButton, UpgradePromptModal, WeekGrid). Nested overlays can clobber each other, and the lock does not stop iOS rubber-band scrolling.
+  evidence: Replace them with one shared, counted lock helper. Low.
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
+  summary: The 375px zero-overflow check was measured in a browser on the 18 public routes only. Authenticated routes (calendar, roadmap, Approval Gate, clients, account, settings) were covered by a static audit and component tests.
+  evidence: App routes redirect to login without the FastAPI backend. Run the scrollWidth check with a seeded backend, or add a Playwright check. Medium.

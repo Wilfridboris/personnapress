@@ -53,13 +53,13 @@ export function TypewriterAnimation({
   }, [charIndex, message, prefersReducedMotion, onMessageComplete]);
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[400px] bg-paper px-8 py-12">
+    <div className="flex flex-col items-center justify-center min-h-[400px] bg-paper px-8 py-12 max-md:px-4">
       {prefersReducedMotion ? (
         <p className="font-mono text-sm text-graphite animate-pulse">Generating...</p>
       ) : (
         <p
           aria-hidden="true"
-          className="font-mono text-sm text-graphite leading-[1.7] whitespace-pre"
+          className="font-mono text-sm text-graphite leading-[1.7] whitespace-pre max-md:whitespace-pre-wrap max-md:break-words"
         >
           {displayedText}
           <span className="animate-pulse">▌</span>

@@ -141,7 +141,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
 
   return (
     <>
-      <div className="max-w-7xl mx-auto pb-24">
+      <div className="max-w-7xl mx-auto pb-24 max-md:pb-[calc(12rem+env(safe-area-inset-bottom))]">
         <Link
           href="/roadmap"
           className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10"

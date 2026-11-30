@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // Pin system time to July 2026 so the calendar always initialises to that month.
@@ -312,5 +312,145 @@ describe("ContentCalendar", () => {
     expect(
       screen.getByText(/Failed to load campaigns/i)
     ).toBeInTheDocument();
+  });
+});
+
+describe("ContentCalendar mobile day strip", () => {
+  const originalMatchMedia = window.matchMedia;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+  });
+
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia;
+  });
+
+  function dayButtons() {
+    return screen
+      .getAllByRole("button")
+      .filter((b) => b.hasAttribute("data-day-key"));
+  }
+
+  it("renders a snap strip with one 56px button per day instead of the grid", () => {
+    mockCalendarData([]);
+    render(<ContentCalendar />, { wrapper });
+
+    expect(screen.queryByRole("grid")).not.toBeInTheDocument();
+    const strip = screen.getByRole("group", { name: /Days in July 2026/i });
+    expect(strip.className).toContain("overflow-x-auto");
+    expect(strip.className).toContain("snap-x");
+    expect(strip.className).toContain("snap-mandatory");
+
+    const days = dayButtons();
+    expect(days).toHaveLength(31);
+    for (const d of days) {
+      expect(d.className).toContain("min-w-[56px]");
+      expect(d.className).toContain("snap-start");
+    }
+    // Header and chevrons stay above the strip.
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("July 2026");
+    expect(screen.getByRole("button", { name: "Next month" })).toBeInTheDocument();
+  });
+
+  it("selects today when it is in the viewed month", () => {
+    mockCalendarData([]);
+    render(<ContentCalendar />, { wrapper });
+
+    const today = screen.getByRole("button", { name: /Wednesday, July 1, 2026/i });
+    expect(today).toHaveAttribute("aria-pressed", "true");
+    expect(today.className).toContain("bg-ink");
+    expect(dayButtons().filter((b) => b.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+    expect(screen.getByText("Nothing scheduled on this day.")).toBeInTheDocument();
+  });
+
+  it("selects today (not day 1) when today is mid-month", () => {
+    vi.setSystemTime(new Date("2026-07-17T12:00:00"));
+    try {
+      mockCalendarData([]);
+      render(<ContentCalendar />, { wrapper });
+      expect(
+        screen.getByRole("button", { name: /Friday, July 17, 2026/i })
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(
+        screen.getByRole("button", { name: /Wednesday, July 1, 2026/i })
+      ).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getByRole("region", { name: /Friday, July 17/i })).toBeInTheDocument();
+    } finally {
+      vi.setSystemTime(new Date("2026-07-01T12:00:00Z"));
+    }
+  });
+
+  it("titles a Meta-only campaign from its caption instead of Untitled post", () => {
+    const campaign = makeCampaign({
+      id: "camp-fb",
+      status: "published",
+      blog_html: null,
+      facebook_post: "Summer menu is live",
+      updated_at: "2026-07-01T10:00:00Z",
+    });
+    mockCalendarData([campaign]);
+    render(<ContentCalendar />, { wrapper });
+    const panel = screen.getByRole("region", { name: /July 1/i });
+    expect(
+      within(panel).getByRole("button", { name: /Summer menu is live: Published/i })
+    ).toBeInTheDocument();
+  });
+
+  it("shows the tapped day's posts in the panel and navigates on tap", () => {
+    const campaign = makeCampaign({
+      id: "camp-17",
+      status: "published",
+      updated_at: "2026-07-17T10:00:00Z",
+      published_platforms: ["x"],
+    });
+    mockCalendarData([campaign]);
+    render(<ContentCalendar />, { wrapper });
+
+    const day = screen.getByRole("button", { name: /July 17, 2026, 1 campaign/i });
+    expect(day).toHaveTextContent("1");
+    fireEvent.click(day);
+    expect(day).toHaveAttribute("aria-pressed", "true");
+
+    const panel = screen.getByRole("region", { name: /Friday, July 17/i });
+    const row = within(panel).getByRole("button", { name: /July Campaign: Published/i });
+    expect(row.className).toContain("min-h-[44px]");
+    fireEvent.click(row);
+    expect(mockPush).toHaveBeenCalledWith("/campaigns/camp-17");
+  });
+
+  it("resets the selection to day 1 when changing month", () => {
+    mockCalendarData([]);
+    render(<ContentCalendar />, { wrapper });
+
+    fireEvent.click(screen.getByRole("button", { name: /July 20, 2026/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+
+    expect(dayButtons()).toHaveLength(31);
+    expect(
+      screen.getByRole("button", { name: /Saturday, August 1, 2026/i })
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the loading skeleton and error copy", () => {
+    mockCalendarData(undefined, { isLoading: true });
+    const { unmount } = render(<ContentCalendar />, { wrapper });
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+    unmount();
+
+    mockCalendarData(undefined, { isError: true });
+    render(<ContentCalendar />, { wrapper });
+    expect(screen.getByText(/Failed to load campaigns/i)).toBeInTheDocument();
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
   });
 });

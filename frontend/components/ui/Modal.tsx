@@ -49,6 +49,7 @@ const MOBILE_PANEL_BASE = [
   "max-md:[&>[data-modal-actions]]:order-last",
   "max-md:[&_[data-modal-actions]]:border-t max-md:[&_[data-modal-actions]]:border-[#111111]",
   "max-md:[&_[data-modal-actions]]:p-4 max-md:[&_[data-modal-actions]]:bg-[#FFFFFF]",
+  "max-md:[&_[data-modal-actions]]:pb-[calc(1rem+env(safe-area-inset-bottom))]",
   "max-md:[&_[data-modal-actions]]:flex max-md:[&_[data-modal-actions]]:gap-3",
   "max-md:[&_[data-modal-actions]>*]:flex-1 max-md:[&_[data-modal-actions]>*]:justify-center",
 ].join(" ");

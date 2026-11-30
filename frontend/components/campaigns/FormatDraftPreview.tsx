@@ -99,7 +99,7 @@ export function FormatDraftPreview({ format, content, validation }: FormatDraftP
                   {count} / {X_LIMIT}
                 </span>
               </div>
-              <p className="text-sm font-mono text-ink whitespace-pre-wrap text-pretty">
+              <p className="text-sm font-mono text-ink whitespace-pre-wrap text-pretty break-words">
                 {post.text}
               </p>
             </li>
@@ -122,7 +122,7 @@ export function FormatDraftPreview({ format, content, validation }: FormatDraftP
         <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">
           Question
         </p>
-        <p className="text-sm font-mono text-ink whitespace-pre-wrap text-pretty">
+        <p className="text-sm font-mono text-ink whitespace-pre-wrap text-pretty break-words">
           {poll.question}
         </p>
       </div>

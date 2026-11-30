@@ -305,7 +305,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
                 ) : (
                   <BlogHtmlRenderer
                     html={rawBlogHtml}
-                    className="p-6 prose prose-sm max-w-none font-sans text-ink prose-headings:font-display prose-headings:text-ink prose-a:text-ink prose-a:underline"
+                    className="p-6 prose prose-sm max-w-none font-sans text-ink prose-headings:font-display prose-headings:text-ink prose-a:text-ink prose-a:underline max-md:prose-table:block max-md:prose-table:overflow-x-auto max-md:break-words"
                   />
                 )
               ) : (

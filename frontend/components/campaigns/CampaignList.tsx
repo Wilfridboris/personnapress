@@ -125,7 +125,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
           {!status && page === 1 && !isMobileDrawerOpen && (
           <Link
             href="/campaigns/new"
-            className="md:hidden fixed bottom-6 right-4 z-40 inline-flex items-center justify-center h-11 w-11 min-h-[44px] min-w-[44px] rounded-none bg-ink text-paper hover:bg-graphite active:bg-graphite transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+            className="md:hidden fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] right-4 z-40 inline-flex items-center justify-center h-11 w-11 min-h-[44px] min-w-[44px] rounded-none bg-ink text-paper hover:bg-graphite active:bg-graphite transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
           >
             <Plus className="size-5" aria-hidden="true" />
             <span className="sr-only">New Campaign</span>

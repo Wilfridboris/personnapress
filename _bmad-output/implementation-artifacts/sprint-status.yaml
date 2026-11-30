@@ -373,12 +373,12 @@ development_status:
   3-29-social-only-assist-mode: done
 
   # Epic 22: Mobile Responsive Web
-  epic-22: in-progress
+  epic-22: done
   22-1-mobile-navigation-global-touch-targets: done
   22-2-campaign-dashboard-brain-dump-mobile-ux: done
   22-3-approval-gate-mobile-layout: done
   22-4-connections-client-switcher-modals-mobile: done
-  22-5-calendar-roadmap-mobile-reflow: backlog
+  22-5-calendar-roadmap-mobile-reflow: done
 
   # Epic 23: SEO Content Pages -- brand voice pillar page + homepage keyword pivot
   epic-23: in-progress

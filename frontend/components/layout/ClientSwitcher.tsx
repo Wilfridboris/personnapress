@@ -261,7 +261,7 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
               data-client-sheet={isOpen ? "open" : "closed"}
               className={cn(
                 "fixed bottom-0 inset-x-0 z-[70] max-h-[60dvh] overflow-y-auto overscroll-contain",
-                "border-t border-[#111111] bg-[#FFFFFF] rounded-none",
+                "border-t border-[#111111] bg-[#FFFFFF] rounded-none pb-[env(safe-area-inset-bottom)]",
                 "transition-transform duration-300 ease-out motion-reduce:transition-none",
                 isOpen ? "translate-y-0" : "translate-y-full"
               )}

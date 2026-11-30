@@ -40,9 +40,9 @@ export function ClientCard({ client }: ClientCardProps) {
       }}
       aria-label={`Open ${client.name}`}
     >
-      <p className="font-medium text-[#111111] text-base mb-1">{client.name}</p>
+      <p className="font-medium text-[#111111] text-base mb-1 break-words">{client.name}</p>
       {client.website_url && (
-        <p className="text-sm text-[#555555] mb-1">{client.website_url}</p>
+        <p className="text-sm text-[#555555] mb-1 break-all">{client.website_url}</p>
       )}
       <p
         className={`text-xs uppercase tracking-wider mb-1 ${BVP_CLASSES[client.brand_voice_profile_status] ?? "text-[#555555]"}`}

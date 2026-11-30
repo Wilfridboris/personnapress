@@ -723,7 +723,7 @@ export default function NewCampaignPage() {
       <div
         data-testid="brain-dump-submit-area"
         style={{ "--kb-offset": `${keyboardOffset}px` } as React.CSSProperties}
-        className="max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto max-md:-mx-4 max-md:px-4 max-md:py-3 max-md:bg-paper max-md:border-t max-md:border-[#E5E5E5]"
+        className="max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto max-md:-mx-4 max-md:px-4 max-md:py-3 max-md:pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:bg-paper max-md:border-t max-md:border-[#E5E5E5]"
       >
         <Button
           variant="primary"

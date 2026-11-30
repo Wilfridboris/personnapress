@@ -126,9 +126,10 @@ export function PostEditPanel({
 
   return (
     <div
-      className="px-6 py-6 flex flex-col gap-5"
+      className="px-6 py-6 flex flex-col gap-5 max-md:flex-1"
       role="region"
       aria-label={`${readOnly ? "View" : "Edit"} ${platformLabel} post`}
+      aria-busy={isSaving || isUploading}
     >
       {/* Published note — shown for all platforms in read-only mode */}
       {readOnly && (
@@ -145,7 +146,7 @@ export function PostEditPanel({
             maxLength={charLimit > 0 ? charLimit : undefined}
             disabled={readOnly}
             className={cn(
-              "w-full bg-transparent resize-none font-mono text-sm text-ink leading-[1.7]",
+              "w-full bg-transparent resize-none font-mono text-sm max-md:text-base text-ink leading-[1.7]",
               "border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink",
               "py-2 focus:outline-none transition-all",
               readOnly && "opacity-50 cursor-default"
@@ -229,14 +230,24 @@ export function PostEditPanel({
         <p className="font-body text-xs text-danger">{saveError}</p>
       )}
 
-      {/* Footer */}
-      <div className="flex gap-2">
+      {/* Footer: below md a full-width bar, sticky to the bottom of the
+          full-screen editor and lifted above the keyboard by --kb-offset. */}
+      <div
+        data-post-edit-actions
+        className={cn(
+          "flex gap-2",
+          "max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto",
+          "max-md:-mx-6 max-md:-mb-6 max-md:gap-3 max-md:p-4",
+          "max-md:pb-[calc(1rem+env(safe-area-inset-bottom))]",
+          "max-md:border-t max-md:border-[#111111] max-md:bg-[#FFFFFF]"
+        )}
+      >
         {readOnly ? (
           <Button
             type="button"
             variant="secondary"
             onClick={onClose}
-            className="text-xs"
+            className="text-xs max-md:flex-1 max-md:min-h-[44px]"
           >
             Close
           </Button>
@@ -247,7 +258,7 @@ export function PostEditPanel({
               variant="primary"
               onClick={handleSave}
               disabled={isSaving || isUploading}
-              className="text-xs"
+              className="text-xs max-md:flex-1 max-md:min-h-[44px]"
             >
               {isSaving ? "Saving..." : "Save changes"}
             </Button>
@@ -256,7 +267,7 @@ export function PostEditPanel({
               variant="secondary"
               onClick={onClose}
               disabled={isSaving || isUploading}
-              className="text-xs"
+              className="text-xs max-md:flex-1 max-md:min-h-[44px]"
             >
               Cancel
             </Button>

@@ -543,7 +543,7 @@ function EndpointBlock({
     <div className="border border-border">
       <div className="border-b border-border px-6 py-4 flex items-baseline gap-3 flex-wrap">
         <span className={badgeClass}>{method}</span>
-        <code className="font-mono text-base text-ink">{path}</code>
+        <code className="font-mono text-base text-ink break-all">{path}</code>
         <span className="text-sm text-graphite">{description}</span>
       </div>
       {children && (
@@ -947,7 +947,7 @@ export default function HeadlessBlogApiDocsPage() {
                     <p className="font-display text-base font-bold text-ink mb-2">Call the API</p>
                     <p className="text-sm text-graphite leading-relaxed text-pretty">
                       Send a GET request to{" "}
-                      <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">
+                      <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5 break-all">
                         https://api.personnapress.com/public/v1/articles
                       </code>{" "}
                       with{" "}

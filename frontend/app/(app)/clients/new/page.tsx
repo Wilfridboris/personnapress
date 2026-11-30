@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function NewClientPage() {
   return (
-    <div className="max-w-[720px] px-8">
+    <div className="max-w-[720px] px-8 max-md:px-0">
       <CreateClientForm />
     </div>
   );

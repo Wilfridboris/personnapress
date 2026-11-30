@@ -334,7 +334,7 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     expect(fab).toHaveClass(
       "md:hidden",
       "fixed",
-      "bottom-6",
+      "bottom-[calc(1.5rem+env(safe-area-inset-bottom))]",
       "right-4",
       "z-40",
       "h-11",

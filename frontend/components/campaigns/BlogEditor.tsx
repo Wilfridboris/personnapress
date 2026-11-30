@@ -133,6 +133,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             "prose-a:text-ink prose-a:underline",
             "prose-strong:text-ink prose-blockquote:border-l-ink prose-blockquote:text-graphite",
             "prose-img:border prose-img:border-border prose-img:my-4",
+            "max-md:prose-table:block max-md:prose-table:overflow-x-auto max-md:break-words",
             "focus:outline-none min-h-[300px] max-md:min-h-[200px] max-md:text-base px-6 py-6",
           ),
         },

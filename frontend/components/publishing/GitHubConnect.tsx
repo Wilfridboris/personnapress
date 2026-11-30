@@ -179,10 +179,10 @@ export function GitHubConnect({ clientId, connection }: Props) {
       <div
         className={`bg-white border ${connection.connected ? "border-[#111111]" : "border-[#E5E5E5]"} rounded-none p-5`}
       >
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
+          <div className="flex items-center gap-3 min-w-0">
             <GitBranch className="size-5 shrink-0" aria-hidden="true" />
-            <div>
+            <div className="min-w-0">
               <p className="text-xs font-medium uppercase tracking-[0.06em] text-[#111111]">GitHub Pages</p>
               <span aria-live="polite">
                 {connection.connected ? (
@@ -191,7 +191,7 @@ export function GitHubConnect({ clientId, connection }: Props) {
                       Connected
                     </span>
                     {connection.account_identifier && (
-                      <span className="block text-xs text-[#555555] mt-0.5 font-mono">
+                      <span className="block text-xs text-[#555555] mt-0.5 font-mono break-all">
                         {connection.account_identifier}
                       </span>
                     )}
@@ -205,12 +205,12 @@ export function GitHubConnect({ clientId, connection }: Props) {
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 max-md:w-full">
             {!connection.connected ? (
               <button
                 onClick={handleConnect}
                 disabled={connecting}
-                className="inline-block px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 disabled:opacity-50"
+                className="inline-block max-md:w-full max-md:min-h-[44px] px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 disabled:opacity-50"
                 aria-label="Connect GitHub"
               >
                 {connecting ? "Connecting…" : "Connect GitHub"}
@@ -219,7 +219,7 @@ export function GitHubConnect({ clientId, connection }: Props) {
               <button
                 ref={disconnectTriggerRef}
                 onClick={() => setShowDisconnect(true)}
-                className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                className="max-md:min-h-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
                 aria-label="Disconnect GitHub"
               >
                 Disconnect
