@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.repositories.models import CampaignPost, CampaignPostStatus, PublishedPost, utcnow
+from app.db.repositories.models import CampaignPost, CampaignPostStatus, PostFormat, PublishedPost, utcnow
 
 
 async def upsert_campaign_post(
@@ -648,6 +648,18 @@ def strip_media_ref(
     return new_refs, new_content
 
 
+def _format_uses_media(post_format) -> bool:
+    """True when a leg of this format publishes its ``media_refs`` (FN-11).
+
+    Media selection formats (carousel, multi_image, story) and the Document
+    (its rendered PDF is a pool item).
+    """
+    from app.services.post_formats import is_media_selection_format
+
+    value = post_format.value if hasattr(post_format, "value") else post_format
+    return value == PostFormat.document.value or is_media_selection_format(value)
+
+
 async def strip_media_ref_from_posts(
     session: AsyncSession,
     campaign_id: uuid.UUID,
@@ -667,7 +679,12 @@ async def strip_media_ref_from_posts(
         if stripped is None:
             continue
         if _status_value(post.status) == CampaignPostStatus.published.value:
-            raise MediaInPublishedPostError(item_id)
+            if _format_uses_media(post.post_format):
+                raise MediaInPublishedPostError(item_id)
+            # FN-11: a published leg whose format holds no media (a Poll that
+            # kept stale refs from an earlier format) never used this image;
+            # leave the published leg untouched and let the image go.
+            continue
         planned.append((post, stripped[0], stripped[1]))
     for post, new_refs, new_content in planned:
         post.media_refs = new_refs

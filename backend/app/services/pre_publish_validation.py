@@ -98,6 +98,24 @@ def _as_post_format(post_format) -> PostFormat | None:
         return None
 
 
+# Formats whose content must be drafted before publishing (FN-9).
+_NEEDS_DRAFT_FORMATS = frozenset({PostFormat.poll, PostFormat.thread, PostFormat.document})
+
+# (platform, format) pairs whose per-image text is never published (FN-13): X
+# Multi-image keeps it as a note in PersonnaPress only, so its length never
+# blocks publishing (the editor still caps what it stores).
+_UNPUBLISHED_SLIDE_TEXT = frozenset({("x", PostFormat.multi_image.value)})
+
+
+def not_drafted_message(platform: str, post_format) -> str:
+    """Plain message for a Poll, Thread or Document with no drafted content (FN-9)."""
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    return (
+        f"The {platform_display_name(platform)} {format_display_name(fmt)} is not drafted yet. "
+        "Draft it, then publish."
+    )
+
+
 def validate_post(
     platform: str,
     post_format,
@@ -122,9 +140,14 @@ def validate_post(
     if is_media_selection_format(fmt):
         return _validate_media_post(platform, fmt, content, media_refs)
 
-    # Not-yet-draftable legs (empty content, or a job still in flight) carry no
-    # Phase 1 violation. The content-schema registry owns shape; a bad shape
-    # here means the draft is not ready, not that a business rule is broken.
+    # FN-9: an empty Poll, Thread or Document would pass the gate and then
+    # fail inside the publisher as "failed unexpectedly"; say it plainly.
+    if not content and fmt in _NEEDS_DRAFT_FORMATS:
+        return [not_drafted_message(platform, fmt)]
+
+    # Other not-yet-draftable legs (empty content, or a job still in flight)
+    # carry no Phase 1 violation. The content-schema registry owns shape; a bad
+    # shape here means the draft is not ready, not that a business rule is broken.
     if not content:
         return []
 
@@ -230,6 +253,8 @@ def _validate_media_post(
     # Per-image text has its own cap where the platform publishes it elsewhere
     # (Instagram Carousel alt text, Story 28.3); otherwise the platform limit.
     slide_limit = slide_caption_limit(platform, fmt)
+    if (platform, fmt.value) in _UNPUBLISHED_SLIDE_TEXT:
+        slide_limit = None
     if isinstance(parsed, CarouselContent) and slide_limit is not None:
         for index, slide in enumerate(parsed.slides or [], start=1):
             if slide.caption and count_chars(platform, slide.caption) > slide_limit:

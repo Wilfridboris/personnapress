@@ -74,6 +74,7 @@ from app.services.publish_dispatch import (
 from app.services.pre_publish_validation import (
     facebook_story_image_format_violations,
     linkedin_image_format_violations,
+    not_drafted_message,
     validate_post,
 )
 from app.services.post_formats import (
@@ -2638,7 +2639,12 @@ async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_l
         return await _fail(LINKEDIN_ORG_MISSING)
 
     try:
-        parsed = content_schemas.parse_content(PostFormat.poll, content)
+        try:
+            parsed = content_schemas.parse_content(PostFormat.poll, content)
+        except Exception:
+            # FN-9: an undrafted or unreadable poll is a plain reason, not "unexpected".
+            logger.warning("LinkedIn poll blocked campaign=%s: poll not drafted", campaign.id)
+            return await _fail(not_drafted_message(platform, fmt))
         duration = linkedin_poll_duration_enum(parsed.duration_minutes)
         if duration is None:
             # Validation already blocks this; never send a duration LinkedIn refuses.

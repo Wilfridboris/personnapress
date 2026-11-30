@@ -854,3 +854,13 @@ async def test_recorded_post_is_stamped_before_validation_even_after_an_edit():
     mocks["create_poll_post"].assert_not_awaited()
     mocks["author"].assert_not_awaited()
     assert [u for u in repo.upserts if u["status"] == "published"][0]["platform_post_id"] == "urn:li:share:7"
+
+
+@pytest.mark.parametrize("content", [{}, {"question": ["not", "text"]}], ids=["empty", "unreadable"])
+async def test_undrafted_poll_fails_with_a_plain_reason(content):
+    """FN-9: never "failed unexpectedly" for a poll that is not drafted."""
+    leg = _leg(content=content)
+    mocks = _mocks()
+    result, repo = await _run(leg, mocks)
+    assert result == "The LinkedIn Poll is not drafted yet. Draft it, then publish."
+    mocks["create_poll_post"].assert_not_awaited()

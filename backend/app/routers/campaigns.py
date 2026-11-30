@@ -56,6 +56,7 @@ from app.services.document_render import (
     RENDER_READY,
     DOCUMENT_PDF_STALE_MESSAGE,
     DOCUMENT_PUBLISH_IN_FLIGHT_MESSAGE,
+    document_post_recorded,
     document_publish_in_flight,
     document_publish_blocker,
     drop_document_items,
@@ -758,6 +759,10 @@ def _document_messages(info: Optional[DocumentRenderInfo], row=None) -> list[str
     too, so the review surface and the gate agree before publish.
     """
     if info is None or info.published:
+        return []
+    if row is not None and document_post_recorded(row):
+        # FN-14: same skip as the publish gate. LinkedIn already accepted the
+        # post; the publisher stamps it published instead of posting again.
         return []
     if info.status == "ready" and info.stale:
         return [DOCUMENT_PDF_STALE_MESSAGE]

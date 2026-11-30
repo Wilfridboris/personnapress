@@ -138,10 +138,29 @@ def test_validate_caption_and_slide_caption_limits():
 
     content = {"caption": "x" * 281, "slides": [{"caption": "ok"}, {"caption": "y" * 281}]}
     messages = validate_post("x", "multi_image", content, ["a", "b"])
-    assert messages == [
-        "The caption is over the 280 character limit.",
-        "The caption for image 2 is over the 280 character limit.",
+    # FN-13: the X per-image note is never published, so it never blocks.
+    assert messages == ["The caption is over the 280 character limit."]
+
+    content = {"caption": "Post", "slides": [{"caption": "ok"}, {"caption": "y" * 1001}]}
+    assert validate_post("instagram", "carousel", content, ["a", "b"]) == [
+        "The caption for image 2 is over the 1000 character limit."
     ]
+
+
+@pytest.mark.parametrize(
+    "platform,fmt,expected",
+    [
+        ("linkedin", "poll", "The LinkedIn Poll is not drafted yet. Draft it, then publish."),
+        ("x", "thread", "The X Thread is not drafted yet. Draft it, then publish."),
+        ("linkedin", "document", "The LinkedIn Document is not drafted yet. Draft it, then publish."),
+    ],
+)
+def test_validate_undrafted_poll_thread_document(platform, fmt, expected):
+    """FN-9: an empty Poll, Thread or Document blocks with a plain message."""
+    from app.services.pre_publish_validation import validate_post
+
+    assert validate_post(platform, fmt, {}) == [expected]
+    assert validate_post(platform, "feed", {}) == []
 
 
 def test_validate_valid_linkedin_multi_image():
@@ -278,6 +297,28 @@ async def test_strip_media_ref_from_posts_published_conflict_changes_nothing():
         with pytest.raises(MediaInPublishedPostError):
             await strip_media_ref_from_posts(MagicMock(), uuid.uuid4(), item_id)
     assert pending.media_refs == [str(item_id)]
+
+
+@pytest.mark.asyncio
+async def test_strip_media_ref_ignores_stale_refs_on_a_published_non_media_leg():
+    """FN-11: a published Poll that kept refs from an earlier format never blocks a delete."""
+    from app.db.repositories.campaign_posts import strip_media_ref_from_posts
+
+    item_id = uuid.uuid4()
+    pending = _cp("instagram", "carousel", [str(item_id)], {"caption": ""})
+    poll = _cp(
+        "linkedin", "poll", [str(item_id)], {"question": "Q", "options": ["a", "b"], "duration_minutes": 1440},
+        status=CampaignPostStatus.published,
+    )
+    with patch(
+        "app.db.repositories.campaign_posts.list_campaign_posts_for_campaign",
+        AsyncMock(return_value=[pending, poll]),
+    ):
+        changed = await strip_media_ref_from_posts(MagicMock(), uuid.uuid4(), item_id)
+    assert changed == [pending]
+    assert pending.media_refs == []
+    # The published leg itself is never rewritten.
+    assert poll.media_refs == [str(item_id)]
 
 
 def _session_scalar(first=None, scalar=None):

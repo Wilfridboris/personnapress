@@ -1012,3 +1012,15 @@ async def test_reference_render_never_repoints_a_published_or_publishing_leg(sta
     create.assert_not_awaited()
     delete.assert_awaited_once_with(["c/new.pdf"])
     assert leg.media_refs == ["old-id"]
+
+
+def test_review_messages_skip_a_recorded_document_post_like_the_gate():
+    """FN-14: once LinkedIn accepted the post, review shows no PDF blocker either."""
+    from app.routers.campaigns import _document_messages
+    from app.schemas.campaign import DocumentRenderInfo
+
+    stale = DocumentRenderInfo(status="ready", stale=True)
+    leg = _doc_leg(meta={"publish_progress": [{"step": "li_document_post_abc", "ref": "urn:li:share:1"}]})
+    assert _document_messages(stale, leg) == []
+    fresh_leg = _doc_leg(meta={})
+    assert _document_messages(stale, fresh_leg) != []
