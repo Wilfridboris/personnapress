@@ -133,7 +133,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             "prose-a:text-ink prose-a:underline",
             "prose-strong:text-ink prose-blockquote:border-l-ink prose-blockquote:text-graphite",
             "prose-img:border prose-img:border-border prose-img:my-4",
-            "focus:outline-none min-h-[300px] px-6 py-6",
+            "focus:outline-none min-h-[300px] max-md:min-h-[200px] max-md:text-base px-6 py-6",
           ),
         },
         handlePaste(_, event) {
@@ -326,7 +326,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
 
         {!readOnly && editor && (
           <div
-            className="flex items-center gap-1 px-4 py-2 border-b border-border"
+            className="flex items-center gap-1 px-4 py-2 border-b border-border max-md:overflow-x-auto max-md:[&>*]:shrink-0 max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-paper"
             role="toolbar"
             aria-label="Text formatting"
           >

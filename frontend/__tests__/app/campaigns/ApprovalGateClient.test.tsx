@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
 import type { Campaign } from "@/lib/types";
@@ -135,6 +135,181 @@ describe("Edit toggle button", () => {
       { wrapper },
     );
     expect(screen.queryByRole("button", { name: /^edit$/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("Mobile tab strip (Story 22.3)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const X_ONLY = "max-md:[&_[data-social-section]:not([data-social-section=x])]:hidden";
+  const HIDE_X = "max-md:[&_[data-social-section=x]]:hidden";
+
+  function panes(container: HTMLElement) {
+    return {
+      blog: container.querySelector("#approval-pane-blog"),
+      image: container.querySelector("#approval-pane-image"),
+      social: container.querySelector("#approval-pane-social"),
+    };
+  }
+
+  function tabNames() {
+    return screen.getAllByRole("tab").map((t) => t.textContent);
+  }
+
+  it("renders a 4-column md:hidden strip with Blog selected and only the blog pane visible on mobile", () => {
+    const { container } = render(
+      <ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>post</p>" })} />,
+      { wrapper },
+    );
+    const tablist = screen.getByRole("tablist");
+    expect(tablist).toHaveClass("md:hidden", "grid", "grid-cols-4", "border-b", "border-[#111111]");
+    expect(tabNames()).toEqual(["Blog", "X", "LinkedIn", "Image"]);
+
+    const blogTab = screen.getByRole("tab", { name: "Blog" });
+    expect(blogTab).toHaveAttribute("aria-selected", "true");
+    expect(blogTab).toHaveAttribute("tabindex", "0");
+    expect(blogTab).toHaveAttribute("aria-controls", "approval-pane-blog");
+    expect(blogTab).toHaveClass("min-h-[44px]", "font-mono", "uppercase");
+    expect(screen.getByRole("tab", { name: "X" })).toHaveAttribute("tabindex", "-1");
+
+    const p = panes(container);
+    expect(p.blog).not.toHaveClass("max-md:hidden");
+    expect(p.image).toHaveClass("max-md:hidden");
+    expect(p.social).toHaveClass("max-md:hidden");
+    // Desktop classes untouched.
+    expect(p.blog).toHaveClass("lg:col-span-3", "space-y-6");
+    expect(p.social).toHaveClass("border", "border-border");
+  });
+
+  it("wraps the blog editor in a bounded mobile scroll area", () => {
+    const { container } = render(
+      <ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>post</p>" })} />,
+      { wrapper },
+    );
+    expect(
+      container.querySelector(".max-md\\:max-h-\\[60dvh\\].max-md\\:overflow-y-auto"),
+    ).not.toBeNull();
+  });
+
+  it("X tab shows only the X social section on mobile", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    fireEvent.click(screen.getByRole("tab", { name: "X" }));
+
+    expect(screen.getByRole("tab", { name: "X" })).toHaveAttribute("aria-selected", "true");
+    const p = panes(container);
+    expect(p.social).not.toHaveClass("max-md:hidden");
+    expect(p.social).toHaveClass(X_ONLY);
+    expect(p.social).not.toHaveClass(HIDE_X);
+    expect(p.blog).toHaveClass("max-md:hidden");
+    expect(p.image).toHaveClass("max-md:hidden");
+  });
+
+  it("LinkedIn tab shows the social pane with the X section hidden", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    fireEvent.click(screen.getByRole("tab", { name: "LinkedIn" }));
+
+    const p = panes(container);
+    expect(p.social).not.toHaveClass("max-md:hidden");
+    expect(p.social).toHaveClass(HIDE_X);
+    expect(p.social).not.toHaveClass(X_ONLY);
+    expect(p.blog).toHaveClass("max-md:hidden");
+    expect(p.image).toHaveClass("max-md:hidden");
+  });
+
+  it("Image tab shows only the image pane on mobile and keeps all panes mounted", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    fireEvent.click(screen.getByRole("tab", { name: "Image" }));
+
+    const p = panes(container);
+    expect(p.image).not.toHaveClass("max-md:hidden");
+    expect(p.social).toHaveClass("max-md:hidden");
+    expect(p.blog).toHaveClass("max-md:hidden");
+    expect(p.blog).toBeInTheDocument();
+    expect(p.social).toBeInTheDocument();
+  });
+
+  it("omits the Blog tab for social-only campaigns and selects the first available tab", () => {
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", linkedin_post: "li post" })} />,
+      { wrapper },
+    );
+    expect(tabNames()).toEqual(["X", "LinkedIn", "Image"]);
+    expect(screen.getByRole("tablist")).toHaveClass("grid-cols-3");
+    expect(screen.getByRole("tab", { name: "X" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("omits the Image tab for roadmap social posts", () => {
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ roadmap_id: "roadmap-abc", blog_html: null, linkedin_post: "li post" })} />,
+      { wrapper },
+    );
+    expect(tabNames()).toEqual(["X", "LinkedIn"]);
+    expect(screen.getByRole("tablist")).toHaveClass("grid-cols-2");
+  });
+
+  it("omits the X tab when a social-only campaign has no X post", () => {
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", x_post: null, linkedin_post: "li post" })} />,
+      { wrapper },
+    );
+    expect(tabNames()).toEqual(["LinkedIn", "Image"]);
+    expect(screen.getByRole("tab", { name: "LinkedIn" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps a non-feed X section reachable when there is no X tab", () => {
+    const { container } = render(
+      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", x_post: null })} />,
+      { wrapper },
+    );
+    expect(panes(container).social).not.toHaveClass(HIDE_X);
+  });
+
+  it("labels the second social tab Social when the campaign has no LinkedIn section", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({ campaign_type: "social_only", linkedin_post: null })}
+      />,
+      { wrapper },
+    );
+    expect(tabNames()).toEqual(["X", "Social", "Image"]);
+  });
+
+  it("links panes to tabs and keeps the strip sticky with 16px social textareas", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    const p = panes(container);
+    expect(p.blog).toHaveAttribute("role", "tabpanel");
+    expect(p.blog).toHaveAttribute("aria-labelledby", "approval-tab-blog");
+    expect(p.image).toHaveAttribute("aria-labelledby", "approval-tab-image");
+    expect(p.social).toHaveAttribute("aria-labelledby", "approval-tab-linkedin");
+    fireEvent.click(screen.getByRole("tab", { name: "X" }));
+    expect(p.social).toHaveAttribute("aria-labelledby", "approval-tab-x");
+    expect(p.social).toHaveClass("max-md:[&_textarea]:text-base");
+    expect(screen.getByRole("tablist")).toHaveClass("sticky", "top-14", "z-30");
+  });
+
+  it("supports arrow, Home and End keys with wraparound and roving focus", () => {
+    render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    const tab = (name: string) => screen.getByRole("tab", { name });
+
+    tab("Blog").focus();
+    fireEvent.keyDown(tab("Blog"), { key: "ArrowLeft" });
+    expect(tab("Image")).toHaveAttribute("aria-selected", "true");
+    expect(tab("Image")).toHaveFocus();
+    expect(tab("Image")).toHaveAttribute("tabindex", "0");
+    expect(tab("Blog")).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(tab("Image"), { key: "ArrowRight" });
+    expect(tab("Blog")).toHaveAttribute("aria-selected", "true");
+    expect(tab("Blog")).toHaveFocus();
+
+    fireEvent.keyDown(tab("Blog"), { key: "End" });
+    expect(tab("Image")).toHaveFocus();
+
+    fireEvent.keyDown(tab("Image"), { key: "Home" });
+    expect(tab("Blog")).toHaveFocus();
+    expect(tab("Blog")).toHaveAttribute("aria-selected", "true");
   });
 });
 

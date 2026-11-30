@@ -66,7 +66,6 @@ export function AppShell({ children }: AppShellProps) {
     <div className="min-h-screen bg-[#F9F9F6]">
       <Sidebar />
       <MobileTopBar />
-      <MobileDrawer />
       <TrialNudgeToast />
       <UpgradePromptModal />
       <main
@@ -77,6 +76,7 @@ export function AppShell({ children }: AppShellProps) {
           {children}
         </div>
       </main>
+      <MobileDrawer />
     </div>
   );
 }

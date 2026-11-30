@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
@@ -43,6 +44,31 @@ function parseErrorDetails(raw: string | null | undefined): Record<string, strin
     return null;
   }
 }
+
+type MobileTab = "blog" | "x" | "linkedin" | "image";
+
+const MOBILE_TAB_LABELS: Record<MobileTab, string> = {
+  blog: "Blog",
+  x: "X",
+  linkedin: "LinkedIn",
+  image: "Image",
+};
+
+// Panes each tab reveals on mobile. X and LinkedIn share the social pane.
+const MOBILE_TAB_PANE: Record<MobileTab, string> = {
+  blog: "approval-pane-blog",
+  x: "approval-pane-social",
+  linkedin: "approval-pane-social",
+  image: "approval-pane-image",
+};
+
+// Static class names so Tailwind can detect them.
+const MOBILE_TAB_GRID_COLS: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-2",
+  3: "grid-cols-3",
+  4: "grid-cols-4",
+};
 
 function getCampaignTitle(campaign: Campaign): string {
   if (campaign.blog_html) return "Campaign";
@@ -95,6 +121,41 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
   const isRoadmapSocialPost = !!campaign.roadmap_id && campaign.blog_html === null;
   const isSocialOnly = campaign.campaign_type === "social_only";
   const hideBlogSection = isRoadmapSocialPost || isSocialOnly;
+  const showXSection = hideBlogSection ? !!campaign.x_post : true;
+
+  // Mobile (< md) tab strip: one pane visible at a time. Panes are hidden with
+  // CSS only (never unmounted) so editor state and imperative refs survive.
+  const mobileTabs: MobileTab[] = [
+    ...(!hideBlogSection ? (["blog"] as const) : []),
+    ...(showXSection ? (["x"] as const) : []),
+    "linkedin" as const,
+    ...(!isRoadmapSocialPost ? (["image"] as const) : []),
+  ];
+  // The second social tab hosts LinkedIn plus the Meta sections; when the
+  // campaign has no LinkedIn section it is labelled "Social" instead.
+  const showLinkedInSection = hideBlogSection ? !!campaign.linkedin_post : true;
+  const linkedInTabLabel = showLinkedInSection ? MOBILE_TAB_LABELS.linkedin : "Social";
+  const [mobileTab, setMobileTab] = useState<MobileTab>(mobileTabs[0]);
+  const activeMobileTab: MobileTab = mobileTabs.includes(mobileTab) ? mobileTab : mobileTabs[0];
+  const mobileTabRefs = useRef<Partial<Record<MobileTab, HTMLButtonElement | null>>>({});
+
+  function handleMobileTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    const currentIndex = mobileTabs.indexOf(activeMobileTab);
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % mobileTabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + mobileTabs.length) % mobileTabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = mobileTabs.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = mobileTabs[nextIndex];
+    setMobileTab(nextTab);
+    mobileTabRefs.current[nextTab]?.focus();
+  }
+
+  const blogPaneHidden = activeMobileTab !== "blog";
+  const imagePaneHidden = activeMobileTab !== "image";
+  const socialPaneHidden = activeMobileTab !== "x" && activeMobileTab !== "linkedin";
 
   return (
     <>
@@ -149,6 +210,47 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
         )}
       </header>
 
+      {/* Mobile tab strip (< md only) */}
+      <div
+        role="tablist"
+        aria-label="Campaign sections"
+        className={cn(
+          "md:hidden grid border-b border-[#111111] mb-6",
+          // Stays reachable under the 56px mobile top bar while panes scroll.
+          "sticky top-14 z-30 bg-[#FFFFFF]",
+          MOBILE_TAB_GRID_COLS[mobileTabs.length],
+        )}
+      >
+        {mobileTabs.map((tab) => {
+          const selected = tab === activeMobileTab;
+          return (
+            <button
+              key={tab}
+              ref={(el) => {
+                mobileTabRefs.current[tab] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`approval-tab-${tab}`}
+              aria-selected={selected}
+              aria-controls={MOBILE_TAB_PANE[tab]}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => setMobileTab(tab)}
+              onKeyDown={handleMobileTabKeyDown}
+              className={cn(
+                "min-h-[44px] rounded-none px-2 font-mono text-xs uppercase tracking-wider transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset",
+                selected
+                  ? "bg-[#111111] text-white focus-visible:ring-white"
+                  : "bg-[#FFFFFF] text-[#111111] focus-visible:ring-[#111111]",
+              )}
+            >
+              {tab === "linkedin" ? linkedInTabLabel : MOBILE_TAB_LABELS[tab]}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Content grid */}
       <div className={
         hideBlogSection
@@ -156,7 +258,12 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
           : "grid grid-cols-1 lg:grid-cols-5 gap-8 pb-24"
       }>
         {!hideBlogSection && (
-          <section className="lg:col-span-3 space-y-6">
+          <section
+            id="approval-pane-blog"
+            role="tabpanel"
+            aria-labelledby="approval-tab-blog"
+            className={cn("lg:col-span-3 space-y-6", blogPaneHidden && "max-md:hidden")}
+          >
             {campaign.article_id && (
               <div className="flex items-center justify-between gap-3 border border-[#111111] bg-[#FFF1B8] px-4 py-3">
                 <div className="flex items-center gap-2 min-w-0">
@@ -186,13 +293,15 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
               </div>
               {rawBlogHtml ? (
                 ((isPending || isEditing) && !campaign.article_id) ? (
-                  <BlogEditor
-                    ref={blogEditorRef}
-                    initialHtml={rawBlogHtml}
-                    campaignId={campaign.id}
-                    clientId={campaign.client_id}
-                    readOnly={false}
-                  />
+                  <div className="max-md:max-h-[60dvh] max-md:overflow-y-auto">
+                    <BlogEditor
+                      ref={blogEditorRef}
+                      initialHtml={rawBlogHtml}
+                      campaignId={campaign.id}
+                      clientId={campaign.client_id}
+                      readOnly={false}
+                    />
+                  </div>
                 ) : (
                   <BlogHtmlRenderer
                     html={rawBlogHtml}
@@ -208,19 +317,47 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
           </section>
         )}
 
-        <aside className="lg:col-span-2 space-y-8">
-          {!isRoadmapSocialPost && (
-            <ImagePanel
-              campaignId={campaign.id}
-              clientId={campaign.client_id}
-              imageUrl={campaign.image_url}
-              imageAlt={campaign.image_alt ?? undefined}
-              imageRegenCount={campaign.image_regen_count}
-              jobErrorDetails={jobErrorDetails ?? null}
-              isGenerating={jobIsActive}
-            />
+        <aside
+          className={cn(
+            "lg:col-span-2 space-y-8",
+            imagePaneHidden && socialPaneHidden && "max-md:hidden",
           )}
-          <div className="border border-border">
+        >
+          {!isRoadmapSocialPost && (
+            <div
+              id="approval-pane-image"
+              role="tabpanel"
+              aria-labelledby="approval-tab-image"
+              className={cn(imagePaneHidden && "max-md:hidden")}
+            >
+              <ImagePanel
+                campaignId={campaign.id}
+                clientId={campaign.client_id}
+                imageUrl={campaign.image_url}
+                imageAlt={campaign.image_alt ?? undefined}
+                imageRegenCount={campaign.image_regen_count}
+                jobErrorDetails={jobErrorDetails ?? null}
+                isGenerating={jobIsActive}
+              />
+            </div>
+          )}
+          <div
+            id="approval-pane-social"
+            role="tabpanel"
+            aria-labelledby={activeMobileTab === "x" ? "approval-tab-x" : "approval-tab-linkedin"}
+            className={cn(
+              "border border-border",
+              // 16px textareas on mobile so iOS does not zoom on focus.
+              "max-md:[&_textarea]:text-base",
+              socialPaneHidden && "max-md:hidden",
+              activeMobileTab === "x" &&
+                "max-md:[&_[data-social-section]:not([data-social-section=x])]:hidden",
+              // Only hide X here when it has its own tab; otherwise (e.g. a
+              // non-feed X draft on a social-only campaign) it stays reachable.
+              activeMobileTab === "linkedin" && showXSection &&
+                "max-md:[&_[data-social-section=x]]:hidden",
+            )}
+          >
             <div className="p-6">
               <SocialPostEditors
                 ref={socialEditorsRef}

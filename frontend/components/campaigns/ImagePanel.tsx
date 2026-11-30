@@ -242,7 +242,7 @@ export function ImagePanel({
             placeholder="Describe what the image shows…"
             maxLength={500}
             disabled={isSavingAlt}
-            className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB] disabled:opacity-50"
+            className="w-full text-sm max-md:text-base text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB] disabled:opacity-50"
           />
         </div>
 

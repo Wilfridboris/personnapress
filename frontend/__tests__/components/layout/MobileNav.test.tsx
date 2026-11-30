@@ -300,6 +300,13 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(main.className).not.toContain("lg:pt-0");
     });
 
+    it("renders the drawer after main so its backdrop paints above page-level z-40 bars", () => {
+      renderShell();
+      const main = screen.getByRole("main");
+      const backdrop = screen.getByTestId("mobile-drawer-backdrop");
+      expect(main.compareDocumentPosition(backdrop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
     it("makes main content inert while the drawer is open", () => {
       renderShell();
       const main = screen.getByRole("main");

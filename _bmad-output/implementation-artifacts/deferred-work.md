@@ -1016,3 +1016,9 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/spec-22-2-campaign-dashboard-brain-dump-mobile-ux.md`
   summary: Mobile FAB (bottom-6) and the sticky Brain Dump submit area (bottom-0) do not offset for env(safe-area-inset-bottom) on iOS.
   evidence: Same root cause as the 22.1 safe-area item (no viewport-fit=cover); handle both together. Low.
+
+## Deferred from: code review of 22-3-approval-gate-mobile-layout (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-3-approval-gate-mobile-layout.md`
+  summary: Fixed Approval Gate footers do not pad for env(safe-area-inset-bottom), so Approve and Reject sit near the iOS home indicator.
+  evidence: Same root cause as the 22.1 and 22.2 safe-area items (no viewport-fit=cover); fix all fixed-bottom mobile bars together. Low.

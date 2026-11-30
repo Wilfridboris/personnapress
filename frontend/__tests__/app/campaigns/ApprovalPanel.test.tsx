@@ -173,6 +173,30 @@ describe("ApprovalPanel — pending_approval state", () => {
     fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it("renders the pending footer as a full-width mobile bar with equal 44px buttons (Story 22.3)", () => {
+    render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
+    const approve = screen.getByRole("button", { name: "Approve campaign" });
+    const reject = screen.getByRole("button", { name: "Reject campaign" });
+    const footer = approve.parentElement!;
+    expect(reject.parentElement).toBe(footer);
+    for (const cls of [
+      "fixed",
+      "bottom-0",
+      "max-md:p-4",
+      "max-md:gap-3",
+      "max-md:z-40",
+      "max-md:border-[#111111]",
+      "max-md:bg-[#FFFFFF]",
+    ]) {
+      expect(footer).toHaveClass(cls);
+    }
+    // Desktop classes are kept unchanged.
+    expect(footer).toHaveClass("px-6", "py-4", "z-10", "border-t", "border-border", "justify-end");
+    for (const btn of [approve, reject]) {
+      expect(btn).toHaveClass("max-md:flex-1", "max-md:min-h-[44px]", "max-md:justify-center");
+    }
+  });
 });
 
 describe("ApprovalPanel — pre-publish format validation (Story 27.8)", () => {
