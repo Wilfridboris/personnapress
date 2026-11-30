@@ -27,6 +27,12 @@ import { AnalyticsDashboard } from "@/app/(app)/analytics/AnalyticsDashboard";
 const mockUseAnalyticsSummary = useAnalyticsSummary as ReturnType<typeof vi.fn>;
 const mockUsePostMetrics = usePostMetrics as ReturnType<typeof vi.fn>;
 
+/** The popup an info button controls (null when it is closed). */
+function popupFor(button: HTMLElement): HTMLElement | null {
+  const id = button.getAttribute("aria-controls");
+  return id ? document.getElementById(id) : null;
+}
+
 function makeQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
@@ -192,7 +198,10 @@ describe("AnalyticsDashboard", () => {
     const infoButton = screen.getByRole("button", { name: /why is analytics unavailable/i });
     fireEvent.click(infoButton);
 
-    expect(screen.getByRole("tooltip")).toHaveTextContent(/100\+ likes/i);
+    // Story 25-2 dropped role="tooltip" (the popup can hold a reconnect link, which
+    // a tooltip role must not contain); the popup is reached via aria-controls.
+    expect(infoButton).toHaveAttribute("aria-expanded", "true");
+    expect(popupFor(infoButton)).toHaveTextContent(/100\+ likes/i);
   });
 
   it("tooltip is keyboard-dismissible via Escape", () => {
@@ -218,10 +227,11 @@ describe("AnalyticsDashboard", () => {
 
     const infoButton = screen.getByRole("button", { name: /why is analytics unavailable/i });
     fireEvent.click(infoButton);
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    expect(popupFor(infoButton)).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(popupFor(infoButton)).toBeNull();
+    expect(infoButton).toHaveAttribute("aria-expanded", "false");
   });
 
   it("platform filter chips filter by platform", () => {

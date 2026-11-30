@@ -78,7 +78,7 @@ describe("PlatformConnectionCard — not connected", () => {
 
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress — your own server or managed host" }));
+    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
 
     fireEvent.change(screen.getByLabelText("WordPress site URL"), {
       target: { value: "https://mysite.com" },
@@ -107,7 +107,7 @@ describe("PlatformConnectionCard — not connected", () => {
 
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress — your own server or managed host" }));
+    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
     fireEvent.change(screen.getByLabelText("WordPress site URL"), {
       target: { value: "https://mysite.com" },
     });
@@ -164,7 +164,7 @@ describe("PlatformConnectionCard — accessibility", () => {
   it("all inputs have visible labels after selecting self-hosted", () => {
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress — your own server or managed host" }));
+    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
     expect(screen.getByLabelText("WordPress site URL")).toBeInTheDocument();
     expect(screen.getByLabelText("WordPress Username")).toBeInTheDocument();
     expect(screen.getByLabelText("Application Password")).toBeInTheDocument();
@@ -346,15 +346,15 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
   it("test_wordpress_connect_shows_type_picker — clicking Connect shows type picker, not form", () => {
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    expect(screen.getByRole("button", { name: "Self-hosted WordPress — your own server or managed host" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "WordPress.com — free or paid site hosted by Automattic" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "WordPress.com: free or paid site hosted by Automattic" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Application Password")).not.toBeInTheDocument();
   });
 
   it("test_wordpress_selfhosted_selection_reveals_form — Self-hosted click shows 3-field form", () => {
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress — your own server or managed host" }));
+    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
     expect(screen.getByLabelText("WordPress site URL")).toBeInTheDocument();
     expect(screen.getByLabelText("WordPress Username")).toBeInTheDocument();
     expect(screen.getByLabelText("Application Password")).toBeInTheDocument();
@@ -363,7 +363,7 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
   it("test_wordpress_com_selection_reveals_oauth_button — WordPress.com click shows OAuth link", () => {
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    fireEvent.click(screen.getByRole("button", { name: "WordPress.com — free or paid site hosted by Automattic" }));
+    fireEvent.click(screen.getByRole("button", { name: "WordPress.com: free or paid site hosted by Automattic" }));
     const link = screen.getByRole("link", { name: "Connect with WordPress.com via OAuth" });
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute("href", "/api/auth/wordpress-com?client_id=client-123");
@@ -373,7 +373,7 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
   it("test_wordpress_back_navigation — Back button from self-hosted returns to type picker", () => {
     renderCard(notConnected);
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
-    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress — your own server or managed host" }));
+    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
     fireEvent.click(screen.getByRole("button", { name: "Back to WordPress hosting type selection" }));
     expect(screen.getByText("Where is your WordPress site hosted?")).toBeInTheDocument();
     expect(screen.queryByLabelText("WordPress site URL")).not.toBeInTheDocument();
