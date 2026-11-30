@@ -9,6 +9,23 @@ licensed under the SIL Open Font License, Version 1.1." The font is embedded
 (subset) in each rendered PDF, which the license permits; the font is not
 sold by itself and its name is not changed.
 
+Geist-SemiBold.ttf
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
+
+Added for the LinkedIn Document PDF headings (layout polish after Story
+28.11). Source: the Geist variable font (wght 100 to 900, version 1.401) that
+Next.js 16.2.9 already ships for its dev overlay, as two WOFF2 subsets
+(next/dist/next-devtools/server/font/geist-latin.woff2 and
+geist-latin-ext.woff2). Nothing was downloaded. With fontTools the two files
+were decoded, instanced at wght 600, merged into one TrueType file covering
+Latin and Latin Extended, and stripped of the GSUB, GPOS, and GDEF tables
+(the renderer does no shaping). The copyright record is kept; the name
+records were set to Geist SemiBold; the licence description record (name ID
+13) was set to the statement below, matching the licence URL the source
+already carried (name ID 14, https://openfontlicense.org). Geist declares no
+Reserved Font Name, so the derived file keeps the family name. Headings with
+characters outside it (for example Cyrillic) use Geist Regular instead.
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 https://openfontlicense.org

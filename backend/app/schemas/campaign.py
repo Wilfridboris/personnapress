@@ -161,6 +161,9 @@ class DocumentRenderInfo(BaseModel):
     # Approval Gate reads it from the API instead of keeping its own copy.
     stale_message: Optional[str] = None
     replaced_characters: int = 0
+    # The Client name drawn on the PDF's cover and footer, or None (an older
+    # PDF, or a name the font cannot draw), so the slide preview matches it.
+    client_name: Optional[str] = None
     published: bool = False
     permalink: Optional[str] = None
     publish_error: Optional[str] = None

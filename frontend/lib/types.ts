@@ -49,6 +49,11 @@ export interface DocumentRenderInfo {
   stale_message?: string | null;
   /** Characters the slide font cannot draw (shown as a question mark). */
   replaced_characters?: number;
+  /**
+   * The Client name drawn on the PDF's cover and footer, or null when the PDF
+   * has none (made before names were drawn, or a name the font cannot draw).
+   */
+  client_name?: string | null;
   /** Story 28.10: the Document post is live on LinkedIn. */
   published?: boolean;
   /** Story 28.10: the LinkedIn post link once published. */

@@ -727,6 +727,7 @@ def document_render_info(row, *, job_active: bool) -> Optional[DocumentRenderInf
             stale=stale,
             stale_message=DOCUMENT_PDF_STALE_MESSAGE if stale else None,
             replaced_characters=int(state.get("replaced_characters") or 0),
+            client_name=state.get("client_name") if isinstance(state.get("client_name"), str) else None,
             **outcome,
         )
     if status == RENDER_FAILED:
