@@ -1169,3 +1169,9 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/12-9-write-token-update-delete-published-article.md`
   summary: No HTTP-level (TestClient) test drives PUT/DELETE through the real limiter, middleware and dependency chain; 429 and non-UUID 422 are asserted structurally (decorator, route param type) rather than end to end.
   evidence: The public router test modules stub slowapi at import time in collection order, so a real-limiter TestClient test would be order-dependent. Needs a shared conftest fixture that builds public_app with the real slowapi. Low.
+
+## Deferred from: closeout review of 26-2-micro-style-stylometry-full-bvp-injection (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/26-2-micro-style-stylometry-full-bvp-injection.md`
+  summary: `generation_prompts.py` still carries about 30 LLM prompt strings with a literal double-dash (`--`) as a separator (blog template comments and placeholders, social JSON field descriptions, `_build_standalone_voice_injection` ANTI-PATTERN and BRAND STRUCTURE HINTS lines, threads voice line), which the house rule bans in prompts.
+  evidence: None of them were added by 26.2 (its own strings were cleaned in its review). Rewriting them changes prompts across every generation mode and many prompt-text assertions in `test_generation_prompts.py`; do it as one dedicated prompt-hygiene pass with a regression test that scans prompt constants for `--` and em-dashes. Medium.

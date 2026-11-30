@@ -2,7 +2,28 @@
 import sys
 from unittest.mock import MagicMock
 
+def _real_nlp_stack_available() -> bool:
+    """True when spaCy, its English model, and textstat are really installed.
+
+    The stylometry tests need the real stack: with MagicMock stand-ins every
+    metric comparison raises TypeError. Only stub them when they are missing.
+    """
+    try:
+        import spacy  # noqa: F401
+        import textstat  # noqa: F401
+
+        return bool(spacy.util.is_package("en_core_web_sm"))
+    except Exception:
+        for _name in ("spacy", "textstat"):
+            sys.modules.pop(_name, None)
+        return False
+
+
+_REAL_NLP = _real_nlp_stack_available()
+
 for _mod in ("resend", "sentry_sdk", "stripe", "replicate", "psycopg2", "spacy", "textstat"):
+    if _mod in ("spacy", "textstat") and _REAL_NLP:
+        continue
     if _mod not in sys.modules:
         sys.modules[_mod] = MagicMock()
 
