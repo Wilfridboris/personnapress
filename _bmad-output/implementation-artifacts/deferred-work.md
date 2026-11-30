@@ -1469,3 +1469,27 @@ Open items:
 
 - Vitest "file reports 0 tests" flake: not reproduced in 9 full runs (3 of them concurrent). The load-sensitive failure that did reproduce was Testing Library's 1s waitFor budget (MediaItemsManager first test); vitest.setup.ts now sets asyncUtilTimeout to 5000. If a 0-test file shows up again, capture the full vitest output: a worker that fails to start under load is the likely remaining cause, and `maxWorkers` in vitest.config.ts is the knob.
 - Backend test modules still stub app modules through sys.modules.setdefault (tests/routers/test_campaigns.py) and slowapi through tests/routers/conftest.py, so results depend on import order. tests/conftest.py now pre-imports app.workers.generate; a later cleanup could replace the module-level stubs with fixtures.
+
+## Deferred from: Story 29.1 per-platform video constraint-map (2026-11-30)
+
+### Needs live account verification (Story 29.1)
+
+Docs alone cannot settle these; each is recorded in `backend/app/services/video_constraints.py` (field `None` or `missing`, plus `notes`). No live calls were made.
+
+- Facebook Reel and Facebook video Story maximum file size: Meta's Reels Publishing guide and Page Stories API name none (third party guides say 1 GB to 10 GB). Both entries list `max_bytes` as missing, so `video_format_blocker` blocks Stories 29.6 and 29.7 until a Meta source or a live upload fills it. Owner: 29.6 and 29.7.
+- Facebook Reel and Story containers: only "MP4 (recommended)" is documented; MOV is refused until a live upload shows it is accepted.
+- Facebook frame rate: the spec says 24 to 60 fixed; 23.976 is accepted through `FRAME_RATE_TOLERANCE`. Confirm Meta accepts 23.976.
+- X maximum dimensions: the best practices page lists 32x32 to 1280x1024 yet recommends 720x1280 portrait. The maximum is not enforced; confirm with a 1080x1920 upload. Also whether HEVC or VP9 is accepted (only H.264 is allowed today) and which container types a `tweet_video` really takes (initialize lists mp4, quicktime, webm, mp2t).
+- X account tier: the default 20 minutes and 8 GB are enforced; Premium (125 minutes, 16 GB) is not detectable before posting.
+- LinkedIn organic video: the shape (9:16 to 16:9), pixel sizes (360 to 1920) and codecs (H.264, VP8; AAC) come from the Video Ads specification the Videos API page links to; organic posts may accept more. The same spec says "under 30 FPS", which is not enforced. The Videos API page says 500 MB while `initializeUpload` says up to 5 GB; the stricter 500 MB is enforced.
+- Processing wait guidance: Facebook, X (beyond `check_after_secs`), and LinkedIn document no polling cadence or maximum wait; Story 29.3 picks bounded values and should log real processing times.
+- Instagram video processing: the 5 minute poll budget comes from the image container guidance; long Reels may need more.
+- YouTube (Epic 32): whether `videos.insert` from an unverified API project is still forced private (the fetched page reads the opposite of the long-standing rule); processing fields were not re-verified.
+
+### Other deferred items
+
+- `video_format_blocker` has no runtime call site: the phase gate is enforced by `test_every_publishable_video_format_has_complete_constraints` over `PUBLISHABLE_FORMATS_BY_PLATFORM`. Reason: no video format is publishable yet; each format story wires it into its own pre-publish check (29.4 to 29.10).
+- `video_limits` is attached to every Instagram and Facebook Story leg, including image Stories, because the payload builder does no media lookup. Reason: gating by the selected item's `media_type` belongs with the video upload in Story 29.2, which knows the item type; the UI must ignore `video_limits` for an image Story until then.
+- Bitrate, audio sample rate and channels, closed GOP, and moov placement are recorded but not enforced. Reason: the probe that reads them arrives in Story 29.2, which decides which to check (adding them to the map, never to the validator).
+- The ffprobe family name `mov,mp4,m4a,3gp,3g2,mj2` is read as MP4. Reason: only Story 29.2's probe can pass the major brand that tells MOV from MP4.
+- The hardcoded-limit guard test is a heuristic (names with "video" plus a limit word, distinctive byte and length literals); small values such as 3, 60 or 1920 in unrelated wording can slip by. Reason: a stricter scan would flag ordinary timeouts and sizes; code review keeps the AD-9 rule.

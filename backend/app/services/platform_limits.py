@@ -120,6 +120,13 @@ FACEBOOK_STORY_IMAGE_FORMATS: frozenset[str] = frozenset(
     {"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff"}
 )
 
+# Threads carousel (Story 29.1, for Story 29.10). Verified 2026-11-30 against
+# https://developers.facebook.com/docs/threads/posts: 2 to 20 items, images,
+# videos, or a mix. Video items follow ``video_constraints.THREADS_CAROUSEL_VIDEO``.
+# Not in MEDIA_COUNT_RANGES yet: Story 29.10 adds it when the format becomes
+# selectable, so no Threads leg changes behaviour today.
+THREADS_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=20)
+
 # Media count range per (platform, post_format) for formats that take an ordered
 # media selection. Keys are plain strings so this module stays import-free of
 # the ORM models. Read through ``media_count_range``; never hardcode a range.

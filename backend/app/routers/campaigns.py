@@ -45,8 +45,10 @@ from app.schemas.campaign import (
     PostValidation,
     RegenerateDocumentRequest,
     SetPostFormatRequest,
+    VideoLimits,
 )
 from app.services import image as image_service
+from app.services.video_constraints import video_limits_payload
 from app.services.document_pdf import content_fingerprint
 from app.services.document_render import (
     RENDER_FAILED,
@@ -655,6 +657,12 @@ def _media_limits_for(platform: str, post_format: str) -> Optional[MediaLimits]:
     )
 
 
+def _video_limits_for(platform: str, post_format: str) -> Optional[VideoLimits]:
+    """Video rules for a leg from the constraint-map (Story 29.1), or None."""
+    payload = video_limits_payload(platform, post_format)
+    return VideoLimits(**payload) if payload is not None else None
+
+
 async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, platform: str, row) -> list[str]:
     """Inline file-type messages for a media leg (Story 28.5), best effort.
 
@@ -843,6 +851,7 @@ def build_post_format_state(
         validation=validation,
         media_refs=media_refs,
         media_limits=_media_limits_for(platform, active),
+        video_limits=_video_limits_for(platform, active),
         publish_ready=is_format_publishable(platform, active),
         publishable_formats=[
             fmt.value for fmt in options if is_format_publishable(platform, fmt.value)

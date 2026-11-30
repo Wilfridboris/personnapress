@@ -104,6 +104,35 @@ export interface MediaLimits {
   text_note?: string | null;
 }
 
+/**
+ * Video rules for a leg's format (Story 29.1), read from the backend
+ * constraint-map. The upload control shows `summary` and these numbers up
+ * front and never keeps its own copy. A null number is not enforced.
+ * `complete` is false while the format's rules are not all known.
+ */
+export interface VideoLimits {
+  label: string;
+  containers: string[];
+  container_summary: string;
+  video_codecs: string[];
+  audio_codecs: string[];
+  min_duration_seconds: number | null;
+  max_duration_seconds: number | null;
+  min_bytes: number | null;
+  max_bytes: number | null;
+  min_aspect_ratio: number | null;
+  max_aspect_ratio: number | null;
+  recommended_aspect_ratio: string | null;
+  min_width: number | null;
+  max_width: number | null;
+  min_height: number | null;
+  max_height: number | null;
+  min_frame_rate: number | null;
+  max_frame_rate: number | null;
+  complete: boolean;
+  summary: string[];
+}
+
 /** One image in the Campaign media pool (Story 28.2). */
 export interface MediaItem {
   id: string;
@@ -164,6 +193,12 @@ export interface CampaignPostFormatState {
   media_refs?: string[];
   /** Media count range for a media format, null otherwise (Story 28.2). */
   media_limits?: MediaLimits | null;
+  /**
+   * Video rules for a format that takes a video (Story 29.1), null otherwise.
+   * On a Story leg it applies only when the selected item is a video; an
+   * image Story uses `media_limits`.
+   */
+  video_limits?: VideoLimits | null;
   /** False when the format is selectable but has no publisher yet. */
   publish_ready?: boolean;
   /** Formats the platform can publish today; others show "Publishing soon". */
