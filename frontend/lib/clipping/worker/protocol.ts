@@ -1,0 +1,125 @@
+/**
+ * Typed message protocol between the main thread and the media worker
+ * (Epic 31, Story 31.1).
+ *
+ * Every request carries a `requestId`; the worker answers with zero or more
+ * `progress` messages, then exactly one of `result`, `error`, or `cancelled`.
+ * Later stories add operations by extending `MediaWorkerOperations` (for
+ * example `extract-audio` in 31.2, `export-clip` in 31.9) and registering a
+ * handler in `handler.ts`.
+ */
+
+import type { ClippingErrorCode } from "../engine";
+import type { ProbeResult } from "../probe";
+import type { TimeRange } from "../timeline";
+
+export interface DecodeSummaryParams {
+  file: Blob;
+  track: "video" | "audio";
+  range: TimeRange;
+  /** Stop after this many samples (diagnostics and smoke checks). */
+  maxSamples?: number;
+}
+
+export interface DecodeSummaryResult {
+  track: "video" | "audio";
+  samples: number;
+  firstTimestamp: number | null;
+  lastTimestamp: number | null;
+  /** Display size of the first video frame; null for audio. */
+  width: number | null;
+  height: number | null;
+}
+
+/** Operation name to params and result. */
+export interface MediaWorkerOperations {
+  probe: { params: { file: Blob }; result: ProbeResult };
+  "decode-summary": { params: DecodeSummaryParams; result: DecodeSummaryResult };
+}
+
+export type MediaWorkerOp = keyof MediaWorkerOperations;
+
+export type MediaWorkerRequest = {
+  [K in MediaWorkerOp]: {
+    type: "request";
+    requestId: string;
+    op: K;
+    params: MediaWorkerOperations[K]["params"];
+  };
+}[MediaWorkerOp];
+
+export interface MediaWorkerCancel {
+  type: "cancel";
+  requestId: string;
+}
+
+export type MainToWorkerMessage = MediaWorkerRequest | MediaWorkerCancel;
+
+export interface MediaWorkerProgress {
+  type: "progress";
+  requestId: string;
+  /** 0 to 1. */
+  fraction: number;
+}
+
+export interface MediaWorkerResult {
+  type: "result";
+  requestId: string;
+  result: MediaWorkerOperations[MediaWorkerOp]["result"];
+}
+
+export interface MediaWorkerError {
+  type: "error";
+  requestId: string;
+  code: ClippingErrorCode;
+  /** Plain-language message, safe to show. */
+  message: string;
+}
+
+export interface MediaWorkerCancelled {
+  type: "cancelled";
+  requestId: string;
+}
+
+export type WorkerToMainMessage =
+  | MediaWorkerProgress
+  | MediaWorkerResult
+  | MediaWorkerError
+  | MediaWorkerCancelled;
+
+const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Runtime guard for messages arriving in the worker. */
+export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMessage {
+  if (!isRecord(value) || typeof value.requestId !== "string" || value.requestId === "") {
+    return false;
+  }
+  if (value.type === "cancel") return true;
+  return (
+    value.type === "request" &&
+    typeof value.op === "string" &&
+    (OPS as readonly string[]).includes(value.op) &&
+    isRecord(value.params)
+  );
+}
+
+/** Runtime guard for messages arriving on the main thread. */
+export function isWorkerToMainMessage(value: unknown): value is WorkerToMainMessage {
+  if (!isRecord(value) || typeof value.requestId !== "string") return false;
+  switch (value.type) {
+    case "progress":
+      return typeof value.fraction === "number";
+    case "result":
+      return "result" in value;
+    case "error":
+      return typeof value.code === "string" && typeof value.message === "string";
+    case "cancelled":
+      return true;
+    default:
+      return false;
+  }
+}

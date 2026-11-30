@@ -1469,3 +1469,16 @@ Open items:
 
 - Vitest "file reports 0 tests" flake: not reproduced in 9 full runs (3 of them concurrent). The load-sensitive failure that did reproduce was Testing Library's 1s waitFor budget (MediaItemsManager first test); vitest.setup.ts now sets asyncUtilTimeout to 5000. If a 0-test file shows up again, capture the full vitest output: a worker that fails to start under load is the likely remaining cause, and `maxWorkers` in vitest.config.ts is the knob.
 - Backend test modules still stub app modules through sys.modules.setdefault (tests/routers/test_campaigns.py) and slowapi through tests/routers/conftest.py, so results depend on import order. tests/conftest.py now pre-imports app.workers.generate; a later cleanup could replace the module-level stubs with fixtures.
+
+## Story 31.1 Browser media engine foundation (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.1 review. Decisions and API surface are recorded in `epic-31-context.md` (Decisions and API Surface, Story 31.1).
+
+- Capability probes check H.264 and AAC only (the output codecs and the most common inputs). VP8, VP9, AV1, Opus, and Vorbis inputs from WebM and MKV are not probed, and a browser without AAC decode is blocked even for a WebM/Opus file it could read. Story 31.2 should decide per file using `ProbeResult.videoDecodable` and `audioDecodable` (from Mediabunny `canDecode`) and consider relaxing the global AAC-decode rule. Severity medium.
+- `readProbe` calls `input.computeDuration()`. For a WebM or MKV file without cues or a duration header Mediabunny may read far into the file. Measure on a multi-gigabyte recording in Story 31.2 and bound it (for example use the container duration when present). Severity medium.
+- Not verified on real recordings: multi-gigabyte files (bounded memory, ranged reads), real MOV, WebM, and MKV files, rotated phone video. The 31.1 browser check used a 2 second MP4 generated in the page. Story 31.2 should run its harness on real files. Severity medium.
+- A single Mediabunny read (`adapter.open`, `readProbe`, one decode step) cannot be interrupted; worker ops check the abort signal between steps. Revisit if a probe of a slow or network-backed file is observed to hang. Severity low.
+- The worker chunk in a production build is not yet verified because no route loads `lib/clipping/client` until Story 31.12; the dev server (Turbopack) emitted it as `turbopack-worker-*.js`. Story 31.12 should check `next build` output and load the page once. Severity low.
+- `getClipOutputSpec` is not yet checked against the Story 29.1 video constraint-map (CA-5): add that test in Story 31.9 (export validation) and the Python mirror test in Story 31.13. Severity low.
+- Mediabunny is MPL-2.0 and bundled unmodified. The project has no third-party notices file yet; add Mediabunny to it when one is created. Severity low.
+- The unsupported capability message is not announced by a live region when it replaces the polite "Checking" status line (focus moves to its heading only after "Check again"). Revisit when Story 31.12 mounts the gate in the Clips page. Severity low.

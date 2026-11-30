@@ -469,8 +469,8 @@ development_status:
   30-4-contract-migration-to-drop-publishedpost-and-remove-dual-wri: backlog
 
   # Epic 31: Video Clipping Studio (browser-rendered long-to-short clips). Per epics-video-clipping.md
-  epic-31: backlog
-  31-1-browser-media-engine-foundation: backlog
+  epic-31: in-progress
+  31-1-browser-media-engine-foundation: done
   31-2-open-a-local-recording-and-extract-its-audio: backlog
   31-3-word-level-transcription-behind-a-provider-interface: backlog
   31-4-ai-clip-suggestions: backlog
