@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
 import { BlogHtmlRenderer } from "@/components/ui/BlogHtmlRenderer";
 import { ImagePanel } from "@/components/campaigns/ImagePanel";
@@ -80,6 +82,7 @@ function getCampaignTitle(campaign: Campaign): string {
 
 export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = false }: ApprovalGateClientProps) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const blogEditorRef = useRef<BlogEditorHandle>(null);
   const socialEditorsRef = useRef<SocialPostEditorsHandle>(null);
 
@@ -384,7 +387,12 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
           jobId={campaign.publish_job.id}
           jobErrorDetails={parseErrorDetails(campaign.publish_job.error_details)}
           attemptCount={campaign.publish_job.attempt_count}
-          onRetrySuccess={() => router.refresh()}
+          onRetrySuccess={() => {
+            // FN-7: a settled retry also refreshes the readiness verdict and media pool.
+            void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
+            void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaign.id) });
+            router.refresh();
+          }}
         />
       )}
 

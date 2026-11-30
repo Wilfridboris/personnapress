@@ -7,6 +7,7 @@ import { GitBranch, Database, Loader2, CheckCircle2, XCircle, RefreshCw, Check }
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { Modal } from "@/components/ui/Modal";
@@ -325,6 +326,12 @@ interface ApprovalPanelProps {
 export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOptimisticStatus, jobIsActive = false }: ApprovalPanelProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
+  // FN-7: router.refresh() re-renders server data only; the post-formats state
+  // (readiness verdict) and the media pool live in the TanStack Query cache.
+  const invalidatePublishViews = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
+    void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaign.id) });
+  }, [queryClient, campaign.id]);
   const addToast = useUIStore((s) => s.addToast);
   const showUpgradePrompt = useUIStore((s) => s.showUpgradePrompt);
 
@@ -796,6 +803,8 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
           const skipped = (Object.entries(jobResults) as [string, string][])
             .filter(([, v]) => v === "skipped")
             .map(([k]) => platformLabel(k));
+          // FN-7: the readiness verdict and the media pool reflect the new state.
+          invalidatePublishViews();
           const baseMsg = allAlready ? "Already published to all connected platforms." : "Published successfully.";
           const toastMsg = skipped.length > 0
             ? `${baseMsg} ${skipped.join(", ")} skipped - no content or image for that platform.`
@@ -815,6 +824,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
               : "Publish failed.",
             "error",
           );
+          invalidatePublishViews();
           router.refresh();
         }
       } catch {
@@ -822,7 +832,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
       }
     }, 2000);
     return () => clearInterval(interval);
-  }, [activeJobId, router, addToast]);
+  }, [activeJobId, router, addToast, invalidatePublishViews]);
 
   // Poll GitHub publish job every 2s while in-flight
   useEffect(() => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertCircle, CircleCheck, Info } from "lucide-react";
+import { AlertCircle, AlertTriangle, CircleCheck, Info } from "lucide-react";
 import type { CampaignPostFormatState } from "@/lib/types";
 
 interface PublishReadinessProps {
@@ -104,10 +104,27 @@ export function PublishReadiness({
       </div>
     );
   }
+  // FN-8: non-blocking notes (for example a PNG on an Instagram Carousel or
+  // Story) are shown next to the verdict and never change it.
+  const warnings = validation.warnings ?? [];
+  const warningList = warnings.length > 0 ? (
+    <ul className="space-y-1" aria-label={`Notes before publishing on ${platformLabel}`} data-readiness-warnings="">
+      {warnings.map((warning, i) => (
+        <li key={`${i}-${warning}`} className={`${line} text-pretty break-words`}>
+          <AlertTriangle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            <span className="sr-only">Note: </span>
+            {warning}
+          </span>
+        </li>
+      ))}
+    </ul>
+  ) : null;
   return (
     <div className="space-y-1">
       {failedNote}
       {verdict}
+      {warningList}
     </div>
   );
 }

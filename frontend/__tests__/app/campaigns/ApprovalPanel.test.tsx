@@ -650,3 +650,32 @@ describe("ApprovalPanel — destination chips", () => {
     utils.unmount();
   });
 });
+
+describe("ApprovalPanel — readiness refresh after publish (FN-7)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ["complete", null],
+    ["failed", '{"wordpress":"auth failed"}'],
+  ])("invalidates the post-formats and media queries when the publish job is %s", async (status, details) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    function Seeded({ children }: { children: React.ReactNode }) {
+      return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    }
+    mockPublishNow.mockResolvedValueOnce({ job_id: "job-fn7" });
+    mockJobGet.mockResolvedValue({ status, error_details: details });
+
+    render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper: Seeded });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /publish now/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /publish now/i }));
+
+    await waitFor(
+      () => expect(invalidate).toHaveBeenCalledWith({ queryKey: postFormatsKey("campaign-123") }),
+      { timeout: 6000 },
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaign-media-items", "campaign-123"] });
+  }, 10000);
+});

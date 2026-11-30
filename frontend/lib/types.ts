@@ -141,6 +141,11 @@ export interface PollContent {
 export interface PostValidation {
   valid: boolean;
   messages: string[];
+  /**
+   * Non-blocking notes (FN-8), such as a non-JPEG image on an Instagram
+   * Carousel or Story. Never part of `valid`; older responses omit it.
+   */
+  warnings?: string[];
 }
 
 export interface CampaignPostFormatState {
