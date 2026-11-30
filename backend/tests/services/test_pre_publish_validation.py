@@ -145,9 +145,16 @@ def test_validate_post_feed_never_violates_regardless_of_length():
     assert validate_post("x", PostFormat.feed, content) == []
 
 
-def test_validate_post_empty_content_is_not_draftable_valid():
-    assert validate_post("x", PostFormat.thread, {}) == []
-    assert validate_post("x", PostFormat.poll, None) == []
+def test_validate_post_empty_poll_or_thread_is_not_drafted():
+    """Epic 28 retro FN-9: an undrafted Poll or Thread blocks with a plain message
+    instead of passing the gate and failing as "unexpected" in the publisher."""
+    assert validate_post("x", PostFormat.thread, {}) == [
+        "The X Thread is not drafted yet. Draft it, then publish."
+    ]
+    assert validate_post("x", PostFormat.poll, None) == [
+        "The X Poll is not drafted yet. Draft it, then publish."
+    ]
+    assert validate_post("x", PostFormat.feed, {}) == []
 
 
 def test_validate_post_unregistered_format_does_not_raise():

@@ -590,56 +590,56 @@ action_items:
     action: "[FN-1] Close SSRF and unbounded fetch in _load_x_image/_load_linkedin_image
       and CampaignImagePatch (storage host allow-list, no redirects, byte cap)"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-14-fn-2-stop-logging-meta-page-tokens-set-h"
     epic: 28
     action: "[FN-2] Stop logging Meta page tokens: set httpx/httpcore loggers to WARNING
       and send Graph tokens as a Bearer header"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-15-fn-3-drop-dead-instagram-container-recor"
     epic: 28
     action: "[FN-3] Drop dead Instagram container records on ERROR/EXPIRED before
       failing so a retry rebuilds"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-16-fn-4-bound-the-linkedin-document-readine"
     epic: 28
     action: "[FN-4] Bound the LinkedIn Document readiness wait with a total deadline
       and keep the upload when no status was read"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-17-fn-5-commit-before-run_resumable_publish"
     epic: 28
     action: "[FN-5] Commit before run_resumable_publish so no row lock or open transaction
       spans readiness waits"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-18-fn-6-refuse-document-regenerate-while-a"
     epic: 28
     action: "[FN-6] Refuse Document regenerate while a publish is in flight; _reference_render
       must not touch a published leg"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-19-fn-7-invalidate-postformatskey-after-pub"
     epic: 28
     action: "[FN-7] Invalidate postFormatsKey after publish and retry so PublishReadiness
       is never stale"
     owner: "frontend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-20-fn-8-enforce-instagram-jpeg-only-in-medi"
     epic: 28
     action: "[FN-8] Enforce Instagram JPEG-only in media_file_violations for carousel
       and story"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-21-fn-9-fn-14-low-fixes-undrafted-poll-mess"
     epic: 28
@@ -647,7 +647,7 @@ action_items:
       before fallible work, clear media_refs on non-media switch, carousel range vs
       AC, X per-image note not blocking, document gate/review parity"
     owner: "backend"
-    status: open
+    status: done
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
   - id: "epic-28-retro-item-22-p1-make-the-full-backend-and-frontend-su"
     epic: 28

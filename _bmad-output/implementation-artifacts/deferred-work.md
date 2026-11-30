@@ -1078,7 +1078,7 @@ Open items:
   summary: Switching X away from feed clears the local X text, so a later "Save social posts" patches an empty `x_post`. Pre-existing thread/poll behavior (Story 27.7) that now also applies to Multi-image.
   evidence: `SocialPostEditors.tsx` X format effect and `handleSave`.
 - source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
-  summary: The real Instagram carousel cap accepted by the live API (10 versus 20) is still unverified; if the live API rejects more than 10, change only `INSTAGRAM_CAROUSEL_RANGE`. Dependent story: 28.3.
+  summary: The real Instagram carousel cap accepted by the live API (10 versus 20) is still unverified; if the live API rejects more than 10, change only `INSTAGRAM_CAROUSEL_RANGE`. Dependent story: 28.3. **FIXED (fdda8d0, Epic 28 retro FN-12): capped at 2 to 10 until a live 11-image carousel succeeds.**
   evidence: listed under "Needs live account verification (Story 28.1)".
 
 ## Deferred from: 28-3-publish-instagram-carousel (2026-11-30)
@@ -1086,7 +1086,7 @@ Open items:
 Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.3)"):
 
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
-  summary: RESOLVED. Instagram carousel upper bound is 20 (Meta content publishing doc and IG User Media reference, checked 2026-11-30), enforced only through `INSTAGRAM_CAROUSEL_RANGE`. The 28.1 "10 versus 20" drift item is settled in favor of the platform docs; the live cap is still listed under live verification below.
+  summary: RESOLVED. Instagram carousel upper bound is 20 (Meta content publishing doc and IG User Media reference, checked 2026-11-30), enforced only through `INSTAGRAM_CAROUSEL_RANGE`. The 28.1 "10 versus 20" drift item is settled in favor of the platform docs; the live cap is still listed under live verification below. **SUPERSEDED (fdda8d0, Epic 28 retro FN-12): capped at 2 to 10 until live verification.**
   evidence: `app/services/platform_limits.py`; https://developers.facebook.com/docs/instagram-platform/content-publishing ("Carousels are limited to 20 images, videos, or a mix").
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
   summary: RESOLVED. `content.slides[i].caption` is published as the carousel child's `alt_text` (Meta: alt text supported on images in a carousel, up to 1,000 characters; children take no caption). Capped by `INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS`; the UI shows the 1,000 counter and a note that the text is published as alt text.
@@ -1095,7 +1095,7 @@ Decisions recorded for traceability (see epic-28-context "Decisions and API Surf
 Open items:
 
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
-  summary: Instagram publishing accepts only JPEG images (Meta docs), but the pool accepts PNG and WEBP and generated images are PNG. No conversion or pre-publish check was added. The single-image feed path has always sent PNG, so this is pre-existing; decide after live verification whether to convert to JPEG at upload or publish time, or warn before publish.
+  summary: Instagram publishing accepts only JPEG images (Meta docs), but the pool accepts PNG and WEBP and generated images are PNG. No conversion or pre-publish check was added. The single-image feed path has always sent PNG, so this is pre-existing; decide after live verification whether to convert to JPEG at upload or publish time, or warn before publish. **ADAPTED (c808d24, 1151c60, Epic 28 retro FN-8): non-JPEG Carousel and Story images get a non-blocking readiness warning; PNG is not blocked. Conversion and the live PNG check stay open.**
   evidence: `read_validated_image` in `app/routers/images.py` (png, jpg, webp); `app/services/image.py` stores `.png`; Meta: "JPEG is the only image format supported."
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
@@ -1281,7 +1281,7 @@ Decisions recorded for traceability (see epic-28-context "Decisions and API Surf
 Open items:
 
 - source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
-  summary: Story images are not checked for JPEG or the 8 MB limit before publish. A PNG or WEBP Story passes validation and fails at Meta with Meta's message. Same pre-existing gap as the Instagram feed and carousel paths; decide together with the 28.3 JPEG item (convert, or warn before publish) after live verification.
+  summary: Story images are not checked for JPEG or the 8 MB limit before publish. A PNG or WEBP Story passes validation and fails at Meta with Meta's message. Same pre-existing gap as the Instagram feed and carousel paths; decide together with the 28.3 JPEG item (convert, or warn before publish) after live verification. **ADAPTED (c808d24, 1151c60, Epic 28 retro FN-8): non-blocking readiness warning for a non-JPEG Story image; the 8 MB check and the live PNG check stay open.**
   evidence: `INSTAGRAM_STORY_IMAGE_FORMATS` and `INSTAGRAM_STORY_MAX_IMAGE_BYTES` in `app/services/platform_limits.py` are recorded only; the pool accepts PNG and WEBP up to 5 MB.
   severity: medium
 - source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
@@ -1456,3 +1456,12 @@ Open items:
 - The HTML slide preview was checked by component tests and a production build only, not looked at in a browser [frontend/components/campaigns/DocumentSlidePreview.tsx]. Reason: unattended run, no authenticated Approval Gate available. Check the 4:5 card, the upper-bias placement, and the footer row at 375px and desktop. Severity low.
 - The PDF info dictionary still carries `Producer: PersonnaPress` [backend/app/services/document_pdf.py render_document_pdf]. Reason: invisible metadata from Story 28.9, not drawn on any page; left unchanged to keep this change visual. Drop it if the document should carry no PersonnaPress trace at all. Severity low.
 - PDFs rendered before this change keep the old layout (top-aligned slides, no Client name) until the user chooses Try again or the slides change [backend/app/services/document_pdf.py content_fingerprint]. Reason: deliberate; `content_fingerprint` hashes content, not layout or the Client name, so an already rendered, unchanged document stays current and publishable. Severity low.
+
+
+## Deferred from: Epic 28 retro FIX-NOW pass (2026-11-30)
+
+- Graph token exchanges (`oauth/access_token` with `fb_exchange_token` and `client_secret`) and every `graph.threads.com` call (Threads container status, permalink, insights, `threads_auth` exchange, refresh and `/me`) still send the token as a query parameter [backend/app/integrations/meta.py, meta_metrics.py, threads_auth.py]. Reason: token exchange takes parameters by design, and Bearer header auth on the Threads host is not documented or live-verified. The httpx and httpcore loggers are now at WARNING, so request URLs no longer reach INFO logs. Severity low.
+- `fetch_media` checks that the storage host resolves to public addresses, then httpx resolves it again for the connection (a DNS rebinding window) [backend/app/core/safe_fetch.py]. Reason: the host allow-list (the SUPABASE_URL host plus `MEDIA_FETCH_EXTRA_HOSTS`) already limits fetches to our own storage; pinning the resolved IP needs a custom transport with SNI. Severity low.
+- `fetch_media` requires https, so a local Supabase on http://localhost cannot serve pool images to the X and LinkedIn publishers in local development [backend/app/core/safe_fetch.py]. Reason: deliberate; tests mock the fetch. Severity low.
+- Legacy campaign or pool images stored on a host other than the current SUPABASE_URL host (for example a Replicate URL saved while storage was not configured) are refused at fetch time with a plain "not stored in PersonnaPress" message (X and LinkedIn Multi-image) or fall back to a text-only feed post (existing behavior). Add the old host to `MEDIA_FETCH_EXTRA_HOSTS` if one must keep publishing. Instagram and Facebook fetch URLs themselves, so legacy URLs still reach Meta; new URLs are restricted at input. Severity low.
+- Live verification (open question, FN-8): whether Instagram refuses PNG carousel children and PNG Stories, and the error shape. Until then PNG publishes with a non-blocking warning.

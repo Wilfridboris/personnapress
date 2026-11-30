@@ -571,7 +571,9 @@ async def test_dispatch_publish_for_platform_image_path_captures_share_urn():
         "org_id": "12345678",
     }
 
-    # Mock the httpx.AsyncClient used to download the image
+    from app.core.safe_fetch import FetchedMedia
+
+    # The image is read through the safe media fetch (FN-1); httpx stays mocked for the author lookup.
     mock_img_resp = MagicMock()
     mock_img_resp.content = b"fake_image_bytes"
     mock_img_resp.raise_for_status = MagicMock()
@@ -586,6 +588,8 @@ async def test_dispatch_publish_for_platform_image_path_captures_share_urn():
          patch("app.services.publishing.decrypt_credential", return_value=json.dumps(creds_dict)), \
          patch("app.services.publishing.get_campaign_post", new_callable=AsyncMock, return_value=None), \
          patch("app.services.publishing.httpx.AsyncClient", return_value=mock_ctx_mgr), \
+         patch("app.services.publishing.fetch_media", new_callable=AsyncMock,
+               return_value=FetchedMedia(data=b"fake_image_bytes", content_type="image/png")), \
          patch("app.integrations.linkedin.upload_image", new_callable=AsyncMock, return_value="urn:li:image:123"), \
          patch("app.integrations.linkedin.create_post_with_image", new_callable=AsyncMock, return_value=share_urn) as mock_create_img, \
          patch("app.services.publishing.upsert_published_post", new_callable=AsyncMock) as mock_upsert:
