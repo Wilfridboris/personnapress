@@ -12,9 +12,13 @@ export * from "./outputSpec";
 export * from "./capabilities";
 export * from "./engine";
 export type { ProbeResult } from "./probe";
+export * from "./fingerprint";
+export * from "./openDecision";
+export type { AudioFormatId, ExtractedAudio, ExtractedAudioPart } from "./audioExtract";
 export type {
   DecodeSummaryParams,
   DecodeSummaryResult,
+  ExtractAudioParams,
   MediaWorkerOp,
   MediaWorkerOperations,
 } from "./worker/protocol";

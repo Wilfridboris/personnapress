@@ -10,11 +10,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.document_render import delete_campaign_documents
+from app.services.recordings import delete_audio_objects
 
 logger = logging.getLogger(__name__)
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
+from app.db.repositories.source_recordings import list_recording_ids_for_client
 from app.db.repositories.clients import (
     create_client,
     delete_client,
@@ -311,11 +313,15 @@ async def delete_client_detail(
     if client.user_id != user_id:
         raise HTTPException(status_code=403, detail=_FORBIDDEN)
 
+    recording_ids = await list_recording_ids_for_client(db, client_id)
     campaign_ids = await delete_client(db, client_id)
     await db.commit()
     # Rendered LinkedIn Document PDFs go with their Campaigns (Story 28.9),
     # best effort and only after the rows are gone.
     await delete_campaign_documents(campaign_ids)
+    # Extracted recording audio (Story 31.2) goes with the Client, best effort.
+    for recording_id in recording_ids:
+        await delete_audio_objects(client_id, recording_id)
 
     return Response(status_code=204)
 

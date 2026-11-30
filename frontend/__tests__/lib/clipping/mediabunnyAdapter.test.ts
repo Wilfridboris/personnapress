@@ -13,6 +13,10 @@ const state = vi.hoisted(() => ({
   hasAudio: true,
   disposed: 0,
   sinkReturned: 0,
+  canEncode: true,
+  added: [] as Array<{ timestamp: number; frames: number; rate: number }>,
+  finalized: 0,
+  cancelled: 0,
 }));
 
 vi.mock("mediabunny", () => {
@@ -96,7 +100,52 @@ vi.mock("mediabunny", () => {
       return sampleGen(start, end);
     }
   }
+  class Quality {
+    constructor(public value: unknown) {}
+  }
+  class BufferTarget {
+    buffer: ArrayBuffer | null = null;
+  }
+  class WebMOutputFormat {}
+  class AudioSampleSource {
+    constructor(public config: unknown) {}
+    async add(sample: { timestamp: number; frames: number; rate: number }) {
+      state.added.push(sample);
+    }
+    close() {}
+  }
+  class AudioSample {
+    timestamp: number;
+    frames: number;
+    rate: number;
+    constructor(init: { data: Float32Array; timestamp: number; sampleRate: number }) {
+      this.timestamp = init.timestamp;
+      this.frames = init.data.length;
+      this.rate = init.sampleRate;
+    }
+    close() {}
+  }
+  class Output {
+    constructor(public options: { target: BufferTarget }) {}
+    addAudioTrack() {}
+    async start() {}
+    async finalize() {
+      state.finalized += 1;
+      this.options.target.buffer = new Uint8Array([1, 2, 3]).buffer;
+    }
+    async cancel() {
+      state.cancelled += 1;
+    }
+  }
+  const canEncodeAudio = async () => state.canEncode;
   return {
+    Quality,
+    BufferTarget,
+    WebMOutputFormat,
+    AudioSampleSource,
+    AudioSample,
+    Output,
+    canEncodeAudio,
     Input,
     BlobSource,
     MP4,
@@ -109,7 +158,11 @@ vi.mock("mediabunny", () => {
   };
 });
 
-import { createMediabunnyAdapter, normaliseRotation } from "@/lib/clipping/mediabunnyAdapter";
+import {
+  createMediabunnyAdapter,
+  normaliseRotation,
+  readMonoFloat32,
+} from "@/lib/clipping/mediabunnyAdapter";
 import { probeMediaFile } from "@/lib/clipping/probe";
 
 beforeEach(() => {
@@ -121,6 +174,55 @@ beforeEach(() => {
     hasAudio: true,
     disposed: 0,
     sinkReturned: 0,
+    canEncode: true,
+    added: [],
+    finalized: 0,
+    cancelled: 0,
+  });
+});
+
+describe("audio extraction support (Story 31.2)", () => {
+  it("averages channels into mono", () => {
+    const planes = [Float32Array.from([1, 0.5]), Float32Array.from([0, -0.5])];
+    const mono = readMonoFloat32({
+      numberOfFrames: 2,
+      numberOfChannels: 2,
+      copyTo: (dest, { planeIndex }) => dest.set(planes[planeIndex]),
+    });
+    expect(Array.from(mono)).toEqual([0.5, 0]);
+    const single = readMonoFloat32({
+      numberOfFrames: 2,
+      numberOfChannels: 1,
+      copyTo: (dest) => dest.set(planes[0]),
+    });
+    expect(Array.from(single)).toEqual([1, 0.5]);
+  });
+
+  it("reports Opus support from the library", async () => {
+    const encoder = createMediabunnyAdapter().audioEncoder!;
+    expect(await encoder.canEncodeOpus(16000, 24000)).toBe(true);
+    state.canEncode = false;
+    expect(await encoder.canEncodeOpus(16000, 24000)).toBe(false);
+  });
+
+  it("writes contiguous timestamps and returns an audio/webm blob", async () => {
+    const writer = await createMediabunnyAdapter().audioEncoder!.createOpusWebmWriter(16000, 24000);
+    await writer.write(new Float32Array(16000));
+    await writer.write(new Float32Array(8000));
+    const blob = await writer.finish();
+    expect(state.added.map((a) => a.timestamp)).toEqual([0, 1]);
+    expect(state.added.every((a) => a.rate === 16000)).toBe(true);
+    expect(blob.type).toBe("audio/webm");
+    expect(blob.size).toBe(3);
+    await writer.abort();
+    expect(state.cancelled).toBe(0);
+  });
+
+  it("cancels the output on abort", async () => {
+    const writer = await createMediabunnyAdapter().audioEncoder!.createOpusWebmWriter(16000, 24000);
+    await writer.abort();
+    await writer.abort();
+    expect(state.cancelled).toBe(1);
   });
 });
 

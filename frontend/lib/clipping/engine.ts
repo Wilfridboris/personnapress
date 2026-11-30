@@ -42,6 +42,29 @@ export interface EngineAudioSample extends Closable {
   numberOfFrames: number;
   /** A WebCodecs AudioData the caller must close separately. */
   toAudioData(): AudioData;
+  /**
+   * The block's audio as one mono channel of 32-bit floats (the average of
+   * all channels), `numberOfFrames` long, at `sampleRate` (Story 31.2).
+   */
+  readMono(): Float32Array;
+}
+
+/** Writes one encoded audio part from mono float samples (Story 31.2). */
+export interface AudioPartWriter {
+  /** Append mono samples at the writer's sample rate. */
+  write(samples: Float32Array): Promise<void>;
+  /** Finish the part and return the encoded file. */
+  finish(): Promise<Blob>;
+  /** Drop the part (after a cancel or an error). Safe to call more than once. */
+  abort(): Promise<void>;
+}
+
+/** Compressed speech encoding offered by the media library (Story 31.2). */
+export interface AudioEncoderSupport {
+  /** True when this browser can encode mono Opus at this rate and bitrate. */
+  canEncodeOpus(sampleRate: number, bitrate: number): Promise<boolean>;
+  /** A writer producing one Opus-in-WebM file (`audio/webm`). */
+  createOpusWebmWriter(sampleRate: number, bitrate: number): Promise<AudioPartWriter>;
 }
 
 export interface RawVideoTrackInfo {
@@ -84,6 +107,8 @@ export interface MediaInputHandle {
 
 export interface MediaEngineAdapter {
   open(file: Blob): Promise<MediaInputHandle>;
+  /** Audio encoding for extraction (Story 31.2); absent means WAV only. */
+  audioEncoder?: AudioEncoderSupport;
 }
 
 export type ClippingErrorCode =
@@ -94,6 +119,8 @@ export type ClippingErrorCode =
   | "invalid_range"
   | "aborted"
   | "worker_failed"
+  | "too_long"
+  | "upload_failed"
   | "unknown";
 
 const PLAIN_MESSAGES: Record<ClippingErrorCode, string> = {
@@ -106,6 +133,9 @@ const PLAIN_MESSAGES: Record<ClippingErrorCode, string> = {
   invalid_range: "The selected part of the recording is not valid.",
   aborted: "The task was cancelled.",
   worker_failed: "Video processing stopped unexpectedly. Reload the page and try again.",
+  too_long: "This recording is longer than the current limit. Choose a shorter recording.",
+  upload_failed:
+    "The audio could not be uploaded. Check your connection and try again; finished parts are kept.",
   unknown: "Something went wrong while reading the video. Try again.",
 };
 

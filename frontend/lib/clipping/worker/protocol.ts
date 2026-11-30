@@ -9,6 +9,7 @@
  * handler in `handler.ts`.
  */
 
+import type { AudioFormatId, ExtractedAudio } from "../audioExtract";
 import type { ClippingErrorCode } from "../engine";
 import type { ProbeResult } from "../probe";
 import type { TimeRange } from "../timeline";
@@ -31,10 +32,21 @@ export interface DecodeSummaryResult {
   height: number | null;
 }
 
+export interface ExtractAudioParams {
+  file: Blob;
+  /** Seconds to extract from 0: the probed duration. */
+  duration: number;
+  /** Largest allowed part in bytes (from the server limits). */
+  maxPartBytes: number;
+  format?: AudioFormatId | "auto";
+  maxPartSeconds?: number;
+}
+
 /** Operation name to params and result. */
 export interface MediaWorkerOperations {
   probe: { params: { file: Blob }; result: ProbeResult };
   "decode-summary": { params: DecodeSummaryParams; result: DecodeSummaryResult };
+  "extract-audio": { params: ExtractAudioParams; result: ExtractedAudio };
 }
 
 export type MediaWorkerOp = keyof MediaWorkerOperations;
@@ -87,7 +99,7 @@ export type WorkerToMainMessage =
   | MediaWorkerError
   | MediaWorkerCancelled;
 
-const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary"];
+const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

@@ -74,6 +74,7 @@ export function fakeAudioSample(
     toAudioData: () => {
       throw new Error("not in jsdom");
     },
+    readMono: () => new Float32Array(Math.round(duration * 48000)),
     close: () => {
       if (!closed) {
         closed = true;

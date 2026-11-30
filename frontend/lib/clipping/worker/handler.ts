@@ -5,6 +5,7 @@
  * directly with a fake adapter and a recording `post` function.
  */
 
+import { extractAudio } from "../audioExtract";
 import { decodeAudioRange, decodeVideoRange } from "../decodeStream";
 import {
   ClippingError,
@@ -81,6 +82,28 @@ export function createDefaultOperations(adapter: MediaEngineAdapter): OperationH
           if (samples >= limit) break;
         }
         return { track, samples, firstTimestamp, lastTimestamp, width, height };
+      } finally {
+        handle.dispose();
+      }
+    },
+    "extract-audio": async (
+      { file, duration, maxPartBytes, format, maxPartSeconds },
+      { signal, progress },
+    ) => {
+      throwIfAborted(signal);
+      const handle = await adapter.open(file);
+      try {
+        throwIfAborted(signal);
+        const result = await extractAudio(handle, adapter.audioEncoder, {
+          duration,
+          maxPartBytes,
+          format,
+          maxPartSeconds,
+          signal,
+          onProgress: progress,
+        });
+        progress(1);
+        return result;
       } finally {
         handle.dispose();
       }

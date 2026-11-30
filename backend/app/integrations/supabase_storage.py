@@ -246,3 +246,104 @@ async def delete_file(bucket: str, path: str) -> None:
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.delete(url, headers=_headers())
         resp.raise_for_status()
+
+
+# ── Private direct uploads (Story 31.2) ──────────────────────────────────────
+
+
+class StorageNotConfiguredError(RuntimeError):
+    """Raised when SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing."""
+
+
+def storage_configured() -> bool:
+    return bool(settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY)
+
+
+_ensured_private_buckets: set[tuple] = set()
+
+
+async def ensure_private_bucket(
+    bucket: str, *, file_size_limit: int, allowed_mime_types: list[str]
+) -> None:
+    """Create a private bucket with a size and type allow-list (once per process).
+
+    Storage itself then rejects an oversized or wrongly typed upload, so the
+    limits hold even for a direct browser upload. An existing bucket is
+    updated to the same settings. A refused create or update is logged, not
+    raised (uploads are checked again at confirm and complete); a missing
+    configuration or a network error raises. Cached per process by bucket and
+    settings, so a different limit (plan-aware limits, Story 31.11) updates it.
+    """
+    key = (bucket, file_size_limit, tuple(sorted(allowed_mime_types)))
+    if key in _ensured_private_buckets:
+        return
+    if not storage_configured():
+        raise StorageNotConfiguredError("Supabase storage is not configured")
+    body = {
+        "id": bucket,
+        "name": bucket,
+        "public": False,
+        "file_size_limit": file_size_limit,
+        "allowed_mime_types": allowed_mime_types,
+    }
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(_storage_url("/bucket"), json=body, headers=_headers())
+        if resp.status_code == 409 or (resp.status_code == 400 and "already exists" in resp.text):
+            resp = await client.put(_storage_url(f"/bucket/{bucket}"), json=body, headers=_headers())
+        if resp.is_success:
+            _ensured_private_buckets.add(key)
+        else:
+            logger.warning("ensure_private_bucket: %s -> %d", bucket, resp.status_code)
+
+
+async def create_signed_upload_url(bucket: str, object_path: str, *, upsert: bool = True) -> str:
+    """Return an absolute signed URL the browser can PUT one object to.
+
+    The server chooses ``object_path``; the URL is valid for 2 hours (Supabase
+    default) and only for that path. The browser sends ``PUT <url>`` with the
+    file as the body and its ``Content-Type``.
+    """
+    if not storage_configured():
+        raise StorageNotConfiguredError("Supabase storage is not configured")
+    headers = {**_headers()}
+    if upsert:
+        headers["x-upsert"] = "true"
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            _storage_url(f"/object/upload/sign/{bucket}/{object_path}"), json={}, headers=headers
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    relative = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(relative, str) or "token=" not in relative:
+        raise RuntimeError("Supabase did not return a signed upload URL")
+    if not relative.startswith("/"):
+        relative = "/" + relative
+    return _storage_url(relative)
+
+
+async def object_info(bucket: str, object_path: str) -> dict[str, Any] | None:
+    """Return ``{"size": int | None, "content_type": str | None}`` or None if missing.
+
+    Reads ``GET /object/info/{bucket}/{path}``; accepts both the top-level
+    ``size``/``content_type`` shape and the ``metadata.size``/``metadata.mimetype``
+    shape older storage versions return.
+    """
+    if not storage_configured():
+        raise StorageNotConfiguredError("Supabase storage is not configured")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(_storage_url(f"/object/info/{bucket}/{object_path}"), headers=_headers())
+    if resp.status_code in (400, 404):
+        return None
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict):
+        return None
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    size = data.get("size", metadata.get("size") if metadata else None)
+    content_type = data.get("content_type") or (metadata.get("mimetype") if metadata else None)
+    try:
+        size = int(size) if size is not None else None
+    except (TypeError, ValueError):
+        size = None
+    return {"size": size, "content_type": content_type if isinstance(content_type, str) else None}

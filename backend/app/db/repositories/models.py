@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Enum as SAEnum, ForeignKey, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Enum as SAEnum, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy import false as sa_false
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.dialects.postgresql import JSONB
@@ -501,3 +501,74 @@ class ArticleRevision(SQLModel, table=True):
     author: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
     source: str = Field(sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class SourceRecordingStatus(str, Enum):
+    """Lifecycle of a source recording's extracted audio (Story 31.2).
+
+    created -> audio_uploading -> audio_ready; any state but audio_ready can
+    move to failed (cancel, stale upload sweep); failed, created, and
+    audio_expired can restart the upload (audio_uploading). audio_ready moves
+    to audio_expired when the retention window deletes unused audio. Story 31.3
+    adds the transcription states after audio_ready.
+    """
+
+    created = "created"
+    audio_uploading = "audio_uploading"
+    audio_ready = "audio_ready"
+    audio_expired = "audio_expired"
+    failed = "failed"
+
+
+class SourceRecording(SQLModel, table=True):
+    """A long local recording opened for a Client (Epic 31, Story 31.2).
+
+    Only metadata is stored: the video never leaves the browser (D-2). The
+    extracted audio parts live in the private ``recording-audio`` bucket under
+    ``{client_id}/{recording_id}/``; ``audio_parts`` is their bookkeeping (index,
+    start and duration in seconds, byte size, content type, object path,
+    confirmed time). ``fingerprint`` identifies the same local file on return.
+    """
+
+    __tablename__ = "source_recordings"
+    __table_args__ = (
+        UniqueConstraint("client_id", "fingerprint", name="uq_source_recordings_client_fingerprint"),
+        Index("ix_source_recordings_status_updated", "status", "updated_at"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    client_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    )
+    file_name: str = Field(sa_column=Column(Text, nullable=False))
+    byte_size: int = Field(sa_column=Column(BigInteger, nullable=False))
+    duration_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    width: int = Field(sa_column=Column(Integer, nullable=False))
+    height: int = Field(sa_column=Column(Integer, nullable=False))
+    frame_rate: Optional[float] = Field(default=None, sa_column=Column(Float, nullable=True))
+    container: str = Field(sa_column=Column(Text, nullable=False))
+    video_codec: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    audio_codec: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    has_audio: bool = Field(sa_column=Column(Boolean, nullable=False))
+    fingerprint: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(
+        default=SourceRecordingStatus.created.value,
+        sa_column=Column(Text, nullable=False, server_default=SourceRecordingStatus.created.value),
+    )
+    failure_reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    audio_format: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    audio_sample_rate: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    audio_part_count: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    audio_parts: list = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
+    audio_ready_at: Optional[datetime] = Field(default=None, nullable=True)
+    audio_deleted_at: Optional[datetime] = Field(default=None, nullable=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)

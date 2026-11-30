@@ -10,6 +10,7 @@
 
 import {
   ClippingError,
+  type AudioEncoderSupport,
   type ContainerName,
   type EngineAudioSample,
   type EngineVideoSample,
@@ -64,7 +65,94 @@ function wrapAudioSample(sample: import("mediabunny").AudioSample): EngineAudioS
     numberOfChannels: sample.numberOfChannels,
     numberOfFrames: sample.numberOfFrames,
     toAudioData: () => sample.toAudioData(),
+    readMono: () => readMonoFloat32(sample),
     close: () => sample.close(),
+  };
+}
+
+/** Average every channel into one Float32Array (planar float copy per channel). */
+export function readMonoFloat32(sample: {
+  numberOfFrames: number;
+  numberOfChannels: number;
+  copyTo(destination: Float32Array, options: { planeIndex: number; format: "f32-planar" }): void;
+}): Float32Array {
+  const frames = sample.numberOfFrames;
+  const channels = Math.max(1, sample.numberOfChannels);
+  const mono = new Float32Array(frames);
+  if (channels === 1) {
+    sample.copyTo(mono, { planeIndex: 0, format: "f32-planar" });
+    return mono;
+  }
+  const plane = new Float32Array(frames);
+  for (let c = 0; c < channels; c += 1) {
+    sample.copyTo(plane, { planeIndex: c, format: "f32-planar" });
+    for (let i = 0; i < frames; i += 1) mono[i] += plane[i];
+  }
+  const scale = 1 / channels;
+  for (let i = 0; i < frames; i += 1) mono[i] *= scale;
+  return mono;
+}
+
+/** Opus in WebM through Mediabunny's encoder and muxer (Story 31.2). */
+function createMediabunnyAudioEncoder(): AudioEncoderSupport {
+  return {
+    async canEncodeOpus(sampleRate, bitrate) {
+      try {
+        const mb = await loadMediabunny();
+        return await mb.canEncodeAudio("opus", {
+          numberOfChannels: 1,
+          sampleRate,
+          quality: new mb.Quality({ bitrate }),
+        });
+      } catch {
+        return false;
+      }
+    },
+    async createOpusWebmWriter(sampleRate, bitrate) {
+      const mb = await loadMediabunny();
+      const target = new mb.BufferTarget();
+      const output = new mb.Output({ format: new mb.WebMOutputFormat(), target });
+      const source = new mb.AudioSampleSource({ codec: "opus", quality: new mb.Quality({ bitrate }) });
+      output.addAudioTrack(source);
+      await output.start();
+      let written = 0;
+      let done = false;
+      return {
+        async write(samples) {
+          if (samples.length === 0) return;
+          const sample = new mb.AudioSample({
+            data: samples,
+            format: "f32",
+            numberOfChannels: 1,
+            sampleRate,
+            timestamp: written / sampleRate,
+          });
+          try {
+            await source.add(sample);
+          } finally {
+            sample.close();
+          }
+          written += samples.length;
+        },
+        async finish() {
+          done = true;
+          try {
+            source.close();
+            await output.finalize();
+          } catch (error) {
+            await output.cancel().catch(() => {});
+            throw error;
+          }
+          if (!target.buffer) throw new ClippingError("unknown");
+          return new Blob([target.buffer], { type: "audio/webm" });
+        },
+        async abort() {
+          if (done) return;
+          done = true;
+          await output.cancel().catch(() => {});
+        },
+      };
+    },
   };
 }
 
@@ -104,6 +192,7 @@ export function normaliseRotation(value: number): 0 | 90 | 180 | 270 {
 
 export function createMediabunnyAdapter(): MediaEngineAdapter {
   return {
+    audioEncoder: createMediabunnyAudioEncoder(),
     async open(file: Blob): Promise<MediaInputHandle> {
       const mb = await loadMediabunny();
       const input = new mb.Input({

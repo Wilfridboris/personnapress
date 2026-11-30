@@ -6,6 +6,7 @@ from sqlalchemy import and_, case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.campaigns import delete_campaign_children
+from app.db.repositories.source_recordings import delete_recordings_for_clients
 from app.db.repositories.models import Campaign, Client, GenerationLog, Job, PlatformConnection
 
 
@@ -128,6 +129,11 @@ async def delete_client(
 
     # Delete campaigns
     await session.execute(delete(Campaign).where(Campaign.client_id == client_id))
+
+    # Source recordings (Story 31.2). The FK also cascades; deleting here keeps
+    # SQLite tests and databases without the cascade consistent. The caller
+    # removes their stored audio after commit.
+    await delete_recordings_for_clients(session, [client_id])
 
     # Delete the client
     await session.execute(delete(Client).where(Client.id == client_id))
