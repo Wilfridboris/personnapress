@@ -7,6 +7,21 @@ import pytest
 from fastapi import HTTPException
 
 
+@pytest.fixture(autouse=True)
+def _rate_limiter_off():
+    """get_job is now wrapped by @limiter.limit, which demands a real Request.
+
+    These tests call the route function directly, so the limiter is switched off
+    (slowapi then calls straight through) and a stand-in request is passed.
+    """
+    from app.core.rate_limit import limiter
+
+    previous = limiter.enabled
+    limiter.enabled = False
+    yield
+    limiter.enabled = previous
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_job(job_id=None, client_id=None, status="completed"):
@@ -21,6 +36,9 @@ def _make_job(job_id=None, client_id=None, status="completed"):
     j.completed_at = datetime(2026, 7, 1, 10, 1, 0, tzinfo=timezone.utc)
     j.attempt_count = 1
     j.error_details = None
+    # Newer Job columns: user-owned jobs (transcription) and their result payload.
+    j.user_id = None
+    j.result = None
     j.created_at = datetime(2026, 7, 1, 9, 59, 0, tzinfo=timezone.utc)
     return j
 
@@ -54,6 +72,7 @@ async def test_get_job_happy_path_returns_job_response():
     db = _db_sequence(job, client)
 
     result = await get_job(
+            request=MagicMock(),
         job_id=job.id,
         current_user={"user_id": str(user_id)},
         db=db,
@@ -74,6 +93,7 @@ async def test_get_job_raises_401_on_bad_session():
 
     with pytest.raises(HTTPException) as exc_info:
         await get_job(
+            request=MagicMock(),
             job_id=uuid.uuid4(),
             current_user={},  # no user_id key
             db=AsyncMock(),
@@ -88,6 +108,7 @@ async def test_get_job_raises_401_on_invalid_uuid_in_session():
 
     with pytest.raises(HTTPException) as exc_info:
         await get_job(
+            request=MagicMock(),
             job_id=uuid.uuid4(),
             current_user={"user_id": "not-a-uuid"},
             db=AsyncMock(),
@@ -105,6 +126,7 @@ async def test_get_job_raises_404_when_job_not_found():
 
     with pytest.raises(HTTPException) as exc_info:
         await get_job(
+            request=MagicMock(),
             job_id=uuid.uuid4(),
             current_user={"user_id": str(uuid.uuid4())},
             db=db,
@@ -128,6 +150,7 @@ async def test_get_job_raises_404_when_client_belongs_to_other_user():
 
     with pytest.raises(HTTPException) as exc_info:
         await get_job(
+            request=MagicMock(),
             job_id=job.id,
             current_user={"user_id": str(requester_id)},
             db=db,
@@ -147,6 +170,7 @@ async def test_get_job_with_no_client_id_and_no_campaign_id_returns_200():
     db = _db_sequence(job)           # only one DB lookup (no ownership check)
 
     result = await get_job(
+            request=MagicMock(),
         job_id=job.id,
         current_user={"user_id": str(uuid.uuid4())},
         db=db,
@@ -178,6 +202,7 @@ async def test_get_job_campaign_level_job_returns_200_for_owner():
     db = _db_sequence(job, campaign, client)
 
     result = await get_job(
+            request=MagicMock(),
         job_id=job.id,
         current_user={"user_id": str(user_id)},
         db=db,
@@ -211,6 +236,7 @@ async def test_get_job_campaign_level_job_raises_404_for_non_owner():
 
     with pytest.raises(_HTTPException) as exc_info:
         await get_job(
+            request=MagicMock(),
             job_id=job.id,
             current_user={"user_id": str(requester_id)},
             db=db,
@@ -229,6 +255,7 @@ async def test_get_job_raises_404_when_client_record_missing():
 
     with pytest.raises(HTTPException) as exc_info:
         await get_job(
+            request=MagicMock(),
             job_id=job.id,
             current_user={"user_id": str(uuid.uuid4())},
             db=db,
@@ -249,6 +276,7 @@ async def test_get_job_failed_job_includes_error_details():
     db = _db_sequence(job, client)
 
     result = await get_job(
+            request=MagicMock(),
         job_id=job.id,
         current_user={"user_id": str(user_id)},
         db=db,
@@ -270,6 +298,7 @@ async def test_get_job_in_progress_returns_status():
     db = _db_sequence(job, client)
 
     result = await get_job(
+            request=MagicMock(),
         job_id=job.id,
         current_user={"user_id": str(user_id)},
         db=db,

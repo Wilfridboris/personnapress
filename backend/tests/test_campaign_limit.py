@@ -66,7 +66,8 @@ async def test_no_subscription_defaults_to_starter_zero_used():
     sub_result.scalars.return_value.first.return_value = None
     count_result = MagicMock()
     count_result.scalar.return_value = 0
-    db.execute = AsyncMock(side_effect=[sub_result, count_result])  # sub query + campaign count
+    # sub query + user-row lock (no subscription to lock) + campaign count
+    db.execute = AsyncMock(side_effect=[sub_result, MagicMock(), count_result])
 
     # With 0 campaigns and starter limit 10, should not raise
     await check_campaign_limit(db, uuid.uuid4())

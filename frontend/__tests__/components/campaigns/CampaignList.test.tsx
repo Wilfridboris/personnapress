@@ -41,6 +41,7 @@ function makeCampaign(overrides: Partial<{
   generation_job_status: string | null;
   image_url: string | null;
   skip_image: boolean;
+  campaign_type: string;
 }> = {}) {
   return {
     id: "camp-1",

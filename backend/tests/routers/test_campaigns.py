@@ -53,7 +53,16 @@ def _make_db(campaigns, total):
     names_result = MagicMock()
     names_result.all.return_value = []
 
-    db.execute = AsyncMock(side_effect=[count_result, data_result, names_result])
+    # 4th call: completed publish jobs (get_published_platforms_for_campaigns)
+    # 5th call: latest generation job status per campaign
+    pub_jobs_result = MagicMock()
+    pub_jobs_result.scalars.return_value.all.return_value = []
+    gen_jobs_result = MagicMock()
+    gen_jobs_result.all.return_value = []
+
+    db.execute = AsyncMock(
+        side_effect=[count_result, data_result, names_result, pub_jobs_result, gen_jobs_result]
+    )
     return db
 
 

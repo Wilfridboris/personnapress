@@ -6,7 +6,10 @@ import { useJobStatus } from "@/hooks/useJobStatus";
 import { jobsApi } from "@/lib/api";
 import type { Job } from "@/lib/types";
 
-vi.mock("@/lib/api", () => ({
+// Keep the real module (the hook needs the real APIError class for its
+// instanceof checks); only jobsApi.get is replaced.
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
   jobsApi: {
     get: vi.fn(),
   },
@@ -81,10 +84,13 @@ describe("useJobStatus", () => {
     expect(jobsApi.get).not.toHaveBeenCalled();
   });
 
-  it("returns error when API fails", async () => {
+  it("returns error when API fails", { timeout: 10000 }, async () => {
     vi.mocked(jobsApi.get).mockRejectedValue(new Error("Network error"));
     const { result } = renderHook(() => useJobStatus("job-1"), { wrapper });
-    await waitFor(() => expect(result.current.error).not.toBeNull());
+    // The hook retries non-401 errors twice (1s then 2s back-off) before it
+    // surfaces the error, so the default 1s waitFor timeout is too short.
+    await waitFor(() => expect(result.current.error).not.toBeNull(), { timeout: 5000 });
     expect(result.current.error).toBeInstanceOf(Error);
+    expect(jobsApi.get).toHaveBeenCalledTimes(3);
   });
 });

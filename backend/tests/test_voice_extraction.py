@@ -290,10 +290,18 @@ class TestVoiceBriefSynthesis:
 
         mock_client.aio.models.generate_content = _aio_generate(_VOICE_BRIEF)
 
-        await synthesize_voice_brief(_FULL_BVP)
+        # tests/conftest.py stubs google.genai (and so genai.types) with a
+        # MagicMock, so the budget is read from the ThinkingConfig call instead
+        # of from the built config object.
+        with patch("app.integrations.gemini.types") as mock_types:
+            await synthesize_voice_brief(_FULL_BVP)
 
+        mock_types.ThinkingConfig.assert_called_once_with(thinking_budget=256)
         call_kwargs = mock_client.aio.models.generate_content.call_args.kwargs
-        assert call_kwargs["config"].thinking_config.thinking_budget == 256
+        assert call_kwargs["config"] is mock_types.GenerateContentConfig.return_value
+        assert mock_types.GenerateContentConfig.call_args.kwargs["thinking_config"] is (
+            mock_types.ThinkingConfig.return_value
+        )
 
 
 # ── Tests for extract_voice_profile merge (ingestion.py) ─────────────────────

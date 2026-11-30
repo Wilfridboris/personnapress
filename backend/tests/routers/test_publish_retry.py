@@ -6,6 +6,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+
+@pytest.fixture(autouse=True)
+def _trial_gate_open():
+    """The routes now call check_trial_not_expired before the code under test.
+
+    It locks the Subscription row through the DB session, which these mocks do
+    not model; the trial gate has its own tests, so it is opened here.
+    """
+    with patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)):
+        yield
+
 def _make_campaign(client_id=None, status="failed"):
     c = MagicMock()
     c.id = uuid.uuid4()

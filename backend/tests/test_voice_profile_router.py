@@ -27,6 +27,8 @@ def _make_client(user_id=None, bvp=None, url=None):
     c.name = "Acme Corp"
     c.website_url = url
     c.brand_voice_profile = bvp
+    c.voice_samples = None
+    c.roadmap_config = None  # ClientResponse field added with the roadmap engine (epic 20)
     c.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     return c
 

@@ -10,7 +10,7 @@ export function TrialBanner() {
   return (
     <div
       role="alert"
-      aria-label="Trial expired — upgrade required"
+      aria-label="Trial expired, upgrade required"
       className="w-full bg-[#111111] px-4 py-3 text-white flex items-center justify-center gap-4"
     >
       <p className="text-sm">

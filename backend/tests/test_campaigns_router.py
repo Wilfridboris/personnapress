@@ -9,6 +9,17 @@ from fastapi import HTTPException
 from app.schemas.campaign import CampaignCreate, CampaignPatch
 
 
+
+@pytest.fixture(autouse=True)
+def _trial_gate_open():
+    """The routes now call check_trial_not_expired before the code under test.
+
+    It locks the Subscription row through the DB session, which these mocks do
+    not model; the trial gate has its own tests, so it is opened here.
+    """
+    with patch("app.routers.campaigns.check_trial_not_expired", AsyncMock(return_value=None)):
+        yield
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_client(user_id=None, client_id=None):
@@ -40,6 +51,13 @@ def _make_campaign(campaign_id=None, client_id=None, campaign_type="blog_full", 
     c.target_word_count = None
     c.article_template = None
     c.generation_mode = None
+    # Fields added to CampaignResponse after these tests were written (client
+    # name join, generation job status, Meta and Threads social copy).
+    c.client_name = None
+    c.generation_job_status = None
+    c.instagram_caption = None
+    c.facebook_post = None
+    c.threads_post = None
     c.created_at = datetime(2026, 7, 2, 10, 0, 0, tzinfo=timezone.utc)
     c.updated_at = datetime(2026, 7, 2, 10, 0, 0, tzinfo=timezone.utc)
     return c
@@ -228,10 +246,19 @@ async def test_get_campaign_returns_200_for_owner():
     campaign = _make_campaign(client_id=client.id)
 
     db = AsyncMock()
+    # The detail route also looks up the linked Article (id, slug) row.
+    article_result = MagicMock()
+    article_result.first.return_value = None
+    db.execute = AsyncMock(return_value=article_result)
 
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.campaigns.get_publish_job_for_campaign", AsyncMock(return_value=None)),
+        patch(
+            "app.routers.campaigns.get_published_platforms_for_campaigns",
+            AsyncMock(return_value={campaign.id: {"x"}}),
+        ),
     ):
         result = await get_campaign_by_id(
             campaign_id=campaign.id,
@@ -241,6 +268,8 @@ async def test_get_campaign_returns_200_for_owner():
 
     assert result.id == campaign.id
     assert result.status == "pending_approval"
+    assert result.published_platforms == ["x"]
+    assert result.article_id is None
 
 
 # ── GET /campaigns/{id}: wrong user → 404 ────────────────────────────────────
@@ -306,7 +335,8 @@ async def test_regenerate_image_returns_200_on_success():
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
         patch(
             "app.routers.campaigns.image_service.regenerate_image",
-            AsyncMock(return_value=("https://supabase.co/new.png", 1)),
+            # regenerate_image now returns (url, alt text, regen count)
+            AsyncMock(return_value=("https://supabase.co/new.png", "A new image", 1)),
         ),
     ):
         result = await regenerate_campaign_image(
@@ -316,6 +346,7 @@ async def test_regenerate_image_returns_200_on_success():
         )
 
     assert result.image_url == "https://supabase.co/new.png"
+    assert result.image_alt == "A new image"
     assert result.image_regen_count == 1
 
 
