@@ -1355,3 +1355,45 @@ Open items:
 - What `GET /{page-id}/stories?fields=post_id,url` returns right after publishing (is the new Story on the first page, is `url` a usable public link).
 - Whether an unpublished photo expires and whether one can be reused after a failed `photo_stories` call (docs say a photo cannot have been used in a previously published post).
 - Whether an animated GIF publishes animated or as a still frame, and whether PNG over 1 MB is visibly degraded.
+
+## Deferred from: 28-8-publish-linkedin-poll (2026-11-30)
+
+Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.8)"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: RESOLVED. LinkedIn Polls reuse the `poll` key and `PollContent` (no migration). Limits from the Poll API docs live in `platform_limits.py` (`LINKEDIN_POLL_*`, `PollLimits`, `poll_limits`): question at most 140 characters, 2 to 4 options, option text at most 30 characters, duration ONE_DAY, THREE_DAYS, SEVEN_DAYS, FOURTEEN_DAYS (stored as 1440, 4320, 10080, 20160 minutes). Non-sponsored only; `w_member_social` (member) or `w_organization_social` (organization), both already granted; poll content cannot be updated after publishing.
+  evidence: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/poll-post-api and posts-api (page versions li-lms-2026-01 to 2026-11; checked 2026-11-30).
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: The poll question is also sent as the post commentary, so it shows twice on LinkedIn (above the poll and inside it). Add an optional intro text field to `PollContent` (content-schema version bump) and send that as commentary instead.
+  evidence: The Posts API takes `commentary` beside `content.poll`; `PollContent` has no intro field and a blank commentary risks `INVALID_VALUE_BLANK_FIELD`. A schema change is outside this story.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: Multi-image and feed LinkedIn commentary are still sent without little text escaping; only the poll commentary is escaped (`linkedin.escape_little_text`). Captions with parentheses, brackets, `#`, `@`, or `_` can be altered by LinkedIn.
+  evidence: Changing what 28.5 and the feed path send is outside this story. Apply `escape_little_text` in `_create_rest_post` and `create_post_with_image` once checked against a live post (hashtags are also little text, so escaping `#` turns them into plain text).
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: Poll drafts have no editor. An over-length option that survives the one re-draft can only be fixed by switching the format to Feed and back to Poll. A poll editor (question, options, duration picker from `poll_limits`) would let users fix it in place and is shared with X.
+  evidence: `FormatDraftPreview` is read-only by Epic 27 design; adding editing is new UI scope.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: The frontend keeps its own duration label maps in `FormatDraftPreview.tsx` (X and LinkedIn). Send the labels (or the poll limits) in the post-formats payload so the backend constants are the only source.
+  evidence: Labels are display only and unknown values fall back to day or hour arithmetic, so a drift would only change wording; the payload change touches the shared state schema.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: Duplicate poll options are not checked before publish. LinkedIn does not document the rule; add one if a live post shows LinkedIn refuses duplicates.
+  evidence: Not in the Poll API docs, so not encoded.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-8-publish-linkedin-poll.md`
+  summary: LinkedIn poll posts are not in Epic 25 analytics, like the other non-feed LinkedIn formats (analytics read `PublishedPost` only).
+  evidence: Same as the 28.5 multi-image note; `campaign_posts` only by design.
+  severity: low
+
+### Needs live account verification (Story 28.8)
+
+- That `POST /rest/posts` with `content.poll` works on LinkedIn-Version 202602 for a member (`w_member_social`) and for an organization page (`w_organization_social`, Development tier), and what a refused organization post returns.
+- Whether LinkedIn counts the 140 and 30 character limits in UTF-16 units or code points (PersonnaPress counts code points).
+- Whether a blank `commentary` is accepted for a poll (it would remove the duplicated question), and how the escaped commentary renders.
+- Whether duplicate options are refused.

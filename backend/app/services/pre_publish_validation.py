@@ -5,7 +5,9 @@ registry (Story 27.3) owns SHAPE and type integrity; this layer adds only the
 human-facing rules a format must satisfy before it can reach a platform:
 
   THREAD -- each post must be within X's per-post character limit.
-  POLL   -- between 2 and 4 options, and a present, positive duration.
+  POLL   -- per-platform rules from ``platform_limits.poll_limits`` (Story
+           28.8): option count, question and option length, and duration (X:
+           5 minutes to 7 days; LinkedIn: 1 day, 3 days, 1 week, or 2 weeks).
   CAROUSEL / MULTI_IMAGE (Story 28.2) -- the ordered media selection
            (``media_refs``) is within the platform range from
            ``platform_limits.media_count_range``, the caption is within the
@@ -54,6 +56,8 @@ from app.services.platform_limits import (
     media_count_range,
     media_text_supported,
     over_limit,
+    poll_limits,
+    poll_question_chars,
     slide_caption_limit,
 )
 from app.services.post_formats import (
@@ -64,18 +68,6 @@ from app.services.post_formats import (
     media_post_subject,
     platform_display_name,
 )
-
-# Minimum and maximum poll options enforced as a Phase 1 business rule. The
-# registry (27.3) only checks that options is a non-empty list of strings.
-_POLL_MIN_OPTIONS = 2
-_POLL_MAX_OPTIONS = 4
-
-# X poll duration bounds in minutes (X API accepts 5 minutes to 7 days). The
-# registry only checks that duration_minutes is an int; this is the business
-# rule that keeps a hand-edited or hallucinated duration from reaching X only to
-# be rejected mid-publish.
-_POLL_MIN_DURATION_MINUTES = 5
-_POLL_MAX_DURATION_MINUTES = 10080
 
 # Maximum posts in a single thread, enforced so a pathologically long thread is
 # blocked before any tweet is posted rather than firing an unbounded number of
@@ -139,7 +131,7 @@ def validate_post(
     if fmt is PostFormat.thread and isinstance(parsed, ThreadContent):
         return _validate_thread(parsed, platform)
     if fmt is PostFormat.poll and isinstance(parsed, PollContent):
-        return _validate_poll(parsed)
+        return _validate_poll(parsed, platform)
 
     # feed and any other format carry no Phase 1 business rule.
     return []
@@ -370,23 +362,54 @@ def _validate_thread(thread: ThreadContent, platform: str) -> list[str]:
     return messages
 
 
-def _validate_poll(poll: PollContent) -> list[str]:
+def _join_labels(labels: list[str]) -> str:
+    """Join labels as "a, b, c, or d"."""
+    if len(labels) <= 1:
+        return "".join(labels)
+    return f"{', '.join(labels[:-1])}, or {labels[-1]}"
+
+
+def _validate_poll(poll: PollContent, platform: str = "x") -> list[str]:
+    """Poll business rules for ``platform``, every limit from ``poll_limits`` (Story 28.8).
+
+    X messages keep their Epic 27 wording; LinkedIn messages name LinkedIn.
+    """
+    limits = poll_limits(platform)
+    is_linkedin = platform == "linkedin"
+    subject = "A LinkedIn poll" if is_linkedin else "A poll"
+    platform_suffix = "" if is_linkedin else " for X"
     messages: list[str] = []
+
     option_count = len(poll.options)
-    if option_count < _POLL_MIN_OPTIONS or option_count > _POLL_MAX_OPTIONS:
+    if option_count < limits.min_options or option_count > limits.max_options:
         messages.append(
-            f"A poll needs between {_POLL_MIN_OPTIONS} and {_POLL_MAX_OPTIONS} options."
+            f"{subject} needs between {limits.min_options} and {limits.max_options} options."
         )
+    if poll_question_chars(platform, poll.question) > limits.max_question_chars:
+        question_subject = "The LinkedIn poll question" if is_linkedin else "The poll question"
+        messages.append(
+            f"{question_subject} is over the {limits.max_question_chars} character limit"
+            f"{platform_suffix}."
+        )
+    option_subject = "LinkedIn poll option" if is_linkedin else "Poll option"
+    for index, option in enumerate(poll.options, start=1):
+        if len(option) > limits.max_option_chars:
+            messages.append(
+                f"{option_subject} {index} is over the {limits.max_option_chars} character limit"
+                f"{platform_suffix}."
+            )
+
     if poll.duration_minutes is None or poll.duration_minutes <= 0:
-        messages.append("A poll needs a duration.")
-    elif (
-        poll.duration_minutes < _POLL_MIN_DURATION_MINUTES
-        or poll.duration_minutes > _POLL_MAX_DURATION_MINUTES
-    ):
-        messages.append(
-            f"A poll duration must be between {_POLL_MIN_DURATION_MINUTES} minutes "
-            f"and {_POLL_MAX_DURATION_MINUTES} minutes."
-        )
+        messages.append(f"{subject} needs a duration.")
+    elif not limits.duration_allowed(poll.duration_minutes):
+        if limits.allowed_durations is not None:
+            labels = [limits.allowed_durations[m] for m in sorted(limits.allowed_durations)]
+            messages.append(f"{subject} must run for {_join_labels(labels)}.")
+        else:
+            messages.append(
+                f"A poll duration must be between {limits.min_duration_minutes} minutes "
+                f"and {limits.max_duration_minutes} minutes."
+            )
     return messages
 
 

@@ -23,8 +23,20 @@ vi.mock("@/lib/stores/useUIStore", () => ({
 // Stub the drafting/preview children so these tests isolate the composer's
 // branch-selection wiring (Story 27.7) without the polling machinery.
 vi.mock("@/components/campaigns/FormatDraftingIndicator", () => ({
-  FormatDraftingIndicator: ({ format }: { format: string }) => (
-    <div data-testid="drafting-indicator">drafting {format}</div>
+  FormatDraftingIndicator: ({
+    format,
+    onComplete,
+    onError,
+  }: {
+    format: string;
+    onComplete?: () => void;
+    onError?: (message: string) => void;
+  }) => (
+    <div data-testid="drafting-indicator">
+      drafting {format}
+      <button type="button" onClick={() => onComplete?.()}>finish draft</button>
+      <button type="button" onClick={() => onError?.("Drafting failed.")}>fail draft</button>
+    </div>
   ),
 }));
 vi.mock("@/components/campaigns/MediaItemsManager", () => ({
@@ -35,8 +47,8 @@ vi.mock("@/components/campaigns/MediaItemsManager", () => ({
   ),
 }));
 vi.mock("@/components/campaigns/FormatDraftPreview", () => ({
-  FormatDraftPreview: ({ format }: { format: string }) => (
-    <div data-testid="draft-preview">preview {format}</div>
+  FormatDraftPreview: ({ format, platform }: { format: string; platform?: string }) => (
+    <div data-testid="draft-preview">preview {format} {platform ?? "x"}</div>
   ),
 }));
 
@@ -788,6 +800,99 @@ describe("SocialPostEditors", () => {
 
       expect(await screen.findByTestId("media-manager-facebook_page")).toHaveTextContent("read-only");
       expect(screen.queryByRole("radiogroup", { name: "Post format for Facebook" })).not.toBeInTheDocument();
+    });
+  });
+
+  // Story 28.8: LinkedIn Poll drafting and preview in the LinkedIn section.
+  describe("LinkedIn Poll", () => {
+    function linkedinStates(postFormat = "feed", extra: Record<string, unknown> = {}) {
+      return {
+        posts: [
+          {
+            platform: "linkedin",
+            post_format: postFormat,
+            available_formats: ["feed", "multi_image", "poll"],
+            publishable_formats: ["feed", "multi_image", "poll"],
+            locked: false,
+            media_refs: [],
+            ...extra,
+          },
+        ],
+      };
+    }
+
+    it("offers Poll for LinkedIn and shows the drafting indicator after selecting it", async () => {
+      vi.mocked(campaignsApi.getPostFormats)
+        .mockResolvedValueOnce(linkedinStates() as never)
+        .mockResolvedValue(linkedinStates("poll") as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: "job-li" } as never);
+      renderEditors();
+
+      const group = await screen.findByRole("radiogroup", { name: /linkedin/i });
+      fireEvent.click(within(group).getByRole("radio", { name: "Poll" }));
+      await waitFor(() =>
+        expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "linkedin", "poll")
+      );
+      expect(await screen.findByTestId("drafting-indicator")).toHaveTextContent("drafting poll");
+      expect(screen.queryByLabelText("LinkedIn post content")).not.toBeInTheDocument();
+    });
+
+    it("shows the poll note when a LinkedIn poll has no draft and no job", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
+      renderEditors();
+      const section = await waitFor(() => {
+        const el = document.querySelector('[data-social-section="linkedin"]');
+        expect(el).not.toBeNull();
+        return el as HTMLElement;
+      });
+      expect(await within(section).findByText("Poll content is drafted automatically.")).toBeInTheDocument();
+    });
+
+    it("renders the LinkedIn poll preview with the LinkedIn platform, read-only too", async () => {
+      const drafted = linkedinStates("poll", {
+        content: { question: "Which?", options: ["a", "b"], duration_minutes: 10080 },
+      });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(drafted as never);
+      renderEditors({ readOnly: true, showLinkedInSection: false });
+
+      expect(await screen.findByTestId("draft-preview")).toHaveTextContent("preview poll linkedin");
+      expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
+      expect(screen.queryByRole("radiogroup", { name: /linkedin/i })).not.toBeInTheDocument();
+    });
+
+
+    it("replaces the drafting indicator with the LinkedIn preview when the draft completes", async () => {
+      const drafted = linkedinStates("poll", {
+        content: { question: "Which?", options: ["a", "b"], duration_minutes: 4320 },
+      });
+      vi.mocked(campaignsApi.getPostFormats)
+        .mockResolvedValueOnce(linkedinStates("poll", { job_id: "job-li" }) as never)
+        .mockResolvedValue(drafted as never);
+      renderEditors();
+
+      const indicator = await screen.findByTestId("drafting-indicator");
+      fireEvent.click(within(indicator).getByRole("button", { name: "finish draft" }));
+      expect(await screen.findByTestId("draft-preview")).toHaveTextContent("preview poll linkedin");
+      expect(campaignsApi.getPostFormats).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows a toast and refetches when the LinkedIn draft fails", async () => {
+      vi.mocked(campaignsApi.getPostFormats)
+        .mockResolvedValueOnce(linkedinStates("poll", { job_id: "job-li" }) as never)
+        .mockResolvedValue(linkedinStates("poll") as never);
+      renderEditors();
+
+      const indicator = await screen.findByTestId("drafting-indicator");
+      fireEvent.click(within(indicator).getByRole("button", { name: "fail draft" }));
+      await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Drafting failed.", "error"));
+      expect(await screen.findByText("Poll content is drafted automatically.")).toBeInTheDocument();
+    });
+
+    it("keeps a hidden LinkedIn section hidden for a poll with no draft", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
+      renderEditors({ showLinkedInSection: false });
+      await waitFor(() => expect(campaignsApi.getPostFormats).toHaveBeenCalled());
+      expect(document.querySelector('[data-social-section="linkedin"]')).toBeNull();
     });
   });
 });

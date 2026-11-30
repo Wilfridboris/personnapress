@@ -163,7 +163,15 @@ export const SocialPostEditors = forwardRef<
   const xIsMedia = isMediaPostFormat(xActiveFormat);
 
   const linkedinFormatState = formatStateFor("linkedin");
+  const linkedinActiveFormat = linkedinFormatState?.post_format ?? "feed";
   const linkedinIsMedia = isMediaPostFormat(linkedinFormatState?.post_format);
+  // LinkedIn Poll (Story 28.8): drafted by the same format job as the X poll
+  // and shown read-only through FormatDraftPreview with LinkedIn's durations.
+  const linkedinIsPoll = linkedinActiveFormat === "poll";
+  const linkedinDraftJobId = draftJobs.linkedin ?? linkedinFormatState?.job_id ?? null;
+  const linkedinContent = (linkedinFormatState?.content ?? null) as PollContent | null;
+  const linkedinHasDraft = !!linkedinContent && Object.keys(linkedinContent).length > 0;
+  const linkedinIsDrafting = !readOnly && linkedinIsPoll && !!linkedinDraftJobId && !linkedinHasDraft;
   const instagramFormatState = formatStateFor("instagram");
   const instagramIsMedia = isMediaPostFormat(instagramFormatState?.post_format);
   // Facebook Page image Story (Story 28.7) is a media format edited in the
@@ -246,6 +254,10 @@ export const SocialPostEditors = forwardRef<
   // A media-format X leg is always shown: its editor lives here even before any
   // image is selected (the legacy x_post is not its content).
   const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia;
+  // Same rule as X for a drafted LinkedIn Poll leg: the legacy linkedin_post is
+  // not its content, so a social-only poll is never hidden.
+  const showLinkedInSectionEffective =
+    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft);
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
@@ -445,11 +457,11 @@ export const SocialPostEditors = forwardRef<
         </div>
       )}
 
-      {showLinkedInSection !== false && (
+      {showLinkedInSectionEffective && (
         <div data-social-section="linkedin">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={linkedinIsMedia ? undefined : "linkedin-post"}
+              htmlFor={linkedinIsMedia || linkedinIsPoll ? undefined : "linkedin-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
               LinkedIn
@@ -474,6 +486,42 @@ export const SocialPostEditors = forwardRef<
               formatState={linkedinFormatState}
               readOnly={readOnly}
             />
+          ) : linkedinIsPoll ? (
+            linkedinIsDrafting ? (
+              <FormatDraftingIndicator
+                jobId={linkedinDraftJobId as string}
+                format="poll"
+                onComplete={() => {
+                  setDraftJobs((prev) => {
+                    const next = { ...prev };
+                    delete next.linkedin;
+                    return next;
+                  });
+                  invalidatePostFormats();
+                }}
+                onError={(message) => {
+                  setDraftJobs((prev) => {
+                    const next = { ...prev };
+                    delete next.linkedin;
+                    return next;
+                  });
+                  addToast(message, "error");
+                  invalidatePostFormats();
+                }}
+              />
+            ) : linkedinHasDraft ? (
+              <FormatDraftPreview
+                format="poll"
+                platform="linkedin"
+                content={linkedinContent}
+                validation={linkedinFormatState?.validation}
+              />
+            ) : (
+              <p className="flex items-center gap-1.5 text-sm text-graphite py-2">
+                <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                Poll content is drafted automatically.
+              </p>
+            )
           ) : (
             <>
               <textarea

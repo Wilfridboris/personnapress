@@ -121,4 +121,30 @@ describe("FormatDraftPreview", () => {
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("words LinkedIn poll durations in LinkedIn's terms (Story 28.8)", () => {
+    const { rerender } = render(
+      <FormatDraftPreview
+        format="poll"
+        platform="linkedin"
+        content={{ question: "Which?", options: ["a", "b"], duration_minutes: 10080 }}
+      />
+    );
+    expect(screen.getByText("1 week")).toBeInTheDocument();
+    rerender(
+      <FormatDraftPreview
+        format="poll"
+        platform="linkedin"
+        content={{ question: "Which?", options: ["a", "b"], duration_minutes: 20160 }}
+      />
+    );
+    expect(screen.getByText("2 weeks")).toBeInTheDocument();
+    rerender(
+      <FormatDraftPreview
+        format="poll"
+        content={{ question: "Which?", options: ["a", "b"], duration_minutes: 10080 }}
+      />
+    );
+    expect(screen.getByText("7 days")).toBeInTheDocument();
+  });
 });

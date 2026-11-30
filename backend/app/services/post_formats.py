@@ -4,8 +4,8 @@ The single backend source of truth for which Post Formats a platform may hold.
 The selector endpoint and PATCH route both read from here; the frontend never
 hardcodes its own list but fetches it via ``GET /campaigns/{id}/post-formats``.
 
-Scope: X offers Feed, Poll, Thread, and Multi-image; LinkedIn offers Feed and
-Multi-image; Instagram offers Feed, Carousel, and Story (Story 28.6); every other social platform is
+Scope: X offers Feed, Poll, Thread, and Multi-image; LinkedIn offers Feed,
+Multi-image, and Poll (Story 28.8); Instagram offers Feed, Carousel, and Story (Story 28.6); every other social platform is
 Feed-only; non-social platforms (blog/site destinations) have no selectable
 Post Format at all and return an empty list.
 
@@ -24,7 +24,7 @@ from app.db.repositories.models import PostFormat, Platform
 # from this map is non-social and offers no Post Format (empty list).
 VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
     Platform.x.value: [PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image],
-    Platform.linkedin.value: [PostFormat.feed, PostFormat.multi_image],
+    Platform.linkedin.value: [PostFormat.feed, PostFormat.multi_image, PostFormat.poll],
     Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story],
     Platform.facebook_page.value: [PostFormat.feed, PostFormat.story],
     Platform.threads.value: [PostFormat.feed],
@@ -41,13 +41,13 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 # Formats the dispatcher can actually publish today, per platform. Feed
 # everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image
 # (Story 28.4), LinkedIn multi_image (Story 28.5), Instagram story
-# (Story 28.6), and Facebook Page story (Story 28.7). A new selectable format
+# (Story 28.6), Facebook Page story (Story 28.7), and LinkedIn poll (Story 28.8). A new selectable format
 # joins this map together with its registry step and dispatcher branch.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.x.value: frozenset(
         {PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image}
     ),
-    Platform.linkedin.value: frozenset({PostFormat.feed, PostFormat.multi_image}),
+    Platform.linkedin.value: frozenset({PostFormat.feed, PostFormat.multi_image, PostFormat.poll}),
     Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.story}),
     Platform.facebook_page.value: frozenset({PostFormat.feed, PostFormat.story}),
     Platform.threads.value: frozenset({PostFormat.feed}),

@@ -733,15 +733,17 @@ async def generate_poll(
     brain_dump: str,
     brand_voice_profile: dict | None,
     voice_samples: list[dict] | None = None,
+    platform: str = "x",
 ) -> dict:
-    """Draft an X poll in the Client's voice, returning the PollContent shape.
+    """Draft a poll for ``platform`` (X or LinkedIn) in the Client's voice.
 
-    Returns ``{"question": str, "options": [str], "duration_minutes": int}``.
+    The prompt's limits come from ``platform_limits.poll_limits(platform)``
+    (Story 28.8). Returns ``{"question": str, "options": [str], "duration_minutes": int}``.
     Em-dashes are stripped. Shape validation against the registry happens in the
     caller (services/generation.py).
     """
     samples_block = _build_samples_block(voice_samples, max_count=2, prefer_short=True)
-    prompt = build_poll_prompt(brand_voice_profile, brain_dump, samples_block, HARD_LIMITS["x"])
+    prompt = build_poll_prompt(brand_voice_profile, brain_dump, samples_block, platform=platform)
 
     raw = _strip_fences((await _call(prompt, max_tokens=2048)).strip())
 

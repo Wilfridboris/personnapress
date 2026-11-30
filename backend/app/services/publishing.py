@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Mapping, Optional
 from uuid import UUID
@@ -46,6 +47,7 @@ from app.services.publish_dispatch import (
     InstagramCarouselError,
     InstagramPublishError,
     LinkedInMultiImageError,
+    LinkedInPublishError,
     XMultiImageError,
     resolve_step,
 )
@@ -69,7 +71,11 @@ from app.integrations import twitter as twitter_integration
 from app.integrations import webflow as webflow_integration
 from app.integrations import wordpress as wordpress_integration
 from app.integrations import wordpress_com as wordpress_com_integration
-from app.services.platform_limits import over_limit
+from app.services.platform_limits import (
+    LINKEDIN_POLL_DURATION_LABELS,
+    linkedin_poll_duration_enum,
+    over_limit,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1861,24 +1867,95 @@ _LI_MULTI_IMAGE_POST_PREFIX = "li_multi_image_post_"
 _LI_MULTI_IMAGE_IMAGE_MISSING = "An image in this LinkedIn Multi-image post is no longer available."
 _LI_MULTI_IMAGE_NOT_IMAGE = "A LinkedIn Multi-image post can only include images."
 _LI_MULTI_IMAGE_UNEXPECTED = "LinkedIn Multi-image publishing failed unexpectedly. Try publishing again."
+# Shared LinkedIn author and error handling (lifted from Story 28.5 into shared
+# helpers by Story 28.8; reused by Multi-image, Poll, and later Document).
 # LinkedIn refuses an organization post (403) when the app or the member lacks
 # the right to post for that page, for example without Community Management
 # approval. The fallback is the personal profile, chosen in Connections.
-_LI_MULTI_IMAGE_ORG_FORBIDDEN = (
+LINKEDIN_ORG_FORBIDDEN = (
     "LinkedIn did not allow posting to this organization page. The page may need "
     "LinkedIn Community Management approval, or your account may not be a page admin. "
     "To publish on your personal profile instead, choose your profile as the LinkedIn "
     "destination in Connections, then publish again."
 )
-_LI_MULTI_IMAGE_ORG_MISSING = (
+LINKEDIN_ORG_MISSING = (
     "This LinkedIn connection is set to post to an organization page, but no page is "
     "selected. Choose a page or your personal profile as the LinkedIn destination in "
     "Connections, then publish again."
 )
-_LI_MULTI_IMAGE_EXPIRED = (
+LINKEDIN_EXPIRED = (
     "Your LinkedIn connection has expired. Reconnect your LinkedIn account in "
     "Connections, then publish again."
 )
+# Story 28.5 names, kept so existing callers and tests read the same copy.
+_LI_MULTI_IMAGE_ORG_FORBIDDEN = LINKEDIN_ORG_FORBIDDEN
+_LI_MULTI_IMAGE_ORG_MISSING = LINKEDIN_ORG_MISSING
+_LI_MULTI_IMAGE_EXPIRED = LINKEDIN_EXPIRED
+
+
+@dataclass(frozen=True)
+class LinkedInAuthor:
+    """The resolved author of a LinkedIn post (Story 28.8 shared helper).
+
+    ``urn`` is the full author URN; ``person_id`` is the member id ("" for an
+    organization); ``org_id`` is the organization id (None for a member).
+    """
+
+    urn: str
+    person_id: str
+    org_id: Optional[str]
+
+    @property
+    def is_org(self) -> bool:
+        return self.org_id is not None
+
+
+def linkedin_publish_target(creds: dict) -> tuple[bool, Optional[str]]:
+    """Return ``(is_org, org_id)`` from LinkedIn credentials without any call.
+
+    ``is_org`` is True when the connection targets an organization page;
+    ``org_id`` is then that page id, or None when none is selected (callers
+    fail plainly with ``LINKEDIN_ORG_MISSING``, never posting to the profile).
+    """
+    is_org = creds.get("target", "personal") == "organization"
+    org_id = creds.get("org_id") if is_org else None
+    return is_org, (str(org_id) if org_id else None)
+
+
+async def resolve_linkedin_author(access_token: str, creds: dict) -> LinkedInAuthor:
+    """Resolve the post author from LinkedIn credentials (Story 28.8 shared helper).
+
+    An organization target posts as ``urn:li:organization:{org_id}`` with no
+    member lookup. An organization target without ``org_id`` raises
+    ``LinkedInPublishError(LINKEDIN_ORG_MISSING)`` and never falls back to the
+    profile. Otherwise the member id comes from one ``/v2/me`` lookup and the
+    author is ``urn:li:person:{id}``.
+    """
+    is_org, org_id = linkedin_publish_target(creds)
+    if is_org:
+        if not org_id:
+            raise LinkedInPublishError(LINKEDIN_ORG_MISSING)
+        return LinkedInAuthor(f"urn:li:organization:{org_id}", "", org_id)
+    async with httpx.AsyncClient(timeout=15.0) as li_client:
+        person_id = await linkedin_integration._get_linkedin_author_urn(access_token, li_client)
+    return LinkedInAuthor(f"urn:li:person:{person_id}", person_id, None)
+
+
+def linkedin_failure_reason(pe: PlatformError, *, is_org: bool) -> str:
+    """Plain failure reason for a LinkedIn ``PlatformError`` (Story 28.8 shared helper).
+
+    A ``LinkedInPublishError`` shows its message as is; a 403 on an
+    organization post shows the Community Management or page admin message
+    with the profile fallback; a 401 shows the reconnect message; anything else
+    reads "LinkedIn returned N: ...".
+    """
+    if isinstance(pe, LinkedInPublishError):
+        return pe.message
+    if pe.status_code == 403 and is_org:
+        return LINKEDIN_ORG_FORBIDDEN
+    if pe.status_code == 401:
+        return LINKEDIN_EXPIRED
+    return f"{pe.platform} returned {pe.status_code}: {pe.message}"
 
 
 def linkedin_permalink(urn: str) -> Optional[str]:
@@ -2012,13 +2089,11 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
         await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
         return reason
 
-    target = creds.get("target", "personal")
-    org_id = creds.get("org_id") if target == "organization" else None
-    is_org = target == "organization"
+    is_org, org_id = linkedin_publish_target(creds)
     if is_org and not org_id:
         # Never fall back to the member profile silently: the user chose a page.
         logger.warning("LinkedIn multi-image blocked campaign=%s: organization target without org_id", campaign.id)
-        return await _fail(_LI_MULTI_IMAGE_ORG_MISSING)
+        return await _fail(LINKEDIN_ORG_MISSING)
 
     async def _permalink_resolver(urn: str) -> Optional[str]:
         return linkedin_permalink(urn)
@@ -2051,19 +2126,14 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             return "already_published"
         progress = list((source.meta or {}).get("publish_progress", []))
 
-        if is_org:
-            person_id = ""
-            author = f"urn:li:organization:{org_id}"
-        else:
-            async with httpx.AsyncClient(timeout=15.0) as li_client:
-                person_id = await linkedin_integration._get_linkedin_author_urn(access_token, li_client)
-            author = f"urn:li:person:{person_id}"
+        resolved = await resolve_linkedin_author(access_token, creds)
+        author = resolved.urn
 
         step_calls = build_linkedin_multi_image_step_calls(
             access_token=access_token,
             author=author,
-            person_id=person_id,
-            org_id=org_id,
+            person_id=resolved.person_id,
+            org_id=resolved.org_id,
             images=images,
             caption=parsed.caption,
         )
@@ -2103,21 +2173,14 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             permalink_resolver=_permalink_resolver,
         )
         return "success"
-    except LinkedInMultiImageError as le:
-        logger.error("LinkedIn multi-image publish failed campaign=%s: %s", campaign.id, le.message)
-        return await _fail(le.message)
     except PlatformError as pe:
-        if pe.status_code == 403 and is_org:
-            logger.error(
-                "LinkedIn multi-image publish forbidden for organization campaign=%s: %s",
-                campaign.id, pe.message,
-            )
-            return await _fail(_LI_MULTI_IMAGE_ORG_FORBIDDEN)
-        if pe.status_code == 401:
-            logger.error("LinkedIn multi-image publish unauthorized campaign=%s", campaign.id)
-            return await _fail(_LI_MULTI_IMAGE_EXPIRED)
-        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
-        logger.error("LinkedIn multi-image publish failed campaign=%s: %s", campaign.id, reason)
+        # LinkedInMultiImageError messages are already plain; a 403 on a page,
+        # a 401, and other statuses map through the shared helper.
+        reason = linkedin_failure_reason(pe, is_org=is_org)
+        logger.error(
+            "LinkedIn multi-image publish failed campaign=%s: status=%s %s",
+            campaign.id, pe.status_code, str(pe.message)[:200],
+        )
         return await _fail(reason)
     except Exception as exc:
         logger.error(
@@ -2125,6 +2188,169 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             exc_info=True,
         )
         return await _fail(_LI_MULTI_IMAGE_UNEXPECTED)
+
+
+_LI_POLL_POST_PREFIX = "li_poll_post_"
+_LI_POLL_UNEXPECTED = "LinkedIn Poll publishing failed unexpectedly. Try publishing again."
+_LI_POLL_FORMAT_CHANGED = "This LinkedIn post is no longer a Poll. Review it and publish again."
+# Built from the limits so the wording never drifts from the accepted set. A
+# user redrafts a poll by switching the LinkedIn format to Feed and back to Poll.
+_LI_POLL_DURATION_UNSUPPORTED = (
+    "A LinkedIn poll must run for "
+    + ", ".join(LINKEDIN_POLL_DURATION_LABELS[m] for m in sorted(LINKEDIN_POLL_DURATION_LABELS)[:-1])
+    + f", or {LINKEDIN_POLL_DURATION_LABELS[max(LINKEDIN_POLL_DURATION_LABELS)]}. "
+    "Switch the LinkedIn format to Feed and back to Poll to draft it again."
+)
+
+
+async def _active_linkedin_poll_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the LinkedIn leg when its ONE active format is poll, else None (Story 28.8)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.linkedin.value, PostFormat.poll)
+
+
+def _linkedin_poll_fingerprint(author: str, question: str, options: list[str], duration: str) -> str:
+    """Hash of the author and the whole poll, so an edited poll or new author is a new plan."""
+    payload = json.dumps([author, question, duration, list(options)], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def build_linkedin_poll_step_calls(
+    *, access_token: str, author: str, question: str, options: list[str], duration: str
+) -> list[dict]:
+    """Build the ONE-step plan for a LinkedIn Poll (Story 28.8).
+
+    The step name carries a fingerprint of the author and the poll, so a
+    reconnect, a switch between profile and page, or an edited poll never
+    resumes onto an earlier post record. The question doubles as the post
+    commentary (PollContent has no separate intro text). Tokens live only in
+    kwargs, never in step names or recorded progress.
+    """
+    fp = _linkedin_poll_fingerprint(author, question, options, duration)
+    return [
+        {
+            "name": f"{_LI_POLL_POST_PREFIX}{fp}",
+            "kwargs": {
+                "access_token": access_token,
+                "author": author,
+                "question": question,
+                "options": list(options),
+                "duration": duration,
+                "commentary": question,
+            },
+        }
+    ]
+
+
+async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> str:
+    """Publish an active LinkedIn Poll leg through the resumable engine (Story 28.8).
+
+    Lock-first shape (28.6/28.7): returns ``already_published`` for a published
+    snapshot, takes the row lock, then validates and publishes the LOCKED row
+    against LinkedIn's poll rules (``LINKEDIN_POLL_LIMITS``). The author comes
+    from ``resolve_linkedin_author`` (organization page or member; an
+    organization target without a page fails plainly). A post recorded for an
+    earlier plan is stamped, never posted again. The engine stamps the post
+    URN, the feed permalink, and ``published`` on ``campaign_posts``.
+
+    Returns ``"success"``, ``"already_published"``, or a plain failure reason
+    after marking the leg ``failed``. Writes no ``PublishedPost`` row. Tokens
+    are never logged or recorded.
+    """
+    platform = Platform.linkedin.value
+    fmt = PostFormat.poll.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(poll_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("LinkedIn poll blocked campaign=%s: row changed", campaign.id)
+        return _LI_POLL_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else poll_leg
+    if _is_published(source):
+        return "already_published"
+    content = source.content or {}
+
+    guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform)
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
+        return reason
+
+    is_org, org_id = linkedin_publish_target(creds)
+    if is_org and not org_id:
+        logger.warning("LinkedIn poll blocked campaign=%s: organization target without org_id", campaign.id)
+        return await _fail(LINKEDIN_ORG_MISSING)
+
+    async def _permalink_resolver(urn: str) -> Optional[str]:
+        return linkedin_permalink(urn)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.poll, content)
+        duration = linkedin_poll_duration_enum(parsed.duration_minutes)
+        if duration is None:
+            # Validation already blocks this; never send a duration LinkedIn refuses.
+            return await _fail(_LI_POLL_DURATION_UNSUPPORTED)
+        progress = list((source.meta or {}).get("publish_progress", []))
+        # A recorded post step means LinkedIn answered 201 (even with an empty
+        # URN). A poll is posted once per leg: checked BEFORE any LinkedIn call
+        # (the author lookup included), so an expired token after a recorded
+        # 201 still stamps the leg published instead of failing it.
+        posted = [
+            record for record in progress
+            if str(record.get("step", "")).startswith(_LI_POLL_POST_PREFIX)
+        ]
+        if posted:
+            post_urn = posted[-1].get("ref") or ""
+            logger.warning(
+                "LinkedIn poll already posted campaign=%s urn=%s", campaign.id, post_urn,
+            )
+            await _stamp_published_from_earlier_plan(
+                db, campaign, platform=platform, fmt=fmt, content=content,
+                post_id=post_urn, permalink_resolver=_permalink_resolver,
+            )
+            return "already_published"
+
+        access_token = creds["access_token"]
+        author = await resolve_linkedin_author(access_token, creds)
+        step_calls = build_linkedin_poll_step_calls(
+            access_token=access_token,
+            author=author.urn,
+            question=parsed.question,
+            options=list(parsed.options),
+            duration=duration,
+        )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.poll,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except PlatformError as pe:
+        reason = linkedin_failure_reason(pe, is_org=is_org)
+        logger.error(
+            "LinkedIn poll publish failed campaign=%s: status=%s %s",
+            campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "LinkedIn poll publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_LI_POLL_UNEXPECTED)
 
 
 async def _capture_meta_post(
@@ -2730,6 +2956,11 @@ async def dispatch_publish_for_platform(
             multi_leg = await _active_linkedin_multi_image_leg(db, campaign_id)
             if multi_leg is not None:
                 return {platform: await _publish_linkedin_multi_image(db, campaign, creds, multi_leg)}
+            # An active Poll leg (Story 28.8) also routes through the engine;
+            # the poll lives on the leg, not linkedin_post.
+            poll_leg = await _active_linkedin_poll_leg(db, campaign_id)
+            if poll_leg is not None:
+                return {platform: await _publish_linkedin_poll(db, campaign, creds, poll_leg)}
             if not campaign.linkedin_post:
                 logger.debug("dispatch_publish_for_platform: skipping linkedin (null linkedin_post) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -2992,6 +3223,15 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                     if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
                         await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
                     results[platform] = await _publish_linkedin_multi_image(db, campaign, creds, multi_leg)
+                    last_linkedin_publish_time = asyncio.get_running_loop().time()
+                    continue
+                # An active Poll leg (Story 28.8): same engine route and stagger.
+                poll_leg = await _active_linkedin_poll_leg(db, campaign_id)
+                if poll_leg is not None:
+                    now = asyncio.get_running_loop().time()
+                    if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
+                        await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
+                    results[platform] = await _publish_linkedin_poll(db, campaign, creds, poll_leg)
                     last_linkedin_publish_time = asyncio.get_running_loop().time()
                     continue
                 if not campaign.linkedin_post:

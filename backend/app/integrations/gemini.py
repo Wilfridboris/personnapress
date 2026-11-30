@@ -923,15 +923,16 @@ async def generate_poll(
     brain_dump: str,
     brand_voice_profile: dict | None,
     voice_samples: list[dict] | None = None,
+    platform: str = "x",
 ) -> dict:
-    """Draft an X poll in the Client's voice, returning the PollContent shape.
+    """Draft a poll for ``platform`` (X or LinkedIn) in the Client's voice (Story 28.8).
 
     Mirrors integrations/anthropic_client.generate_poll: identical signature and
     return shape. Em-dashes are stripped. Shape validation against the registry
     happens in the caller.
     """
     samples_block = _build_samples_block(voice_samples, max_count=2, prefer_short=True)
-    prompt = build_poll_prompt(brand_voice_profile, brain_dump, samples_block, HARD_LIMITS["x"])
+    prompt = build_poll_prompt(brand_voice_profile, brain_dump, samples_block, platform=platform)
 
     response = await _client.aio.models.generate_content(
         model=_MODEL,

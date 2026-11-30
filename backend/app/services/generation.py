@@ -25,6 +25,8 @@ from app.db.repositories.campaign_posts import (
 )
 from app.db.repositories.models import Campaign, Client, Job, PostFormat
 from app.schemas.content_schemas import validate_content
+from app.services.platform_limits import nearest_poll_duration, poll_limits
+from app.services.pre_publish_validation import validate_post
 from app.services.articles import _extract_excerpt
 from app.services.publishing import _extract_meta_description
 
@@ -608,6 +610,27 @@ async def _maybe_repair_blog_voice(
         return {**voice_score, "repaired": False}
 
 
+def normalize_poll_draft(drafted, platform: str):
+    """Fit a drafted poll to ``platform``'s rules where that is lossless (Story 28.8).
+
+    Keeps at most the platform's maximum number of options and snaps the
+    duration to the closest value the platform accepts (a LinkedIn poll runs
+    1 day, 3 days, 1 week, or 2 weeks). Text is never cut: a question or option
+    over its length limit is left for a re-draft or the validation message.
+    Any other key is left untouched for the registry to judge.
+    """
+    if not isinstance(drafted, dict):
+        return drafted
+    limits = poll_limits(platform)
+    result = dict(drafted)
+    options = result.get("options")
+    if isinstance(options, list) and len(options) > limits.max_options:
+        result["options"] = options[: limits.max_options]
+    if "duration_minutes" in result:
+        result["duration_minutes"] = nearest_poll_duration(platform, result.get("duration_minutes"))
+    return result
+
+
 _FORMAT_GENERATORS = {
     PostFormat.thread: "generate_thread",
     PostFormat.poll: "generate_poll",
@@ -689,12 +712,49 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
                 "run_format_generation: drafting %s for campaign %s platform %s",
                 leg.post_format.value, campaign.id, leg.platform,
             )
+            # A poll is drafted for its own platform's rules (Story 28.8):
+            # LinkedIn and X differ on lengths and durations.
+            extra_kwargs = {"platform": leg.platform} if leg.post_format is PostFormat.poll else {}
             drafted = await _llm_with_retry(
                 fn,
                 campaign.brain_dump or "",
                 brand_voice_profile,
                 voice_samples=voice_samples,
+                **extra_kwargs,
             )
+            if leg.post_format is PostFormat.poll:
+                drafted = normalize_poll_draft(drafted, leg.platform)
+                first_violations = validate_post(leg.platform, PostFormat.poll, drafted)
+                if first_violations:
+                    # A question or option over the platform's length limit:
+                    # draft once more and keep the attempt with fewer
+                    # violations (validation then reports any remaining
+                    # overrun plainly before publish). A failed re-draft
+                    # keeps the first, usable draft.
+                    logger.info(
+                        "run_format_generation: poll draft over %s limits, drafting again",
+                        leg.platform,
+                    )
+                    try:
+                        retry = normalize_poll_draft(
+                            await _llm_with_retry(
+                                fn,
+                                campaign.brain_dump or "",
+                                brand_voice_profile,
+                                voice_samples=voice_samples,
+                                **extra_kwargs,
+                            ),
+                            leg.platform,
+                        )
+                        validate_content(leg.post_format, retry)
+                    except Exception:
+                        logger.warning(
+                            "run_format_generation: poll re-draft failed, keeping the first draft",
+                            exc_info=True,
+                        )
+                    else:
+                        if len(validate_post(leg.platform, PostFormat.poll, retry)) <= len(first_violations):
+                            drafted = retry
             # Shape-validate through the registry before writing (fails the job on violation).
             validated = validate_content(leg.post_format, drafted)
             # Write only if the leg still exists with this format and empty content.

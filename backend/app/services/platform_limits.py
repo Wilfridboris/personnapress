@@ -210,6 +210,141 @@ SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
 }
 
 
+@dataclass(frozen=True)
+class PollLimits:
+    """Poll rules for one platform (Story 28.8). Read through ``poll_limits``.
+
+    ``allowed_durations`` maps each accepted duration in minutes to a plain
+    label; when it is set, only those values are valid. Otherwise any duration
+    from ``min_duration_minutes`` to ``max_duration_minutes`` is valid.
+    ``suggested_durations`` are the values the drafting prompt offers.
+    ``question_counter`` names the counting rule for the question ("x" uses
+    X's weighted count; anything else counts characters).
+    """
+
+    min_options: int
+    max_options: int
+    max_question_chars: int
+    max_option_chars: int
+    min_duration_minutes: int
+    max_duration_minutes: int
+    allowed_durations: dict[int, str] | None
+    suggested_durations: dict[int, str]
+    question_counter: str = "plain"
+
+    def duration_allowed(self, minutes) -> bool:
+        if isinstance(minutes, bool) or not isinstance(minutes, int):
+            return False
+        if self.allowed_durations is not None:
+            return minutes in self.allowed_durations
+        return self.min_duration_minutes <= minutes <= self.max_duration_minutes
+
+
+# X poll (Stories 27.8 and 27.9): 2 to 4 options of at most 25 characters, a
+# duration from 5 minutes to 7 days, and the question is the post text (280).
+X_POLL_MIN_OPTIONS = 2
+X_POLL_MAX_OPTIONS = 4
+X_POLL_MAX_OPTION_CHARS = 25
+X_POLL_MIN_DURATION_MINUTES = 5
+X_POLL_MAX_DURATION_MINUTES = 10080
+X_POLL_SUGGESTED_DURATIONS: dict[int, str] = {
+    60: "1 hour",
+    360: "6 hours",
+    1440: "1 day",
+    4320: "3 days",
+    10080: "7 days",
+}
+
+# LinkedIn Poll (Story 28.8). Verified 2026-11-30 against
+# https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/poll-post-api
+# (page versions li-lms-2026-01 to 2026-11, updated 2026-04-30; LinkedIn-Version
+# 202602 is in range): question max 140 characters, 2 to 4 options, option text
+# max 30 characters, duration ONE_DAY, THREE_DAYS, SEVEN_DAYS, or FOURTEEN_DAYS,
+# non-sponsored only, w_member_social (member) or w_organization_social
+# (organization), and poll content cannot be updated after publishing.
+LINKEDIN_POLL_MIN_OPTIONS = 2
+LINKEDIN_POLL_MAX_OPTIONS = 4
+LINKEDIN_POLL_MAX_QUESTION_CHARS = 140
+LINKEDIN_POLL_MAX_OPTION_CHARS = 30
+# Stored minutes -> LinkedIn PollDuration enum value.
+LINKEDIN_POLL_DURATION_ENUMS: dict[int, str] = {
+    1440: "ONE_DAY",
+    4320: "THREE_DAYS",
+    10080: "SEVEN_DAYS",
+    20160: "FOURTEEN_DAYS",
+}
+# Stored minutes -> the label LinkedIn uses ("one week", "two weeks").
+LINKEDIN_POLL_DURATION_LABELS: dict[int, str] = {
+    1440: "1 day",
+    4320: "3 days",
+    10080: "1 week",
+    20160: "2 weeks",
+}
+
+X_POLL_LIMITS = PollLimits(
+    min_options=X_POLL_MIN_OPTIONS,
+    max_options=X_POLL_MAX_OPTIONS,
+    max_question_chars=HARD_LIMITS["x"],
+    max_option_chars=X_POLL_MAX_OPTION_CHARS,
+    min_duration_minutes=X_POLL_MIN_DURATION_MINUTES,
+    max_duration_minutes=X_POLL_MAX_DURATION_MINUTES,
+    allowed_durations=None,
+    suggested_durations=X_POLL_SUGGESTED_DURATIONS,
+    question_counter="x",
+)
+LINKEDIN_POLL_LIMITS = PollLimits(
+    min_options=LINKEDIN_POLL_MIN_OPTIONS,
+    max_options=LINKEDIN_POLL_MAX_OPTIONS,
+    max_question_chars=LINKEDIN_POLL_MAX_QUESTION_CHARS,
+    max_option_chars=LINKEDIN_POLL_MAX_OPTION_CHARS,
+    min_duration_minutes=min(LINKEDIN_POLL_DURATION_ENUMS),
+    max_duration_minutes=max(LINKEDIN_POLL_DURATION_ENUMS),
+    allowed_durations=LINKEDIN_POLL_DURATION_LABELS,
+    suggested_durations=LINKEDIN_POLL_DURATION_LABELS,
+)
+
+# Poll rules per platform. A platform without an entry falls back to X's rules
+# (the first poll platform), so the Epic 27 behaviour is unchanged.
+POLL_LIMITS: dict[str, PollLimits] = {
+    "x": X_POLL_LIMITS,
+    "linkedin": LINKEDIN_POLL_LIMITS,
+}
+
+
+def poll_limits(platform: str) -> PollLimits:
+    """Return the poll rules for ``platform`` (X's rules when it has none)."""
+    return POLL_LIMITS.get(platform, X_POLL_LIMITS)
+
+
+def poll_question_chars(platform: str, question: str) -> int:
+    """Count a poll question the way ``platform`` counts it."""
+    if poll_limits(platform).question_counter == "x":
+        return count_chars("x", question)
+    return len(question or "")
+
+
+def linkedin_poll_duration_enum(duration_minutes) -> str | None:
+    """Return LinkedIn's PollDuration value for stored minutes, or None when not accepted."""
+    if isinstance(duration_minutes, bool) or not isinstance(duration_minutes, int):
+        return None
+    return LINKEDIN_POLL_DURATION_ENUMS.get(duration_minutes)
+
+
+def nearest_poll_duration(platform: str, duration_minutes) -> int:
+    """Snap a drafted duration to the closest value the platform accepts.
+
+    Used by poll drafting only, so a model that picks an X duration for a
+    LinkedIn poll still yields a publishable draft. Never used on user edits.
+    """
+    limits = poll_limits(platform)
+    choices = sorted(limits.allowed_durations or limits.suggested_durations)
+    if isinstance(duration_minutes, bool) or not isinstance(duration_minutes, int):
+        return choices[0]
+    if limits.duration_allowed(duration_minutes):
+        return duration_minutes
+    return min(choices, key=lambda value: (abs(value - duration_minutes), value))
+
+
 def image_url_extension(url: str) -> str:
     """Return the lowercase file extension of an image URL, or "" when it has none.
 

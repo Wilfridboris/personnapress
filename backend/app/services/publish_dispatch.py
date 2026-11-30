@@ -465,7 +465,19 @@ async def x_multi_image_step(
     raise ValueError(f"unknown x multi_image step action: {action}")
 
 
-class LinkedInMultiImageError(PlatformError):
+class LinkedInPublishError(PlatformError):
+    """A LinkedIn publish failure whose ``message`` is already plain language (Story 28.8).
+
+    Shared by every LinkedIn rich-format publisher (Multi-image, Poll, and
+    later Document): the publisher shows the message alone instead of an
+    internal status code.
+    """
+
+    def __init__(self, message: str):
+        super().__init__("LinkedIn", 422, message)
+
+
+class LinkedInMultiImageError(LinkedInPublishError):
     """A LinkedIn Multi-image failure whose ``message`` is already plain language.
 
     Raised for problems PersonnaPress detects itself (an image that cannot be
@@ -473,9 +485,6 @@ class LinkedInMultiImageError(PlatformError):
     LinkedIn will not let this connection post to, so the publisher shows the
     message alone instead of an internal status code.
     """
-
-    def __init__(self, message: str):
-        super().__init__("LinkedIn", 422, message)
 
 
 # Plain refusals for one image. ``{image}`` is "Image N" when the position is
@@ -694,3 +703,27 @@ async def linkedin_multi_image_step(
         )
         return PublishStepResult(ref=post_urn, extra={"image_urns": list(image_urns)})
     raise ValueError(f"unknown linkedin multi_image step action: {action}")
+
+
+@register_step(Platform.linkedin.value, PostFormat.poll)
+async def linkedin_poll_step(
+    access_token: str,
+    author: str,
+    question: str,
+    options: list[str],
+    duration: str,
+    commentary: str = "",
+) -> PublishStepResult:
+    """Publish ONE non-sponsored LinkedIn Poll (Story 28.8).
+
+    Thin step: wraps ``linkedin_integration.create_poll_post`` (one
+    ``/rest/posts`` call) and lifts the post URN into ``PublishStepResult``.
+    ``duration`` is already LinkedIn's PollDuration value. Holds no
+    orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if not author or not question or not options or not duration:
+        raise ValueError("linkedin poll step needs an author, question, options, and duration")
+    post_urn = await linkedin_integration.create_poll_post(
+        access_token, author, question, list(options), duration, commentary
+    )
+    return PublishStepResult(ref=post_urn, extra={"duration": duration})

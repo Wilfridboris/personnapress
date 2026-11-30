@@ -15,8 +15,20 @@ const POLL_DURATION_LABELS: Record<number, string> = {
   10080: "7 days",
 };
 
-function durationLabel(minutes: number): string {
-  if (POLL_DURATION_LABELS[minutes]) return POLL_DURATION_LABELS[minutes];
+// LinkedIn names its poll durations in its own terms (Story 28.8): one day,
+// three days, one week, two weeks. The allowed set is enforced by the backend.
+const LINKEDIN_POLL_DURATION_LABELS: Record<number, string> = {
+  1440: "1 day",
+  4320: "3 days",
+  10080: "1 week",
+  20160: "2 weeks",
+};
+
+export type PollPreviewPlatform = "x" | "linkedin";
+
+function durationLabel(minutes: number, platform: PollPreviewPlatform = "x"): string {
+  const labels = platform === "linkedin" ? LINKEDIN_POLL_DURATION_LABELS : POLL_DURATION_LABELS;
+  if (labels[minutes]) return labels[minutes];
   if (minutes % 1440 === 0) {
     const days = minutes / 1440;
     return days === 1 ? "1 day" : `${days} days`;
@@ -37,6 +49,8 @@ interface FormatDraftPreviewProps {
    * this from the post-formats query and never re-derives the rules.
    */
   validation?: PostValidation | null;
+  /** Platform the poll publishes to; sets the duration wording (default X). */
+  platform?: PollPreviewPlatform;
 }
 
 /**
@@ -74,7 +88,7 @@ function ValidationMessages({ validation }: { validation?: PostValidation | null
  * posts with per-post character counts; poll renders question, options, and
  * duration. Paper Style throughout: rounded-none, bottom borders, mono labels.
  */
-export function FormatDraftPreview({ format, content, validation }: FormatDraftPreviewProps) {
+export function FormatDraftPreview({ format, content, validation, platform = "x" }: FormatDraftPreviewProps) {
   if (format === "thread") {
     const posts = (content as ThreadContent | undefined)?.posts ?? [];
     if (posts.length === 0) return null;
@@ -146,7 +160,7 @@ export function FormatDraftPreview({ format, content, validation }: FormatDraftP
           <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">
             Duration
           </p>
-          <p className="text-sm font-mono text-ink">{durationLabel(poll.duration_minutes)}</p>
+          <p className="text-sm font-mono text-ink">{durationLabel(poll.duration_minutes, platform)}</p>
         </div>
       )}
     </div>

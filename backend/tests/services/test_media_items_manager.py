@@ -40,7 +40,8 @@ def _gate_linkedin_multi_image():
     """
     return patch.dict(
         "app.services.post_formats.PUBLISHABLE_FORMATS_BY_PLATFORM",
-        {"linkedin": frozenset({PostFormat.feed})},
+        # Poll stays publishable (Story 28.8) so only multi_image is gated.
+        {"linkedin": frozenset({PostFormat.feed, PostFormat.poll})},
     )
 
 
@@ -1262,7 +1263,7 @@ async def test_format_switch_commits_once_and_includes_validation():
     assert resp.validation is not None
     assert resp.validation.messages == ["A LinkedIn Multi-image post needs between 2 and 20 images."]
     # Story 28.5: LinkedIn Multi-image is publishable.
-    assert resp.publishable_formats == ["feed", "multi_image"]
+    assert resp.publishable_formats == ["feed", "multi_image", "poll"]  # Story 28.8 adds poll
     assert resp.publish_ready is True
 
 

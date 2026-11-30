@@ -141,6 +141,53 @@ def _error_message(resp: httpx.Response, fallback: str) -> str:
     return fallback
 
 
+_REST_POSTS_URL = "https://api.linkedin.com/rest/posts"
+_EXPIRED_MESSAGE = "LinkedIn connection expired. Reconnect your LinkedIn account in Connections."
+
+
+def _rest_post_headers(access_token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {access_token}",
+        "LinkedIn-Version": "202602",
+        "X-Restli-Protocol-Version": "2.0.0",
+        "Content-Type": "application/json",
+    }
+
+
+async def _create_rest_post(access_token: str, author: str, commentary: str, content: dict, fallback: str) -> str:
+    """Create ONE non-sponsored ``/rest/posts`` post with ``content``. Returns the post URN.
+
+    Shared by Multi-image (Story 28.5) and Poll (Story 28.8); Document
+    (Story 28.10) can reuse it. ``author`` is the full author URN. A 401 raises
+    the plain reconnect message; any other non-201 carries LinkedIn's
+    ``message`` (else ``fallback``). The URN comes from ``x-restli-id`` and may
+    be empty when LinkedIn omits the header.
+    """
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            _REST_POSTS_URL,
+            headers=_rest_post_headers(access_token),
+            json={
+                "author": author,
+                "commentary": commentary or "",
+                "visibility": "PUBLIC",
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
+                "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
+                "content": content,
+            },
+        )
+    if resp.status_code == 401:
+        raise PlatformError("LinkedIn", 401, _EXPIRED_MESSAGE)
+    if resp.status_code != 201:
+        raise PlatformError("LinkedIn", resp.status_code, _error_message(resp, fallback))
+    return resp.headers.get("x-restli-id", "")
+
+
 async def create_multi_image_post(
     access_token: str,
     author: str,
@@ -162,34 +209,46 @@ async def create_multi_image_post(
         if alt_text and alt_text.strip():
             entry["altText"] = alt_text.strip()
         entries.append(entry)
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            "https://api.linkedin.com/rest/posts",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "LinkedIn-Version": "202602",
-                "X-Restli-Protocol-Version": "2.0.0",
-                "Content-Type": "application/json",
-            },
-            json={
-                "author": author,
-                "commentary": text or "",
-                "visibility": "PUBLIC",
-                "distribution": {
-                    "feedDistribution": "MAIN_FEED",
-                    "targetEntities": [],
-                    "thirdPartyDistributionChannels": [],
-                },
-                "lifecycleState": "PUBLISHED",
-                "isReshareDisabledByAuthor": False,
-                "content": {"multiImage": {"images": entries}},
-            },
-        )
-    if resp.status_code == 401:
-        raise PlatformError("LinkedIn", 401, "LinkedIn connection expired. Reconnect your LinkedIn account in Connections.")
-    if resp.status_code != 201:
-        raise PlatformError("LinkedIn", resp.status_code, _error_message(resp, "multi-image post creation failed"))
-    return resp.headers.get("x-restli-id", "")
+    return await _create_rest_post(
+        access_token, author, text, {"multiImage": {"images": entries}}, "multi-image post creation failed"
+    )
+
+
+# Characters LinkedIn's "little" text format reserves in ``commentary``; each is
+# escaped with a backslash so a question like "Which tool (if any)?" posts as typed.
+_LITTLE_TEXT_RESERVED = frozenset("\\|{}@[]()<>#*_~")
+
+
+def escape_little_text(text: str) -> str:
+    """Escape LinkedIn little text reserved characters in post commentary."""
+    return "".join(f"\\{ch}" if ch in _LITTLE_TEXT_RESERVED else ch for ch in (text or ""))
+
+
+async def create_poll_post(
+    access_token: str,
+    author: str,
+    question: str,
+    options: list[str],
+    duration: str,
+    commentary: str,
+) -> str:
+    """Create ONE non-sponsored LinkedIn Poll post (Story 28.8). Returns the post URN.
+
+    Shape verified 2026-11-30 against the Poll API docs: ``POST /rest/posts``
+    with ``content.poll {question, options[{text}], settings{duration}}``,
+    where ``duration`` is ONE_DAY, THREE_DAYS, SEVEN_DAYS, or FOURTEEN_DAYS;
+    201 with the post id in ``x-restli-id``. Vote selection stays LinkedIn's
+    default (single vote); poll content cannot be updated after creation.
+    """
+    poll = {
+        "question": question,
+        "options": [{"text": option} for option in options],
+        "settings": {"duration": duration},
+    }
+    # The commentary is little text; the poll question and options are plain.
+    return await _create_rest_post(
+        access_token, author, escape_little_text(commentary), {"poll": poll}, "poll post creation failed"
+    )
 
 
 async def create_ugc_post(access_token: str, blog_html: str, linkedin_text: str, org_id: str | None = None) -> str:

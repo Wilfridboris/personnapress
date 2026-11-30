@@ -7,6 +7,8 @@ so that prompt changes need only be made in one place.
 import json
 import re
 
+from app.services.platform_limits import poll_limits
+
 
 _DEFAULT_VOICE = (
     "professional, clear, and authoritative tone; moderate cadence; avoid jargon"
@@ -797,7 +799,7 @@ RULES:
 - Write in the Client's brand voice above: punchier and more compressed than long-form, shorter sentences.
 - Each post advances one idea. Do not number the posts and do not add "1/" style counters.
 - No hashtags walls, no link CTAs, no emoji.
-- Never use an em-dash (--) or double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
+- Never use an em-dash or a double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
 - Never use exclamation marks.
 
 Return ONLY a valid JSON object (no markdown):
@@ -818,11 +820,11 @@ BRAND VOICE PROFILE:
 
 RULES:
 - Write one clear question under {x_limit} characters that invites a quick opinion.
-- Provide between 2 and 4 concise options. Each option is a short phrase, not a sentence, and under 25 characters.
-- Choose a sensible "duration_minutes" from these X poll durations: 60 (1 hour), 360 (6 hours), 1440 (1 day), 4320 (3 days), or 10080 (7 days). Pick the one that fits the question.
+- Provide between {min_options} and {max_options} concise options. Each option is a short phrase, not a sentence, and at most {max_option_chars} characters.
+- Choose a sensible "duration_minutes" from these X poll durations: {durations}. Pick the one that fits the question.
 - Write in the Client's brand voice above: punchier and more compressed than long-form.
 - No hashtags, no emoji.
-- Never use an em-dash (--) or double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
+- Never use an em-dash or a double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
 - Never use exclamation marks.
 
 Return ONLY a valid JSON object (no markdown):
@@ -832,6 +834,40 @@ Return ONLY a valid JSON object (no markdown):
   "duration_minutes": 1440
 }}
 """
+
+
+_LINKEDIN_POLL_PROMPT = """You are an expert LinkedIn writer composing a poll for one professional.
+
+BRAND VOICE PROFILE:
+{bvp_json}
+{linkedin_voice_section}{samples_block}
+{brain_dump_section}TASK: Write one LinkedIn poll in the Client's brand voice.
+
+RULES:
+- Write one clear professional question of at most {max_question_chars} characters that invites a quick opinion from peers.
+- Provide between {min_options} and {max_options} options. Each option is a short phrase, not a sentence, and at most {max_option_chars} characters.
+- Choose "duration_minutes" from these LinkedIn poll durations only: {durations}. Pick the one that fits the question.
+- Do not ask for political opinions, health information, or other sensitive personal data.
+- Write in the Client's brand voice above.
+- No hashtags, no emoji.
+- Never use an em-dash or a double-dash. Rewrite any sentence that would need one so it flows naturally without any dash form.
+- Never use exclamation marks.
+
+Return ONLY a valid JSON object (no markdown):
+{{
+  "question": "<the poll question>",
+  "options": ["<option 1>", "<option 2>"],
+  "duration_minutes": {example_duration}
+}}
+"""
+
+
+def _poll_duration_choices(durations: dict[int, str]) -> str:
+    """Render "60 (1 hour), 360 (6 hours), or 10080 (7 days)" from a limits map."""
+    parts = [f"{minutes} ({label})" for minutes, label in sorted(durations.items())]
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])}, or {parts[-1]}"
 
 
 def build_thread_prompt(
@@ -859,20 +895,48 @@ def build_poll_prompt(
     bvp: dict | None,
     brain_dump: str,
     samples_block: str,
-    x_limit: int,
+    x_limit: int | None = None,
+    *,
+    platform: str = "x",
 ) -> str:
-    """Build the poll drafting prompt, injecting X-surface brand voice (Story 27.7)."""
+    """Build the poll drafting prompt for ``platform`` (Stories 27.7 and 28.8).
+
+    Every limit in the prompt comes from ``platform_limits.poll_limits``. X
+    keeps its Epic 27 template and X-surface voice; LinkedIn gets its own
+    template with LinkedIn-surface voice and LinkedIn's four durations.
+    """
+    limits = poll_limits(platform)
     bvp = bvp or {}
     bvp_json = json.dumps({k: v for k, v in bvp.items() if k != "voice_brief"}) if bvp else _DEFAULT_VOICE
+    brain_dump_section = f"BRAIN DUMP (the source ideas):\n{brain_dump}\n\n" if brain_dump and brain_dump.strip() else ""
+    samples = (samples_block + "\n") if samples_block else ""
+    if platform == "linkedin":
+        durations = limits.allowed_durations or limits.suggested_durations
+        li_built = build_voice_for_surface(bvp, "linkedin")
+        return _LINKEDIN_POLL_PROMPT.format(
+            bvp_json=bvp_json,
+            linkedin_voice_section=f"{li_built}\n" if li_built else "",
+            samples_block=samples,
+            brain_dump_section=brain_dump_section,
+            max_question_chars=limits.max_question_chars,
+            min_options=limits.min_options,
+            max_options=limits.max_options,
+            max_option_chars=limits.max_option_chars,
+            durations=_poll_duration_choices(durations),
+            example_duration=sorted(durations)[len(durations) // 2],
+        )
     x_built = build_voice_for_surface(bvp, "x")
     x_voice_section = f"{x_built}\n" if x_built else ""
-    brain_dump_section = f"BRAIN DUMP (the source ideas):\n{brain_dump}\n\n" if brain_dump and brain_dump.strip() else ""
     return _POLL_PROMPT.format(
         bvp_json=bvp_json,
         x_voice_section=x_voice_section,
-        samples_block=(samples_block + "\n") if samples_block else "",
+        samples_block=samples,
         brain_dump_section=brain_dump_section,
-        x_limit=x_limit,
+        x_limit=x_limit if x_limit is not None else limits.max_question_chars,
+        min_options=limits.min_options,
+        max_options=limits.max_options,
+        max_option_chars=limits.max_option_chars,
+        durations=_poll_duration_choices(limits.suggested_durations),
     )
 
 
