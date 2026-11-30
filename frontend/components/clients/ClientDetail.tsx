@@ -205,14 +205,30 @@ export function ClientDetail({ client }: Props) {
   const fileUploadRef = useRef<FileUploadPanelHandle>(null);
 
   const [voiceSamples, setVoiceSamples] = useState<VoiceSample[]>(client.voice_samples ?? []);
+  const [sampleError, setSampleError] = useState<string | null>(null);
+  // router.refresh() re-renders the server page with a fresh client but keeps
+  // useState, so re-seed the local list whenever the server copy changes.
+  // Otherwise a rescan leaves stale rows whose indexes no longer match the server.
+  const [samplesFromServer, setSamplesFromServer] = useState(client.voice_samples);
+  if (client.voice_samples !== samplesFromServer) {
+    setSamplesFromServer(client.voice_samples);
+    setVoiceSamples(client.voice_samples ?? []);
+  }
   const handleDeleteSample = async (index: number) => {
+    const target = voiceSamples[index];
+    if (!target) return;
     const prev = voiceSamples;
+    setSampleError(null);
     setVoiceSamples(s => s.filter((_, i) => i !== index));
     try {
-      await clientsApi.deleteSample(client.id, index);
+      // Sending the text lets the server refuse (409) if the sample at this
+      // index changed since the page loaded, instead of deleting another one.
+      await clientsApi.deleteSample(client.id, index, target.text);
       queryClient.invalidateQueries({ queryKey: ["client", client.id] });
     } catch {
       setVoiceSamples(prev);
+      setSampleError("This sample could not be deleted. The list was refreshed, please try again.");
+      router.refresh();
     }
   };
 
@@ -457,6 +473,11 @@ export function ClientDetail({ client }: Props) {
         <p id="samples-heading" className="text-xs font-sans uppercase tracking-widest text-ink mb-4">
           Writing samples
         </p>
+        {sampleError && (
+          <p role="alert" className="text-sm text-danger mb-3">
+            {sampleError}
+          </p>
+        )}
         {voiceSamples.length === 0 ? (
           <p className="text-sm text-graphite">
             No writing samples stored yet. Rescan your website or add questionnaire samples to collect some.

@@ -265,6 +265,29 @@ def _trim_to_sentence_boundary(text: str, min_len: int, max_len: int) -> str:
     return ""
 
 
+VOICE_SAMPLES_CAP = 12
+
+
+def merge_voice_samples(
+    existing: Optional[list],
+    new_samples: list[dict],
+    replace_source: str,
+) -> Optional[list[dict]]:
+    """Replace the ``replace_source`` entries of ``existing`` with ``new_samples``.
+
+    Entries from other sources are preserved and kept first (they are the user's
+    own words), then the new entries fill the remaining room so the stored list
+    never exceeds ``VOICE_SAMPLES_CAP``. Returns None when nothing is left, so the
+    column stays NULL like a legacy client.
+    """
+    preserved = [
+        s for s in (existing or [])
+        if isinstance(s, dict) and s.get("source") != replace_source
+    ]
+    merged = (preserved + list(new_samples))[:VOICE_SAMPLES_CAP]
+    return merged or None
+
+
 def select_voice_samples(
     texts: list[tuple[str, str]],
 ) -> list[dict]:

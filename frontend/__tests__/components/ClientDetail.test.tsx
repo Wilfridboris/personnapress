@@ -4,8 +4,9 @@ import { ClientDetail } from "@/components/clients/ClientDetail";
 import type { ClientResponse } from "@/lib/types";
 
 // Mock next/navigation
+const mockRefresh = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), refresh: mockRefresh }),
 }));
 
 // Mock next/link — renders a plain anchor
@@ -23,6 +24,7 @@ vi.mock("@/lib/api", () => ({
     patch: vi.fn(),
     delete: vi.fn(),
     ingest: vi.fn(),
+    deleteSample: vi.fn(),
   },
 }));
 
@@ -82,6 +84,8 @@ function makeClient(overrides: Partial<ClientResponse> = {}): ClientResponse {
     brand_voice_profile: { summary: "test voice", low_confidence: false } as never,
     job_id: null,
     campaign_count: 2,
+    voice_samples: null,
+    created_at: "2026-01-01T00:00:00Z",
     ...overrides,
   };
 }
@@ -148,5 +152,69 @@ describe("ClientDetail – Refresh voice profile button", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("Network failure");
     });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+describe("ClientDetail – Writing samples (Story 26.3)", () => {
+  const samples = [
+    { text: "First sample from the website.", source: "scrape" as const, added_at: "2026-09-01T00:00:00Z" },
+    { text: "Second sample from the questionnaire.", source: "questionnaire" as const, added_at: "2026-09-01T00:00:00Z" },
+    { text: "Third sample from a voice note.", source: "transcript" as const, added_at: "2026-09-01T00:00:00Z" },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockStoreState.clients = [];
+    mockUseJobStatus.mockReturnValue({ job: null });
+  });
+
+  it("shows the quiet empty state when no samples are stored", () => {
+    render(<ClientDetail client={makeClient({ voice_samples: null })} />);
+    expect(
+      screen.getByText("No writing samples stored yet. Rescan your website or add questionnaire samples to collect some."),
+    ).toBeInTheDocument();
+  });
+
+  it("renders each sample with its plain-language source label", () => {
+    render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+    expect(screen.getByText("Website")).toBeInTheDocument();
+    expect(screen.getByText("Questionnaire")).toBeInTheDocument();
+    expect(screen.getByText("Voice note")).toBeInTheDocument();
+    expect(screen.getByText("Second sample from the questionnaire.")).toBeInTheDocument();
+  });
+
+  it("deletes after inline confirmation, sending the index and the sample text", async () => {
+    vi.mocked(clientsApi.deleteSample).mockResolvedValue(undefined);
+    render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete this writing sample" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+
+    await waitFor(() => {
+      expect(clientsApi.deleteSample).toHaveBeenCalledWith("client-abc", 1, "Second sample from the questionnaire.");
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Second sample from the questionnaire.")).not.toBeInTheDocument();
+    });
+  });
+
+  it("restores the row, explains, and refreshes when the delete is refused", async () => {
+    vi.mocked(clientsApi.deleteSample).mockRejectedValue(new Error("SAMPLE_CHANGED"));
+    render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete this writing sample" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be deleted");
+    expect(screen.getByText("First sample from the website.")).toBeInTheDocument();
+    expect(mockRefresh).toHaveBeenCalled();
+  });
+
+  it("re-seeds the list when the server sends new samples (after a rescan)", () => {
+    const { rerender } = render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+    const rescanned = [{ text: "Fresh sample after rescan.", source: "scrape" as const, added_at: "2026-10-01T00:00:00Z" }];
+    rerender(<ClientDetail client={makeClient({ voice_samples: rescanned })} />);
+    expect(screen.getByText("Fresh sample after rescan.")).toBeInTheDocument();
+    expect(screen.queryByText("First sample from the website.")).not.toBeInTheDocument();
   });
 });

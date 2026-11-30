@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Union
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +56,25 @@ _INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid ses
 _NOT_FOUND = {"error": {"code": "CLIENT_NOT_FOUND", "message": "Client not found.", "detail": {}}}
 _FORBIDDEN = {"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}}
 _SAMPLE_NOT_FOUND = {"error": {"code": "SAMPLE_NOT_FOUND", "message": "Writing sample not found.", "detail": {}}}
+_SAMPLE_CHANGED = {
+    "error": {
+        "code": "SAMPLE_CHANGED",
+        "message": "Your writing samples changed since this page loaded. Refresh and try again.",
+        "detail": {},
+    }
+}
+
+
+class VoiceSampleDeleteRequest(BaseModel):
+    """Optional body for DELETE /clients/{id}/voice-samples/{index}.
+
+    ``text`` is the sample the caller believes sits at ``index``. Samples are
+    addressed by position, and a rescan or questionnaire run can reorder or
+    replace them between page load and delete, so the server refuses (409)
+    rather than deleting a different sample than the one the user clicked.
+    """
+
+    text: str
 
 
 def _extract_domain(url: str) -> str:
@@ -522,10 +541,15 @@ async def patch_roadmap_config(
 async def delete_voice_sample(
     client_id: uuid.UUID,
     index: int,
+    body: VoiceSampleDeleteRequest | None = Body(default=None),
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Delete a single voice sample by its 0-based index in client.voice_samples."""
+    """Delete a single voice sample by its 0-based index in client.voice_samples.
+
+    When the body carries the expected sample ``text`` and the stored sample at
+    ``index`` differs, nothing is deleted and 409 SAMPLE_CHANGED is returned.
+    """
     try:
         user_id = uuid.UUID(current_user["user_id"])
     except (ValueError, KeyError):
@@ -538,6 +562,12 @@ async def delete_voice_sample(
     samples: list = list(client.voice_samples or [])
     if index < 0 or index >= len(samples):
         raise HTTPException(status_code=404, detail=_SAMPLE_NOT_FOUND)
+
+    if body is not None:
+        stored = samples[index]
+        stored_text = stored.get("text") if isinstance(stored, dict) else None
+        if stored_text != body.text:
+            raise HTTPException(status_code=409, detail=_SAMPLE_CHANGED)
 
     samples.pop(index)
     await update_client(db, client_id, voice_samples=samples if samples else None)

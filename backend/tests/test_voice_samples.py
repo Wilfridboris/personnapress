@@ -328,43 +328,167 @@ def test_social_standalone_prompt_contains_samples_block():
     assert "WRITING SAMPLES" in prompt
 
 
-# ── Rescan semantics ──────────────────────────────────────────────────────────
+# ── Rescan semantics (merge_voice_samples, used by both workers) ─────────────
+
+def _sample(text, source):
+    return {"text": text, "source": source, "added_at": "2026-01-01T00:00:00Z"}
+
 
 def test_rescan_preserves_questionnaire_and_transcript_samples():
     """Rescan replaces scrape entries but preserves questionnaire/transcript."""
-    questionnaire_sample = {"text": "Questionnaire text here.", "source": "questionnaire", "added_at": "2026-01-01T00:00:00Z"}
-    transcript_sample = {"text": "Transcript text here.", "source": "transcript", "added_at": "2026-01-01T00:00:00Z"}
-    scrape_sample = {"text": "Old scraped text.", "source": "scrape", "added_at": "2026-01-01T00:00:00Z"}
+    from app.services.ingestion import merge_voice_samples
 
-    existing = [questionnaire_sample, transcript_sample, scrape_sample]
-
-    # Simulate the rescan logic from ingest.py
-    new_scrape = [{"text": "New scraped text.", "source": "scrape", "added_at": "2026-09-08T00:00:00Z"}]
-    preserved = [s for s in existing if isinstance(s, dict) and s.get("source") != "scrape"]
-    updated = preserved + new_scrape
+    existing = [
+        _sample("Questionnaire text here.", "questionnaire"),
+        _sample("Transcript text here.", "transcript"),
+        _sample("Old scraped text.", "scrape"),
+    ]
+    new_scrape = [_sample("New scraped text.", "scrape")]
+    updated = merge_voice_samples(existing, new_scrape, replace_source="scrape")
 
     sources = [s["source"] for s in updated]
-    assert "questionnaire" in sources
-    assert "transcript" in sources
-    # Old scrape gone, new scrape present
+    assert sources == ["questionnaire", "transcript", "scrape"]
     texts = [s["text"] for s in updated]
     assert "Old scraped text." not in texts
     assert "New scraped text." in texts
 
 
-def test_failed_rescan_preserves_all_samples():
-    """On failure (no new samples), existing samples must be preserved."""
-    existing = [
-        {"text": "Existing sample.", "source": "scrape", "added_at": "2026-01-01T00:00:00Z"},
-        {"text": "Q sample.", "source": "questionnaire", "added_at": "2026-01-01T00:00:00Z"},
-    ]
+def test_rescan_with_no_new_scrape_samples_drops_only_scrape():
+    """A successful rescan that finds nothing replaces scrape entries with nothing."""
+    from app.services.ingestion import merge_voice_samples
 
-    # Failure case: new_scrape_samples is empty (exception caught), preserved logic runs
-    new_scrape_samples: list[dict] = []
-    preserved = [s for s in existing if isinstance(s, dict) and s.get("source") != "scrape"]
-    # When new_scrape_samples is empty, voice_samples = preserved or None
-    result = preserved + new_scrape_samples if new_scrape_samples else preserved or None
-    # The questionnaire sample must survive; scrape sample gone (replace logic) but if no new
-    # scrape samples, only preserved (non-scrape) survive
-    assert result is not None
-    assert any(s["source"] == "questionnaire" for s in result)
+    existing = [_sample("Existing sample.", "scrape"), _sample("Q sample.", "questionnaire")]
+    result = merge_voice_samples(existing, [], replace_source="scrape")
+    assert result == [_sample("Q sample.", "questionnaire")]
+
+
+def test_merge_returns_none_when_nothing_left():
+    """Legacy-shaped NULL column when no samples remain."""
+    from app.services.ingestion import merge_voice_samples
+
+    assert merge_voice_samples([_sample("Old.", "scrape")], [], replace_source="scrape") is None
+    assert merge_voice_samples(None, [], replace_source="scrape") is None
+
+
+def test_merge_caps_total_at_12_keeping_user_authored_first():
+    """AC 1: stored samples never exceed 12; non-replaced (user) samples win the room."""
+    from app.services.ingestion import VOICE_SAMPLES_CAP, merge_voice_samples
+
+    existing = [_sample(f"Q{i}", "questionnaire") for i in range(5)]
+    new_scrape = [_sample(f"S{i}", "scrape") for i in range(12)]
+    merged = merge_voice_samples(existing, new_scrape, replace_source="scrape")
+    assert VOICE_SAMPLES_CAP == 12
+    assert len(merged) == 12
+    assert [s["text"] for s in merged[:5]] == [f"Q{i}" for i in range(5)]
+    assert [s["text"] for s in merged[5:]] == [f"S{i}" for i in range(7)]
+
+
+def test_merge_ignores_non_dict_entries():
+    from app.services.ingestion import merge_voice_samples
+
+    merged = merge_voice_samples(["junk", None, _sample("Q", "questionnaire")], [], replace_source="scrape")
+    assert merged == [_sample("Q", "questionnaire")]
+
+
+def test_ingest_worker_selection_error_keeps_existing_samples():
+    """Write only on success: a sample-selection exception leaves stored samples untouched."""
+    import inspect
+    import app.workers.ingest as ingest_mod
+
+    src = inspect.getsource(ingest_mod._run_ingestion)
+    # Selection failure leaves new_scrape_samples as None and the merge is skipped.
+    assert "new_scrape_samples: Optional[list[dict]] = None" in src
+    assert "if new_scrape_samples is not None:" in src
+    assert 'replace_source="scrape"' in src
+
+
+# ── DELETE /clients/{id}/voice-samples/{index} ────────────────────────────────
+
+def _client_with_samples(user_id, samples):
+    import uuid as _uuid
+
+    c = MagicMock()
+    c.id = _uuid.uuid4()
+    c.user_id = user_id
+    c.voice_samples = samples
+    return c
+
+
+async def _call_delete(client, index, body=None, user_id=None):
+    import uuid as _uuid
+    from app.routers.clients import delete_voice_sample
+
+    uid = user_id or client.user_id
+    db = AsyncMock()
+    update = AsyncMock()
+    with patch("app.routers.clients.get_client", new=AsyncMock(return_value=client)),          patch("app.routers.clients.update_client", new=update):
+        resp = await delete_voice_sample(
+            client_id=client.id, index=index, body=body,
+            current_user={"user_id": str(uid)}, db=db,
+        )
+    return resp, update
+
+
+async def test_delete_sample_removes_by_index():
+    import uuid as _uuid
+
+    uid = _uuid.uuid4()
+    client = _client_with_samples(uid, [_sample("A", "scrape"), _sample("B", "questionnaire")])
+    resp, update = await _call_delete(client, 0)
+    assert resp.status_code == 204
+    assert update.call_args.kwargs["voice_samples"] == [_sample("B", "questionnaire")]
+
+
+async def test_delete_last_sample_stores_null():
+    import uuid as _uuid
+
+    uid = _uuid.uuid4()
+    client = _client_with_samples(uid, [_sample("A", "scrape")])
+    _, update = await _call_delete(client, 0)
+    assert update.call_args.kwargs["voice_samples"] is None
+
+
+async def test_delete_sample_other_owner_404():
+    import uuid as _uuid
+    from fastapi import HTTPException
+
+    client = _client_with_samples(_uuid.uuid4(), [_sample("A", "scrape")])
+    with pytest.raises(HTTPException) as exc:
+        await _call_delete(client, 0, user_id=_uuid.uuid4())
+    assert exc.value.status_code == 404
+    assert exc.value.detail["error"]["code"] == "CLIENT_NOT_FOUND"
+
+
+@pytest.mark.parametrize("index", [-1, 1, 5])
+async def test_delete_sample_out_of_range_404(index):
+    import uuid as _uuid
+    from fastapi import HTTPException
+
+    client = _client_with_samples(_uuid.uuid4(), [_sample("A", "scrape")])
+    with pytest.raises(HTTPException) as exc:
+        await _call_delete(client, index)
+    assert exc.value.status_code == 404
+    assert exc.value.detail["error"]["code"] == "SAMPLE_NOT_FOUND"
+
+
+async def test_delete_sample_with_matching_text_succeeds():
+    import uuid as _uuid
+    from app.routers.clients import VoiceSampleDeleteRequest
+
+    client = _client_with_samples(_uuid.uuid4(), [_sample("A", "scrape"), _sample("B", "scrape")])
+    resp, update = await _call_delete(client, 1, body=VoiceSampleDeleteRequest(text="B"))
+    assert resp.status_code == 204
+    assert update.call_args.kwargs["voice_samples"] == [_sample("A", "scrape")]
+
+
+async def test_delete_sample_stale_index_409_and_nothing_deleted():
+    """The sample at the index changed (e.g. rescan): refuse instead of deleting another one."""
+    import uuid as _uuid
+    from fastapi import HTTPException
+    from app.routers.clients import VoiceSampleDeleteRequest
+
+    client = _client_with_samples(_uuid.uuid4(), [_sample("New after rescan", "scrape")])
+    with pytest.raises(HTTPException) as exc:
+        await _call_delete(client, 0, body=VoiceSampleDeleteRequest(text="What the user saw"))
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["code"] == "SAMPLE_CHANGED"
