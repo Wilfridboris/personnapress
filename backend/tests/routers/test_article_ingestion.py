@@ -360,14 +360,13 @@ async def test_ingest_validation_errors_422(body_fields):
         await ingest_article(request=req, client_id=client_id, db=AsyncMock())
 
 
-def test_validation_handler_returns_nested_shape():
+async def test_validation_handler_returns_nested_shape():
     """The app-level handler wraps validation errors into the nested VALIDATION_ERROR body."""
-    import asyncio
     from fastapi.exceptions import RequestValidationError
     from app.routers.public_articles import _validation_handler
 
     exc = RequestValidationError([{"loc": ("body", "title"), "msg": "field required", "type": "missing"}])
-    resp = asyncio.get_event_loop().run_until_complete(_validation_handler(_make_request(), exc))
+    resp = await _validation_handler(_make_request(), exc)
     assert resp.status_code == 422
     body = json.loads(resp.body)
     assert body["detail"]["error"]["code"] == "VALIDATION_ERROR"

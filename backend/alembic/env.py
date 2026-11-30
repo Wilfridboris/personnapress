@@ -20,7 +20,7 @@ from app.db.repositories.models import (  # noqa: F401
     MediaItem,
 )
 from app.core.config import settings
-from app.db.alembic_filters import include_name
+from app.db.alembic_filters import include_name, include_object
 
 config = context.config
 
@@ -41,6 +41,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         include_name=include_name,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -52,6 +53,7 @@ def do_run_migrations(connection):
         target_metadata=target_metadata,
         compare_type=True,
         include_name=include_name,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()

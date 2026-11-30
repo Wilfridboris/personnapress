@@ -7,6 +7,7 @@ extraction for a client ingestion job.
 import logging
 import uuid
 from datetime import datetime, timezone
+from typing import Optional
 
 import sentry_sdk
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,7 @@ from app.services.ingestion import (
     VoiceExtractionError,
     extract_file_text,
     extract_voice_profile,
+    merge_voice_samples,
     scrape_website,
     select_voice_samples,
 )
@@ -150,7 +152,7 @@ async def _run_ingestion(db: AsyncSession, job_id: uuid.UUID, client_id: uuid.UU
         return
 
     # 7. Select voice samples — wrapped in try/except; never fails the job (16-1 pattern)
-    new_scrape_samples: list[dict] = []
+    new_scrape_samples: Optional[list[dict]] = None
     try:
         raw_pairs: list[tuple[str, str]] = []
         if scraped_text:
@@ -160,14 +162,17 @@ async def _run_ingestion(db: AsyncSession, job_id: uuid.UUID, client_id: uuid.UU
         new_scrape_samples = select_voice_samples(raw_pairs)
     except Exception:
         logger.exception(
-            "ingest_worker: sample selection failed for job %s; proceeding without samples",
+            "ingest_worker: sample selection failed for job %s; keeping existing samples",
             job_id,
         )
 
-    # Rescan semantics (AC 6): replace source="scrape" entries, preserve others
-    existing_samples: list[dict] = client.voice_samples or []
-    preserved = [s for s in existing_samples if isinstance(s, dict) and s.get("source") != "scrape"]
-    client.voice_samples = preserved + new_scrape_samples if new_scrape_samples else (preserved or None)
+    # Rescan semantics (AC 6): replace source="scrape" entries, preserve others, cap
+    # the total. A selection error leaves the stored samples untouched (write only
+    # on success), unlike a successful selection that simply found nothing.
+    if new_scrape_samples is not None:
+        client.voice_samples = merge_voice_samples(
+            client.voice_samples, new_scrape_samples, replace_source="scrape"
+        )
 
     # 8. Persist voice profile and complete the job
     client.brand_voice_profile = voice_profile if voice_profile else None
@@ -334,12 +339,9 @@ async def _run_questionnaire(
                     )
                     q_client = q_client_result.scalar_one_or_none()
                     if q_client is not None:
-                        existing = q_client.voice_samples or []
-                        preserved = [
-                            s for s in existing
-                            if isinstance(s, dict) and s.get("source") != "questionnaire"
-                        ]
-                        q_client.voice_samples = preserved + new_samples
+                        q_client.voice_samples = merge_voice_samples(
+                            q_client.voice_samples, new_samples, replace_source="questionnaire"
+                        )
                         await db.commit()
             except Exception:
                 logger.exception(

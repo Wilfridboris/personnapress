@@ -74,16 +74,30 @@ async def get_delivery_token(
 
 
 async def get_active_token_by_prefix(
-    session: AsyncSession, prefix: str
+    session: AsyncSession, prefix: str, raw: Optional[str] = None
 ) -> Optional[DeliveryToken]:
-    """Fetch the active (non-revoked) token matching the given prefix for hash verification."""
+    """Fetch the active (non-revoked) token matching the given prefix for hash verification.
+
+    The stored prefix is only 8 characters (4 random), so two active tokens can
+    share it. ``scalar_one_or_none`` would then raise MultipleResultsFound and turn
+    every request from either holder into a 500. When several rows match and the
+    raw token is supplied, return the one whose hash matches; otherwise the first
+    row (the caller still verifies the hash, so a wrong pick is just a 401).
+    """
     result = await session.execute(
         select(DeliveryToken).where(
             DeliveryToken.token_prefix == prefix,
             DeliveryToken.revoked_at.is_(None),
         )
     )
-    return result.scalar_one_or_none()
+    tokens = list(result.scalars().all())
+    if not tokens:
+        return None
+    if raw is not None and len(tokens) > 1:
+        for token in tokens:
+            if verify_token(raw, token.token_hash):
+                return token
+    return tokens[0]
 
 
 async def revoke_delivery_token(

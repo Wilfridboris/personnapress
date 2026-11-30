@@ -45,6 +45,11 @@ _ALLOWED_ATTRS: dict[str, list[str]] = {
     "td": ["colspan", "rowspan", "align"],
     "th": ["colspan", "rowspan", "align", "scope"],
 }
+# Enumerated values for table cell attributes (anything else is dropped).
+_ENUM_CELL_ATTRS: dict[str, tuple[str, ...]] = {
+    "align": ("left", "center", "right"),
+    "scope": ("row", "col", "rowgroup", "colgroup"),
+}
 _BLOCK_TAGS = {
     "script", "style", "iframe", "object", "embed",
     # Dangerous structural/scripting tags that must be decomposed rather than unwrapped
@@ -115,6 +120,20 @@ def _sanitize_html(raw: str) -> str:
             attrs_to_remove = [a for a in list(tag.attrs) if a not in allowed]
             for a in attrs_to_remove:
                 del tag[a]
+            # Enumerated cell attributes: an html-format author can send any value
+            # for align/scope directly, so keep only the valid literals (lowercased)
+            # and drop anything else rather than storing arbitrary strings.
+            if tag.name in ("td", "th"):
+                for attr_name, valid in _ENUM_CELL_ATTRS.items():
+                    if attr_name in tag.attrs:
+                        value = tag[attr_name]
+                        if isinstance(value, list):
+                            value = " ".join(value)
+                        value = str(value).strip().lower()
+                        if value in valid:
+                            tag[attr_name] = value
+                        else:
+                            del tag[attr_name]
             # Strip event attributes unconditionally
             for a in [k for k in list(tag.attrs) if k.startswith("on")]:
                 del tag[a]

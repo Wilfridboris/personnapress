@@ -966,3 +966,118 @@ async def test_put_markdown_strikethrough_produces_s_element():
     html = captured["fields"]["html"]
     assert "<s>" in html
     assert "crossed" in html
+
+
+# ===========================================================================
+# Closeout review additions (AC 7, 8)
+# ===========================================================================
+
+def _route(path: str, method: str):
+    from app.routers.public_articles import public_app
+
+    for r in public_app.routes:
+        if getattr(r, "path", None) == path and method in getattr(r, "methods", set()):
+            return r
+    return None
+
+
+def test_put_and_delete_routes_registered_with_uuid_path_param():
+    """Both mutation routes exist and type the id as UUID (non-UUID -> 422 at the HTTP layer)."""
+    for method in ("PUT", "DELETE"):
+        route = _route("/v1/authored/articles/{article_id}", method)
+        assert route is not None, f"{method} route missing"
+        params = {p.name: p for p in route.dependant.path_params}
+        assert params["article_id"].field_info.annotation is uuid.UUID or params["article_id"].type_ is uuid.UUID
+
+
+def test_cors_does_not_allow_put_or_delete():
+    """AC 7: PUT/DELETE are deliberately absent from the public_app CORS allow_methods."""
+    from app.routers.public_articles import public_app
+
+    cors = [m for m in public_app.user_middleware if getattr(m.cls, "__name__", "") == "CORSMiddleware"]
+    assert cors, "CORSMiddleware not registered on public_app"
+    methods = cors[0].kwargs["allow_methods"]
+    assert "PUT" not in methods and "DELETE" not in methods
+    assert set(methods) == {"GET", "HEAD", "OPTIONS"}
+
+
+def test_mutation_routes_carry_write_rate_limit():
+    """AC 7: both routes are decorated with the 60/minute write-tier limiter."""
+    import ast
+    import app.routers.public_articles as mod
+
+    assert mod._WRITE_RATE_LIMIT == "60/minute"
+    tree = ast.parse(open(mod.__file__, encoding="utf-8").read())
+    funcs = {
+        n.name: n for n in tree.body
+        if isinstance(n, ast.AsyncFunctionDef)
+        and n.name in ("update_authored_article", "unpublish_authored_article")
+    }
+    assert set(funcs) == {"update_authored_article", "unpublish_authored_article"}
+    for name, fn in funcs.items():
+        decos = [ast.unparse(d) for d in fn.decorator_list]
+        assert "public_limiter.limit(_WRITE_RATE_LIMIT)" in decos, f"{name} lacks the write limiter"
+
+
+async def test_unpublished_article_absent_from_public_tags():
+    """AC 8: the /tags aggregate is hard-filtered to published, so a DELETEd article drops out."""
+    from app.routers.public_articles import get_tags_and_categories
+    from app.db.repositories.models import ArticleStatus
+
+    mock_list = AsyncMock(return_value=([], 0))
+    with patch("app.routers.public_articles.list_articles", mock_list):
+        req = MagicMock(); req.headers = {}
+        resp = await get_tags_and_categories(request=req, client_id=uuid.uuid4(), db=AsyncMock())
+    assert mock_list.call_args.kwargs["status"] == ArticleStatus.published
+    assert json.loads(resp.body) == {"tags": [], "categories": []}
+
+
+async def test_unpublished_article_shows_hidden_in_authored_readback():
+    """AC 8: after DELETE the article is still readable via the 12.8 read-back, as hidden."""
+    from app.routers.public_articles import get_authored_article, unpublish_authored_article
+
+    client_id = uuid.uuid4()
+    article = _make_article(client_id=client_id, status="published")
+    article.published_at = _utc()
+    article.campaign_id = None
+    db = AsyncMock()
+    db.commit = AsyncMock(); db.refresh = AsyncMock()
+
+    async def _set_status(session, art, status):
+        art.status = status
+        return art
+
+    with patch("app.routers.public_articles.get_article", new=AsyncMock(return_value=article)):
+        with patch("app.routers.public_articles.set_article_status", new=AsyncMock(side_effect=_set_status)):
+            await unpublish_authored_article(
+                article_id=article.id, request=_make_request("Bearer ppw_x"),
+                client_id=client_id, db=db,
+            )
+        resp = await get_authored_article(
+            article_id=article.id, request=_make_request("Bearer ppw_x"),
+            client_id=client_id, db=AsyncMock(),
+        )
+    assert resp.status_code == 200
+    assert json.loads(resp.body)["status"] == "hidden"
+
+
+async def test_token_prefix_collision_resolves_by_hash():
+    """Two active tokens sharing the 8-char prefix must not raise (500); the hash picks the owner."""
+    from app.db.repositories.delivery_tokens import get_active_token_by_prefix, hash_token
+
+    raw_a = "ppw_abcdAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    raw_b = "ppw_abcdBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    tok_a = MagicMock(token_hash=hash_token(raw_a))
+    tok_b = MagicMock(token_hash=hash_token(raw_b))
+
+    def _session(rows):
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = rows
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=result)
+        return session
+
+    assert await get_active_token_by_prefix(_session([tok_a, tok_b]), "ppw_abcd", raw_b) is tok_b
+    assert await get_active_token_by_prefix(_session([tok_a, tok_b]), "ppw_abcd", raw_a) is tok_a
+    assert await get_active_token_by_prefix(_session([tok_a]), "ppw_abcd", raw_a) is tok_a
+    assert await get_active_token_by_prefix(_session([]), "ppw_abcd", raw_a) is None

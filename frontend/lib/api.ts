@@ -100,8 +100,11 @@ export const clientsApi = {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  deleteSample: (id: string, index: number) =>
-    apiFetch<void>(`/clients/${id}/voice-samples/${index}`, { method: "DELETE" }),
+  deleteSample: (id: string, index: number, text?: string) =>
+    apiFetch<void>(`/clients/${id}/voice-samples/${index}`, {
+      method: "DELETE",
+      ...(text !== undefined ? { body: JSON.stringify({ text }) } : {}),
+    }),
   voicePreview: (id: string) =>
     apiFetch<{ preview: string }>(`/clients/${id}/voice-preview`, { method: "POST" }),
 };

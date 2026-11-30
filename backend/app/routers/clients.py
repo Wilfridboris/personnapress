@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Union
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +45,7 @@ from app.schemas.client import (
     QuestionnaireRequest,
 )
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.integrations.generation_prompts import _build_voice_injection, _DEFAULT_VOICE
 from app.services.stylometry import COMPUTED_FIELD_NAMES
 from app.services.subscription_service import check_client_limit, get_user_plan_info
@@ -56,6 +57,25 @@ _INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid ses
 _NOT_FOUND = {"error": {"code": "CLIENT_NOT_FOUND", "message": "Client not found.", "detail": {}}}
 _FORBIDDEN = {"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}}
 _SAMPLE_NOT_FOUND = {"error": {"code": "SAMPLE_NOT_FOUND", "message": "Writing sample not found.", "detail": {}}}
+_SAMPLE_CHANGED = {
+    "error": {
+        "code": "SAMPLE_CHANGED",
+        "message": "Your writing samples changed since this page loaded. Refresh and try again.",
+        "detail": {},
+    }
+}
+
+
+class VoiceSampleDeleteRequest(BaseModel):
+    """Optional body for DELETE /clients/{id}/voice-samples/{index}.
+
+    ``text`` is the sample the caller believes sits at ``index``. Samples are
+    addressed by position, and a rescan or questionnaire run can reorder or
+    replace them between page load and delete, so the server refuses (409)
+    rather than deleting a different sample than the one the user clicked.
+    """
+
+    text: str
 
 
 def _extract_domain(url: str) -> str:
@@ -522,10 +542,15 @@ async def patch_roadmap_config(
 async def delete_voice_sample(
     client_id: uuid.UUID,
     index: int,
+    body: VoiceSampleDeleteRequest | None = Body(default=None),
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> Response:
-    """Delete a single voice sample by its 0-based index in client.voice_samples."""
+    """Delete a single voice sample by its 0-based index in client.voice_samples.
+
+    When the body carries the expected sample ``text`` and the stored sample at
+    ``index`` differs, nothing is deleted and 409 SAMPLE_CHANGED is returned.
+    """
     try:
         user_id = uuid.UUID(current_user["user_id"])
     except (ValueError, KeyError):
@@ -538,6 +563,12 @@ async def delete_voice_sample(
     samples: list = list(client.voice_samples or [])
     if index < 0 or index >= len(samples):
         raise HTTPException(status_code=404, detail=_SAMPLE_NOT_FOUND)
+
+    if body is not None:
+        stored = samples[index]
+        stored_text = stored.get("text") if isinstance(stored, dict) else None
+        if stored_text != body.text:
+            raise HTTPException(status_code=409, detail=_SAMPLE_CHANGED)
 
     samples.pop(index)
     await update_client(db, client_id, voice_samples=samples if samples else None)
@@ -609,7 +640,9 @@ class VoicePreviewResponse(BaseModel):
 
 
 @router.post("/{client_id}/voice-preview", response_model=VoicePreviewResponse)
+@limiter.limit("10/minute")
 async def get_voice_preview(
+    request: Request,
     client_id: uuid.UUID,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
@@ -617,7 +650,8 @@ async def get_voice_preview(
     """Generate a live voice proof paragraph for the onboarding InlineProfileReview.
 
     Synchronous (no job row). Returns 502 quickly on any provider error.
-    Ownership check + 404 if no BVP yet.
+    Ownership check + 404 if no BVP yet. Each call is a paid LLM request, so it
+    carries a light per-IP limit (the UI makes one request per profile).
     """
     try:
         user_id = uuid.UUID(current_user["user_id"])
@@ -646,7 +680,9 @@ async def get_voice_preview(
         logger.warning("voice-preview: provider error for client %s: %s", client_id, exc)
         raise HTTPException(status_code=502, detail={"error": {"code": "PROVIDER_ERROR", "message": "Voice preview unavailable.", "detail": {}}})
 
-    preview_text = preview_text.strip()
+    # The prompt forbids em-dashes, but models still emit them; apply the same
+    # output sanitization as every other generation path (project rule).
+    preview_text = preview_text.replace("—", ", ").replace("--", ", ").strip()
     if not preview_text:
         raise HTTPException(status_code=502, detail={"error": {"code": "PROVIDER_ERROR", "message": "Voice preview unavailable.", "detail": {}}})
 

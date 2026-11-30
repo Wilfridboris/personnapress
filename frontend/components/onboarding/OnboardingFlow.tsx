@@ -205,6 +205,26 @@ function Step2Content({ view, jobId, clientId, websiteUrl, errorDetails, onStep2
     setCurrentView(view);
   }, [view]);
 
+  // Resume straight into review (saved step 2, profile already extracted): no
+  // job to poll, so load the profile here; fall back to the questionnaire.
+  useEffect(() => {
+    if (currentView !== "review" || bvp) return;
+    let cancelled = false;
+    clientsApi.get(clientId).then((client) => {
+      if (cancelled) return;
+      if (client.brand_voice_profile) {
+        setBvp(client.brand_voice_profile);
+      } else {
+        setCurrentView("questionnaire");
+      }
+    }).catch(() => {
+      if (!cancelled) setCurrentView("questionnaire");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentView, bvp, clientId]);
+
   useEffect(() => {
     if (!job) return;
     if (job.status === "completed" || job.status === "complete") {
@@ -333,6 +353,34 @@ function saveDraft(text: string) {
   }
 }
 
+// Remembers which client this onboarding run created so resume picks it even
+// when the user has several clients (the clients list is ordered by name).
+const RESUME_CLIENT_KEY = "onboarding_resume_client_id";
+
+function rememberResumeClientId(id: string) {
+  try {
+    localStorage.setItem(RESUME_CLIENT_KEY, id);
+  } catch {
+    // storage unavailable -- resume falls back to the last listed client
+  }
+}
+
+function readResumeClientId(): string | null {
+  try {
+    return localStorage.getItem(RESUME_CLIENT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function clearResumeClientId() {
+  try {
+    localStorage.removeItem(RESUME_CLIENT_KEY);
+  } catch {
+    // noop
+  }
+}
+
 function clearDraft() {
   try {
     localStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -398,14 +446,23 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
 
   // TanStack Query: load clients list (RSC rule -- all data fetching in client components via TanStack Query)
   // Hydrates createdClientId on resume so step 2+ can continue with an existing client.
-  const { isSuccess: clientsQuerySuccess, data: clientsQueryData } = useQuery({
+  const { isSuccess: clientsQuerySuccess, isError: clientsQueryError, data: clientsQueryData } = useQuery({
     queryKey: ["clients-onboarding"],
     queryFn: async () => {
       const result = await clientsApi.list();
-      // Resume: if we have no createdClientId yet but there are clients, hydrate from the last one
-      // (ClientListItem has no created_at; the API returns clients in insertion order)
       if (result.clients.length > 0 && !createdClientId) {
-        setCreatedClientId(result.clients[result.clients.length - 1].id);
+        // The list is ordered by name, not creation time, so prefer the client this
+        // onboarding run created (remembered at Step 1), else the last listed one.
+        const rememberedId = readResumeClientId();
+        const resumed =
+          result.clients.find((c) => c.id === rememberedId) ??
+          result.clients[result.clients.length - 1];
+        setCreatedClientId(resumed.id);
+        // Saved step 2 with a client whose profile is already extracted resumes
+        // at the profile review instead of an empty questionnaire (AC 1 edge case).
+        if (resumed.brand_voice_profile_status === "ready") {
+          setStep2View("review");
+        }
       }
       return result;
     },
@@ -467,12 +524,15 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Guard: if step >= 3 (brain dump or platform) but no client yet, fall back to step 1.
-  // A client is required before any content-creation step.
+  // A client is required before any content-creation step. On a resume the client
+  // is hydrated by the clients query, so wait for it to settle before deciding;
+  // checking on mount always bounced a saved step 3 or 4 back to step 1.
+  const clientsQuerySettled = clientsQuerySuccess || clientsQueryError;
   useEffect(() => {
-    if (step >= 3 && !createdClientId && !activeClientId) {
+    if (step >= 3 && !createdClientId && !activeClientId && clientsQuerySettled) {
       setStep(1);
     }
-  }, [step, createdClientId, activeClientId]);
+  }, [step, createdClientId, activeClientId, clientsQuerySettled]);
 
   // Draft restore check when step 3 (brain dump) first renders
   useEffect(() => {
@@ -484,7 +544,21 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
     }
   }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A debounced draft save still pending when the draft is cleared (fast submit
+  // after typing) would write the draft back and offer a stale restore later.
+  const cancelPendingDraftSave = useCallback(() => {
+    if (draftSaveTimeoutRef.current) {
+      clearTimeout(draftSaveTimeoutRef.current);
+      draftSaveTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPendingDraftSave, [cancelPendingDraftSave]);
+
   // ── Step persistence fire-and-forget ──────────────────────────────────────
+  // Persists the step the user is ENTERING, which is where a returning user
+  // resumes. Persisting the step just finished made a reload after Step 1
+  // reopen the client form and create a duplicate client.
   const persistStep = useCallback((s: number) => {
     authApi.patchOnboardingStep(s).catch(() => {
       // fire-and-forget: failure never blocks UI
@@ -496,12 +570,14 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
     try {
       setCompleteError(null);
       await authApi.completeOnboarding();
+      cancelPendingDraftSave();
       clearDraft();
+      clearResumeClientId();
       router.push("/dashboard");
     } catch {
       setCompleteError("Could not save progress. Please try again.");
     }
-  }, [router]);
+  }, [router, cancelPendingDraftSave]);
 
   // ── Step 1 submit ──────────────────────────────────────────────────────────
   const handleStep1Submit = async () => {
@@ -519,6 +595,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
         website_url: websiteUrl.trim() || undefined,
       });
       setCreatedClientId(client.id);
+      rememberResumeClientId(client.id);
 
       if (websiteUrl.trim() && client.job_id) {
         setJobId(client.job_id);
@@ -529,7 +606,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
         setStep2View("questionnaire");
         setStep2ErrorDetails(null);
       }
-      persistStep(1);
+      persistStep(2);
       setStep(2);
     } catch (err: unknown) {
       setStep1Error(err instanceof Error ? err.message : "Something went wrong. Please try again.");
@@ -540,13 +617,13 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
 
   // ── Step 2 skip ────────────────────────────────────────────────────────────
   const handleSkipStep2 = () => {
-    persistStep(2);
+    persistStep(3);
     setStep(3);
   };
 
   // ── Step 2 complete ────────────────────────────────────────────────────────
   const handleStep2Complete = () => {
-    persistStep(2);
+    persistStep(3);
     setStep(3);
   };
 
@@ -617,8 +694,9 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
       } catch {
         // storage unavailable -- redirect will fall back to /dashboard
       }
+      cancelPendingDraftSave();
       clearDraft(); // AC 5: clear draft on successful campaign creation
-      persistStep(3);
+      persistStep(4);
       setStep(4);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Something went wrong.";
@@ -634,7 +712,9 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
     setCompleteError(null);
     try {
       await authApi.completeOnboarding();
+      cancelPendingDraftSave();
       clearDraft();
+      clearResumeClientId();
       router.push("/dashboard?nudge=true");
     } catch {
       setCompleteError("Could not save progress. Please try again.");
@@ -647,7 +727,9 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
     setCompleteError(null);
     try {
       await authApi.completeOnboarding();
+      cancelPendingDraftSave();
       clearDraft();
+      clearResumeClientId();
       try {
         sessionStorage.removeItem("onboarding_campaign_id");
         sessionStorage.removeItem("onboarding_job_id");
@@ -662,7 +744,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
     } catch {
       setCompleteError("Could not save progress. Please try again.");
     }
-  }, [router, campaignIdForNav, campaignJobIdForNav]);
+  }, [router, campaignIdForNav, campaignJobIdForNav, cancelPendingDraftSave]);
 
   const handleStep4Continue = useCallback(() => {
     completeAndNavigate();

@@ -623,3 +623,107 @@ def test_template_voice_line_no_em_dash():
     for template in ("thought-leadership", "how-to", "standard", "listicle"):
         result = _build_template_voice_line(template)
         assert "—" not in result
+
+
+# ── Closeout review additions ─────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@patch("app.services.generation.generation_logs_repo")
+@patch("app.services.generation._llm")
+async def test_tie_keeps_original_html(mock_llm, mock_logs):
+    """Equal composite scores: the repair bought nothing, so the original HTML stays."""
+    from app.services.generation import run_generation_pipeline
+
+    campaign = _make_campaign()
+    client = _make_client(bvp=_BVP)
+    job = _make_job(campaign_id=campaign.id)
+
+    mock_llm.generate_blog = AsyncMock(return_value=_BLOG_HTML)
+    mock_llm.check_fidelity = AsyncMock(side_effect=[_FAILING_TONE_SCORE, dict(_FAILING_TONE_SCORE)])
+    mock_llm.generate_social = AsyncMock(return_value=_SOCIAL)
+    mock_llm.repair_blog_voice = AsyncMock(return_value="<h1>Rewritten</h1><p>Same score.</p>")
+    mock_logs.create_generation_log = AsyncMock()
+
+    db = _make_db(job, campaign, client)
+    await run_generation_pipeline(job.id, db)
+
+    assert campaign.blog_html == _BLOG_HTML
+    assert campaign.voice_score["repaired"] is True
+    assert campaign.voice_score["final"] == campaign.voice_score["initial"]
+
+
+@pytest.mark.asyncio
+@patch("app.services.generation._REPAIR_STEP_TIMEOUT_SECONDS", 0.01)
+@patch("app.services.generation.generation_logs_repo")
+@patch("app.services.generation._llm")
+async def test_repair_timeout_falls_back_cleanly(mock_llm, mock_logs):
+    """A hung repair call is cut off and the original score is kept with repaired=False."""
+    import asyncio
+    from app.services.generation import run_generation_pipeline
+
+    campaign = _make_campaign()
+    client = _make_client(bvp=_BVP)
+    job = _make_job(campaign_id=campaign.id)
+
+    async def _hang(*args, **kwargs):
+        await asyncio.sleep(5)
+        return "<h1>Too late</h1>"
+
+    mock_llm.generate_blog = AsyncMock(return_value=_BLOG_HTML)
+    mock_llm.check_fidelity = AsyncMock(return_value=_FAILING_TONE_SCORE)
+    mock_llm.generate_social = AsyncMock(return_value=_SOCIAL)
+    mock_llm.repair_blog_voice = _hang
+    mock_logs.create_generation_log = AsyncMock()
+
+    db = _make_db(job, campaign, client)
+    await run_generation_pipeline(job.id, db)
+
+    assert campaign.blog_html == _BLOG_HTML
+    assert campaign.voice_score["repaired"] is False
+    assert campaign.voice_score["tone_score"] == _FAILING_TONE_SCORE["tone_score"]
+    assert mock_llm.check_fidelity.await_count == 1
+
+
+_HTML_WITH_BRACES = "<h1>Config</h1><pre><code>const cfg = { retries: 3 };</code></pre>"
+
+
+@pytest.mark.asyncio
+async def test_anthropic_repair_prompt_keeps_braces_and_sanitizes_output():
+    """Blog HTML reaches the model verbatim (no doubled braces); em-dashes are removed."""
+    import app.integrations.anthropic_client as ac
+
+    captured = {}
+
+    async def _fake_call(prompt, max_tokens, thinking_tokens=None):
+        captured["prompt"] = prompt
+        return "<h1>Config</h1><p>Short — and clear.</p>"
+
+    with patch.object(ac, "_call_with_thinking", new=_fake_call):
+        out = await ac.repair_blog_voice(
+            _HTML_WITH_BRACES, ["tone scored 5/10 against the voice profile (threshold: 7)"], "VOICE",
+        )
+    assert "const cfg = { retries: 3 };" in captured["prompt"]
+    assert "{{" not in captured["prompt"]
+    assert "tone scored 5/10" in captured["prompt"]
+    assert "—" not in out
+
+
+@pytest.mark.asyncio
+async def test_gemini_repair_prompt_keeps_braces_and_sanitizes_output():
+    import app.integrations.gemini as gm
+
+    response = MagicMock()
+    response.text = "<h1>Config</h1><p>Short — and clear.</p>"
+    fake_client = MagicMock()
+    fake_client.aio.models.generate_content = AsyncMock(return_value=response)
+
+    with patch.object(gm, "_client", fake_client):
+        out = await gm.repair_blog_voice(
+            _HTML_WITH_BRACES, ["cadence scored 4/10 against the voice profile (threshold: 6)"], "VOICE",
+        )
+    prompt = fake_client.aio.models.generate_content.call_args.kwargs["contents"]
+    assert "const cfg = { retries: 3 };" in prompt
+    assert "{{" not in prompt
+    assert "cadence scored 4/10" in prompt
+    assert "—" not in out

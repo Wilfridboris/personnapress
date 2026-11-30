@@ -57,6 +57,8 @@ export async function proxy(request: NextRequest) {
       const requestHeaders = new Headers(request.headers);
       requestHeaders.set("x-user-id", payload.user_id as string);
       requestHeaders.set("x-plan-tier", payload.plan_tier as string);
+      // Only the verified JWT may supply the resume step; drop any client-sent copy.
+      requestHeaders.delete("x-onboarding-step");
       if (payload.onboarding_step != null && (payload.onboarding_step as number) >= 1) {
         requestHeaders.set("x-onboarding-step", String(payload.onboarding_step));
       }

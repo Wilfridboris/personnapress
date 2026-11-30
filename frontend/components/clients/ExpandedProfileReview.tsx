@@ -152,6 +152,15 @@ const COMPUTED_LABELS: { key: keyof ExpandedBrandVoiceProfile; label: string }[]
   { key: "sentence_length_stdev", label: "Sentence variation" },
 ];
 
+// Computed metrics are stored as enum tokens ("lowercase_leaning") and booleans;
+// show them in plain language instead of raw tokens.
+function formatMetricValue(value: unknown): string {
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return String(value);
+  const text = String(value).replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function ComputedMetricsRow({ bvp }: ComputedMetricsRowProps) {
   const chips = COMPUTED_LABELS.filter(({ key }) => bvp[key] != null);
   if (chips.length === 0) return null;
@@ -171,7 +180,7 @@ function ComputedMetricsRow({ bvp }: ComputedMetricsRowProps) {
             className="inline-flex items-center gap-2 border border-[#E5E5E5] bg-[#F9F9F6] px-3 py-2 rounded-none"
           >
             <span className="text-[10px] uppercase tracking-[0.06em] text-[#555555]">{label}</span>
-            <span className="text-sm text-[#111111]">{String(bvp[key])}</span>
+            <span className="text-sm text-[#111111]">{formatMetricValue(bvp[key])}</span>
           </span>
         ))}
       </div>

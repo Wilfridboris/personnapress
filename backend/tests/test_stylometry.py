@@ -1,8 +1,17 @@
 """Unit tests for compute_stylometric_fields (Story 16.1 AC 4/6)."""
 
+import sys
+from unittest.mock import MagicMock
+
 import pytest
 
-from app.services.stylometry import COMPUTED_FIELD_NAMES, compute_stylometric_fields
+if isinstance(sys.modules.get("spacy"), MagicMock):
+    pytest.skip(
+        "spaCy en_core_web_sm or textstat not installed; stylometry needs the real NLP stack",
+        allow_module_level=True,
+    )
+
+from app.services.stylometry import COMPUTED_FIELD_NAMES, compute_stylometric_fields  # noqa: E402
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -283,9 +292,9 @@ class TestEllipsisUsage:
         assert result["ellipsis_usage"] is False
 
     def test_single_ellipsis_not_flagged(self):
-        text = "The cat sat on the mat. Maybe... I don't know. " * 40
+        # Exactly one "..." in a long text: the rule needs more than one, so not flagged.
+        text = ("The cat sat on the mat. I don't know. " * 40) + "Maybe... later."
         result = compute_stylometric_fields(text)
-        # Only one "..." -- should not be flagged
         assert result["ellipsis_usage"] is False
 
     def test_ellipsis_usage_is_bool(self):

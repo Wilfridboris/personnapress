@@ -276,7 +276,7 @@ async def complete_onboarding(user_id: uuid.UUID, db: AsyncSession) -> JSONRespo
 
 
 async def patch_onboarding_step(user_id: uuid.UUID, step: int, db: AsyncSession) -> JSONResponse:
-    """Persist the most recently completed onboarding step for resume-on-return.
+    """Persist the onboarding step the user is entering, so a return visit resumes there.
 
     Refreshes the session cookie so the JWT immediately carries the new step value,
     enabling the frontend to read it from the cookie payload on next page load.
@@ -286,8 +286,13 @@ async def patch_onboarding_step(user_id: uuid.UUID, step: int, db: AsyncSession)
     if not user:
         raise HTTPException(status_code=404, detail=_err("NOT_FOUND", "User not found."))
 
-    user.onboarding_step = step
-    await db.commit()
+    # The frontend fires this without awaiting, so a step PATCH can land after
+    # complete-onboarding. Never resurrect a step once onboarding is complete.
+    if user.onboarding_completed:
+        step = None
+    else:
+        user.onboarding_step = step
+        await db.commit()
 
     # Refresh the session token so the JWT payload carries the updated onboarding_step.
     result_sub = await db.execute(select(Subscription).where(Subscription.user_id == user.id))

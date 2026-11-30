@@ -80,7 +80,7 @@ async def patch_onboarding_step_endpoint(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> JSONResponse:
-    """Persist the most recently completed onboarding step (1-4).
+    """Persist the onboarding step the user is on (1-4), where a return visit resumes.
 
     Fire-and-forget from the frontend: failure never blocks the UI.
     """

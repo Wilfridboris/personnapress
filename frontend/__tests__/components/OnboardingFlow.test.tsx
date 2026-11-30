@@ -29,13 +29,15 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
-// Mock VoiceBrainDump (AC: 4)
+// Mock VoiceBrainDump (AC: 4). The emitted transcript is configurable per test;
+// a nested vi.mock would be hoisted and silently replace this one for the whole file.
+let _mockTranscript = "spoken transcript text";
 vi.mock("@/components/campaigns/VoiceBrainDump", () => ({
   VoiceBrainDump: ({ onTranscript }: { onTranscript: (t: string) => void }) => (
     <button
       type="button"
       data-testid="voice-record-btn"
-      onClick={() => onTranscript("spoken transcript text")}
+      onClick={() => onTranscript(_mockTranscript)}
     >
       Record
     </button>
@@ -133,7 +135,7 @@ async function advanceToStep4() {
   });
 
   // Wait for step 4 (platform connection)
-  await waitFor(() => expect(screen.getByText(/publish your draft/i)).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText(/publish what you just made/i)).toBeInTheDocument());
 }
 
 // ── Step reorder tests (AC: 6) ─────────────────────────────────────────────────
@@ -163,7 +165,7 @@ describe("OnboardingFlow -- Step reorder (AC: 6)", () => {
     render(<OnboardingFlow />);
     await advanceToStep4();
 
-    expect(screen.getByText(/publish your draft/i)).toBeInTheDocument();
+    expect(screen.getByText(/publish what you just made/i)).toBeInTheDocument();
   });
 
   it("completeOnboarding is NOT called at Step 3 brain dump submit", async () => {
@@ -246,7 +248,7 @@ describe("OnboardingFlow -- Step 3 brain dump submit", () => {
         brain_dump: BRAIN_DUMP_25,
       });
     });
-    await waitFor(() => expect(screen.getByText(/publish your draft/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/publish what you just made/i)).toBeInTheDocument());
   });
 
   it("shows inline error and stays on Step 3 when campaignsApi.create fails", async () => {
@@ -317,29 +319,18 @@ describe("OnboardingFlow -- Voice recording in brain dump (AC: 4)", () => {
   });
 
   it("empty transcript is not appended (20-7 guard)", async () => {
-    // Override VoiceBrainDump mock to emit empty transcript
-    vi.mock("@/components/campaigns/VoiceBrainDump", () => ({
-      VoiceBrainDump: ({ onTranscript }: { onTranscript: (t: string) => void }) => (
-        <button
-          type="button"
-          data-testid="voice-record-btn-empty"
-          onClick={() => onTranscript("   ")}
-        >
-          Record Empty
-        </button>
-      ),
-    }));
+    _mockTranscript = "   ";
+    try {
+      render(<OnboardingFlow />);
+      await advanceToStep3();
 
-    render(<OnboardingFlow />);
-    await advanceToStep3();
+      const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: "Initial text" } });
 
-    const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
-    const before = textarea.value;
-
-    const emptyBtn = screen.queryByTestId("voice-record-btn-empty");
-    if (emptyBtn) {
-      fireEvent.click(emptyBtn);
-      expect(textarea.value).toBe(before);
+      fireEvent.click(screen.getByTestId("voice-record-btn"));
+      expect(textarea.value).toBe("Initial text");
+    } finally {
+      _mockTranscript = "spoken transcript text";
     }
   });
 });
@@ -379,7 +370,8 @@ describe("OnboardingFlow -- Draft autosave (AC: 5)", () => {
     await advanceToStep3();
 
     await waitFor(() => screen.getByText(/saved draft/i));
-    fireEvent.click(screen.getByRole("button", { name: /restore/i }));
+    // Exact name: the dismiss button's label also contains "restore".
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
 
     await waitFor(() => {
       const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
@@ -402,6 +394,16 @@ describe("OnboardingFlow -- Draft autosave (AC: 5)", () => {
     expect(screen.queryByText(/saved draft/i)).toBeNull();
     const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
+  });
+
+  it("a debounced save pending at submit does not write the cleared draft back", async () => {
+    render(<OnboardingFlow />);
+    await advanceToStep4(); // types the brain dump, then submits within the 600ms debounce
+    expect(_localStorage["onboarding_brain_dump_draft"]).toBeUndefined();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 700));
+    });
+    expect(_localStorage["onboarding_brain_dump_draft"]).toBeUndefined();
   });
 
   it("expired draft is not restored (older than 7 days)", async () => {
@@ -511,7 +513,7 @@ describe("OnboardingFlow -- OAuth return to Step 4 (AC: 6)", () => {
     render(<OnboardingFlow />);
 
     await waitFor(() => {
-      expect(screen.getByText(/publish your draft/i)).toBeInTheDocument();
+      expect(screen.getByText(/publish what you just made/i)).toBeInTheDocument();
     });
   });
 
@@ -522,7 +524,7 @@ describe("OnboardingFlow -- OAuth return to Step 4 (AC: 6)", () => {
     render(<OnboardingFlow />);
 
     await waitFor(() => {
-      expect(screen.getByText(/publish your draft/i)).toBeInTheDocument();
+      expect(screen.getByText(/publish what you just made/i)).toBeInTheDocument();
     });
     // The error from OAuth should be displayed
     expect(screen.getByRole("alert")).toBeInTheDocument();
@@ -535,7 +537,7 @@ describe("OnboardingFlow -- OAuth return to Step 4 (AC: 6)", () => {
 
     render(<OnboardingFlow />);
 
-    await waitFor(() => screen.getByText(/publish your draft/i));
+    await waitFor(() => screen.getByText(/publish what you just made/i));
 
     fireEvent.click(screen.getByRole("button", { name: /connect a platform later/i }));
 
@@ -553,7 +555,7 @@ describe("OnboardingFlow -- Step persistence (AC: 1)", () => {
     _activeClientId = null;
   });
 
-  it("calls patchOnboardingStep after Step 1 completion", async () => {
+  it("persists Step 2 (the resume target) after Step 1 completion", async () => {
     vi.mocked(clientsApi.create).mockResolvedValue({
       id: "client-1",
       name: "Test",
@@ -568,31 +570,162 @@ describe("OnboardingFlow -- Step persistence (AC: 1)", () => {
     fireEvent.click(screen.getByRole("button", { name: /create client/i }));
 
     await waitFor(() => {
-      expect(authApi.patchOnboardingStep).toHaveBeenCalledWith(1);
+      expect(authApi.patchOnboardingStep).toHaveBeenCalledWith(2);
     });
+    // Never persists the finished step: a reload would reopen the client form.
+    expect(authApi.patchOnboardingStep).not.toHaveBeenCalledWith(1);
   });
 
-  it("calls patchOnboardingStep after Step 2 skip", async () => {
+  it("persists Step 3 after Step 2 skip", async () => {
     render(<OnboardingFlow />);
     await advanceToStep2();
 
     fireEvent.click(screen.getByRole("button", { name: /skip/i }));
 
     await waitFor(() => {
-      expect(authApi.patchOnboardingStep).toHaveBeenCalledWith(2);
+      expect(authApi.patchOnboardingStep).toHaveBeenCalledWith(3);
     });
   });
-});
 
-// ── Voice proof element (AC: 2) ───────────────────────────────────────────────
-
-describe("OnboardingFlow -- Voice proof in InlineProfileReview (AC: 2)", () => {
-  it("VoiceProof uses clientsApi.voicePreview via TanStack Query", () => {
-    // This is validated by the fact that VoiceProof is implemented using useQuery
-    // with clientsApi.voicePreview, which is mocked. The component integration
-    // test verifies the query key and function are wired correctly.
-    // Full render test would require the InlineProfileReview to be shown,
-    // which requires a completed job -- covered by backend tests.
-    expect(clientsApi.voicePreview).toBeDefined();
+  it("persists Step 4 after the brain dump creates the campaign", async () => {
+    render(<OnboardingFlow />);
+    await advanceToStep4();
+    expect(authApi.patchOnboardingStep).toHaveBeenCalledWith(4);
   });
 });
+
+// ── Resume from saved step + voice proof (AC: 1, 2) ─────────────────────────────
+
+const READY_BVP = {
+  tone: ["direct"],
+  cadence: { avg_sentence_length: 12, variation_pattern: "" },
+  banned_jargon: [],
+};
+
+type ListedClient = { id: string; brand_voice_profile_status: string };
+
+function mockQueries({
+  clients,
+  preview,
+}: {
+  clients: ListedClient[];
+  preview?: { data?: { preview: string }; isLoading?: boolean; isError?: boolean };
+}) {
+  // Like TanStack Query: the fetch starts once, and isSuccess/data only appear
+  // after queryFn has resolved (queryFn is where OnboardingFlow hydrates the client).
+  let clientsStarted = false;
+  let clientsResolved = false;
+  _mockUseQuery.mockImplementation((opts: { queryKey: unknown[]; queryFn?: () => Promise<unknown> }) => {
+    const key = opts.queryKey?.[0];
+    if (key === "clients-onboarding") {
+      vi.mocked(clientsApi.list).mockResolvedValue({ clients, plan_at_limit: false } as never);
+      if (!clientsStarted && opts.queryFn) {
+        clientsStarted = true;
+        Promise.resolve()
+          .then(() => opts.queryFn!())
+          .then(() => {
+            clientsResolved = true;
+          });
+      }
+      return clientsResolved
+        ? { isSuccess: true, isError: false, data: { clients } }
+        : { isSuccess: false, isError: false, data: undefined };
+    }
+    if (key === "voice-preview") {
+      return { data: undefined, isLoading: false, isError: false, ...preview };
+    }
+    return { data: { items: [] }, isLoading: false, isError: false };
+  });
+}
+
+describe("OnboardingFlow -- Resume at saved step (AC: 1)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _activeClientId = null;
+    for (const k of Object.keys(_localStorage)) delete _localStorage[k];
+  });
+  afterEach(() => {
+    _mockUseQuery.mockReset();
+    _mockUseQuery.mockReturnValue({ data: { items: [] }, isLoading: false, isError: false });
+  });
+
+  it("resumes at Step 3 (brain dump) with the existing client", async () => {
+    mockQueries({ clients: [{ id: "client-1", brand_voice_profile_status: "incomplete" }] });
+    render(<OnboardingFlow initialStep={3} />);
+    expect(await screen.findByLabelText(/brain dump/i)).toBeInTheDocument();
+  });
+
+  it("falls back to Step 1 when the saved step needs a client and none exists", async () => {
+    mockQueries({ clients: [] });
+    const { rerender } = render(<OnboardingFlow initialStep={3} />);
+    // Let the clients fetch settle, then re-render as TanStack Query would.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    rerender(<OnboardingFlow initialStep={3} />);
+    expect(await screen.findByLabelText(/client name/i)).toBeInTheDocument();
+  });
+
+  it("ignores an out-of-range saved step", () => {
+    mockQueries({ clients: [] });
+    render(<OnboardingFlow initialStep={9} />);
+    expect(screen.getByLabelText(/client name/i)).toBeInTheDocument();
+  });
+
+  it("resumes Step 2 for a client without a profile at the questionnaire", async () => {
+    mockQueries({ clients: [{ id: "client-1", brand_voice_profile_status: "incomplete" }] });
+    render(<OnboardingFlow initialStep={2} />);
+    expect(await screen.findByText(/voice setup/i)).toBeInTheDocument();
+    expect(screen.queryByText(/client name/i)).not.toBeInTheDocument();
+  });
+
+  it("prefers the client this onboarding run created over the last listed one", async () => {
+    _localStorage["onboarding_resume_client_id"] = "client-a";
+    vi.mocked(clientsApi.get).mockResolvedValue({ id: "client-a", brand_voice_profile: READY_BVP } as never);
+    mockQueries({
+      clients: [
+        { id: "client-a", brand_voice_profile_status: "ready" },
+        { id: "client-z", brand_voice_profile_status: "incomplete" },
+      ],
+      preview: { data: { preview: "Plan the week in your words." } },
+    });
+    render(<OnboardingFlow initialStep={2} />);
+    await waitFor(() => expect(clientsApi.get).toHaveBeenCalledWith("client-a"));
+  });
+
+  it("resumes Step 2 with an extracted profile at the review, showing the voice proof", async () => {
+    vi.mocked(clientsApi.get).mockResolvedValue({ id: "client-1", brand_voice_profile: READY_BVP } as never);
+    mockQueries({
+      clients: [{ id: "client-1", brand_voice_profile_status: "ready" }],
+      preview: { data: { preview: "Plan the week in your words." } },
+    });
+    render(<OnboardingFlow initialStep={2} />);
+    expect(await screen.findByRole("button", { name: /confirm profile/i })).toBeInTheDocument();
+    expect(screen.getByText("This is how PersonnaPress will sound as you")).toBeInTheDocument();
+    expect(screen.getByText(/Plan the week in your words\./)).toBeInTheDocument();
+  });
+
+  it("hides the voice proof silently when the preview fails", async () => {
+    vi.mocked(clientsApi.get).mockResolvedValue({ id: "client-1", brand_voice_profile: READY_BVP } as never);
+    mockQueries({
+      clients: [{ id: "client-1", brand_voice_profile_status: "ready" }],
+      preview: { isError: true },
+    });
+    render(<OnboardingFlow initialStep={2} />);
+    expect(await screen.findByRole("button", { name: /confirm profile/i })).toBeInTheDocument();
+    expect(screen.queryByText("This is how PersonnaPress will sound as you")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows the shimmer skeleton while the preview loads", async () => {
+    vi.mocked(clientsApi.get).mockResolvedValue({ id: "client-1", brand_voice_profile: READY_BVP } as never);
+    mockQueries({
+      clients: [{ id: "client-1", brand_voice_profile_status: "ready" }],
+      preview: { isLoading: true },
+    });
+    render(<OnboardingFlow initialStep={2} />);
+    expect(await screen.findByLabelText("Loading voice preview")).toBeInTheDocument();
+  });
+});
+
