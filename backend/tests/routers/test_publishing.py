@@ -259,9 +259,14 @@ async def test_get_existing_github_installation_id_found():
     encrypted = encrypt_credential(json.dumps({"installation_id": "12345"}))
 
     db = AsyncMock()
+    # First query: the user-level User.github_installation_id (unset here), then
+    # the fallback scan of the user's client connections.
+    user_row = MagicMock()
+    user_row.scalar_one_or_none.return_value = None
     db_result = MagicMock()
     db_result.scalar_one_or_none.return_value = encrypted
-    db.execute.return_value = db_result
+    # Third call: backfill of the user-level field from the found connection.
+    db.execute.side_effect = [user_row, db_result, MagicMock()]
 
     result = await get_existing_github_installation_id(
         current_user={"user_id": str(user_id)},
@@ -269,6 +274,27 @@ async def test_get_existing_github_installation_id_found():
     )
 
     assert result == {"installation_id": "12345"}
+    assert db.execute.await_count == 3
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_existing_github_installation_id_prefers_user_level_field():
+    """The user-level installation id wins and no connection scan is made."""
+    from app.routers.publishing import get_existing_github_installation_id
+
+    db = AsyncMock()
+    user_row = MagicMock()
+    user_row.scalar_one_or_none.return_value = "67890"
+    db.execute.side_effect = [user_row]
+
+    result = await get_existing_github_installation_id(
+        current_user={"user_id": str(uuid.uuid4())},
+        db=db,
+    )
+
+    assert result == {"installation_id": "67890"}
+    assert db.execute.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -279,9 +305,13 @@ async def test_get_existing_github_installation_id_corrupt_credential():
     user_id = uuid.uuid4()
 
     db = AsyncMock()
+    # First query: the user-level User.github_installation_id (unset here), then
+    # the fallback scan of the user's client connections.
+    user_row = MagicMock()
+    user_row.scalar_one_or_none.return_value = None
     db_result = MagicMock()
     db_result.scalar_one_or_none.return_value = b"not-valid-encrypted-data"
-    db.execute.return_value = db_result
+    db.execute.side_effect = [user_row, db_result]
 
     result = await get_existing_github_installation_id(
         current_user={"user_id": str(user_id)},

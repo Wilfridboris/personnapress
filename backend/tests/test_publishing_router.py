@@ -169,6 +169,11 @@ async def test_create_webflow_connection_success():
     with (
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.upsert_connection", AsyncMock(return_value=stored_conn)),
+        # The route now validates the token against the live Webflow API first;
+        # without this patch the test made a real network call and got a 401.
+        patch(
+            "app.routers.publishing.webflow_integration.validate_token", AsyncMock(return_value=None)
+        ) as mock_validate,
     ):
         result = await create_platform_connection(
             client_id=client.id,
@@ -180,6 +185,7 @@ async def test_create_webflow_connection_success():
     assert result["platform"] == "webflow"
     assert result["connected"] is True
     assert result["account_identifier"] == "col123"
+    mock_validate.assert_awaited_once_with("tok")
 
 
 # ── GET /clients/{id}/webflow/collections ─────────────────────────────────────
