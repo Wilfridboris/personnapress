@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from app.core.config import settings
 from app.core.logging_setup import quiet_http_client_loggers
 from app.core.rate_limit import limiter
-from app.routers import analytics, articles, auth, campaign_media, campaigns, clients, files, health, images, jobs, publishing, recordings, roadmaps, subscriptions, voice, webhooks
+from app.routers import analytics, articles, auth, campaign_media, campaigns, clients, clips, files, health, images, jobs, publishing, recordings, roadmaps, subscriptions, voice, webhooks
 from app.routers.public_articles import public_app
 from app.scheduler.scheduler import scheduler
 
@@ -75,6 +75,7 @@ app.include_router(jobs.router, prefix=API_PREFIX)
 app.include_router(campaigns.router, prefix=API_PREFIX)
 app.include_router(campaign_media.router, prefix=API_PREFIX)
 app.include_router(recordings.router, prefix=API_PREFIX)
+app.include_router(clips.router, prefix=API_PREFIX)
 app.include_router(subscriptions.router, prefix=API_PREFIX)
 app.include_router(publishing.router, prefix=API_PREFIX)
 app.include_router(webhooks.router, prefix=API_PREFIX)

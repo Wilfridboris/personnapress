@@ -1132,3 +1132,21 @@ def _pad_fallback(platform: str, used: list[str], count: int) -> list[str]:
         result.append(pool[idx % len(pool)])
         idx += 1
     return result
+
+
+async def generate_clip_suggestions(prompt: str, max_tokens: int = 4096) -> str:
+    """One transcript window's clip suggestions as raw JSON text (Story 31.4).
+
+    Mirrors ``anthropic_client.generate_clip_suggestions``: same signature and
+    return; validation happens in ``app/services/clipping``.
+    """
+    response = await _client.aio.models.generate_content(
+        model=_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            response_mime_type="application/json",
+            max_output_tokens=max_tokens,
+        ),
+    )
+    return (response.text or "").strip()

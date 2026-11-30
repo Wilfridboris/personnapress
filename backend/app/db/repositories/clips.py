@@ -1,0 +1,109 @@
+"""Clip reads and writes (Epic 31, Story 31.4 onward).
+
+Callers must already have checked that the recording belongs to the caller's
+Client (the routes do through ``_get_owned_recording``); ``client_id`` is
+still part of every query so a wrong id finds nothing (CA-7).
+"""
+import uuid
+from typing import Iterable, Optional, Sequence
+
+from sqlalchemy import and_, delete, func, not_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.repositories.models import Clip, ClipOrigin, ClipStatus, utcnow
+
+#: Clips a suggestion run replaces: still ``suggested`` and made by a run.
+_REPLACEABLE = and_(Clip.status == ClipStatus.suggested.value, Clip.origin == ClipOrigin.suggested.value)
+
+
+async def get_clip(
+    session: AsyncSession,
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> Optional[Clip]:
+    stmt = select(Clip).where(Clip.id == clip_id, Clip.recording_id == recording_id, Clip.client_id == client_id)
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return (await session.execute(stmt)).scalars().first()
+
+
+async def list_clips(
+    session: AsyncSession,
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    *,
+    statuses: Optional[Sequence[str]] = None,
+) -> list[Clip]:
+    """Clips of a recording, best score first (manual clips without a score last), then by start."""
+    stmt = select(Clip).where(Clip.recording_id == recording_id, Clip.client_id == client_id)
+    if statuses:
+        stmt = stmt.where(Clip.status.in_(list(statuses)))
+    stmt = stmt.order_by(Clip.score.desc().nulls_last(), Clip.start_seconds.asc(), Clip.created_at.asc())
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def kept_clip_ranges(
+    session: AsyncSession, client_id: uuid.UUID, recording_id: uuid.UUID
+) -> list[tuple[float, float]]:
+    """Ranges of clips a new run must not suggest over (accepted, discarded or manual)."""
+    result = await session.execute(
+        select(Clip.start_seconds, Clip.end_seconds).where(
+            Clip.recording_id == recording_id, Clip.client_id == client_id, not_(_REPLACEABLE)
+        )
+    )
+    return [(float(s), float(e)) for s, e in result.all()]
+
+
+async def count_clips(
+    session: AsyncSession,
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    *,
+    statuses: Optional[Sequence[str]] = None,
+) -> int:
+    stmt = select(func.count(Clip.id)).where(Clip.recording_id == recording_id, Clip.client_id == client_id)
+    if statuses:
+        stmt = stmt.where(Clip.status.in_(list(statuses)))
+    result = await session.execute(stmt)
+    return int(result.scalar() or 0)
+
+
+async def replace_suggested_clips(
+    session: AsyncSession,
+    *,
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+    candidates: Iterable[dict],
+) -> list[Clip]:
+    """Delete the previous run's untouched suggestions and add the new ones (caller commits)."""
+    await session.execute(
+        delete(Clip).where(Clip.recording_id == recording_id, Clip.client_id == client_id, _REPLACEABLE)
+    )
+    now = utcnow()
+    clips = [
+        Clip(
+            recording_id=recording_id,
+            client_id=client_id,
+            user_id=user_id,
+            status=ClipStatus.suggested.value,
+            origin=ClipOrigin.suggested.value,
+            start_seconds=float(c["start"]),
+            end_seconds=float(c["end"]),
+            title=str(c["title"]),
+            hook=c.get("hook"),
+            score=int(c["score"]),
+            reason=c.get("reason"),
+            suggestion_job_id=job_id,
+            created_at=now,
+            updated_at=now,
+        )
+        for c in candidates
+    ]
+    for clip in clips:
+        session.add(clip)
+    return clips

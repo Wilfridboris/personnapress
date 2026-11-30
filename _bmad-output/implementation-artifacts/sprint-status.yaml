@@ -473,7 +473,7 @@ development_status:
   31-1-browser-media-engine-foundation: done
   31-2-open-a-local-recording-and-extract-its-audio: done
   31-3-word-level-transcription-behind-a-provider-interface: done
-  31-4-ai-clip-suggestions: backlog
+  31-4-ai-clip-suggestions: done
   31-5-clip-review-and-trim: backlog
   31-6-pause-cleanup: backlog
   31-7-vertical-reframe: backlog

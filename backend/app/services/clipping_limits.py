@@ -49,6 +49,9 @@ class ClippingLimits:
     #: Transcribed seconds allowed per calendar month (UTC) across the
     #: user's Clients; None means no limit. Placeholder until Story 31.11.
     monthly_transcription_seconds: int | None = None
+    #: Clip suggestion runs allowed per calendar month (UTC) across the
+    #: user's Clients; None means no limit. Placeholder until Story 31.11.
+    monthly_suggestion_runs: int | None = None
 
 
 DEFAULT_CLIPPING_LIMITS = ClippingLimits(
@@ -57,7 +60,45 @@ DEFAULT_CLIPPING_LIMITS = ClippingLimits(
     max_audio_parts=64,
     max_audio_part_seconds=900,
     monthly_transcription_seconds=20 * 60 * 60,
+    monthly_suggestion_runs=100,
 )
+
+# ── Clip suggestions (Story 31.4) ────────────────────────────────────────────
+
+#: Clip duration bounds in seconds, after snapping to word boundaries.
+CLIP_MIN_SECONDS = 15.0
+CLIP_MAX_SECONDS = 90.0
+#: Input budget per window, in estimated tokens (about 4 characters each).
+#: Far below every supported model's context window, which leaves a safe
+#: margin for the instructions, the Brand Voice note, and the reply.
+SUGGESTION_WINDOW_TOKENS = 12_000
+#: Consecutive windows share this many seconds of transcript (the longest
+#: clip), so a moment that crosses a window edge is whole in one window.
+SUGGESTION_WINDOW_OVERLAP_SECONDS = CLIP_MAX_SECONDS
+#: More windows than this fails the run (a 4 hour recording needs about 6).
+SUGGESTION_MAX_WINDOWS = 24
+#: Windows sent to the LLM at once.
+SUGGESTION_CONCURRENCY = 3
+#: Candidates asked for (and kept) per window, and kept per run overall.
+SUGGESTION_MAX_PER_WINDOW = 8
+SUGGESTION_MAX_CANDIDATES = 20
+#: Output token budget for one window's reply.
+SUGGESTION_MAX_OUTPUT_TOKENS = 4096
+#: Two clips that share more than this many seconds are duplicates (the
+#: higher score is kept).
+CLIP_OVERLAP_TOLERANCE_SECONDS = 1.0
+#: The end is extended to the end of the sentence (or segment) when that is
+#: at most this many seconds further and the clip stays within bounds.
+CLIP_SENTENCE_EXTEND_SECONDS = 4.0
+#: Hard bound on one suggestion run; finished windows are kept for a retry.
+SUGGESTION_JOB_TIMEOUT_SECONDS = 10 * 60
+#: A run not finished this long after it was created is failed by the next
+#: status read or start (the worker died). Above the run timeout.
+SUGGESTION_STALE_MINUTES = 20
+#: A pending run that never started (process restart) is replaced after this.
+SUGGESTION_LOST_PENDING_MINUTES = 5
+#: Clips one recording may hold (suggested plus manual).
+MAX_CLIPS_PER_RECORDING = 200
 
 # ── Transcription job (Story 31.3) ───────────────────────────────────────────
 

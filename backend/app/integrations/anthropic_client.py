@@ -930,3 +930,13 @@ def _pad_fallback(platform: str, used: list[str], count: int) -> list[str]:
         result.append(pool[idx % len(pool)])
         idx += 1
     return result
+
+
+async def generate_clip_suggestions(prompt: str, max_tokens: int = 4096) -> str:
+    """One transcript window's clip suggestions as raw JSON text (Story 31.4).
+
+    Parsing, schema validation, the single repair request, and every check on
+    the candidates happen in ``app/services/clipping``; this only calls the
+    model. Mirrors ``gemini.generate_clip_suggestions``.
+    """
+    return (await _call(prompt, max_tokens=max_tokens)).strip()
