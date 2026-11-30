@@ -468,9 +468,15 @@ async def test_expired_token_maps_to_reconnect_message():
 
 async def test_other_platform_error_and_unexpected_error():
     mocks = _mocks()
+    mocks["create_poll_post"] = AsyncMock(side_effect=PlatformError("LinkedIn", 400, "busy"))
+    result, _ = await _run(_leg(), mocks)
+    assert result == "LinkedIn returned 400: busy"
+
+    # A 5xx after sending may have created the poll: unknown, not a plain failure.
+    mocks = _mocks()
     mocks["create_poll_post"] = AsyncMock(side_effect=PlatformError("LinkedIn", 500, "busy"))
     result, _ = await _run(_leg(), mocks)
-    assert result == "LinkedIn returned 500: busy"
+    assert result == "outcome_unknown"
 
     mocks = _mocks()
     mocks["create_poll_post"] = AsyncMock(side_effect=RuntimeError("boom secret-token"))

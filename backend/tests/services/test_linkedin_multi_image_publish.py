@@ -583,9 +583,9 @@ async def test_upload_failure_midway_keeps_progress_and_retry_skips_recorded():
 async def test_post_failure_then_retry_posts_once_without_reupload():
     leg, pool, _ = _three_image_leg()
     failing = _li_mocks()
-    failing["create_multi_image_post"] = AsyncMock(side_effect=PlatformError("LinkedIn", 500, "down"))
+    failing["create_multi_image_post"] = AsyncMock(side_effect=PlatformError("LinkedIn", 400, "down"))
     result, repo = await _run(leg, pool, failing)
-    assert result == "LinkedIn returned 500: down"
+    assert result == "LinkedIn returned 400: down"
 
     retry = _li_mocks()
     result, _ = await _run(leg, pool, retry, repo=repo)
@@ -598,6 +598,15 @@ async def test_post_failure_then_retry_posts_once_without_reupload():
     assert result == "success"
     again["upload_image"].assert_not_awaited()
     again["create_multi_image_post"].assert_not_awaited()
+
+
+async def test_post_5xx_is_an_unknown_outcome():
+    leg, pool, _ = _three_image_leg()
+    failing = _li_mocks()
+    failing["create_multi_image_post"] = AsyncMock(side_effect=PlatformError("LinkedIn", 500, "down"))
+    result, repo = await _run(leg, pool, failing)
+    assert result == "outcome_unknown"
+    assert "may already be live" in repo.failures[-1]["reason"]
 
 
 async def test_alt_text_edit_after_failed_post_reuses_uploads():

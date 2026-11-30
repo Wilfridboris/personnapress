@@ -9,7 +9,11 @@ from app.db.repositories.campaigns import get_campaign, update_campaign_status
 from app.db.repositories.jobs import get_job, update_job
 from app.db.repositories.models import CampaignStatus, utcnow
 from app.services.articles import create_or_update_article_from_campaign
-from app.services.publishing import derive_campaign_status, dispatch_publish_for_platform
+from app.services.publishing import (
+    derive_campaign_status,
+    dispatch_publish_for_platform,
+    has_publish_in_flight,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +31,16 @@ async def run_publish_retry(job_id: UUID, campaign_id: UUID, platform: str) -> N
             existing = json.loads(job.error_details or "{}")
             result = await dispatch_publish_for_platform(db, campaign_id, platform)
             merged = {**existing, **result}
+            if has_publish_in_flight(result):
+                # Another run holds this leg's publish claim and owns its
+                # outcome: record the plain token, but never derive a Campaign
+                # status (or a failed leg) from a result that is not final.
+                logger.info("run_publish_retry: %s already being published campaign=%s", platform, campaign_id)
+                await update_job(
+                    db, job_id, status="failed", error_details=json.dumps(merged), completed_at=utcnow()
+                )
+                await db.commit()
+                return
             campaign_status = derive_campaign_status(merged)
 
             if campaign_status == CampaignStatus.published:

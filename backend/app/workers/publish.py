@@ -19,7 +19,13 @@ from app.db.repositories.models import CampaignStatus, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client, upsert_connection
 from app.integrations import github as github_integration
 from app.services.articles import create_or_update_article_from_campaign
-from app.services.publishing import derive_campaign_status, dispatch_publish, generate_github_post_file, _refresh_token_if_needed
+from app.services.publishing import (
+    derive_campaign_status,
+    dispatch_publish,
+    generate_github_post_file,
+    has_publish_in_flight,
+    _refresh_token_if_needed,
+)
 from app.db.repositories.articles import get_article_by_campaign_id
 
 logger = logging.getLogger(__name__)
@@ -121,7 +127,12 @@ async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | No
         try:
             results = await dispatch_publish(db, campaign_id, job_id, platforms)
             campaign_status = derive_campaign_status(results)
-            if campaign_status == CampaignStatus.published:
+            # A leg another run is still publishing makes this result set not
+            # final: leave the Campaign status to the run that holds the claim.
+            in_flight = has_publish_in_flight(results)
+            if in_flight:
+                logger.info("run_publish: a leg is already being published campaign=%s", campaign_id)
+            if campaign_status == CampaignStatus.published and not in_flight:
                 await update_campaign_status(db, campaign_id, campaign_status.value)
                 await update_campaign_scheduled_at(db, campaign_id, None)
                 await update_job(db, job_id, status="complete", error_details=json.dumps(results), completed_at=utcnow())
@@ -134,7 +145,8 @@ async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | No
                     except Exception:
                         logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
             else:
-                await update_campaign_status(db, campaign_id, campaign_status.value)
+                if not in_flight:
+                    await update_campaign_status(db, campaign_id, campaign_status.value)
                 await update_campaign_scheduled_at(db, campaign_id, None)
                 await update_job(
                     db,

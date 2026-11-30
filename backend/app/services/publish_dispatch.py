@@ -12,6 +12,7 @@ external API, hold no orchestration/retry/state, and never write
 """
 import asyncio
 import hashlib
+import json
 import logging
 import re
 import zlib
@@ -109,6 +110,154 @@ def resolve_step(platform: "str | Platform", post_format: PostFormat) -> Publish
     if step is None:
         raise StepNotRegisteredError(canonical, post_format)
     return step
+
+
+# ---------------------------------------------------------------------------
+# Engine guarantees (engine hardening, before Epic 29)
+# ---------------------------------------------------------------------------
+
+# Result tokens the format publishers return to the dispatcher. Like
+# "over_limit", they are machine tokens the frontend maps to plain copy.
+PUBLISH_IN_PROGRESS_RESULT = "already_publishing"
+PUBLISH_OUTCOME_UNKNOWN_RESULT = "outcome_unknown"
+
+PUBLISH_IN_PROGRESS_MESSAGE = (
+    "This post is already being published. Wait a few minutes, then check the result."
+)
+_PLATFORM_LABELS = {
+    "x": "X",
+    "linkedin": "LinkedIn",
+    "instagram": "Instagram",
+    "facebook_page": "Facebook",
+    "threads": "Threads",
+}
+
+
+def publish_outcome_unknown_message(platform: str) -> str:
+    """Plain reason recorded on a leg whose final post step has an unknown outcome."""
+    label = _PLATFORM_LABELS.get(platform, platform)
+    return (
+        f"PersonnaPress sent this post to {label} but did not get an answer, so it may "
+        f"already be live. Check your {label} account before posting again. If it is "
+        "not there, choose Post again anyway."
+    )
+
+
+class PublishHalted(Exception):
+    """Base for engine stops that are NOT a platform failure of the step itself.
+
+    Publishers catch it before their generic handlers and return its
+    ``result`` token instead of their usual failure reason.
+    """
+
+    result: str = ""
+
+
+class PublishAlreadyRunningError(PublishHalted):
+    """Another run holds the run-level claim on this leg. Nothing was posted."""
+
+    result = PUBLISH_IN_PROGRESS_RESULT
+
+    def __init__(self, message: str = PUBLISH_IN_PROGRESS_MESSAGE):
+        super().__init__(message)
+        self.message = message
+
+
+class PublishOutcomeUnknownError(PublishHalted):
+    """A non-idempotent step was started and its outcome is unknown.
+
+    The post may be live. The engine keeps the attempt marker; only an
+    explicit "post again anyway" confirmation (which clears the marker) or a
+    reconcile that settles the outcome lets the step run again.
+    """
+
+    result = PUBLISH_OUTCOME_UNKNOWN_RESULT
+
+    def __init__(self, platform: str, step: str):
+        self.platform = platform
+        self.step = step
+        self.message = publish_outcome_unknown_message(platform)
+        super().__init__(self.message)
+
+
+@dataclass(frozen=True)
+class ReconcileResult:
+    """What a reconcile callable learned about a step whose outcome was unknown.
+
+    ``posted`` with a ``ref``: the post exists; the engine records the ref and
+    stamps the leg published. ``not_posted``: the platform confirms nothing
+    was created, so the engine may run the step again without confirmation.
+    A reconcile that cannot tell returns None.
+    """
+
+    posted: bool
+    ref: Optional[str] = None
+
+    @classmethod
+    def found(cls, ref: str) -> "ReconcileResult":
+        return cls(posted=True, ref=ref)
+
+    @classmethod
+    def not_created(cls) -> "ReconcileResult":
+        return cls(posted=False)
+
+
+PublishReconcile = Callable[..., Awaitable[Optional[ReconcileResult]]]
+RECONCILE_REGISTRY: dict[tuple[str, PostFormat], PublishReconcile] = {}
+
+
+def register_reconcile(platform: "str | Platform", post_format: PostFormat) -> Callable[[PublishReconcile], PublishReconcile]:
+    """Register the optional reconcile callable for a ``(platform, format)`` step.
+
+    It receives exactly the kwargs the non-idempotent step was (or would be)
+    called with, after ref injection, and returns a ``ReconcileResult`` or None.
+    It must only READ from the platform and never raise for "cannot tell".
+    """
+    key = (_canonical_platform(platform), post_format)
+    if key in RECONCILE_REGISTRY:
+        raise ValueError(f"A reconcile callable is already registered for {key}")
+
+    def decorator(fn: PublishReconcile) -> PublishReconcile:
+        RECONCILE_REGISTRY[key] = fn
+        return fn
+
+    return decorator
+
+
+def resolve_reconcile(platform: "str | Platform", post_format: PostFormat) -> Optional[PublishReconcile]:
+    """Return the registered reconcile callable for the pair, or None."""
+    return RECONCILE_REGISTRY.get((_canonical_platform(platform), post_format))
+
+
+# Transport errors where the request provably never reached the platform.
+_NOT_SENT_TRANSPORT_ERRORS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.UnsupportedProtocol,
+    httpx.ProxyError,
+)
+
+
+def is_outcome_unknown(exc: BaseException) -> bool:
+    """True when a failed post call may still have created the post.
+
+    Unknown: a timeout or connection loss after the request was sent, a 5xx
+    or 408 answer, a 2xx answer we could not read (accepted, id lost), or an
+    unreadable response body. Definite (normal retry is safe): the request
+    never left (connect errors), and every other 4xx with a clear error,
+    including 429 rate limits. Errors PersonnaPress raises itself before
+    calling the platform are definite too.
+    """
+    if isinstance(exc, PlatformError):
+        status = exc.status_code or 0
+        return status >= 500 or status == 408 or 200 <= status < 300
+    if isinstance(exc, _NOT_SENT_TRANSPORT_ERRORS):
+        return False
+    if isinstance(exc, httpx.TransportError):
+        return True
+    # A response arrived but its body could not be parsed.
+    return isinstance(exc, json.JSONDecodeError)
 
 
 @register_step(Platform.x.value, PostFormat.feed)
@@ -337,6 +486,34 @@ async def instagram_story_step(
         )
         return PublishStepResult(ref=ref)
     raise ValueError(f"unknown instagram story step action: {action}")
+
+
+async def _reconcile_instagram_container_publish(
+    action: str = "", access_token: str = "", creation_id: Optional[str] = None, **_ignored
+) -> Optional[ReconcileResult]:
+    """Settle a lost ``media_publish`` answer from the container status (engine hardening).
+
+    Uses only the existing status read (``get_instagram_container_status``):
+    ``FINISHED`` means the container was never published, so publishing it
+    again is safe. ``PUBLISHED`` means it is live, but the status read does
+    not return the media id, so the outcome stays unknown and the user must
+    check (Instagram refuses a second publish of the same container anyway).
+    Any other answer or a read failure also stays unknown.
+    """
+    if action != "publish" or not creation_id:
+        return None
+    try:
+        status = await meta_integration.get_instagram_container_status(creation_id, access_token)
+    except Exception:
+        logger.warning("Instagram reconcile: container status read failed", exc_info=True)
+        return None
+    if status == "FINISHED":
+        return ReconcileResult.not_created()
+    return None
+
+
+register_reconcile(Platform.instagram.value, PostFormat.carousel)(_reconcile_instagram_container_publish)
+register_reconcile(Platform.instagram.value, PostFormat.story)(_reconcile_instagram_container_publish)
 
 
 @register_step(Platform.facebook_page.value, PostFormat.story)

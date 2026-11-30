@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Mapping, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -39,7 +39,11 @@ from app.services.document_render import (
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
+    acquire_publish_claim,
+    clear_publish_attempt,
     pick_active_campaign_post,
+    release_publish_claim,
+    set_publish_attempt,
     clear_publish_failure,
     count_publish_drift,
     get_campaign_post,
@@ -55,7 +59,14 @@ from app.services.publish_dispatch import (
     LinkedInDocumentError,
     LinkedInMultiImageError,
     LinkedInPublishError,
+    PUBLISH_IN_PROGRESS_RESULT,
+    PUBLISH_OUTCOME_UNKNOWN_RESULT,
+    PublishAlreadyRunningError,
+    PublishHalted,
+    PublishOutcomeUnknownError,
     XMultiImageError,
+    is_outcome_unknown,
+    resolve_reconcile,
     resolve_step,
 )
 from app.services.pre_publish_validation import (
@@ -103,8 +114,47 @@ def _extract_meta_description(blog_html: str) -> str:
 # Result strings that count as a published outcome for a platform leg.
 _SUCCESS_RESULTS = frozenset({"success", "success_text_only", "already_published"})
 # A neutral result: the platform had no content for this format. Never a
-# destination, never a failure.
-_NEUTRAL_RESULTS = frozenset({"skipped"})
+# destination, never a failure. "already_publishing" (another run holds the
+# leg's claim) is neutral too: that run owns the outcome.
+_NEUTRAL_RESULTS = frozenset({"skipped", PUBLISH_IN_PROGRESS_RESULT})
+
+# The run-level publish claim lease (engine hardening). Must exceed the longest
+# single step: the LinkedIn Document readiness wait is 300 seconds and the
+# Instagram container wait 4 minutes. Renewed before every step.
+PUBLISH_CLAIM_TTL_SECONDS = 15 * 60
+
+
+def has_publish_in_flight(results: Mapping[str, str]) -> bool:
+    """True when a leg was skipped because another run is publishing it.
+
+    The workers then leave the Campaign status to that run instead of
+    deriving a status from a result set that is not final.
+    """
+    return any(value == PUBLISH_IN_PROGRESS_RESULT for value in results.values())
+
+
+async def _publish_halted(db: AsyncSession, campaign, *, platform: str, fmt: str, halt: PublishHalted) -> str:
+    """Turn an engine stop into the publisher's result token.
+
+    Already publishing: nothing was posted and another run owns the leg, so the
+    leg is left exactly as it is (never flipped to failed). Unknown outcome: the
+    leg is marked failed with the plain "check before posting again" reason so
+    the retry surface can offer "Post again anyway".
+    """
+    if isinstance(halt, PublishOutcomeUnknownError):
+        logger.error(
+            "publish outcome unknown campaign=%s platform=%s format=%s step=%s",
+            campaign.id, platform, fmt, halt.step,
+        )
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=halt.message
+        )
+        return PUBLISH_OUTCOME_UNKNOWN_RESULT
+    logger.warning(
+        "publish skipped, already being published campaign=%s platform=%s format=%s",
+        campaign.id, platform, fmt,
+    )
+    return PUBLISH_IN_PROGRESS_RESULT
 
 
 def derive_campaign_status(results: Mapping[str, str]) -> CampaignStatus:
@@ -312,8 +362,33 @@ async def run_resumable_publish(
     step_calls: list[dict],
     permalink_resolver=None,
     primary_ref_index: int = -1,
+    claim_ttl_seconds: int = PUBLISH_CLAIM_TTL_SECONDS,
 ) -> None:
     """Run an ordered multi-step publish that records progress and resumes safely.
+
+    Engine guarantees (engine hardening before Epic 29; see the "Engine
+    guarantees" section of epic-28-context.md):
+
+    - Run-level claim: a lease in ``meta.publish_claim`` is taken with one
+      conditional UPDATE before any step, renewed before every step, released
+      in ``finally``, and expires on its own after ``claim_ttl_seconds`` (so a
+      crashed worker blocks nobody for long). A run that cannot take it raises
+      ``PublishAlreadyRunningError`` before any platform call; publishers
+      return ``"already_publishing"`` and do NOT mark the leg failed.
+    - Attempt marker: a ``step_call`` flagged ``non_idempotent: True`` (the
+      call that creates the visible post) gets ``meta.publish_attempt``
+      committed BEFORE the platform call and cleared once the outcome is known.
+      A definite refusal (4xx with a clear error, connection never made)
+      clears it and re-raises, so a normal retry stays available. An unknown
+      outcome (timeout or connection loss after sending, 5xx, 408, an
+      unreadable 2xx) keeps it; the registered reconcile callable
+      (``register_reconcile``), if any, may settle it (found: recorded and
+      stamped published; not created: ordinary failure). Otherwise, and on any
+      later run that finds the marker, ``PublishOutcomeUnknownError`` stops
+      the run: the post may be live and only an explicit "post again anyway"
+      (the retry route clears the marker) runs the step again.
+    - ``claim_ttl_seconds`` must exceed the longest single step (the
+      LinkedIn Document wait is 300 seconds; the default is 15 minutes).
 
     The reusable resumable-publish engine (Story 27.5). Stories 27.9/27.10 pass
     their poll/thread ``step_calls`` into this function; the live dispatcher is
@@ -423,17 +498,141 @@ async def run_resumable_publish(
             content=validated_content,
             status=CampaignPostStatus.pending.value,
         )
-        progress: list = []
+        meta: dict = {}
         prior_published_at = None
     else:
-        progress = list((existing.meta or {}).get("publish_progress", []))
+        meta = existing.meta if isinstance(existing.meta, dict) else {}
         # Preserve the original publish timestamp so a full resume is idempotent.
         prior_published_at = (
             existing.published_at
             if existing.status == CampaignPostStatus.published.value
             else None
         )
+
+    # Run-level claim (engine hardening): acquired while the row lock from the
+    # read above is still held, so the progress just read is the progress this
+    # run owns. It survives the per-step commits; a second run (retry racing the
+    # scheduler, a double click) stops here without any platform call.
+    claim_token = uuid4().hex
+    claimed = await acquire_publish_claim(
+        db,
+        campaign_id=campaign_id,
+        platform=platform_value,
+        post_format=post_format_value,
+        token=claim_token,
+        ttl_seconds=claim_ttl_seconds,
+    )
+    if not claimed:
+        logger.warning(
+            "run_resumable_publish: leg already claimed campaign=%s platform=%s format=%s",
+            campaign_id, platform_value, post_format_value,
+        )
+        raise PublishAlreadyRunningError()
+    try:
+        await _run_claimed_steps(
+            db,
+            campaign_id=campaign_id,
+            client_id=client_id,
+            platform_value=platform_value,
+            post_format=post_format,
+            post_format_value=post_format_value,
+            validated_content=validated_content,
+            step=step,
+            step_calls=step_calls,
+            meta=meta,
+            prior_published_at=prior_published_at,
+            permalink_resolver=permalink_resolver,
+            primary_ref_index=primary_ref_index,
+            claim_token=claim_token,
+            claim_ttl_seconds=claim_ttl_seconds,
+        )
+    finally:
+        await _release_claim_quietly(
+            db, campaign_id=campaign_id, platform=platform_value,
+            post_format=post_format_value, token=claim_token,
+        )
+
+
+async def _release_claim_quietly(db: AsyncSession, **kwargs) -> None:
+    """Release the run-level claim; never mask the run's own outcome.
+
+    A failure here only delays the next run until the lease expires.
+    """
+    try:
+        await release_publish_claim(db, **kwargs)
+    except Exception:
+        logger.warning("run_resumable_publish: could not release the publish claim", exc_info=True)
+        try:
+            await db.rollback()
+            await release_publish_claim(db, **kwargs)
+        except Exception:
+            logger.warning("run_resumable_publish: claim release retry failed; lease will expire", exc_info=True)
+
+
+async def _reconcile_unknown(reconcile, kwargs: dict, *, campaign_id, platform: str, step_name: str):
+    """Ask the registered reconcile callable about an unknown step; None if it cannot tell."""
+    if reconcile is None:
+        return None
+    try:
+        return await reconcile(**kwargs)
+    except Exception:
+        logger.warning(
+            "run_resumable_publish: reconcile failed campaign=%s platform=%s step=%s",
+            campaign_id, platform, step_name, exc_info=True,
+        )
+        return None
+
+
+async def _run_claimed_steps(
+    db: AsyncSession,
+    *,
+    campaign_id: UUID,
+    client_id: UUID,
+    platform_value: str,
+    post_format: PostFormat,
+    post_format_value: str,
+    validated_content: dict,
+    step,
+    step_calls: list[dict],
+    meta: dict,
+    prior_published_at,
+    permalink_resolver,
+    primary_ref_index: int,
+    claim_token: str,
+    claim_ttl_seconds: int,
+) -> None:
+    """The body of ``run_resumable_publish`` that runs while this run holds the claim."""
+    progress: list = list(meta.get("publish_progress", []) or [])
     done_by_name = {record["step"]: record for record in progress}
+    attempt = meta.get("publish_attempt") if isinstance(meta.get("publish_attempt"), dict) else None
+    plan_names = {step_call["name"] for step_call in step_calls}
+    leg_keys = {"campaign_id": campaign_id, "platform": platform_value, "post_format": post_format_value}
+    format_enum = post_format if isinstance(post_format, PostFormat) else PostFormat(post_format_value)
+    reconcile = resolve_reconcile(platform_value, format_enum)
+
+    if attempt is not None:
+        attempted = attempt.get("step")
+        if attempted in done_by_name:
+            # The step finished and was recorded; only the marker cleanup was lost.
+            await clear_publish_attempt(db, **leg_keys)
+            attempt = None
+        elif attempted not in plan_names:
+            # Started under an earlier plan (the post was edited since): the old
+            # version may be live and there is nothing to reconcile it against.
+            raise PublishOutcomeUnknownError(platform_value, str(attempted))
+
+    async def _record(name: str, ref: str) -> None:
+        record = {"step": name, "ref": ref, "done_at": utcnow().isoformat()}
+        progress.append(record)
+        done_by_name[name] = record
+        # Persist immediately after each success so a crash is recoverable.
+        await set_publish_progress(
+            db,
+            campaign_id=campaign_id,
+            platform=platform_value,
+            post_format=post_format_value,
+            progress=progress,
+        )
 
     terminal_ref: Optional[str] = None
     for step_call in step_calls:
@@ -461,19 +660,70 @@ async def run_resumable_publish(
                 else:
                     injected[kwarg_name] = [done_by_name[name]["ref"] for name in source]
             kwargs = {**kwargs, **injected}
-        result = await step(**kwargs)
-        terminal_ref = result.ref
-        record = {"step": name, "ref": result.ref, "done_at": utcnow().isoformat()}
-        progress.append(record)
-        done_by_name[name] = record
-        # Persist immediately after each success so a crash is recoverable.
-        await set_publish_progress(
-            db,
-            campaign_id=campaign_id,
-            platform=platform_value,
-            post_format=post_format_value,
-            progress=progress,
+
+        # Renew the lease before every step, so a long wait in the previous
+        # step never lets a second run take over mid-publish.
+        still_ours = await acquire_publish_claim(
+            db, **leg_keys, token=claim_token, ttl_seconds=claim_ttl_seconds,
         )
+        if not still_ours:
+            logger.warning(
+                "run_resumable_publish: claim lost before step %s campaign=%s platform=%s",
+                name, campaign_id, platform_value,
+            )
+            raise PublishAlreadyRunningError()
+
+        non_idempotent = bool(step_call.get("non_idempotent"))
+        if non_idempotent and attempt is not None and attempt.get("step") == name:
+            # A previous run started this post and never learned the outcome.
+            # Never re-execute silently: reconcile, or stop for confirmation.
+            found = await _reconcile_unknown(
+                reconcile, kwargs, campaign_id=campaign_id, platform=platform_value, step_name=name,
+            )
+            attempt = None
+            if found is not None and found.posted and found.ref:
+                await _record(name, found.ref)
+                await clear_publish_attempt(db, **leg_keys)
+                terminal_ref = found.ref
+                continue
+            if found is None or found.posted:
+                raise PublishOutcomeUnknownError(platform_value, name)
+            # Confirmed not created: run it again below.
+            await clear_publish_attempt(db, **leg_keys)
+
+        if non_idempotent:
+            await set_publish_attempt(db, **leg_keys, step=name)
+        try:
+            result = await step(**kwargs)
+        except Exception as exc:
+            if not non_idempotent:
+                raise
+            if not is_outcome_unknown(exc):
+                # A definite refusal before acceptance: nothing was posted, so a
+                # normal retry (no confirmation) stays available.
+                await clear_publish_attempt(db, **leg_keys)
+                raise
+            logger.warning(
+                "run_resumable_publish: outcome unknown campaign=%s platform=%s step=%s: %s",
+                campaign_id, platform_value, name, type(exc).__name__,
+            )
+            found = await _reconcile_unknown(
+                reconcile, kwargs, campaign_id=campaign_id, platform=platform_value, step_name=name,
+            )
+            if found is not None and found.posted and found.ref:
+                await _record(name, found.ref)
+                await clear_publish_attempt(db, **leg_keys)
+                terminal_ref = found.ref
+                continue
+            if found is not None and not found.posted:
+                # The platform confirms nothing was created: an ordinary failure.
+                await clear_publish_attempt(db, **leg_keys)
+                raise
+            raise PublishOutcomeUnknownError(platform_value, name) from exc
+        terminal_ref = result.ref
+        await _record(name, result.ref)
+        if non_idempotent:
+            await clear_publish_attempt(db, **leg_keys)
 
     # 4. Terminal success: the engine (not the integration) fetches the permalink
     #    and stamps the leg published. Permalink resolution is best-effort and
@@ -675,11 +925,16 @@ async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> 
                         "options": options,
                         "duration_minutes": duration_minutes,
                     },
+                    "non_idempotent": True,
                 }
             ],
             permalink_resolver=_permalink_resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(
+            db, campaign, platform=Platform.x.value, fmt=PostFormat.poll.value, halt=halt
+        )
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error(
@@ -763,6 +1018,8 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
                 "text": (post or {}).get("text", ""),
             },
             "chain_from_prior": True,
+            # Every thread post is a visible post: each is guarded.
+            "non_idempotent": True,
         }
         for i, post in enumerate(posts)
     ]
@@ -780,6 +1037,10 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
             primary_ref_index=0,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(
+            db, campaign, platform=Platform.x.value, fmt=PostFormat.thread.value, halt=halt
+        )
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error(
@@ -885,6 +1146,7 @@ def build_instagram_carousel_step_calls(
             "name": f"{_IG_CAROUSEL_PUBLISH_PREFIX}{fingerprint}",
             "kwargs": {**base, "action": "publish"},
             "refs_from": {"creation_id": container},
+            "non_idempotent": True,
         }
     )
     return step_calls
@@ -1130,6 +1392,8 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
             permalink_resolver=_permalink_resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except InstagramCarouselError as ce:
         # Container states PersonnaPress interprets itself: already plain.
         logger.error("Instagram carousel publish failed campaign=%s: %s", campaign.id, ce.message)
@@ -1215,6 +1479,7 @@ def build_instagram_story_step_calls(
             "name": f"{_IG_STORY_PUBLISH_PREFIX}{fingerprint}",
             "kwargs": {**base, "action": "publish"},
             "refs_from": {"creation_id": container},
+            "non_idempotent": True,
         },
     ]
 
@@ -1371,6 +1636,8 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
             permalink_resolver=resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except InstagramPublishError as ie:
         # Container states PersonnaPress interprets itself: already plain.
         logger.error("Instagram Story publish failed campaign=%s: %s", campaign.id, ie.message)
@@ -1460,6 +1727,7 @@ def build_facebook_story_step_calls(
             "name": f"{_FB_STORY_PUBLISH_PREFIX}{_facebook_page_tag(page_id)}_{fingerprint}",
             "kwargs": {**base, "action": "publish"},
             "refs_from": {"photo_id": photo},
+            "non_idempotent": True,
         },
     ]
 
@@ -1620,6 +1888,8 @@ async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story
             permalink_resolver=resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except PlatformError as pe:
         reason = _facebook_story_platform_reason(pe)
         logger.error(
@@ -1716,6 +1986,7 @@ def build_x_multi_image_step_calls(
             "name": f"{_X_MULTI_IMAGE_POST_PREFIX}{fingerprint}",
             "kwargs": {"action": "post", "access_token": access_token, "text": caption},
             "refs_from": {"media_ids": upload_names},
+            "non_idempotent": True,
         }
     )
     return step_calls
@@ -1849,6 +2120,8 @@ async def _publish_x_multi_image(db: AsyncSession, campaign, creds: dict, multi_
             permalink_resolver=_permalink_resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except XMultiImageError as xe:
         logger.error("X multi-image publish failed campaign=%s: %s", campaign.id, xe.message)
         return await _fail(xe.message)
@@ -2039,6 +2312,7 @@ def build_linkedin_multi_image_step_calls(
                 "alt_texts": [alt for _id, _url, alt in images],
             },
             "refs_from": {"image_urns": upload_names},
+            "non_idempotent": True,
         }
     )
     return step_calls
@@ -2180,6 +2454,8 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             permalink_resolver=_permalink_resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except PlatformError as pe:
         # LinkedInMultiImageError messages are already plain; a 403 on a page,
         # a 401, and other statuses map through the shared helper.
@@ -2244,6 +2520,7 @@ def build_linkedin_poll_step_calls(
                 "duration": duration,
                 "commentary": question,
             },
+            "non_idempotent": True,
         }
     ]
 
@@ -2345,6 +2622,8 @@ async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_l
             permalink_resolver=_permalink_resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except PlatformError as pe:
         reason = linkedin_failure_reason(pe, is_org=is_org)
         logger.error(
@@ -2439,6 +2718,7 @@ def build_linkedin_document_step_calls(
                 "commentary": commentary,
             },
             "refs_from": {"document_urn": upload_name},
+            "non_idempotent": True,
         },
     ]
 
@@ -2622,6 +2902,8 @@ async def _publish_linkedin_document(db: AsyncSession, campaign, creds: dict, do
             permalink_resolver=_permalink_resolver,
         )
         return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except PlatformError as pe:
         if isinstance(pe, LinkedInDocumentError) and pe.discard_upload:
             await _discard_linkedin_document_upload(db, campaign.id)

@@ -369,9 +369,10 @@ async def test_missing_story_url_still_captures_post_id():
 async def test_retry_after_story_failure_reuses_uploaded_photo():
     leg, pool, _ = _one_image_leg()
     failing = _meta_mocks()
-    failing["publish_facebook_photo_story"] = AsyncMock(side_effect=PlatformError("facebook_page", 500, "temporary"))
+    # A definite refusal (4xx) before acceptance keeps the normal retry.
+    failing["publish_facebook_photo_story"] = AsyncMock(side_effect=PlatformError("facebook_page", 400, "temporary"))
     result, repo = await _run(leg, pool, failing)
-    assert result == "Facebook returned 500: temporary"
+    assert result == "Facebook returned 400: temporary"
     assert repo.failures[-1]["post_format"] == "story"
     assert repo.failures[-1]["platform"] == "facebook_page"
     assert len(leg.meta["publish_progress"]) == 1
@@ -381,6 +382,17 @@ async def test_retry_after_story_failure_reuses_uploaded_photo():
     assert result == "success"
     retry["upload_facebook_unpublished_photo"].assert_not_awaited()
     retry["publish_facebook_photo_story"].assert_awaited_once_with("page-1", "secret-token", "photo-1")
+
+
+async def test_story_post_5xx_is_an_unknown_outcome_not_a_plain_failure():
+    from app.services.publish_dispatch import publish_outcome_unknown_message
+
+    leg, pool, _ = _one_image_leg()
+    failing = _meta_mocks()
+    failing["publish_facebook_photo_story"] = AsyncMock(side_effect=PlatformError("facebook_page", 500, "temporary"))
+    result, repo = await _run(leg, pool, failing)
+    assert result == "outcome_unknown"
+    assert repo.failures[-1]["reason"] == publish_outcome_unknown_message("facebook_page")
 
 
 async def test_retry_after_recorded_story_never_posts_twice():

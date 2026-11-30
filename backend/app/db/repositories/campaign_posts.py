@@ -1,6 +1,6 @@
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 import sqlalchemy as sa
@@ -149,7 +149,11 @@ async def get_campaign_post(
         CampaignPost.post_format == post_format,
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        # populate_existing: a row already in this session's identity map (the
+        # dispatcher's snapshot) is otherwise returned with its OLD attributes,
+        # so the re-check after taking the lock would read stale status,
+        # media_refs, and meta. Overwrite them from the locked read.
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
@@ -389,6 +393,163 @@ async def clear_publish_failure(
     except Exception:
         await session.rollback()
         raise
+
+
+def _leg_filter(campaign_id: uuid.UUID, platform: str, post_format: Optional[str]):
+    clauses = [CampaignPost.campaign_id == campaign_id, CampaignPost.platform == platform]
+    if post_format is not None:
+        clauses.append(CampaignPost.post_format == post_format)
+    return clauses
+
+
+async def _execute_and_commit(session: AsyncSession, stmt):
+    try:
+        result = await session.execute(stmt)
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def acquire_publish_claim(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    token: str,
+    ttl_seconds: int,
+) -> bool:
+    """Take (or renew) the run-level publish claim on one leg; True when held.
+
+    The claim is a lease in ``meta.publish_claim`` = ``{token, expires_at,
+    claimed_at}`` (``expires_at`` in Unix seconds). One conditional UPDATE sets
+    it only when no claim exists, the existing claim has expired, or it is
+    already ours (renewal), so two runs can never both hold it: Postgres
+    serializes the two UPDATEs on the row and the loser re-evaluates the
+    predicate against the winner's committed claim and matches zero rows.
+    A crashed holder blocks nobody past ``expires_at``. Committed at once so
+    the claim survives every later transaction of the run.
+
+    A lease column in ``meta`` (rather than a session advisory lock) because
+    the engine commits after every step and the async session hands its
+    connection back to the pool between transactions; with the Supabase
+    pooler a session-level lock would be released, or leak to another
+    request, as soon as that happens.
+    """
+    now = utcnow()
+    # utcnow() is naive UTC; pin the zone so the epoch never depends on the host's.
+    now_epoch = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).timestamp()
+    claim = {
+        "token": token,
+        "expires_at": now_epoch + ttl_seconds,
+        "claimed_at": now.isoformat(),
+    }
+    free_or_ours = text(
+        "(coalesce(campaign_posts.meta, '{}'::jsonb) -> 'publish_claim' IS NULL"
+        " OR (campaign_posts.meta #>> '{publish_claim,expires_at}')::float8 < :claim_now"
+        " OR campaign_posts.meta #>> '{publish_claim,token}' = :claim_token)"
+    ).bindparams(claim_now=now_epoch, claim_token=token)
+    stmt = (
+        sa.update(CampaignPost)
+        .where(*_leg_filter(campaign_id, platform, post_format), free_or_ours)
+        .values(
+            meta=sa.func.jsonb_set(
+                sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
+                text("'{publish_claim}'"),
+                sa.cast(json.dumps(claim), JSONB),
+            ),
+            updated_at=utcnow(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    result = await _execute_and_commit(session, stmt)
+    return bool(result.rowcount)
+
+
+async def release_publish_claim(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    token: str,
+) -> None:
+    """Drop the run-level claim, only when this run still holds it."""
+    stmt = (
+        sa.update(CampaignPost)
+        .where(
+            *_leg_filter(campaign_id, platform, post_format),
+            text("campaign_posts.meta #>> '{publish_claim,token}' = :release_token").bindparams(
+                release_token=token
+            ),
+        )
+        .values(
+            meta=sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")("publish_claim"),
+            updated_at=utcnow(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await _execute_and_commit(session, stmt)
+
+
+async def set_publish_attempt(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    step: str,
+) -> None:
+    """Durably record that a non-idempotent step is about to call the platform.
+
+    ``meta.publish_attempt = {step, started_at}``, committed BEFORE the call,
+    so a lost answer or a crash leaves evidence that the post may be live.
+    """
+    attempt = {"step": step, "started_at": utcnow().isoformat()}
+    stmt = (
+        sa.update(CampaignPost)
+        .where(*_leg_filter(campaign_id, platform, post_format))
+        .values(
+            meta=sa.func.jsonb_set(
+                sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
+                text("'{publish_attempt}'"),
+                sa.cast(json.dumps(attempt), JSONB),
+            ),
+            updated_at=utcnow(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await _execute_and_commit(session, stmt)
+
+
+async def clear_publish_attempt(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: Optional[str] = None,
+) -> int:
+    """Remove ``meta.publish_attempt`` from one leg, or every leg of the platform.
+
+    Called by the engine once a step's outcome is known, and by the retry
+    route when the user confirms "post again anyway". Returns rows updated.
+    """
+    stmt = (
+        sa.update(CampaignPost)
+        .where(
+            *_leg_filter(campaign_id, platform, post_format),
+            text("coalesce(campaign_posts.meta, '{}'::jsonb) -> 'publish_attempt' IS NOT NULL"),
+        )
+        .values(
+            meta=sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")("publish_attempt"),
+            updated_at=utcnow(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    result = await _execute_and_commit(session, stmt)
+    return result.rowcount if isinstance(result.rowcount, int) else 0
 
 
 async def list_campaign_posts_for_campaign(
