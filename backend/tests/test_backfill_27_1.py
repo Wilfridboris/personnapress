@@ -276,5 +276,7 @@ def test_postformat_and_status_enum_values_and_order():
     from app.db.repositories.models import PostFormat, CampaignPostStatus
     assert [e.value for e in PostFormat] == [
         "feed", "reel", "story", "carousel", "poll", "thread", "video", "document",
+        # Appended by Story 28.2 (ALTER TYPE ... ADD VALUE appends at the end).
+        "multi_image",
     ]
     assert [e.value for e in CampaignPostStatus] == ["pending", "published", "failed"]

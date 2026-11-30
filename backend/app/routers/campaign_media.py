@@ -1,0 +1,359 @@
+"""Campaign media pool and ordered per-post media selection (Story 28.2).
+
+GET    /campaigns/{campaign_id}/media-items                       list the pool
+POST   /campaigns/{campaign_id}/media-items                       upload into the pool
+DELETE /campaigns/{campaign_id}/media-items/{media_item_id}       remove from the pool
+PUT    /campaigns/{campaign_id}/post-formats/{platform}/media     set a post's ordered selection
+
+The pool (``media_items``) is Campaign-owned and shared by every post; each
+post's ``campaign_posts.media_refs`` is its authoritative, ordered selection
+(AD-2: a list of media_item id strings). Per-slide captions live in
+``content.slides``, index-aligned with ``media_refs``. Only the selection PUT
+and the pool DELETE write ``media_refs``.
+
+Every route checks ownership (404 for a foreign campaign). Writes require the
+campaign to be ``pending_approval``, ``approved``, ``failed``, or
+``partially_published`` and, for a selection, an unpublished leg. Pool deletes
+never remove the storage object; a failed upload cleans up its own object.
+"""
+import logging
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import status as http_status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_current_user
+from app.db.connection import get_session
+from app.db.repositories.campaign_posts import (
+    MediaInPublishedPostError,
+    list_campaign_posts_for_campaign,
+    pick_active_campaign_post,
+    set_media_selection,
+    strip_media_ref_from_posts,
+)
+from app.db.repositories.campaigns import get_campaign
+from app.db.repositories.clients import get_client
+from app.db.repositories.media_items import (
+    append_media_item,
+    count_media_items,
+    delete_media_item,
+    get_media_item,
+    get_media_items_by_ids,
+    list_media_items_for_campaign,
+    lock_campaign_media,
+)
+from app.db.repositories.models import Campaign, CampaignPostStatus, PostFormat
+from app.db.repositories.platform_connections import get_connections_for_client
+from app.routers.campaigns import build_post_format_state
+from app.integrations import supabase_storage
+from app.routers.images import BUCKET as IMAGE_BUCKET, read_validated_image, store_validated_image
+from app.schemas.campaign import (
+    CampaignPostFormatState,
+    MediaItemListResponse,
+    MediaItemResponse,
+    SetMediaSelectionRequest,
+)
+from app.schemas.content_schemas import CarouselContent, parse_content, validate_content
+from app.services.post_formats import available_formats, is_media_selection_format
+from app.services.pre_publish_validation import media_count_violation
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/campaigns", tags=["campaign-media"])
+
+# Campaign statuses in which the pool and selections may change. failed and
+# partially_published stay editable so unpublished legs can be fixed and
+# retried; the per-leg published check still freezes any published post.
+_EDITABLE_STATUSES = frozenset({"pending_approval", "approved", "failed", "partially_published"})
+
+# Upper bound on one Campaign's media pool, so a single campaign cannot grow
+# without limit. Far above every platform's per-post maximum.
+MEDIA_POOL_MAX_ITEMS = 100
+
+_INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}}
+_NOT_FOUND = {"error": {"code": "CAMPAIGN_NOT_FOUND", "message": "Campaign not found.", "detail": {}}}
+_MEDIA_NOT_FOUND = {"error": {"code": "MEDIA_ITEM_NOT_FOUND", "message": "Image not found.", "detail": {}}}
+_MEDIA_NOT_SUPPORTED = {
+    "error": {"code": "MEDIA_NOT_SUPPORTED", "message": "Images cannot be selected for this destination.", "detail": {}}
+}
+_PLATFORM_NOT_CONNECTED = {
+    "error": {"code": "PLATFORM_NOT_CONNECTED", "message": "That platform is not connected for this campaign.", "detail": {}}
+}
+
+
+def _error(code: str, message: str) -> dict:
+    return {"error": {"code": code, "message": message, "detail": {}}}
+
+
+async def _get_owned_campaign(
+    campaign_id: uuid.UUID, current_user: dict, db: AsyncSession
+) -> Campaign:
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+    campaign = await get_campaign(db, campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    client = await get_client(db, campaign.client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return campaign
+
+
+def _require_editable(campaign: Campaign) -> None:
+    status = campaign.status.value if hasattr(campaign.status, "value") else campaign.status
+    if status not in _EDITABLE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=_error(
+                "CAMPAIGN_NOT_EDITABLE",
+                "Images cannot change for this campaign in its current state.",
+            ),
+        )
+
+
+def _status_value(status) -> str:
+    return status.value if hasattr(status, "value") else status
+
+
+# ── Pool ──────────────────────────────────────────────────────────────────────
+
+
+@router.get("/{campaign_id}/media-items", response_model=MediaItemListResponse)
+async def list_campaign_media_items(
+    campaign_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> MediaItemListResponse:
+    """Return the Campaign media pool in advisory display order."""
+    await _get_owned_campaign(campaign_id, current_user, db)
+    items = await list_media_items_for_campaign(db, campaign_id)
+    return MediaItemListResponse(items=[MediaItemResponse.model_validate(i) for i in items])
+
+
+@router.post(
+    "/{campaign_id}/media-items",
+    response_model=MediaItemResponse,
+    status_code=http_status.HTTP_201_CREATED,
+)
+async def upload_campaign_media_item(
+    campaign_id: uuid.UUID,
+    file: UploadFile = File(...),
+    alt: Optional[str] = Form(None, max_length=500),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> MediaItemResponse:
+    """Upload a PNG, JPG, or WEBP under 5 MB and append it to the pool.
+
+    Reuses the article image upload's validation, so bad type, size, or magic
+    bytes reject with the same 400 messages.
+    """
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    _require_editable(campaign)
+
+    if await count_media_items(db, campaign.id) >= MEDIA_POOL_MAX_ITEMS:
+        raise HTTPException(
+            status_code=422,
+            detail=_error(
+                "MEDIA_POOL_FULL",
+                f"A campaign can hold at most {MEDIA_POOL_MAX_ITEMS} images. Delete an image before uploading another.",
+            ),
+        )
+
+    file_bytes, ext = await read_validated_image(file)
+    url, object_path = await store_validated_image(campaign.client_id, file.filename, file_bytes, ext)
+
+    cleaned_alt = alt.strip() if alt and alt.strip() else None
+    try:
+        item = await append_media_item(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            url=url,
+            alt=cleaned_alt,
+        )
+        await db.commit()
+    except Exception:
+        # The object is already stored but no pool row points at it: remove it
+        # (best effort) so a failed upload leaves no orphan behind.
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        try:
+            await supabase_storage.delete_file(IMAGE_BUCKET, object_path)
+        except Exception as exc:
+            logger.warning(
+                "media upload cleanup failed campaign=%s path=%s: %s", campaign.id, object_path, exc
+            )
+        raise
+    return MediaItemResponse.model_validate(item)
+
+
+@router.delete(
+    "/{campaign_id}/media-items/{media_item_id}",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+)
+async def delete_campaign_media_item(
+    campaign_id: uuid.UUID,
+    media_item_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    """Remove an image from the pool and from every unpublished post using it.
+
+    The remaining images in each post keep their order and their slide
+    captions. An image used by a published post, or the campaign's main image
+    (``image_url``), cannot be removed (409). The storage object is never
+    deleted.
+    """
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    _require_editable(campaign)
+
+    await lock_campaign_media(db, campaign.id)
+    item = await get_media_item(db, campaign.id, media_item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=_MEDIA_NOT_FOUND)
+    if campaign.image_url and item.url == campaign.image_url:
+        raise HTTPException(
+            status_code=409,
+            detail=_error(
+                "MEDIA_ITEM_IS_MAIN_IMAGE",
+                "This image is the campaign's main image. Replace the main image before removing it here.",
+            ),
+        )
+
+    try:
+        await strip_media_ref_from_posts(db, campaign.id, media_item_id)
+    except MediaInPublishedPostError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=_error(
+                "MEDIA_ITEM_PUBLISHED",
+                "This image is part of a published post and cannot be removed.",
+            ),
+        )
+    await delete_media_item(db, item)
+    await db.commit()
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+
+
+# ── Ordered selection ────────────────────────────────────────────────────────
+
+
+@router.put(
+    "/{campaign_id}/post-formats/{platform}/media",
+    response_model=CampaignPostFormatState,
+)
+async def set_post_media_selection(
+    campaign_id: uuid.UUID,
+    platform: str,
+    body: SetMediaSelectionRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> CampaignPostFormatState:
+    """Replace one post's ordered media selection and its per-slide captions.
+
+    ``items`` is the full ordered selection; each item's optional ``caption``
+    becomes the aligned ``content.slides`` entry. ``caption`` replaces the
+    post caption when present and keeps it when omitted.
+    """
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    _require_editable(campaign)
+
+    options = available_formats(platform)
+    if not options:
+        raise HTTPException(status_code=422, detail=_MEDIA_NOT_SUPPORTED)
+    connections = await get_connections_for_client(db, campaign.client_id)
+    if platform not in {c.platform for c in connections}:
+        raise HTTPException(status_code=404, detail=_PLATFORM_NOT_CONNECTED)
+
+    # Serialize with pool deletes and other selections for this campaign.
+    await lock_campaign_media(db, campaign.id)
+
+    posts = await list_campaign_posts_for_campaign(db, campaign.id, for_update=True)
+    leg = pick_active_campaign_post([p for p in posts if p.platform == platform])
+    active = None
+    if leg is not None:
+        active = leg.post_format.value if hasattr(leg.post_format, "value") else leg.post_format
+    if leg is None or not is_media_selection_format(active):
+        raise HTTPException(
+            status_code=422,
+            detail=_error(
+                "MEDIA_FORMAT_REQUIRED",
+                "Images can only be selected for a Carousel or Multi-image post.",
+            ),
+        )
+    if _status_value(leg.status) == CampaignPostStatus.published.value:
+        raise HTTPException(
+            status_code=409,
+            detail=_error("MEDIA_LOCKED", "Images cannot change after publishing."),
+        )
+
+    not_in_pool = HTTPException(
+        status_code=422,
+        detail=_error(
+            "MEDIA_NOT_IN_POOL",
+            "One or more images are not part of this campaign.",
+        ),
+    )
+    ids: list[str] = []
+    for item in body.items:
+        try:
+            ids.append(str(uuid.UUID(item.media_item_id)))
+        except ValueError:
+            raise not_in_pool
+    if len(set(ids)) != len(ids):
+        raise HTTPException(
+            status_code=422,
+            detail=_error("MEDIA_DUPLICATE", "Each image can be added to a post only once."),
+        )
+
+    over_max = media_count_violation(platform, active, len(ids))
+    if over_max is not None:
+        raise HTTPException(status_code=422, detail=_error("MEDIA_COUNT_EXCEEDED", over_max))
+
+    found = await get_media_items_by_ids(db, campaign.id, [uuid.UUID(i) for i in ids])
+    found_by_id = {str(item.id): item for item in found}
+    if any(media_id not in found_by_id for media_id in ids):
+        raise not_in_pool
+    if any((found_by_id[media_id].media_type or "image") != "image" for media_id in ids):
+        raise HTTPException(
+            status_code=422,
+            detail=_error("MEDIA_NOT_IMAGE", "Only images can be added to this post."),
+        )
+
+    if body.caption is not None:
+        caption = body.caption
+    else:
+        caption = ""
+        if leg.content:
+            try:
+                existing = parse_content(PostFormat(active), leg.content)
+                if isinstance(existing, CarouselContent):
+                    caption = existing.caption
+            except Exception:
+                caption = ""
+
+    content = validate_content(
+        PostFormat(active),
+        {
+            "caption": caption,
+            "slides": [
+                {"caption": item.caption}
+                if item.caption and item.caption.strip()
+                else {}
+                for item in body.items
+            ],
+        },
+    )
+    set_media_selection(leg, media_refs=ids, content=content)
+    db.add(leg)
+    await db.commit()
+    await db.refresh(leg)
+
+    return build_post_format_state(platform, options, leg)

@@ -143,7 +143,7 @@ graph TD
 
 | Concern | Convention |
 | --- | --- |
-| Naming | `campaign_posts`, `media_items` tables (snake_case plural); `post_format` enum values `feed,reel,story,carousel,poll,thread,video,document`; dispatch keys are canonical `(platform, post_format)` per AD-14; integration step fns return typed `PublishStepResult` (AD-14), never bare ids |
+| Naming | `campaign_posts`, `media_items` tables (snake_case plural); `post_format` enum values `feed,reel,story,carousel,poll,thread,video,document,multi_image` (`multi_image` added by Story 28.2 for X and LinkedIn multi-image; `carousel` is the Instagram carousel only; LinkedIn carousel stays `(linkedin, document)`); dispatch keys are canonical `(platform, post_format)` per AD-14; integration step fns return typed `PublishStepResult` (AD-14), never bare ids |
 | Data & formats | `content` and `meta` are JSONB, snake_case keys; per-format `content` shapes fixed in the AD-13 registry (not free-form); resume progress under `meta.publish_progress` as ordered `{step,ref,done_at}` records (AD-4); `media_refs` is an ordered array of `media_item` ids; `campaign_posts` unique key is `(campaign_id, platform, post_format)`; timestamps ISO 8601 UTC |
 | State & cross-cutting | Per-platform status on `campaign_posts`; Campaign status derived in one place (AD-5); decryption only in `publishing.py`; all async work behind a `jobs` record; scheduling only via APScheduler (AD-10); bounded processing polls + per-step structured logging/metrics (AD-11); per-platform video constraints from one shared constraint-map (AD-9) |
 

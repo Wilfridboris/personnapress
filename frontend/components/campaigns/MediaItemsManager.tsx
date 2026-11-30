@@ -1,0 +1,641 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
+import { ArrowDown, ArrowUp, ImagePlus, Info, Plus, Trash2, X } from "lucide-react";
+import { APIError } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { useUIStore } from "@/lib/stores/useUIStore";
+import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import {
+  MEDIA_UPLOAD_EXTENSIONS,
+  MEDIA_UPLOAD_MAX_BYTES,
+  useCampaignMediaItems,
+  useDeleteCampaignMedia,
+  useSetMediaSelection,
+  useUploadCampaignMedia,
+} from "@/hooks/useCampaignMedia";
+import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
+import type {
+  CampaignPostFormatState,
+  CarouselContent,
+  MediaItem,
+  MediaSelectionItem,
+} from "@/lib/types";
+
+const FORMAT_NAMES: Record<string, string> = {
+  carousel: "Carousel",
+  multi_image: "Multi-image",
+};
+
+const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/webp", ...MEDIA_UPLOAD_EXTENSIONS].join(",");
+
+/** Client-side pre-check only; the server is authoritative. */
+function uploadProblem(file: File): string | null {
+  const name = file.name.toLowerCase();
+  if (!MEDIA_UPLOAD_EXTENSIONS.some((ext) => name.endsWith(ext))) {
+    return "Only .png, .jpg, .jpeg, and .webp files are supported.";
+  }
+  if (file.size > MEDIA_UPLOAD_MAX_BYTES) {
+    return "Image must be under 5 MB.";
+  }
+  return null;
+}
+
+interface MediaItemsManagerProps {
+  campaignId: string;
+  platform: string;
+  /** Display name of the platform, e.g. "Instagram". */
+  platformLabel: string;
+  formatState: CampaignPostFormatState;
+  readOnly?: boolean;
+}
+
+interface SelectedEntry {
+  id: string;
+  caption: string;
+}
+
+/**
+ * Where keyboard focus goes after a save re-renders the list. `id: null`
+ * targets the list heading (used when the last image is removed).
+ */
+type FocusTarget = { id: string | null; action: "up" | "down" | "remove" } | null;
+
+function readContent(state: CampaignPostFormatState): CarouselContent {
+  const content = (state.content ?? {}) as Partial<CarouselContent>;
+  return {
+    caption: typeof content.caption === "string" ? content.caption : "",
+    slides: Array.isArray(content.slides) ? content.slides : [],
+  };
+}
+
+function plural(n: number, word: string) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * Media Items manager (Story 28.2).
+ *
+ * Upload images into the Campaign pool and pick an ordered subset for one
+ * carousel or multi-image post. Reordering uses explicit Move up, Move down,
+ * and Remove buttons only (no drag). Every order change is saved straight
+ * away through the selection endpoint, so the order shown is the saved
+ * order. Captions are edited locally and saved on blur or with "Save captions";
+ * an order change also carries them when they are within limits. Count limits
+ * come from the API, never from here.
+ */
+export function MediaItemsManager({
+  campaignId,
+  platform,
+  platformLabel,
+  formatState,
+  readOnly = false,
+}: MediaItemsManagerProps) {
+  const uid = useId();
+  const addToast = useUIStore((s) => s.addToast);
+  const locked = formatState.locked;
+  const isReadOnly = readOnly || locked;
+
+  const { data: poolData, isLoading: isPoolLoading, isError: isPoolError } =
+    useCampaignMediaItems(campaignId);
+  const uploadMutation = useUploadCampaignMedia(campaignId);
+  const deleteMutation = useDeleteCampaignMedia(campaignId);
+  const selectionMutation = useSetMediaSelection(campaignId);
+
+  const pool: MediaItem[] = poolData?.items ?? [];
+  const poolById = new Map(pool.map((item) => [item.id, item]));
+
+  // Server truth for this post.
+  const refs = formatState.media_refs ?? [];
+  const content = readContent(formatState);
+  const serverSlides: Record<string, string> = Object.fromEntries(
+    refs.map((id, i) => [id, content.slides?.[i]?.caption ?? ""]),
+  );
+  const serverKey = JSON.stringify([refs, content.slides, content.caption]);
+
+  // Local caption drafts. When the saved state changes, a draft the user has
+  // edited (it differs from the previous saved value) survives for every image
+  // still in the post; untouched drafts take the new saved value.
+  const [synced, setSynced] = useState({ key: serverKey, caption: content.caption, slides: serverSlides });
+  const [captionDraft, setCaptionDraft] = useState(content.caption);
+  const [slideDrafts, setSlideDrafts] = useState<Record<string, string>>(serverSlides);
+  if (synced.key !== serverKey) {
+    const captionWasEdited = captionDraft !== synced.caption;
+    setCaptionDraft(captionWasEdited ? captionDraft : content.caption);
+    setSlideDrafts(
+      Object.fromEntries(
+        refs.map((id) => {
+          const draft = slideDrafts[id];
+          const previous = synced.slides[id];
+          const edited = draft !== undefined && previous !== undefined && draft !== previous;
+          return [id, edited ? draft : serverSlides[id]];
+        }),
+      ),
+    );
+    setSynced({ key: serverKey, caption: content.caption, slides: serverSlides });
+  }
+
+  const [announcement, setAnnouncement] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<MediaItem | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const focusTargetRef = useRef<FocusTarget>(null);
+
+  // Restore keyboard focus after a save re-renders the list, so a keyboard
+  // user keeps their place. Runs once the save settles (buttons re-enabled)
+  // and always clears the target.
+  const busy = selectionMutation.isPending;
+  useEffect(() => {
+    const target = focusTargetRef.current;
+    const root = containerRef.current;
+    if (!target || !root || busy) return;
+    focusTargetRef.current = null;
+    if (target.id === null) {
+      root.querySelector<HTMLElement>("[data-media-heading]")?.focus();
+      return;
+    }
+    const find = (action: string) =>
+      root.querySelector<HTMLButtonElement>(
+        `[data-media-id="${target.id}"][data-media-action="${action}"]`,
+      );
+    let el = find(target.action);
+    if (!el || el.disabled) el = find("remove");
+    if (el && !el.disabled) el.focus();
+  }, [serverKey, busy]);
+
+  const selected: SelectedEntry[] = refs.map((id) => ({ id, caption: slideDrafts[id] ?? "" }));
+  const limits = formatState.media_limits ?? null;
+  const count = selected.length;
+  const atMax = limits ? count >= limits.max_items : false;
+  const formatName = FORMAT_NAMES[formatState.post_format] ?? "post";
+  const formatTitle = `${platformLabel} ${formatName}`;
+
+  // The same platform text limit the backend applies to the caption and to
+  // each slide caption.
+  const captionLimit = HARD_LIMITS[platform];
+  const isOver = (text: string) => captionLimit !== undefined && overLimit(platform, text) > 0;
+  const captionCount = countChars(platform, captionDraft);
+  const captionOver = isOver(captionDraft);
+  const captionDanger = captionLimit !== undefined && captionCount >= dangerThreshold(platform);
+  const anySlideOver = selected.some((entry) => isOver(entry.caption));
+  const anyOver = captionOver || anySlideOver;
+  const captionsDirty =
+    captionDraft !== content.caption || refs.some((id) => (slideDrafts[id] ?? "") !== serverSlides[id]);
+
+  /**
+   * Persist an ordered selection. Captions travel with it only when within
+   * limits; an over-limit draft is replaced by its saved value so an order
+   * change never persists an over-limit caption.
+   */
+  function save(next: SelectedEntry[], message: string, focus: FocusTarget = null) {
+    const items: MediaSelectionItem[] = next.map((entry) => {
+      const caption = isOver(entry.caption) ? (serverSlides[entry.id] ?? "") : entry.caption;
+      return { media_item_id: entry.id, ...(caption.trim() ? { caption } : {}) };
+    });
+    focusTargetRef.current = focus;
+    selectionMutation.mutate(
+      { platform, items, caption: captionOver ? content.caption : captionDraft },
+      {
+        onSuccess: () => setAnnouncement(message),
+        onError: (err) => {
+          focusTargetRef.current = null;
+          const text = err instanceof APIError ? err.message : "The images could not be saved.";
+          setAnnouncement(text);
+          addToast(text, "error");
+        },
+      },
+    );
+  }
+
+  function move(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= selected.length) return;
+    const next = [...selected];
+    const [entry] = next.splice(index, 1);
+    next.splice(target, 0, entry);
+    save(
+      next,
+      `Image moved to position ${target + 1} of ${next.length}.`,
+      { id: entry.id, action: delta === -1 ? "up" : "down" },
+    );
+  }
+
+  function removeAt(index: number) {
+    const next = selected.filter((_, i) => i !== index);
+    const neighbour = selected[index + 1] ?? selected[index - 1];
+    save(
+      next,
+      `Image removed from the post. ${plural(next.length, "image")} selected.`,
+      neighbour ? { id: neighbour.id, action: "remove" } : { id: null, action: "remove" },
+    );
+  }
+
+  function add(item: MediaItem) {
+    if (refs.includes(item.id) || atMax) return;
+    const next = [...selected, { id: item.id, caption: "" }];
+    save(next, `Image added as number ${next.length}. ${plural(next.length, "image")} selected.`, {
+      id: item.id,
+      action: "up",
+    });
+  }
+
+  function saveCaptions() {
+    if (anyOver || !captionsDirty) return;
+    save(selected, "Captions saved.");
+  }
+
+  // Auto-save captions when focus leaves a caption field, unless focus moves
+  // to an image control (that action saves the captions itself) or the
+  // captions are unchanged, over a limit, or a save is already running.
+  function handleCaptionBlur(e: FocusEvent<HTMLElement>) {
+    const next = e.relatedTarget as HTMLElement | null;
+    if (next?.closest("[data-media-action]")) return;
+    if (busy) return;
+    saveCaptions();
+  }
+
+  async function handleFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    let uploaded = 0;
+    for (const file of Array.from(files)) {
+      const problem = uploadProblem(file);
+      if (problem) {
+        addToast(`${file.name}: ${problem}`, "error");
+        continue;
+      }
+      try {
+        await uploadMutation.mutateAsync({ file });
+        uploaded += 1;
+      } catch (err) {
+        const text = err instanceof APIError ? err.message : "Image upload failed. Please try again.";
+        addToast(`${file.name}: ${text}`, "error");
+      }
+    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (uploaded > 0) {
+      setAnnouncement(`${plural(uploaded, "image")} uploaded to the campaign.`);
+    }
+  }
+
+  function confirmDelete() {
+    const item = pendingDelete;
+    if (!item) return;
+    deleteMutation.mutate(item.id, {
+      onSuccess: () => {
+        setPendingDelete(null);
+        setAnnouncement("Image deleted from the campaign.");
+      },
+      onError: (err) => {
+        setPendingDelete(null);
+        const text = err instanceof APIError ? err.message : "The image could not be deleted.";
+        setAnnouncement(text);
+        addToast(text, "error");
+      },
+    });
+  }
+
+  const countText = limits
+    ? `${plural(count, "image")} selected. ${formatTitle} takes ${limits.min_items} to ${limits.max_items} images.`
+    : `${plural(count, "image")} selected.`;
+  let countStatus = "";
+  if (limits && count < limits.min_items) {
+    countStatus = `Add ${plural(limits.min_items - count, "more image")} to reach the minimum.`;
+  } else if (limits && count > limits.max_items) {
+    countStatus = `Remove ${plural(count - limits.max_items, "image")} to stay within the limit.`;
+  } else if (limits && count === limits.max_items) {
+    countStatus = "Maximum reached.";
+  }
+
+  const iconButton =
+    "inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3 border border-ink bg-white text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-ink";
+
+  const validationMessages = formatState.validation?.messages ?? [];
+
+  return (
+    <div ref={containerRef} className="space-y-6" data-testid={`media-manager-${platform}`}>
+      {/* Live region for order, add, remove, and upload results. */}
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </p>
+
+      {formatState.publish_ready === false && (
+        <p className="flex items-start gap-1.5 text-sm text-graphite">
+          <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+          {formatTitle} publishing is not available yet. You can prepare the images and captions
+          now.
+        </p>
+      )}
+
+      {/* Post caption */}
+      <div>
+        {isReadOnly ? (
+          <>
+            <h5
+              id={`${uid}-caption-label`}
+              className="block text-xs font-mono uppercase tracking-widest text-graphite mb-1"
+            >
+              Caption
+            </h5>
+            <p
+              aria-labelledby={`${uid}-caption-label`}
+              className="text-sm font-mono text-ink whitespace-pre-wrap py-2"
+            >
+              {content.caption || "No caption."}
+            </p>
+          </>
+        ) : (
+          <>
+            <label
+              htmlFor={`${uid}-caption`}
+              className="block text-xs font-mono uppercase tracking-widest text-graphite mb-1"
+            >
+              Caption
+            </label>
+            <textarea
+              id={`${uid}-caption`}
+              value={captionDraft}
+              onChange={(e) => setCaptionDraft(e.target.value)}
+              onBlur={handleCaptionBlur}
+              aria-invalid={captionOver || undefined}
+              aria-describedby={captionLimit !== undefined ? `${uid}-caption-counter` : undefined}
+              className="w-full resize-none bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink [field-sizing:content] min-h-[4rem] max-h-[24rem] overflow-y-auto"
+            />
+            {captionLimit !== undefined && (
+              <span
+                id={`${uid}-caption-counter`}
+                className={cn(
+                  "text-xs font-mono mt-1 block",
+                  captionOver ? "text-[#8B0000]" : captionDanger ? "text-danger" : "text-graphite",
+                )}
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {captionCount} / {captionLimit}
+                {captionOver ? " (over the limit)" : ""}
+              </span>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Ordered selection */}
+      <section aria-labelledby={`${uid}-selected-heading`}>
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+          <h4
+            id={`${uid}-selected-heading`}
+            data-media-heading=""
+            tabIndex={-1}
+            className="text-xs font-mono uppercase tracking-widest text-graphite focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+          >
+            Images in this post
+          </h4>
+          <p className="text-xs font-mono text-graphite" data-testid="media-count">
+            {countText}
+            {countStatus ? ` ${countStatus}` : ""}
+          </p>
+        </div>
+
+        {selected.length === 0 ? (
+          <p className="text-sm text-graphite py-2">
+            {isReadOnly ? "No images selected." : "No images selected yet. Add images from the campaign images below."}
+          </p>
+        ) : (
+          <ol className="space-y-3" aria-label={`Ordered images for ${platformLabel}`}>
+            {selected.map((entry, index) => {
+              const item = poolById.get(entry.id);
+              const position = index + 1;
+              return (
+                <li
+                  key={entry.id}
+                  className="flex flex-col sm:flex-row gap-3 border border-ink bg-white p-3 shadow-[4px_4px_0px_#111111]"
+                >
+                  <div className="flex items-start gap-3 flex-1 min-w-0">
+                    <span className="text-xs font-mono text-graphite pt-1 w-14 shrink-0">
+                      Image {position}
+                    </span>
+                    {item ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={item.url}
+                        alt={item.alt || `Image ${position}`}
+                        className="size-20 object-cover border border-border shrink-0"
+                      />
+                    ) : (
+                      <span className="size-20 shrink-0 border border-dashed border-border flex items-center justify-center text-[10px] font-mono text-graphite text-center px-1">
+                        Image unavailable
+                      </span>
+                    )}
+                    <div className="flex-1 min-w-0">
+                      {isReadOnly ? (
+                        <p className="text-sm text-ink whitespace-pre-wrap">
+                          {entry.caption || <span className="text-graphite">No caption for this image.</span>}
+                        </p>
+                      ) : (
+                        <>
+                          <label
+                            htmlFor={`${uid}-slide-${entry.id}`}
+                            className="block text-[11px] font-mono uppercase tracking-widest text-graphite mb-1"
+                          >
+                            Caption for image {position} (optional)
+                          </label>
+                          <input
+                            id={`${uid}-slide-${entry.id}`}
+                            type="text"
+                            value={entry.caption}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              setSlideDrafts((prev) => ({ ...prev, [entry.id]: value }));
+                            }}
+                            onBlur={handleCaptionBlur}
+                            aria-invalid={isOver(entry.caption) || undefined}
+                            aria-describedby={
+                              captionLimit !== undefined ? `${uid}-slide-${entry.id}-counter` : undefined
+                            }
+                            className="w-full min-h-[44px] bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink"
+                          />
+                          {captionLimit !== undefined && (
+                            <span
+                              id={`${uid}-slide-${entry.id}-counter`}
+                              className={cn(
+                                "text-xs font-mono mt-1 block",
+                                isOver(entry.caption) ? "text-[#8B0000]" : "text-graphite",
+                              )}
+                            >
+                              {countChars(platform, entry.caption)} / {captionLimit}
+                              {isOver(entry.caption) ? " (over the limit)" : ""}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {!isReadOnly && (
+                    <div className="flex gap-2 sm:flex-col sm:justify-start shrink-0">
+                      <button
+                        type="button"
+                        data-media-id={entry.id}
+                        data-media-action="up"
+                        onClick={() => move(index, -1)}
+                        disabled={busy || index === 0}
+                        aria-label={`Move image ${position} up`}
+                        className={iconButton}
+                      >
+                        <ArrowUp className="size-4" aria-hidden="true" />
+                        <span className="sm:sr-only">Move up</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-media-id={entry.id}
+                        data-media-action="down"
+                        onClick={() => move(index, 1)}
+                        disabled={busy || index === selected.length - 1}
+                        aria-label={`Move image ${position} down`}
+                        className={iconButton}
+                      >
+                        <ArrowDown className="size-4" aria-hidden="true" />
+                        <span className="sm:sr-only">Move down</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-media-id={entry.id}
+                        data-media-action="remove"
+                        onClick={() => removeAt(index)}
+                        disabled={busy}
+                        aria-label={`Remove image ${position} from the post`}
+                        className={iconButton}
+                      >
+                        <X className="size-4" aria-hidden="true" />
+                        <span className="sm:sr-only">Remove</span>
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        {validationMessages.length > 0 && (
+          <ul className="mt-3 space-y-1" aria-label="Checks before publishing">
+            {validationMessages.map((message) => (
+              <li key={message} className="flex items-start gap-1.5 text-sm text-ink">
+                <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  <span className="font-medium">Needs attention: </span>
+                  {message}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {!isReadOnly && (
+          <button
+            type="button"
+            onClick={saveCaptions}
+            disabled={busy || !captionsDirty || anyOver}
+            className="mt-4 inline-flex items-center gap-2 min-h-[44px] px-4 py-2 border border-ink text-sm font-medium transition-colors hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {busy ? "Saving..." : "Save captions"}
+          </button>
+        )}
+      </section>
+
+      {/* Campaign pool */}
+      {!isReadOnly && (
+        <section aria-labelledby={`${uid}-pool-heading`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h4
+              id={`${uid}-pool-heading`}
+              className="text-xs font-mono uppercase tracking-widest text-graphite"
+            >
+              Campaign images
+            </h4>
+            <div>
+              <input
+                ref={fileInputRef}
+                id={`${uid}-upload`}
+                type="file"
+                accept={ACCEPTED_TYPES}
+                multiple
+                className="sr-only"
+                onChange={(e) => handleFiles(e.target.files)}
+                disabled={uploadMutation.isPending}
+              />
+              <label
+                htmlFor={`${uid}-upload`}
+                className={cn(
+                  iconButton,
+                  "cursor-pointer focus-within:ring-2 focus-within:ring-ink focus-within:ring-offset-2",
+                  uploadMutation.isPending && "opacity-40 cursor-not-allowed",
+                )}
+              >
+                <ImagePlus className="size-4" aria-hidden="true" />
+                {uploadMutation.isPending ? "Uploading..." : "Upload images"}
+              </label>
+            </div>
+          </div>
+          <p className="text-xs text-graphite mb-3">PNG, JPG, or WEBP, under 5 MB each.</p>
+
+          {isPoolLoading ? (
+            <p role="status" className="text-sm text-graphite">Loading campaign images.</p>
+          ) : isPoolError ? (
+            <p role="status" className="text-sm text-graphite">Campaign images could not load.</p>
+          ) : pool.length === 0 ? (
+            <p className="text-sm text-graphite">No campaign images yet. Upload images to start.</p>
+          ) : (
+            <ul className="grid grid-cols-2 sm:grid-cols-3 gap-3" aria-label="Campaign images">
+              {pool.map((item, index) => {
+                const inPost = refs.includes(item.id);
+                const label = item.alt || `Campaign image ${index + 1}`;
+                return (
+                  <li key={item.id} className="border border-border bg-white p-2 flex flex-col gap-2">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={item.url} alt={label} className="w-full aspect-square object-cover" />
+                    <p className="text-[11px] font-mono text-graphite">
+                      {inPost ? `In this post as image ${refs.indexOf(item.id) + 1}` : "Not in this post"}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        data-media-id={item.id}
+                        data-media-action="add"
+                        onClick={() => add(item)}
+                        disabled={busy || inPost || atMax}
+                        aria-label={`Add ${label} to the post`}
+                        className={cn(iconButton, "flex-1")}
+                      >
+                        <Plus className="size-4" aria-hidden="true" />
+                        <span>Add</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDelete(item)}
+                        disabled={busy || deleteMutation.isPending}
+                        aria-label={`Delete ${label} from the campaign`}
+                        className={iconButton}
+                      >
+                        <Trash2 className="size-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      <ConfirmModal
+        isOpen={pendingDelete !== null}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={confirmDelete}
+        title="Delete image from campaign"
+        description="This removes the image from the campaign and from every post that has not been published. Published posts keep their images."
+        confirmLabel="Delete image"
+        confirmVariant="danger"
+        isLoading={deleteMutation.isPending}
+      />
+    </div>
+  );
+}

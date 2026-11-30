@@ -58,6 +58,10 @@ class PostFormat(str, Enum):
     thread = "thread"
     video = "video"
     document = "document"
+    # X and LinkedIn multi-image posts (Story 28.2). Distinct from ``carousel``
+    # (the Instagram swipeable carousel) so every dispatch key stays unambiguous;
+    # LinkedIn "carousel" is ``(linkedin, document)`` per AD-14.
+    multi_image = "multi_image"
 
 
 class CampaignPostStatus(str, Enum):

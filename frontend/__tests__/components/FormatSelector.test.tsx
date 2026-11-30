@@ -188,4 +188,38 @@ describe("FormatSelector", () => {
     expect(text).not.toContain("--");
     expect(text).not.toContain("!");
   });
+
+  // Story 28.2: formats with no publisher yet are marked "Publishing soon".
+  it("marks formats outside publishableFormats as Publishing soon, keeping the format name as the accessible name", () => {
+    render(
+      <FormatSelector
+        platform="instagram"
+        value="feed"
+        availableFormats={["feed", "carousel"]}
+        publishableFormats={["feed"]}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    const carousel = screen.getByRole("radio", { name: "Carousel" });
+    expect(carousel).toHaveTextContent("Publishing soon");
+    expect(carousel).toHaveAccessibleDescription("Publishing soon");
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    expect(feed).not.toHaveTextContent("Publishing soon");
+    expect(feed).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("shows no Publishing soon text when publishableFormats is omitted", () => {
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={["feed", "multi_image"]}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    expect(screen.queryByText("Publishing soon")).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
+  });
 });

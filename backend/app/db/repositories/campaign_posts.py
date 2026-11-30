@@ -394,12 +394,126 @@ async def clear_publish_failure(
 async def list_campaign_posts_for_campaign(
     session: AsyncSession,
     campaign_id: uuid.UUID,
+    for_update: bool = False,
 ) -> list[CampaignPost]:
-    """Return all campaign_posts rows for a campaign."""
-    result = await session.execute(
-        sa.select(CampaignPost).where(CampaignPost.campaign_id == campaign_id)
-    )
+    """Return all campaign_posts rows for a campaign.
+
+    ``for_update`` locks the rows (``SELECT ... FOR UPDATE``) for a caller that
+    rewrites ``media_refs`` in the same transaction.
+    """
+    stmt = sa.select(CampaignPost).where(CampaignPost.campaign_id == campaign_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+# ---------------------------------------------------------------------------
+# Ordered media selection (Story 28.2)
+#
+# ``media_refs`` is a list of media_item id strings (AD-2) and is the
+# authoritative order of a post's images. Per-slide captions live in
+# ``content.slides``, index-aligned with ``media_refs``. Only the selection
+# write (``set_media_selection``) and the pool delete
+# (``strip_media_ref_from_posts``) ever write ``media_refs``; approve,
+# schedule, publish capture, and format switch never do (the upsert's
+# on-conflict set deliberately excludes it).
+# ---------------------------------------------------------------------------
+
+
+class MediaInPublishedPostError(Exception):
+    """A pool item cannot be removed because a published post references it."""
+
+
+def _status_value(status) -> str:
+    return status.value if hasattr(status, "value") else status
+
+
+def pick_active_campaign_post(rows: list[CampaignPost]) -> Optional[CampaignPost]:
+    """Return the one active leg among a platform's rows.
+
+    ``set_post_format`` keeps exactly one row per (campaign, platform); if a
+    historical stray survives, a published row wins (it is never downgraded),
+    otherwise the oldest row, mirroring ``set_post_format``'s survivor rule.
+    """
+    if not rows:
+        return None
+    published = [r for r in rows if _status_value(r.status) == CampaignPostStatus.published.value]
+    if published:
+        return published[0]
+    return sorted(rows, key=lambda r: r.created_at or utcnow())[0]
+
+
+def set_media_selection(
+    post: CampaignPost,
+    *,
+    media_refs: list[str],
+    content: dict,
+) -> CampaignPost:
+    """Write the ordered ``media_refs`` and its aligned ``content`` onto a leg.
+
+    ``content`` must already be registry-validated and its ``slides`` aligned
+    with ``media_refs``. New list/dict objects are assigned so the JSONB columns
+    are always flagged dirty. Does not commit; the caller owns the transaction
+    (and should hold ``lock_campaign_media``).
+    """
+    post.media_refs = list(media_refs)
+    post.content = dict(content)
+    post.updated_at = utcnow()
+    return post
+
+
+def strip_media_ref(
+    media_refs: list | None,
+    content: dict | None,
+    media_item_id: str,
+) -> Optional[tuple[list, dict]]:
+    """Remove ``media_item_id`` from a leg's refs and its aligned slide.
+
+    Pure function. Returns ``(new_refs, new_content)`` when the id was present,
+    or None when the leg does not reference it. The order of the remaining refs
+    is kept; ``content.slides`` loses the entry at each removed index when it
+    is a list (only media formats carry slides).
+    """
+    refs = list(media_refs or [])
+    indexes = [i for i, ref in enumerate(refs) if str(ref) == media_item_id]
+    if not indexes:
+        return None
+    new_refs = [ref for i, ref in enumerate(refs) if i not in indexes]
+    new_content = dict(content or {})
+    slides = new_content.get("slides")
+    if isinstance(slides, list):
+        new_content["slides"] = [s for i, s in enumerate(slides) if i not in indexes]
+    return new_refs, new_content
+
+
+async def strip_media_ref_from_posts(
+    session: AsyncSession,
+    campaign_id: uuid.UUID,
+    media_item_id: uuid.UUID,
+) -> list[CampaignPost]:
+    """Remove a pool item's id (and its slide) from every unpublished leg.
+
+    Raises ``MediaInPublishedPostError`` before changing anything when a
+    published leg references the item. Locks the campaign's legs FOR UPDATE.
+    Returns the legs that changed. Does not commit.
+    """
+    item_id = str(media_item_id)
+    posts = await list_campaign_posts_for_campaign(session, campaign_id, for_update=True)
+    planned: list[tuple[CampaignPost, list, dict]] = []
+    for post in posts:
+        stripped = strip_media_ref(post.media_refs, post.content, item_id)
+        if stripped is None:
+            continue
+        if _status_value(post.status) == CampaignPostStatus.published.value:
+            raise MediaInPublishedPostError(item_id)
+        planned.append((post, stripped[0], stripped[1]))
+    for post, new_refs, new_content in planned:
+        post.media_refs = new_refs
+        post.content = new_content
+        post.updated_at = utcnow()
+        session.add(post)
+    return [post for post, _, _ in planned]
 
 
 # ---------------------------------------------------------------------------

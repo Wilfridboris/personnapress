@@ -6,6 +6,14 @@ human-facing rules a format must satisfy before it can reach a platform:
 
   THREAD -- each post must be within X's per-post character limit.
   POLL   -- between 2 and 4 options, and a present, positive duration.
+  CAROUSEL / MULTI_IMAGE (Story 28.2) -- the ordered media selection
+           (``media_refs``) is within the platform range from
+           ``platform_limits.media_count_range``, and the caption and each
+           per-slide caption are within the platform character limit.
+
+The publish gate additionally rejects a selectable format that has no
+publisher yet (``post_formats.is_format_publishable``), so it is never
+silently published as a feed post.
 
 ``validate_post`` returns plain-language violation messages for one leg.
 ``validate_campaign_for_publish`` aggregates over every leg of a campaign.
@@ -25,11 +33,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
 from app.db.repositories.models import PostFormat
 from app.schemas.content_schemas import (
+    CarouselContent,
     PollContent,
     ThreadContent,
     parse_content,
 )
-from app.services.platform_limits import HARD_LIMITS, over_limit
+from app.services.platform_limits import HARD_LIMITS, media_count_range, over_limit
+from app.services.post_formats import (
+    format_not_publishable_message,
+    is_format_publishable,
+    is_media_selection_format,
+    media_post_subject,
+)
 
 # Minimum and maximum poll options enforced as a Phase 1 business rule. The
 # registry (27.3) only checks that options is a non-empty list of strings.
@@ -64,17 +79,29 @@ def _as_post_format(post_format) -> PostFormat | None:
         return None
 
 
-def validate_post(platform: str, post_format, content: dict | None) -> list[str]:
-    """Return plain-language Phase 1 violations for a single post leg.
+def validate_post(
+    platform: str,
+    post_format,
+    content: dict | None,
+    media_refs: list | None = None,
+) -> list[str]:
+    """Return plain-language violations for a single post leg.
 
     Returns an empty list when the leg is valid, not draftable yet (empty or
-    unregistered shape), or is a format with no Phase 1 business rules (feed).
+    unregistered shape), or is a format with no business rules (feed).
     Shape and type integrity are the registry's job; this layer never raises
     for a malformed or in-flight draft, it simply reports no business violation.
+
+    ``media_refs`` is the leg's ordered media selection. It is read only for
+    media formats (carousel, multi_image), whose count rule applies even before
+    any caption is written.
     """
     fmt = _as_post_format(post_format)
     if fmt is None:
         return []
+
+    if is_media_selection_format(fmt):
+        return _validate_media_post(platform, fmt, content, media_refs)
 
     # Not-yet-draftable legs (empty content, or a job still in flight) carry no
     # Phase 1 violation. The content-schema registry owns shape; a bad shape
@@ -97,6 +124,62 @@ def validate_post(platform: str, post_format, content: dict | None) -> list[str]
 
     # feed and any other format carry no Phase 1 business rule.
     return []
+
+
+def _media_count(media_refs) -> int:
+    if isinstance(media_refs, (list, tuple)):
+        return len(media_refs)
+    return 0
+
+
+def _validate_media_post(
+    platform: str, fmt: PostFormat, content: dict | None, media_refs
+) -> list[str]:
+    messages: list[str] = []
+    count = _media_count(media_refs)
+    count_range = media_count_range(platform, fmt)
+    if count_range is not None and not count_range.contains(count):
+        subject = media_post_subject(platform, fmt)
+        if count > count_range.max_items:
+            messages.append(
+                f"{subject} can have at most {count_range.max_items} images."
+            )
+        else:
+            messages.append(
+                f"{subject} needs between {count_range.min_items} and "
+                f"{count_range.max_items} images."
+            )
+
+    parsed = None
+    if content:
+        try:
+            parsed = parse_content(fmt, content)
+        except Exception:
+            # The registry owns shape; a malformed caption is not a business rule.
+            parsed = None
+    limit = HARD_LIMITS.get(platform)
+    if isinstance(parsed, CarouselContent) and limit is not None:
+        if over_limit(platform, parsed.caption or "") > 0:
+            messages.append(f"The caption is over the {limit} character limit.")
+        for index, slide in enumerate(parsed.slides or [], start=1):
+            if slide.caption and over_limit(platform, slide.caption) > 0:
+                messages.append(
+                    f"The caption for image {index} is over the {limit} character limit."
+                )
+    return messages
+
+
+def media_count_violation(platform: str, post_format, count: int) -> str | None:
+    """Return the over-maximum message for a selection write, else None.
+
+    Writes reject only an over-maximum selection; an under-minimum selection is
+    saved and surfaced by ``validate_post`` so a user can build it up gradually.
+    """
+    count_range = media_count_range(platform, post_format)
+    if count_range is None or count <= count_range.max_items:
+        return None
+    subject = media_post_subject(platform, post_format)
+    return f"{subject} can have at most {count_range.max_items} images."
 
 
 def _validate_thread(thread: ThreadContent, platform: str) -> list[str]:
@@ -158,13 +241,23 @@ async def validate_campaign_for_publish(
     for post in posts:
         if platforms and post.platform not in platforms:
             continue
-        messages = validate_post(post.platform, post.post_format, post.content)
+        post_format = (
+            post.post_format.value
+            if hasattr(post.post_format, "value")
+            else post.post_format
+        )
+        status = post.status.value if hasattr(post.status, "value") else post.status
+        messages: list[str] = []
+        # A selectable format with no publisher yet (carousel, multi_image until
+        # Stories 28.3 to 28.5) must never be published as a feed post. An
+        # already-published leg is never re-dispatched, so it is not gated.
+        if status != "published" and not is_format_publishable(post.platform, post_format):
+            messages.append(format_not_publishable_message(post.platform, post_format))
+        media_refs = getattr(post, "media_refs", None)
+        messages.extend(
+            validate_post(post.platform, post.post_format, post.content, media_refs)
+        )
         if messages:
-            post_format = (
-                post.post_format.value
-                if hasattr(post.post_format, "value")
-                else post.post_format
-            )
             violations.append(
                 {
                     "platform": post.platform,

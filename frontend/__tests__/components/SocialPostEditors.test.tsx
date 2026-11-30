@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { SocialPostEditors, type SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
 import { campaignsApi } from "@/lib/api";
 
@@ -25,6 +25,13 @@ vi.mock("@/lib/stores/useUIStore", () => ({
 vi.mock("@/components/campaigns/FormatDraftingIndicator", () => ({
   FormatDraftingIndicator: ({ format }: { format: string }) => (
     <div data-testid="drafting-indicator">drafting {format}</div>
+  ),
+}));
+vi.mock("@/components/campaigns/MediaItemsManager", () => ({
+  MediaItemsManager: ({ platform, readOnly }: { platform: string; readOnly?: boolean }) => (
+    <div data-testid={`media-manager-${platform}`}>
+      media manager {platform} {readOnly ? "read-only" : "editable"}
+    </div>
   ),
 }));
 vi.mock("@/components/campaigns/FormatDraftPreview", () => ({
@@ -591,5 +598,136 @@ describe("SocialPostEditors", () => {
 
     expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
     expect(screen.getByRole("radio", { name: "Thread" })).toBeInTheDocument();
+  });
+
+  // Story 28.2: media formats render the Media Items manager.
+  describe("media formats", () => {
+    function mediaStates(overrides: Record<string, string> = {}) {
+      return {
+        posts: [
+          {
+            platform: "instagram",
+            post_format: overrides.instagram ?? "feed",
+            available_formats: ["feed", "carousel"],
+            locked: false,
+            media_refs: [],
+          },
+          {
+            platform: "linkedin",
+            post_format: overrides.linkedin ?? "feed",
+            available_formats: ["feed", "multi_image"],
+            locked: false,
+            media_refs: [],
+          },
+          {
+            platform: "x",
+            post_format: overrides.x ?? "feed",
+            available_formats: ["feed", "poll", "thread", "multi_image"],
+            locked: false,
+            media_refs: [],
+          },
+        ],
+      };
+    }
+
+    it("offers Carousel for Instagram and Multi-image for LinkedIn and X", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(mediaStates() as never);
+      renderEditors({ metaContext: { instagram: true } });
+
+      const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+      expect(within(ig).getByRole("radio", { name: "Carousel" })).toBeInTheDocument();
+      const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
+      expect(within(li).getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
+      const x = screen.getByRole("radiogroup", { name: "Post format for x" });
+      expect(within(x).getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
+    });
+
+    it("selecting Carousel calls the format endpoint for Instagram", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ metaContext: { instagram: true } });
+
+      const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+      fireEvent.click(within(ig).getByRole("radio", { name: "Carousel" }));
+      await waitFor(() =>
+        expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "carousel")
+      );
+    });
+
+    it("replaces the caption textareas with the manager for media formats", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(
+        mediaStates({ instagram: "carousel", linkedin: "multi_image", x: "multi_image" }) as never
+      );
+      renderEditors({ metaContext: { instagram: true } });
+
+      expect(await screen.findByTestId("media-manager-instagram")).toBeInTheDocument();
+      expect(screen.getByTestId("media-manager-linkedin")).toBeInTheDocument();
+      expect(screen.getByTestId("media-manager-x")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Instagram caption content")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("LinkedIn post content")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+      // A media format is never drafted by the thread/poll job.
+      expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
+    });
+
+    it("renders the manager read-only for a reviewer", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(
+        mediaStates({ instagram: "carousel" }) as never
+      );
+      renderEditors({ metaContext: { instagram: true }, readOnly: true });
+
+      expect(await screen.findByTestId("media-manager-instagram")).toHaveTextContent("read-only");
+      expect(screen.queryByRole("radiogroup", { name: "Post format for instagram" })).not.toBeInTheDocument();
+    });
+
+    it("shows the X section for a media leg with no images even when showXSection is false", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(
+        mediaStates({ x: "multi_image" }) as never
+      );
+      renderEditors({ showXSection: false });
+
+      expect(await screen.findByTestId("media-manager-x")).toBeInTheDocument();
+    });
+
+    it("saves dirty feed edits before switching a platform into a media format", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
+      vi.mocked(campaignsApi.patch).mockResolvedValueOnce({} as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ initialLinkedInPost: "old" });
+
+      fireEvent.change(await screen.findByLabelText("LinkedIn post content"), {
+        target: { value: "latest LinkedIn text" },
+      });
+      const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
+      fireEvent.click(within(li).getByRole("radio", { name: "Multi-image" }));
+
+      await waitFor(() =>
+        expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "linkedin", "multi_image")
+      );
+      expect(campaignsApi.patch).toHaveBeenCalledWith(
+        "camp-1",
+        expect.objectContaining({ linkedin_post: "latest LinkedIn text" })
+      );
+      const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
+      const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];
+      expect(patchOrder).toBeLessThan(switchOrder);
+    });
+
+    it("does not switch format when saving the feed edits fails", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
+      vi.mocked(campaignsApi.patch).mockRejectedValueOnce(new Error("nope"));
+      renderEditors({ metaContext: { instagram: true } });
+
+      fireEvent.change(await screen.findByLabelText("Instagram caption content"), {
+        target: { value: "edited" },
+      });
+      const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
+      fireEvent.click(within(ig).getByRole("radio", { name: "Carousel" }));
+
+      await waitFor(() =>
+        expect(mockAddToast).toHaveBeenCalledWith("Failed to save social posts.", "error")
+      );
+      expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
+    });
   });
 });

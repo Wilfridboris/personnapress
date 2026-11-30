@@ -20,6 +20,7 @@ from sqlmodel import select
 
 from app.core.config import settings
 from app.db.repositories import generation_logs as generation_logs_repo
+from app.db.repositories import media_items as media_items_repo
 from app.db.repositories.models import Campaign, Client, Job, Subscription
 from app.integrations import supabase_storage
 from app.services import subscription_service
@@ -124,6 +125,35 @@ async def _upload_generated_image(result: str | bytes, storage_path: str) -> str
     if isinstance(result, bytes):
         return await supabase_storage.upload_image_bytes(result, storage_path)
     return await supabase_storage.upload_image_from_url(result, storage_path)
+
+
+async def _sync_media_pool(
+    db: AsyncSession,
+    campaign_id: uuid.UUID,
+    client_id: uuid.UUID,
+    url: str,
+    alt: str | None,
+) -> None:
+    """Add the new campaign image to the Campaign media pool (Story 28.2).
+
+    Runs after the image write has committed, in its own transaction, so a pool
+    failure can never lose the generated image. Idempotent and race-safe via
+    ``ensure_media_item_for_url`` (per-campaign advisory lock plus URL check).
+    Best-effort: a failure is logged and rolled back, never raised.
+    """
+    try:
+        await media_items_repo.ensure_media_item_for_url(
+            db, campaign_id=campaign_id, client_id=client_id, url=url, alt=alt
+        )
+        await db.commit()
+    except Exception as exc:
+        logger.warning(
+            "media pool sync failed for campaign %s: %s", campaign_id, exc
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
 
 async def run_image_generation(
@@ -264,6 +294,8 @@ async def run_image_generation(
         )
         await db.commit()
 
+    await _sync_media_pool(db, campaign_id, client.id, public_url, image_alt)
+
     logger.info(
         "run_image_generation: image complete for campaign %s → %s", campaign_id, public_url
     )
@@ -288,6 +320,7 @@ async def generate_image_for_roadmap_campaign(
         logger.warning("generate_image_for_roadmap_campaign: campaign %s not found", campaign_id)
         return
 
+    campaign_client_id = campaign.client_id
     client_result = await db.execute(select(Client).where(Client.id == campaign.client_id))
     client = client_result.scalar_one_or_none()
     brand_voice_profile = client.brand_voice_profile if client else None
@@ -332,6 +365,7 @@ async def generate_image_for_roadmap_campaign(
         replicate_count=1,
     )
     await db.commit()
+    await _sync_media_pool(db, campaign_id, campaign_client_id, public_url, image_alt)
     logger.info(
         "generate_image_for_roadmap_campaign: image complete for campaign %s → %s",
         campaign_id,
@@ -420,6 +454,9 @@ async def regenerate_image(
     campaign.image_regen_count += 1
     await db.commit()
 
+    new_count = campaign.image_regen_count
+    campaign_client_id = campaign.client_id
+
     await generation_logs_repo.create_generation_log(
         db,
         user_id=user_id,
@@ -428,4 +465,6 @@ async def regenerate_image(
     )
     await db.commit()
 
-    return public_url, image_alt, campaign.image_regen_count
+    await _sync_media_pool(db, campaign_id, campaign_client_id, public_url, image_alt)
+
+    return public_url, image_alt, new_count

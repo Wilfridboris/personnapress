@@ -9,7 +9,9 @@ import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { FormatSelector } from "@/components/campaigns/FormatSelector";
 import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
 import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
+import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
+import { isMediaPostFormat } from "@/lib/types";
 import type { PostFormat, PollContent, ThreadContent } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
@@ -120,7 +122,13 @@ export const SocialPostEditors = forwardRef<
   // reload, from the GET response's job_id for an in-flight draft.
   const [draftJobs, setDraftJobs] = useState<Record<string, string>>({});
 
-  function handleSelectFormat(platform: string, format: PostFormat) {
+  async function handleSelectFormat(platform: string, format: PostFormat) {
+    // A switch into a media format seeds its caption from the saved feed text,
+    // so persist unsaved feed edits first.
+    if (isMediaPostFormat(format) && isDirty && !readOnly) {
+      const saved = await handleSave();
+      if (!saved) return;
+    }
     setPostFormatMutation.mutate(
       { platform, postFormat: format },
       {
@@ -150,6 +158,14 @@ export const SocialPostEditors = forwardRef<
   const xFormatState = formatStateFor("x");
   const xActiveFormat = xFormatState?.post_format ?? "feed";
   const xIsNonFeed = xActiveFormat !== "feed";
+  // Multi-image (Story 28.2) is a media format: it is edited in the Media Items
+  // manager and is never drafted by the thread/poll job.
+  const xIsMedia = isMediaPostFormat(xActiveFormat);
+
+  const linkedinFormatState = formatStateFor("linkedin");
+  const linkedinIsMedia = isMediaPostFormat(linkedinFormatState?.post_format);
+  const instagramFormatState = formatStateFor("instagram");
+  const instagramIsMedia = isMediaPostFormat(instagramFormatState?.post_format);
 
   // Clear local X feed state when the X format switches away from feed so stale
   // feed text is never re-patched to the legacy `x_post` column on approve
@@ -181,7 +197,7 @@ export const SocialPostEditors = forwardRef<
   const xHasDraft = !!xContent && Object.keys(xContent).length > 0;
   // Read-only is a terminal state with no in-flight draft, so never poll a job
   // there (Story 27.11). The drafting indicator stays an editable-only affordance.
-  const xIsDrafting = !readOnly && xIsNonFeed && !!xDraftJobId && !xHasDraft;
+  const xIsDrafting = !readOnly && xIsNonFeed && !xIsMedia && !!xDraftJobId && !xHasDraft;
 
   useImperativeHandle(
     ref,
@@ -223,14 +239,16 @@ export const SocialPostEditors = forwardRef<
   // `x_post` empty, so a parent that keys `showXSection` on `!!campaign.x_post`
   // would hide exactly the campaigns this preview exists for. Force the section
   // visible whenever a non-feed X leg has drafted content.
-  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft);
+  // A media-format X leg is always shown: its editor lives here even before any
+  // image is selected (the legacy x_post is not its content).
+  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia;
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
   const showFacebook = metaContext?.facebook_page === true;
   const showThreads = metaContext?.threads === true;
 
-  async function handleSave() {
+  async function handleSave(): Promise<boolean> {
     setIsSaving(true);
     try {
       await campaignsApi.patch(campaignId, {
@@ -242,9 +260,11 @@ export const SocialPostEditors = forwardRef<
       });
       setIsDirty(false);
       addToast("Social posts saved.", "success");
+      return true;
     } catch (err) {
       const message = err instanceof APIError ? err.message : "Failed to save social posts.";
       addToast(message, "error");
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -317,6 +337,7 @@ export const SocialPostEditors = forwardRef<
               platform="x"
               value={xActiveFormat}
               availableFormats={xFormatState.available_formats}
+              publishableFormats={xFormatState.publishable_formats}
               locked={xFormatState.locked}
               disabled={setPostFormatMutation.isPending}
               onSelect={(format) => handleSelectFormat("x", format)}
@@ -344,7 +365,15 @@ export const SocialPostEditors = forwardRef<
               Loading post format options.
             </p>
           ) : null}
-          {xIsNonFeed ? (
+          {xIsMedia && xFormatState ? (
+            <MediaItemsManager
+              campaignId={campaignId}
+              platform="x"
+              platformLabel="X"
+              formatState={xFormatState}
+              readOnly={readOnly}
+            />
+          ) : xIsNonFeed ? (
             xIsDrafting ? (
               <FormatDraftingIndicator
                 jobId={xDraftJobId as string}
@@ -416,35 +445,58 @@ export const SocialPostEditors = forwardRef<
         <div>
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor="linkedin-post"
+              htmlFor={linkedinIsMedia ? undefined : "linkedin-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
               LinkedIn
             </label>
           </div>
-          <textarea
-            id="linkedin-post"
-            value={linkedinPost}
-            onChange={(e) => {
-              setLinkedInPost(e.target.value);
-              setIsDirty(true);
-            }}
-            onInput={(e) => autoResize(e.currentTarget)}
-            disabled={readOnly}
-            aria-label="LinkedIn post content"
-            aria-describedby={!readOnly ? "linkedin-post-counter" : undefined}
-            className={textareaBase}
-            placeholder="LinkedIn post..."
-          />
-          {!readOnly && (
-            <span
-              id="linkedin-post-counter"
-              className={`text-xs font-mono mt-1 block ${liOverLimit ? "text-[#8B0000]" : liAtDanger ? "text-danger" : "text-graphite"}`}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {liCount} / {LINKEDIN_LIMIT}
-            </span>
+          {!readOnly && linkedinFormatState && (
+            <FormatSelector
+              platform="linkedin"
+              value={linkedinFormatState.post_format}
+              availableFormats={linkedinFormatState.available_formats}
+              publishableFormats={linkedinFormatState.publishable_formats}
+              locked={linkedinFormatState.locked}
+              disabled={setPostFormatMutation.isPending}
+              onSelect={(format) => handleSelectFormat("linkedin", format)}
+            />
+          )}
+          {linkedinIsMedia && linkedinFormatState ? (
+            <MediaItemsManager
+              campaignId={campaignId}
+              platform="linkedin"
+              platformLabel="LinkedIn"
+              formatState={linkedinFormatState}
+              readOnly={readOnly}
+            />
+          ) : (
+            <>
+              <textarea
+                id="linkedin-post"
+                value={linkedinPost}
+                onChange={(e) => {
+                  setLinkedInPost(e.target.value);
+                  setIsDirty(true);
+                }}
+                onInput={(e) => autoResize(e.currentTarget)}
+                disabled={readOnly}
+                aria-label="LinkedIn post content"
+                aria-describedby={!readOnly ? "linkedin-post-counter" : undefined}
+                className={textareaBase}
+                placeholder="LinkedIn post..."
+              />
+              {!readOnly && (
+                <span
+                  id="linkedin-post-counter"
+                  className={`text-xs font-mono mt-1 block ${liOverLimit ? "text-[#8B0000]" : liAtDanger ? "text-danger" : "text-graphite"}`}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {liCount} / {LINKEDIN_LIMIT}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}
@@ -453,42 +505,65 @@ export const SocialPostEditors = forwardRef<
         <div>
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor="instagram-caption"
+              htmlFor={instagramIsMedia ? undefined : "instagram-caption"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="instagram" className="size-3" color="mono" aria-hidden="true" />
               Instagram
             </label>
           </div>
-          {!imageUrl && (
-            <p className="flex items-center gap-1 text-[10px] font-mono text-graphite -mt-1 mb-2">
-              <Info className="size-3 shrink-0" aria-hidden="true" />
-              Instagram will be skipped at publish - no image attached to this campaign
-            </p>
+          {!readOnly && instagramFormatState && (
+            <FormatSelector
+              platform="instagram"
+              value={instagramFormatState.post_format}
+              availableFormats={instagramFormatState.available_formats}
+              publishableFormats={instagramFormatState.publishable_formats}
+              locked={instagramFormatState.locked}
+              disabled={setPostFormatMutation.isPending}
+              onSelect={(format) => handleSelectFormat("instagram", format)}
+            />
           )}
-          <textarea
-            id="instagram-caption"
-            value={instagramCaption}
-            onChange={(e) => {
-              setInstagramCaption(e.target.value);
-              setIsDirty(true);
-            }}
-            onInput={(e) => autoResize(e.currentTarget)}
-            disabled={readOnly}
-            aria-label="Instagram caption content"
-            aria-describedby={!readOnly ? "instagram-caption-counter" : undefined}
-            className={textareaBase}
-            placeholder="Instagram caption..."
-          />
-          {!readOnly && (
-            <span
-              id="instagram-caption-counter"
-              className={`text-xs font-mono mt-1 block ${igOverLimit ? "text-[#8B0000]" : igAtDanger ? "text-danger" : "text-graphite"}`}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {igCount} / {INSTAGRAM_LIMIT}
-            </span>
+          {instagramIsMedia && instagramFormatState ? (
+            <MediaItemsManager
+              campaignId={campaignId}
+              platform="instagram"
+              platformLabel="Instagram"
+              formatState={instagramFormatState}
+              readOnly={readOnly}
+            />
+          ) : (
+            <>
+              {!imageUrl && (
+                <p className="flex items-center gap-1 text-[10px] font-mono text-graphite -mt-1 mb-2">
+                  <Info className="size-3 shrink-0" aria-hidden="true" />
+                  Instagram will be skipped at publish - no image attached to this campaign
+                </p>
+              )}
+              <textarea
+                id="instagram-caption"
+                value={instagramCaption}
+                onChange={(e) => {
+                  setInstagramCaption(e.target.value);
+                  setIsDirty(true);
+                }}
+                onInput={(e) => autoResize(e.currentTarget)}
+                disabled={readOnly}
+                aria-label="Instagram caption content"
+                aria-describedby={!readOnly ? "instagram-caption-counter" : undefined}
+                className={textareaBase}
+                placeholder="Instagram caption..."
+              />
+              {!readOnly && (
+                <span
+                  id="instagram-caption-counter"
+                  className={`text-xs font-mono mt-1 block ${igOverLimit ? "text-[#8B0000]" : igAtDanger ? "text-danger" : "text-graphite"}`}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {igCount} / {INSTAGRAM_LIMIT}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}

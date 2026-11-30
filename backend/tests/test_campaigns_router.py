@@ -1104,6 +1104,7 @@ async def test_patch_campaign_image_updates_image_url_and_alt():
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.campaigns.ensure_media_item_for_url", AsyncMock()) as ensure,
     ):
         result = await patch_campaign_image(
             campaign_id=campaign.id,
@@ -1115,6 +1116,10 @@ async def test_patch_campaign_image_updates_image_url_and_alt():
     assert result.image_url == "https://example.com/new.png"
     assert result.image_alt == "new alt"
     db.commit.assert_awaited_once()
+    # Story 28.2: the new legacy image joins the Campaign media pool.
+    ensure.assert_awaited_once()
+    assert ensure.await_args.kwargs["url"] == "https://example.com/new.png"
+    assert ensure.await_args.kwargs["campaign_id"] == campaign.id
 
 
 async def test_patch_campaign_image_updates_only_alt_when_url_absent():
@@ -1161,6 +1166,7 @@ async def test_patch_campaign_image_works_regardless_of_status():
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.campaigns.ensure_media_item_for_url", AsyncMock()),
     ):
         result = await patch_campaign_image(
             campaign_id=campaign.id,

@@ -17,7 +17,50 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
-export type PostFormat = "feed" | "poll" | "thread";
+export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image";
+
+/** Formats whose post holds an ordered media selection (Story 28.2). */
+export type MediaPostFormat = Extract<PostFormat, "carousel" | "multi_image">;
+
+export const MEDIA_POST_FORMATS: readonly MediaPostFormat[] = ["carousel", "multi_image"];
+
+export function isMediaPostFormat(format: string | null | undefined): format is MediaPostFormat {
+  return (MEDIA_POST_FORMATS as readonly string[]).includes(format ?? "");
+}
+
+/**
+ * Carousel (Instagram) and multi-image (X, LinkedIn) content (Story 28.2).
+ * `slides` is index-aligned with the leg's `media_refs`.
+ */
+export interface CarouselSlide {
+  caption?: string | null;
+}
+
+export interface CarouselContent {
+  caption: string;
+  slides?: CarouselSlide[] | null;
+}
+
+/** Inclusive media count range for a media format, read from the API. */
+export interface MediaLimits {
+  min_items: number;
+  max_items: number;
+}
+
+/** One image in the Campaign media pool (Story 28.2). */
+export interface MediaItem {
+  id: string;
+  url: string;
+  alt: string | null;
+  media_type: string;
+  position: number;
+  created_at: string;
+}
+
+export interface MediaSelectionItem {
+  media_item_id: string;
+  caption?: string | null;
+}
 
 export interface ThreadPost {
   text: string;
@@ -49,12 +92,20 @@ export interface CampaignPostFormatState {
   available_formats: PostFormat[];
   locked: boolean;
   /** Rich-format drafted content (Story 27.7), present once drafting completes. */
-  content?: ThreadContent | PollContent | Record<string, never> | null;
+  content?: ThreadContent | PollContent | CarouselContent | Record<string, never> | null;
   status?: string | null;
   /** In-flight format_generation job to poll, when a draft is running. */
   job_id?: string | null;
   /** Phase 1 pre-publish validation for this leg (Story 27.8). */
   validation?: PostValidation | null;
+  /** Ordered media item ids for this post (Story 28.2). */
+  media_refs?: string[];
+  /** Media count range for a media format, null otherwise (Story 28.2). */
+  media_limits?: MediaLimits | null;
+  /** False when the format is selectable but has no publisher yet. */
+  publish_ready?: boolean;
+  /** Formats the platform can publish today; others show "Publishing soon". */
+  publishable_formats?: PostFormat[];
 }
 
 export interface User {

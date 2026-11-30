@@ -75,6 +75,64 @@ def _check_magic(ext: str, data: bytes) -> bool:
     return data[:len(prefix)] == prefix
 
 
+async def read_validated_image(file: UploadFile) -> tuple[bytes, str]:
+    """Read an uploaded image and enforce type, size, and magic-byte rules.
+
+    Shared by the article image upload and the Campaign media pool upload
+    (Story 28.2) so both reject with identical messages. Returns
+    ``(file_bytes, ext)``; raises the 400 HTTPExceptions below.
+    """
+    filename = file.filename or "upload"
+    ext = _get_ext(filename)
+    if not ext:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"code": "INVALID_IMAGE_TYPE", "message": "Only .png, .jpg, .jpeg, and .webp files are supported.", "detail": {}}},
+        )
+
+    file_bytes = await file.read()
+
+    if len(file_bytes) > MAX_IMAGE_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"code": "FILE_TOO_LARGE", "message": "Image must be under 5 MB.", "detail": {}}},
+        )
+
+    if not _check_magic(ext, file_bytes):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"code": "INVALID_IMAGE", "message": "File content does not match the declared image type.", "detail": {}}},
+        )
+    return file_bytes, ext
+
+
+async def store_validated_image(
+    client_id: uuid.UUID, filename: str | None, file_bytes: bytes, ext: str
+) -> tuple[str, str]:
+    """Upload validated image bytes to the article-images bucket.
+
+    Returns ``(public_url, object_path)``; raises 500 UPLOAD_FAILED on a
+    storage error.
+    """
+    stem = _slugify_filename(Path(filename).stem if filename else "image")
+    object_path = f"{client_id}/{uuid.uuid4()}_{stem}{ext}"
+    try:
+        await supabase_storage.upload_file(BUCKET, object_path, file_bytes, public=True)
+    except Exception as exc:
+        logger.warning("upload_image: failed for client %s: %s", client_id, exc)
+        raise HTTPException(
+            status_code=500,
+            detail={"error": {"code": "UPLOAD_FAILED", "message": "Image upload failed. Please try again.", "detail": {}}},
+        ) from exc
+    return supabase_storage.public_object_url(BUCKET, object_path), object_path
+
+
+async def validate_and_store_image(client_id: uuid.UUID, file: UploadFile) -> tuple[str, str]:
+    """Validate then store an uploaded image; returns ``(public_url, object_path)``."""
+    file_bytes, ext = await read_validated_image(file)
+    return await store_validated_image(client_id, file.filename, file_bytes, ext)
+
+
 async def _get_owned_client(
     client_id: uuid.UUID,
     current_user: dict,
@@ -110,38 +168,5 @@ async def upload_image(
     """Upload a single image (png/jpg/jpeg/webp, max 5 MB) for use in articles."""
     await _get_owned_client(client_id, current_user, db)
 
-    filename = file.filename or "upload"
-    ext = _get_ext(filename)
-    if not ext:
-        raise HTTPException(
-            status_code=400,
-            detail={"error": {"code": "INVALID_IMAGE_TYPE", "message": "Only .png, .jpg, .jpeg, and .webp files are supported.", "detail": {}}},
-        )
-
-    file_bytes = await file.read()
-
-    if len(file_bytes) > MAX_IMAGE_SIZE:
-        raise HTTPException(
-            status_code=400,
-            detail={"error": {"code": "FILE_TOO_LARGE", "message": "Image must be under 5 MB.", "detail": {}}},
-        )
-
-    if not _check_magic(ext, file_bytes):
-        raise HTTPException(
-            status_code=400,
-            detail={"error": {"code": "INVALID_IMAGE", "message": "File content does not match the declared image type.", "detail": {}}},
-        )
-
-    stem = _slugify_filename(Path(file.filename).stem if file.filename else "image")
-    object_path = f"{client_id}/{uuid.uuid4()}_{stem}{ext}"
-    try:
-        await supabase_storage.upload_file(BUCKET, object_path, file_bytes, public=True)
-    except Exception as exc:
-        logger.warning("upload_image: failed for client %s: %s", client_id, exc)
-        raise HTTPException(
-            status_code=500,
-            detail={"error": {"code": "UPLOAD_FAILED", "message": "Image upload failed. Please try again.", "detail": {}}},
-        ) from exc
-
-    url = supabase_storage.public_object_url(BUCKET, object_path)
+    url, object_path = await validate_and_store_image(client_id, file)
     return ImageUploadResponse(url=url, path=object_path)

@@ -352,6 +352,7 @@ async def test_capture_linkedin_post_wired_in_dispatch():
     with patch("app.services.publishing.get_campaign", return_value=mock_campaign), \
          patch("app.services.publishing.get_connection_for_platform", return_value=mock_conn), \
          patch("app.services.publishing.decrypt_credential", return_value=json.dumps(creds_dict)), \
+         patch("app.services.publishing.get_campaign_post", new_callable=AsyncMock, return_value=None), \
          patch("app.integrations.linkedin.create_ugc_post", new_callable=AsyncMock, return_value=fake_urn) as mock_create, \
          patch("app.services.publishing.upsert_published_post", new_callable=AsyncMock) as mock_upsert:
 
@@ -486,6 +487,7 @@ async def test_capture_linkedin_post_failure_does_not_fail_publish():
     with patch("app.services.publishing.get_campaign", return_value=mock_campaign), \
          patch("app.services.publishing.get_connection_for_platform", return_value=mock_conn), \
          patch("app.services.publishing.decrypt_credential", return_value=json.dumps(creds_dict)), \
+         patch("app.services.publishing.get_campaign_post", new_callable=AsyncMock, return_value=None), \
          patch("app.integrations.linkedin.create_ugc_post", new_callable=AsyncMock, return_value="urn:li:ugcPost:123"), \
          patch("app.services.publishing.upsert_published_post", new_callable=AsyncMock, side_effect=RuntimeError("DB down")):
 
@@ -529,6 +531,7 @@ async def test_dispatch_publish_batch_path_wires_capture():
     with patch("app.services.publishing.get_campaign", return_value=mock_campaign), \
          patch("app.services.publishing.get_connections_for_client", new_callable=AsyncMock, return_value=[mock_conn]), \
          patch("app.services.publishing.decrypt_credential", return_value=json.dumps(creds_dict)), \
+         patch("app.services.publishing.get_campaign_post", new_callable=AsyncMock, return_value=None), \
          patch("app.integrations.linkedin.create_ugc_post", new_callable=AsyncMock, return_value=fake_urn), \
          patch("app.services.publishing.upsert_published_post", new_callable=AsyncMock) as mock_upsert:
 
@@ -581,6 +584,7 @@ async def test_dispatch_publish_for_platform_image_path_captures_share_urn():
     with patch("app.services.publishing.get_campaign", return_value=mock_campaign), \
          patch("app.services.publishing.get_connection_for_platform", return_value=mock_conn), \
          patch("app.services.publishing.decrypt_credential", return_value=json.dumps(creds_dict)), \
+         patch("app.services.publishing.get_campaign_post", new_callable=AsyncMock, return_value=None), \
          patch("app.services.publishing.httpx.AsyncClient", return_value=mock_ctx_mgr), \
          patch("app.integrations.linkedin.upload_image", new_callable=AsyncMock, return_value="urn:li:image:123"), \
          patch("app.integrations.linkedin.create_post_with_image", new_callable=AsyncMock, return_value=share_urn) as mock_create_img, \
@@ -1025,6 +1029,7 @@ async def test_capture_personal_linkedin_post_persisted():
     with patch("app.services.publishing.get_campaign", return_value=mock_campaign), \
          patch("app.services.publishing.get_connection_for_platform", return_value=mock_conn), \
          patch("app.services.publishing.decrypt_credential", return_value=json.dumps(creds_dict)), \
+         patch("app.services.publishing.get_campaign_post", new_callable=AsyncMock, return_value=None), \
          patch("app.integrations.linkedin.create_ugc_post", new_callable=AsyncMock, return_value=fake_urn), \
          patch("app.services.publishing.upsert_published_post", new_callable=AsyncMock) as mock_upsert:
 

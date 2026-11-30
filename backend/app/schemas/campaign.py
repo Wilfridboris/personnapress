@@ -116,6 +116,16 @@ class PostValidation(BaseModel):
     messages: list[str]
 
 
+class MediaLimits(BaseModel):
+    """Inclusive media count range for a media format (Story 28.2).
+
+    Read from ``platform_limits.media_count_range``; the frontend renders the
+    count indicator from this and never hardcodes a range.
+    """
+    min_items: int
+    max_items: int
+
+
 class CampaignPostFormatState(BaseModel):
     platform: str
     post_format: str
@@ -130,7 +140,53 @@ class CampaignPostFormatState(BaseModel):
     # Pre-publish format validation (Story 27.8). Additive and non-destructive:
     # the Approval Gate reads it for inline feedback; publish is the hard gate.
     validation: Optional[PostValidation] = None
+    # Ordered media selection (Story 28.2): media_item id strings in post order,
+    # the count range for a media format (None otherwise), and whether the
+    # dispatcher can publish this format yet.
+    media_refs: list[str] = Field(default_factory=list)
+    media_limits: Optional[MediaLimits] = None
+    publish_ready: bool = True
+    # Formats the dispatcher can publish today for this platform (a subset of
+    # available_formats), so the UI can mark the others "Publishing soon".
+    publishable_formats: list[str] = Field(default_factory=list)
 
 
 class CampaignPostFormatsResponse(BaseModel):
     posts: list[CampaignPostFormatState]
+
+
+class MediaItemResponse(BaseModel):
+    """One Campaign media pool item (Story 28.2)."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    url: str
+    alt: Optional[str] = None
+    media_type: str
+    position: int
+    created_at: datetime
+
+
+class MediaItemListResponse(BaseModel):
+    items: list[MediaItemResponse]
+
+
+# Upper bound on one selection payload; every platform range is far below it.
+_MEDIA_SELECTION_MAX_ITEMS = 50
+_SLIDE_CAPTION_MAX = 5_000
+_MEDIA_CAPTION_MAX = 70_000
+
+
+class MediaSelectionItem(BaseModel):
+    media_item_id: str = Field(..., min_length=1, max_length=64)
+    caption: Optional[str] = Field(None, max_length=_SLIDE_CAPTION_MAX)
+
+
+class SetMediaSelectionRequest(BaseModel):
+    """Ordered media selection for one post (Story 28.2).
+
+    ``items`` is the full ordered selection (it replaces the previous one).
+    ``caption`` replaces the post caption when present; omitted keeps it.
+    """
+    items: list[MediaSelectionItem] = Field(default_factory=list, max_length=_MEDIA_SELECTION_MAX_ITEMS)
+    caption: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)

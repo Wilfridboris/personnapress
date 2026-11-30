@@ -1,8 +1,9 @@
 """Per-format content-schema registry (Story 27.3).
 
 The single versioned source of truth for what a Campaign post's ``content``
-JSONB looks like per Post Format. One Pydantic v2 model per Phase 1 format
-(``feed``, ``thread``, ``poll``), keyed by the canonical ``PostFormat`` enum.
+JSONB looks like per Post Format. One Pydantic v2 model per format (``feed``,
+``thread``, ``poll``, and from Story 28.2 the shared carousel/multi-image
+shape), keyed by the canonical ``PostFormat`` enum.
 
 Producers call ``validate_content`` on write (parse through the model, return a
 JSONB-safe dict). Readers call ``parse_content`` to recover the typed model.
@@ -22,7 +23,9 @@ from app.db.repositories.models import PostFormat
 
 # Bump this when a field is added to any content schema below. A field addition
 # is a version bump plus a model edit, never an ad-hoc key on ``content``.
-CONTENT_SCHEMA_VERSION: int = 1
+# Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
+# multi_image share ``CarouselContent`` (Story 28.2).
+CONTENT_SCHEMA_VERSION: int = 2
 
 
 class UnsupportedFormatError(Exception):
@@ -106,11 +109,40 @@ class PollContent(BaseModel):
         return v
 
 
+class CarouselSlide(BaseModel):
+    """One slide of a carousel or multi-image post.
+
+    Index-aligned with the post's ``campaign_posts.media_refs``: slide ``i``
+    describes media item ``media_refs[i]``. ``caption`` is optional.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    caption: Optional[str] = None
+
+
+class CarouselContent(BaseModel):
+    """Carousel (Instagram) and multi-image (X, LinkedIn) post content.
+
+    ``caption`` is the post text and may be empty (an image-only post).
+    ``slides`` holds optional per-image captions, index-aligned with
+    ``media_refs``. The ordered media selection itself lives in ``media_refs``,
+    never in ``content``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    caption: str = ""
+    slides: Optional[list[CarouselSlide]] = None
+
+
 # The registry: canonical PostFormat -> its content model.
 CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
     PostFormat.feed: FeedContent,
     PostFormat.thread: ThreadContent,
     PostFormat.poll: PollContent,
+    PostFormat.carousel: CarouselContent,
+    PostFormat.multi_image: CarouselContent,
 }
 
 

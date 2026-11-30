@@ -1,4 +1,4 @@
-import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
+import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const API_BASE = `${API_URL}/api/v1`;
@@ -12,6 +12,34 @@ export class APIError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+/**
+ * Build the APIError for a non-OK response body.
+ *
+ * FastAPI HTTPException wraps detail as: {"detail": {"error": {"code": "...", "message": "..."}}}
+ * Custom handlers (rate limiter) send: {"error": {"code": "...", "message": "..."}}
+ * Both shapes are supported.
+ */
+export function apiErrorFromBody(
+  data: Record<string, unknown> | undefined,
+  status: number,
+  fallbackMessage = "Something went wrong.",
+): APIError {
+  const detail = data?.detail as Record<string, unknown> | string | undefined;
+  const nestedError =
+    typeof detail === "object" && detail !== null
+      ? (detail as Record<string, unknown>).error
+      : undefined;
+  const errShape = (nestedError ?? data?.error) as
+    | { message?: string; code?: string }
+    | undefined;
+  const message =
+    errShape?.message ??
+    (typeof detail === "string" ? detail : undefined) ??
+    fallbackMessage;
+  const code = errShape?.code ?? "UNKNOWN_ERROR";
+  return new APIError(message, code, status);
 }
 
 export async function fetchAPI<T>(path: string, init?: RequestInit): Promise<T> {
@@ -36,23 +64,7 @@ export async function fetchAPI<T>(path: string, init?: RequestInit): Promise<T> 
   }
 
   if (!res.ok) {
-    // FastAPI HTTPException wraps detail as: {"detail": {"error": {"code": "...", "message": "..."}}}
-    // Custom handlers (rate limiter) send: {"error": {"code": "...", "message": "..."}}
-    // Support both shapes.
-    const detail = data?.detail as Record<string, unknown> | string | undefined;
-    const nestedError =
-      typeof detail === "object" && detail !== null
-        ? (detail as Record<string, unknown>).error
-        : undefined;
-    const errShape = (nestedError ?? data?.error) as
-      | { message?: string; code?: string }
-      | undefined;
-    const message =
-      errShape?.message ??
-      (typeof detail === "string" ? detail : undefined) ??
-      "Something went wrong.";
-    const code = errShape?.code ?? "UNKNOWN_ERROR";
-    throw new APIError(message, code, res.status);
+    throw apiErrorFromBody(data, res.status);
   }
 
   return data as T;
@@ -184,6 +196,51 @@ export const campaignsApi = {
     apiFetch<CampaignPostFormatState>(
       `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}`,
       { method: "PATCH", body: JSON.stringify({ post_format }) }
+    ),
+};
+
+/** Campaign media pool and per-post ordered media selection (Story 28.2). */
+export const campaignMediaApi = {
+  list: (campaignId: string) =>
+    apiFetch<{ items: MediaItem[] }>(`/campaigns/${campaignId}/media-items`),
+  upload: async (campaignId: string, file: File, alt?: string): Promise<MediaItem> => {
+    const form = new FormData();
+    form.append("file", file);
+    if (alt) form.append("alt", alt);
+    // Do NOT set Content-Type; the browser adds the multipart boundary.
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/campaigns/${campaignId}/media-items`, {
+        method: "POST",
+        credentials: "include",
+        body: form,
+      });
+    } catch {
+      throw new APIError("Image upload failed. Check your connection and try again.", "NETWORK_ERROR", 0);
+    }
+    let data: Record<string, unknown>;
+    try {
+      data = (await res.json()) as Record<string, unknown>;
+    } catch {
+      throw new APIError(`Upload failed (${res.status})`, "NETWORK_ERROR", res.status);
+    }
+    if (!res.ok) {
+      throw apiErrorFromBody(data, res.status, "Upload failed.");
+    }
+    return data as unknown as MediaItem;
+  },
+  remove: (campaignId: string, mediaItemId: string) =>
+    apiFetch<void>(`/campaigns/${campaignId}/media-items/${encodeURIComponent(mediaItemId)}`, {
+      method: "DELETE",
+    }),
+  setSelection: (
+    campaignId: string,
+    platform: string,
+    body: { items: MediaSelectionItem[]; caption?: string },
+  ) =>
+    apiFetch<CampaignPostFormatState>(
+      `/campaigns/${campaignId}/post-formats/${encodeURIComponent(platform)}/media`,
+      { method: "PUT", body: JSON.stringify(body) }
     ),
 };
 

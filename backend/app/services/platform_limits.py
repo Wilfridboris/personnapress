@@ -79,6 +79,34 @@ LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES = 250
 # Maximum altText length per image, in characters (LinkedIn recommends under 120).
 LINKEDIN_MULTI_IMAGE_MAX_ALT_TEXT_CHARS = 4086
 
+# Instagram Carousel (Story 28.2). Meta's content publishing docs (checked
+# 2026-11-30, see epic-28-context Verification Results) allow 2 to 20 items per
+# carousel; the older planning value of 10 is superseded by the platform docs.
+INSTAGRAM_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=20)
+
+# X Multi-image (Story 28.2). X API v2 ``media.media_ids`` accepts 1 to 4 ids.
+X_MULTI_IMAGE_RANGE = MediaCountRange(min_items=1, max_items=4)
+
+# Media count range per (platform, post_format) for formats that take an ordered
+# media selection. Keys are plain strings so this module stays import-free of
+# the ORM models. Read through ``media_count_range``; never hardcode a range.
+MEDIA_COUNT_RANGES: dict[tuple[str, str], MediaCountRange] = {
+    ("instagram", "carousel"): INSTAGRAM_CAROUSEL_RANGE,
+    ("x", "multi_image"): X_MULTI_IMAGE_RANGE,
+    ("linkedin", "multi_image"): LINKEDIN_MULTI_IMAGE_RANGE,
+}
+
+
+def media_count_range(platform: str, post_format) -> MediaCountRange | None:
+    """Return the media count range for a (platform, post_format), or None.
+
+    ``post_format`` may be a string or a str-valued enum. None means the pair
+    takes no ordered media selection.
+    """
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    return MEDIA_COUNT_RANGES.get((platform, fmt))
+
+
 # Regex for URL detection matching X's t.co wrapping behavior.
 # Same pattern used by the onboarding link detector.
 _URL_PATTERN = re.compile(r"https?://[^\s]+")

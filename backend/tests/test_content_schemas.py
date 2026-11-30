@@ -30,6 +30,8 @@ def test_registry_defines_exactly_phase1_formats():
         PostFormat.feed,
         PostFormat.thread,
         PostFormat.poll,
+        PostFormat.carousel,
+        PostFormat.multi_image,
     }
     assert CONTENT_SCHEMAS[PostFormat.feed] is FeedContent
     assert CONTENT_SCHEMAS[PostFormat.thread] is ThreadContent
@@ -181,8 +183,8 @@ def test_validate_unregistered_format_raises():
 
 def test_parse_unregistered_format_raises():
     with pytest.raises(UnsupportedFormatError) as exc_info:
-        parse_content(PostFormat.carousel, {"text": "hi"})
-    assert "carousel" in str(exc_info.value)
+        parse_content(PostFormat.document, {"text": "hi"})
+    assert "document" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
@@ -190,13 +192,50 @@ def test_parse_unregistered_format_raises():
     [
         PostFormat.reel,
         PostFormat.story,
-        PostFormat.carousel,
         PostFormat.video,
         PostFormat.document,
     ],
 )
 def test_all_phase1_excluded_formats_are_unregistered(fmt):
-    # Locks the Phase 1 boundary: only feed/thread/poll are registered.
+    # Locks the boundary: feed/thread/poll plus carousel/multi_image (28.2).
     assert fmt not in CONTENT_SCHEMAS
     with pytest.raises(UnsupportedFormatError):
         validate_content(fmt, {"text": "hi"})
+
+
+# ---------------------------------------------------------------------------
+# Carousel / multi-image shape (Story 28.2, schema version 2)
+# ---------------------------------------------------------------------------
+def test_schema_version_is_two():
+    assert CONTENT_SCHEMA_VERSION == 2
+
+
+@pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])
+def test_carousel_and_multi_image_share_one_model(fmt):
+    from app.schemas.content_schemas import CarouselContent
+
+    assert CONTENT_SCHEMAS[fmt] is CarouselContent
+    out = validate_content(
+        fmt, {"caption": "Post text", "slides": [{"caption": "One"}, {}]}
+    )
+    assert out == {
+        "caption": "Post text",
+        "slides": [{"caption": "One"}, {"caption": None}],
+    }
+    parsed = parse_content(fmt, out)
+    assert isinstance(parsed, CarouselContent)
+    assert parsed.slides[0].caption == "One"
+
+
+@pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])
+def test_carousel_caption_may_be_empty_and_slides_optional(fmt):
+    assert validate_content(fmt, {"caption": ""}) == {"caption": "", "slides": None}
+    assert validate_content(fmt, {}) == {"caption": "", "slides": None}
+
+
+@pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])
+def test_carousel_rejects_extra_keys(fmt):
+    with pytest.raises(ValidationError):
+        validate_content(fmt, {"caption": "x", "media_refs": ["a"]})
+    with pytest.raises(ValidationError):
+        validate_content(fmt, {"caption": "x", "slides": [{"caption": "a", "alt": "b"}]})

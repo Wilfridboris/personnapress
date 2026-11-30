@@ -1032,3 +1032,47 @@ Docs alone cannot settle these; check them with a real connected account before 
 - Whether the live Meta app's config_id actually includes `instagram_basic`, `instagram_content_publish`, and `pages_read_engagement`, and whether `ads_management` and `ads_read` are required for test users who hold a Business Manager role on the Page. Dependent stories: 28.3, 28.6.
 - Instagram content publishing rate limit: Meta's content publishing doc states 100 posts per 24 hours in one section and 50 in another. Confirm with `GET /{ig-user-id}/content_publishing_limit` on a live account. Dependent stories: 28.3, 28.6.
 - The real carousel item cap accepted by the live API (10 versus 20). Dependent story: 28.3.
+
+## Deferred from: 28-2-media-items-manager-for-ordered-multi-image-posts (2026-11-30)
+
+Decisions recorded for traceability (resolved in 28.2, see epic-28-context "Decisions and API Surface"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: RESOLVED. Multi-image format key is the new `post_format` value `multi_image` (X and LinkedIn); `carousel` stays Instagram only; LinkedIn carousel stays `(linkedin, document)`. Both share `CarouselContent` (CONTENT_SCHEMA_VERSION 2). Instagram carousel range is 2 to 20, X multi-image 1 to 4, in `platform_limits.media_count_range`. `media_items.position` is advisory; `media_refs` is the authoritative order.
+  evidence: migration `a7c2e9d41f38`, `app/services/post_formats.py`, `app/services/platform_limits.py`, `app/schemas/content_schemas.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: Publisher stories 28.3, 28.4, 28.5 must add their pair to `PUBLISHABLE_FORMATS_BY_PLATFORM` with their `register_step` entry and dispatcher branch; until then the format is blocked at the publish/schedule gate (422) and failed by `_reject_unpublishable_format` in the dispatcher.
+  evidence: `app/services/post_formats.py`, `app/services/publishing.py`.
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: No UI for pool image alt text. The upload endpoint accepts an optional `alt` and the pool stores it, but the Media Items manager offers no field to set or edit it, so uploaded images carry no alt text (thumbnails fall back to "Campaign image N").
+  evidence: `upload_campaign_media_item` in `app/routers/campaign_media.py`; `MediaItemsManager.tsx` never sends `alt`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: No unique index on `media_items (campaign_id, url)`. Idempotency of the legacy image sync relies on the per-campaign advisory lock plus a URL check in `ensure_media_item_for_url`; a write path that bypasses it could insert a duplicate URL.
+  evidence: `app/db/repositories/media_items.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: Deleted pool images are not removed from storage (by design per spec). Objects in `article-images` orphaned by a pool delete are never cleaned up. Only a failed upload (pool write fails after the object is stored) deletes its own object, best effort.
+  evidence: `delete_campaign_media_item` and `upload_campaign_media_item` in `app/routers/campaign_media.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: The pool sync backfill is not batched: one SELECT with fetchall() and one INSERT per campaign in a Python loop.
+  evidence: `_backfill` in `alembic/versions/20261130_1200_a7c2e9d41f38_add_multi_image_post_format_and_pool_sync.py`. Fine at current scale; an INSERT ... SELECT would bound cost.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: No live-Postgres run of the migration (enum add plus backfill) or of the `pg_advisory_xact_lock(hashtextextended(...))` lock; all 28.2 SQL is verified with mocked sessions and a recording fake bind (project convention).
+  evidence: `tests/services/test_media_items_manager.py`, `tests/test_backfill_pool_sync_28_2.py`. Run `alembic upgrade head` on the dev database before deploy.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: WEBP is accepted in the pool but not by LinkedIn multi-image (JPG, GIF, PNG only). 28.5 must convert or show a pre-publish message for a WEBP in a LinkedIn multi-image selection.
+  evidence: `read_validated_image` in `app/routers/images.py`; `LINKEDIN_MULTI_IMAGE_FORMATS` in `app/services/platform_limits.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: Slide caption length is checked only against the platform text hard limit (backend and the manager counter). The per-publisher mapping is recorded in epic-28-context (LinkedIn altText in 28.5, ignored by X in 28.4, Instagram decided in 28.3); 28.5 should also enforce the 4,086-char altText cap if it differs from the 3,000 LinkedIn text limit in effect today.
+  evidence: `_validate_media_post` in `app/services/pre_publish_validation.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: No rate limit on the pool upload route. The project's slowapi limiter is used on auth, jobs, and analytics routes but not on any upload route, so none was added; only the 100-image pool cap (`MEDIA_POOL_MAX_ITEMS`) bounds a campaign.
+  evidence: `app/routers/campaign_media.py`, `app/routers/images.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: Switching X away from feed clears the local X text, so a later "Save social posts" patches an empty `x_post`. Pre-existing thread/poll behavior (Story 27.7) that now also applies to Multi-image.
+  evidence: `SocialPostEditors.tsx` X format effect and `handleSave`.
+- source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
+  summary: The real Instagram carousel cap accepted by the live API (10 versus 20) is still unverified; if the live API rejects more than 10, change only `INSTAGRAM_CAROUSEL_RANGE`. Dependent story: 28.3.
+  evidence: listed under "Needs live account verification (Story 28.1)".

@@ -24,8 +24,10 @@ from app.db.repositories.campaign_posts import (
     list_campaign_posts_for_campaign,
     set_post_format,
 )
-from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job
+from app.db.repositories.media_items import ensure_media_item_for_url
+from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job, PostFormat
 from app.db.repositories.platform_connections import get_connections_for_client
+from app.schemas.content_schemas import validate_content
 from app.schemas.campaign import (
     CampaignCreate,
     CampaignCreateResponse,
@@ -35,17 +37,22 @@ from app.schemas.campaign import (
     CampaignPostFormatsResponse,
     CampaignPostFormatState,
     CampaignResponse,
+    MediaLimits,
     PostValidation,
     SetPostFormatRequest,
 )
 from app.services import image as image_service
+from app.services.platform_limits import media_count_range
 from app.services.post_formats import (
     available_formats,
     format_display_name,
+    is_format_publishable,
     is_format_valid,
+    is_media_selection_format,
     platform_display_name,
 )
 from app.services.pre_publish_validation import validate_post
+from app.services.publishing import resolve_platform_text
 from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
 from app.workers.generate import run_format_generation, run_generation
 
@@ -366,6 +373,16 @@ async def patch_campaign_image(
         campaign.image_alt = body.image_alt
 
     db.add(campaign)
+    # Keep the legacy image in the Campaign media pool (Story 28.2): a new
+    # image_url is appended once, idempotently, in the same transaction.
+    if body.image_url is not None:
+        await ensure_media_item_for_url(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            url=body.image_url,
+            alt=campaign.image_alt,
+        )
     await db.commit()
     await db.refresh(campaign)
 
@@ -579,6 +596,65 @@ def _format_is_locked(status) -> bool:
     return value == CampaignPostStatus.published.value
 
 
+def _media_limits_for(platform: str, post_format: str) -> Optional[MediaLimits]:
+    count_range = media_count_range(platform, post_format)
+    if count_range is None:
+        return None
+    return MediaLimits(min_items=count_range.min_items, max_items=count_range.max_items)
+
+
+def build_post_format_state(
+    platform: str,
+    options: list,
+    row,
+    *,
+    job_id: Optional[uuid.UUID] = None,
+    include_validation: bool = True,
+) -> CampaignPostFormatState:
+    """Build the per-platform Post Format state from its leg (or none).
+
+    Shared by the GET and PATCH post-format routes and the media selection
+    route (Story 28.2), so every response carries the same media_refs,
+    media_limits, publish_ready, and validation.
+    """
+    if row is not None:
+        active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+        locked = _format_is_locked(row.status)
+        status = row.status.value if hasattr(row.status, "value") else row.status
+        content = row.content or None
+        raw_refs = row.media_refs if isinstance(row.media_refs, list) else []
+        media_refs = [str(ref) for ref in raw_refs]
+    else:
+        active = "feed"
+        locked = False
+        status = None
+        content = None
+        media_refs = []
+    validation = None
+    if include_validation:
+        # Pre-publish format validation (Stories 27.8 and 28.2): surface
+        # violations inline on the review surface. Additive and non-destructive;
+        # publish is the hard gate. feed and not-yet-draftable legs read as valid.
+        messages = validate_post(platform, active, content, media_refs)
+        validation = PostValidation(valid=not messages, messages=messages)
+    return CampaignPostFormatState(
+        platform=platform,
+        post_format=active,
+        available_formats=[fmt.value for fmt in options],
+        locked=locked,
+        content=content,
+        status=status,
+        job_id=job_id,
+        validation=validation,
+        media_refs=media_refs,
+        media_limits=_media_limits_for(platform, active),
+        publish_ready=is_format_publishable(platform, active),
+        publishable_formats=[
+            fmt.value for fmt in options if is_format_publishable(platform, fmt.value)
+        ],
+    )
+
+
 @router.get("/{campaign_id}/post-formats", response_model=CampaignPostFormatsResponse)
 async def get_campaign_post_formats(
     campaign_id: uuid.UUID,
@@ -620,37 +696,13 @@ async def get_campaign_post_formats(
         if not options:
             continue  # non-social platform: no selectable Post Format
         row = post_by_platform.get(platform)
-        content: dict | None = None
-        status: str | None = None
         job_id = None
         if row is not None:
             active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
-            locked = _format_is_locked(row.status)
-            status = row.status.value if hasattr(row.status, "value") else row.status
-            content = row.content or None
             # Report the in-flight draft job only for a non-feed leg still empty.
             if active in ("thread", "poll") and not row.content:
                 job_id = active_format_job_id
-        else:
-            active = "feed"
-            locked = False
-        # Pre-publish format validation (Story 27.8): surface Phase 1 violations
-        # inline on the review surface. Additive and non-destructive; publish is
-        # the hard gate. feed and not-yet-draftable legs read as valid.
-        messages = validate_post(platform, active, content)
-        validation = PostValidation(valid=not messages, messages=messages)
-        states.append(
-            CampaignPostFormatState(
-                platform=platform,
-                post_format=active,
-                available_formats=[fmt.value for fmt in options],
-                locked=locked,
-                content=content,
-                status=status,
-                job_id=job_id,
-                validation=validation,
-            )
-        )
+        states.append(build_post_format_state(platform, options, row, job_id=job_id))
 
     return CampaignPostFormatsResponse(posts=states)
 
@@ -721,16 +773,41 @@ async def set_campaign_post_format(
             },
         )
 
-    row = await set_post_format(
-        db,
-        campaign_id=campaign_id,
-        client_id=campaign.client_id,
-        platform=platform,
-        post_format=body.post_format,
-    )
+    # The format change and the media caption seed below commit together in
+    # ONE transaction, so a reader never sees a media leg with empty content.
+    try:
+        row = await set_post_format(
+            db,
+            campaign_id=campaign_id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=body.post_format,
+            commit=False,
+        )
 
+        active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+
+        # Seed a media format's caption (Story 28.2). A switch into carousel or
+        # multi_image resets content to {}; seed it with the text a feed publish
+        # would have used for this platform so the caption is not lost.
+        # media_refs is preserved by set_post_format; seed one empty slide per
+        # ref so the two stay index-aligned.
+        if is_media_selection_format(active) and not row.content:
+            refs = row.media_refs if isinstance(row.media_refs, list) else []
+            row.content = validate_content(
+                PostFormat(active),
+                {
+                    "caption": resolve_platform_text(campaign, platform) or "",
+                    "slides": [{} for _ in refs],
+                },
+            )
+            db.add(row)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    await db.refresh(row)
     active = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
-    status = row.status.value if hasattr(row.status, "value") else row.status
 
     # Auto-draft thread/poll content (Story 27.7). Only when the surviving leg's
     # content is empty: a re-select of the same already-drafted format is a no-op
@@ -754,12 +831,6 @@ async def set_campaign_post_format(
             job_id = new_job.id
             background_tasks.add_task(run_format_generation, new_job.id)
 
-    return CampaignPostFormatState(
-        platform=platform,
-        post_format=active,
-        available_formats=[fmt.value for fmt in options],
-        locked=_format_is_locked(row.status),
-        content=row.content or None,
-        status=status,
-        job_id=job_id,
+    return build_post_format_state(
+        platform, options, row, job_id=job_id
     )

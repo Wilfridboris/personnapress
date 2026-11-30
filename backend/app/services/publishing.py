@@ -1,5 +1,5 @@
 """
-Publishing service — the ONLY place that calls decrypt_credential().
+Publishing service â€” the ONLY place that calls decrypt_credential().
 Dispatches publish tasks to each connected platform integration.
 """
 
@@ -19,6 +19,7 @@ from app.core.security import decrypt_credential, encrypt_credential
 from app.core.exceptions import PlatformError
 from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.models import (
+    CampaignPost,
     CampaignPostStatus,
     CampaignStatus,
     Platform,
@@ -29,6 +30,7 @@ from app.db.repositories.jobs import get_published_platforms_for_campaign
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
+    pick_active_campaign_post,
     clear_publish_failure,
     count_publish_drift,
     get_campaign_post,
@@ -40,6 +42,12 @@ from app.db.repositories.campaign_posts import (
 from app.schemas import content_schemas
 from app.services.publish_dispatch import resolve_step
 from app.services.pre_publish_validation import validate_post
+from app.services.post_formats import (
+    available_formats,
+    format_not_publishable_message,
+    is_format_publishable,
+    unpublishable_formats,
+)
 from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
@@ -197,6 +205,15 @@ def _resolve_platform_content(campaign, platform: str) -> str:
     if platform == "linkedin":
         return _first(campaign.linkedin_post)
     return ""
+
+
+def resolve_platform_text(campaign, platform: str) -> str:
+    """Public alias of the publisher fallback chain (Story 28.2).
+
+    The format switch seeds a carousel/multi-image caption from exactly the
+    text a feed publish would have used for that platform.
+    """
+    return _resolve_platform_content(campaign, platform)
 
 
 async def _atomic_dual_write(
@@ -446,6 +463,54 @@ async def run_resumable_publish(
         platform=platform_value,
         post_format=post_format_value,
     )
+
+
+async def _reject_unpublishable_format(db: AsyncSession, campaign, platform: str) -> Optional[str]:
+    """Fail a leg whose active format has no publisher yet (Story 28.2).
+
+    ``carousel`` and ``multi_image`` are selectable before their publishers
+    exist (Stories 28.3 to 28.5). The HTTP publish and schedule endpoints reject
+    them with a 422, but the scheduled-fire worker and the retry path reach the
+    dispatcher directly. Without this guard the legacy feed branch would post
+    the campaign as a single-image feed post. Marks the leg ``failed`` with a
+    plain reason and returns that reason (a non-success result), or returns
+    None when the platform's active leg is publishable. Posts nothing.
+
+    The platform's ONE active leg is resolved with ``pick_active_campaign_post``
+    (the same rule the media selection route uses), so a stray unpublished
+    carousel or multi_image row sitting next to the active feed row never fails
+    a feed publish. Only real ``CampaignPost`` rows count; an already published
+    active leg is never re-dispatched here.
+    """
+    if not unpublishable_formats(platform):
+        return None
+    rows: list[CampaignPost] = []
+    for fmt in available_formats(platform):
+        leg = await get_campaign_post(db, campaign.id, platform, fmt.value)
+        if isinstance(leg, CampaignPost):
+            rows.append(leg)
+    active = pick_active_campaign_post(rows)
+    if active is None:
+        return None
+    status = active.status.value if hasattr(active.status, "value") else active.status
+    if status == CampaignPostStatus.published.value:
+        return None
+    fmt_value = active.post_format.value if hasattr(active.post_format, "value") else active.post_format
+    if is_format_publishable(platform, fmt_value):
+        return None
+    reason = format_not_publishable_message(platform, fmt_value)
+    logger.warning(
+        "publish blocked: format not publishable campaign=%s platform=%s format=%s",
+        campaign.id, platform, fmt_value,
+    )
+    await set_publish_failure(
+        db,
+        campaign_id=campaign.id,
+        platform=platform,
+        post_format=fmt_value,
+        reason=reason,
+    )
+    return reason
 
 
 async def _reject_if_invalid(db: AsyncSession, campaign, post_format: str, content: dict) -> Optional[str]:
@@ -730,7 +795,7 @@ async def _capture_linkedin_post(
     This URL is valid for both share and ugcPost URNs (LinkedIn's own UI redirects it).
     """
     if not urn:
-        logger.warning("_capture_linkedin_post: empty URN for campaign=%s — skipping persistence", campaign.id)
+        logger.warning("_capture_linkedin_post: empty URN for campaign=%s â€” skipping persistence", campaign.id)
         return
     try:
         permalink: Optional[str] = f"https://www.linkedin.com/feed/update/{urn}"
@@ -842,7 +907,7 @@ async def generate_github_post_file(
             ]
             if cats:
                 fm_lines.append(f"categories: [{', '.join(cats)}]")
-        # Voice score tags → tags: field (not categories:)
+        # Voice score tags â†’ tags: field (not categories:)
         if campaign.voice_score and campaign.voice_score.get("tags"):
             voice_tags = campaign.voice_score["tags"]
             if isinstance(voice_tags, list) and voice_tags:
@@ -1201,6 +1266,11 @@ async def dispatch_publish_for_platform(
     if not connection:
         return {platform: "no platform connection found"}
     try:
+        # A selectable format with no publisher yet is failed here, never
+        # published as a feed post (Story 28.2).
+        blocked = await _reject_unpublishable_format(db, campaign, platform)
+        if blocked is not None:
+            return {platform: blocked}
         creds_json = decrypt_credential(connection.encrypted_credentials)
         creds = json.loads(creds_json)
         if platform == "wordpress":
@@ -1273,7 +1343,7 @@ async def dispatch_publish_for_platform(
                         author_urn = ""
                     image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.content, org_id=li_org_id)
                     # create_post_with_image uses /rest/posts and returns a share URN
-                    # (urn:li:share:{id}) via x-restli-id — preferred for per-post stats.
+                    # (urn:li:share:{id}) via x-restli-id â€” preferred for per-post stats.
                     li_post_urn = await linkedin_integration.create_post_with_image(
                         creds["access_token"], author_urn, campaign.linkedin_post, image_urn, org_id=li_org_id
                     )
@@ -1407,6 +1477,13 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
             logger.info("dispatch_publish: skipping %s (already published) campaign=%s", platform, campaign_id)
             continue
         try:
+            # A selectable format with no publisher yet is failed here, never
+            # published as a feed post (Story 28.2).
+            blocked = await _reject_unpublishable_format(db, campaign, platform)
+            if blocked is not None:
+                results[platform] = blocked
+                continue
+
             creds_json = decrypt_credential(conn.encrypted_credentials)
             creds = json.loads(creds_json)
 
@@ -1500,7 +1577,7 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                             author_urn = ""
                         image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.content, org_id=li_org_id)
                         # create_post_with_image uses /rest/posts and returns a share URN
-                        # (urn:li:share:{id}) via x-restli-id — preferred for per-post stats.
+                        # (urn:li:share:{id}) via x-restli-id â€” preferred for per-post stats.
                         li_post_urn = await linkedin_integration.create_post_with_image(
                             creds["access_token"], author_urn, campaign.linkedin_post, image_urn, org_id=li_org_id
                         )
@@ -1588,7 +1665,7 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 github_result = await _publish_github(campaign, creds, db)
                 if isinstance(github_result, dict) and github_result.get("status") == "low_confidence":
                     logger.warning(
-                        "GitHub publish skipped — low confidence path for campaign=%s: %s",
+                        "GitHub publish skipped â€” low confidence path for campaign=%s: %s",
                         campaign_id,
                         github_result.get("message", ""),
                     )

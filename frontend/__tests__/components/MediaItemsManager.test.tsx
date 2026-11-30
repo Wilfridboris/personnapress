@@ -1,0 +1,359 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
+import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
+import { campaignMediaApi, campaignsApi } from "@/lib/api";
+import type { CampaignPostFormatState, MediaItem } from "@/lib/types";
+
+vi.mock("@/lib/api", () => ({
+  campaignsApi: {
+    getPostFormats: vi.fn(),
+  },
+  campaignMediaApi: {
+    list: vi.fn(),
+    upload: vi.fn(),
+    remove: vi.fn(),
+    setSelection: vi.fn(),
+  },
+  APIError: class APIError extends Error {},
+}));
+
+const mockAddToast = vi.fn();
+vi.mock("@/lib/stores/useUIStore", () => ({
+  useUIStore: (selector: (s: { addToast: typeof mockAddToast }) => unknown) =>
+    selector({ addToast: mockAddToast }),
+}));
+
+function pool(...ids: string[]): MediaItem[] {
+  return ids.map((id, i) => ({
+    id,
+    url: `https://cdn.example.com/${id}.png`,
+    alt: `Photo ${id}`,
+    media_type: "image",
+    position: i,
+    created_at: "2026-11-30T00:00:00",
+  }));
+}
+
+function igState(refs: string[], overrides: Partial<CampaignPostFormatState> = {}): CampaignPostFormatState {
+  return {
+    platform: "instagram",
+    post_format: "carousel",
+    available_formats: ["feed", "carousel"],
+    locked: false,
+    status: "pending",
+    content: { caption: "Post caption", slides: refs.map(() => ({ caption: null })) },
+    validation: { valid: true, messages: [] },
+    media_refs: refs,
+    media_limits: { min_items: 2, max_items: 20 },
+    publish_ready: false,
+    ...overrides,
+  };
+}
+
+/** Reads the leg from the post-formats query, as the composer does. */
+function Harness({ readOnly = false }: { readOnly?: boolean }) {
+  const { data } = useCampaignPostFormats("camp-1");
+  const state = data?.posts.find((p) => p.platform === "instagram");
+  if (!state) return <p>loading</p>;
+  return (
+    <MediaItemsManager
+      campaignId="camp-1"
+      platform="instagram"
+      platformLabel="Instagram"
+      formatState={state}
+      readOnly={readOnly}
+    />
+  );
+}
+
+function renderHarness(ui: ReactNode = <Harness />) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
+function orderedImageAlts() {
+  const list = screen.getByRole("list", { name: "Ordered images for Instagram" });
+  return within(list)
+    .getAllByRole("img")
+    .map((img) => img.getAttribute("alt"));
+}
+
+describe("MediaItemsManager", () => {
+  let serverRefs: string[];
+  let serverSlideCaptions: (string | null)[];
+  let serverCaption: string;
+
+  function serverState() {
+    return igState(serverRefs, {
+      content: { caption: serverCaption, slides: serverSlideCaptions.map((caption) => ({ caption })) },
+    });
+  }
+
+  function setServer(refs: string[]) {
+    serverRefs = refs;
+    serverSlideCaptions = refs.map(() => null);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setServer(["a", "b"]);
+    serverCaption = "Post caption";
+    vi.mocked(campaignsApi.getPostFormats).mockImplementation(async () => ({
+      posts: [serverState()],
+    }));
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: pool("a", "b", "c") });
+    vi.mocked(campaignMediaApi.setSelection).mockImplementation(async (_id, _platform, body) => {
+      serverRefs = body.items.map((i) => i.media_item_id);
+      serverSlideCaptions = body.items.map((i) => i.caption ?? null);
+      if (body.caption !== undefined) serverCaption = body.caption;
+      return serverState();
+    });
+  });
+
+  it("shows the selection in media_refs order with the API count range", async () => {
+    renderHarness();
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo a", "Photo b"]));
+    expect(screen.getByTestId("media-count")).toHaveTextContent(
+      "2 images selected. Instagram Carousel takes 2 to 20 images.",
+    );
+    expect(screen.getByText(/Instagram Carousel publishing is not available yet/)).toBeInTheDocument();
+  });
+
+  it("moves an image down with the keyboard and saves the new order", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+    const moveDown = await screen.findByRole("button", { name: "Move image 1 down" });
+    moveDown.focus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo b", "Photo a"]));
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "b" }, { media_item_id: "a" }],
+      caption: "Post caption",
+    });
+    expect(screen.getByText("Image moved to position 2 of 2.")).toBeInTheDocument();
+  });
+
+  it("moves an image up with a pointer click", async () => {
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Move image 2 up" }));
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo b", "Photo a"]));
+  });
+
+  it("disables Move up on the first image and Move down on the last", async () => {
+    renderHarness();
+    expect(await screen.findByRole("button", { name: "Move image 1 up" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move image 2 down" })).toBeDisabled();
+  });
+
+  it("removes an image from the post and reports the minimum", async () => {
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove image 1 from the post" }));
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo b"]));
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "b" }],
+      caption: "Post caption",
+    });
+    expect(screen.getByTestId("media-count")).toHaveTextContent(
+      "Add 1 more image to reach the minimum.",
+    );
+  });
+
+  it("adds a campaign image to the end of the post", async () => {
+    renderHarness();
+    const addA = await screen.findByRole("button", { name: "Add Photo a to the post" });
+    expect(addA).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Photo c to the post" }));
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo a", "Photo b", "Photo c"]));
+  });
+
+  it("saves slide and post captions with the current order", async () => {
+    renderHarness();
+    const slide = await screen.findByLabelText("Caption for image 2 (optional)");
+    fireEvent.change(slide, { target: { value: "Step two" } });
+    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "New caption" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save captions" }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+        items: [{ media_item_id: "a" }, { media_item_id: "b", caption: "Step two" }],
+        caption: "New caption",
+      }),
+    );
+  });
+
+  it("uploads images into the campaign pool", async () => {
+    vi.mocked(campaignMediaApi.upload).mockResolvedValue(pool("d")[0]);
+    const user = userEvent.setup();
+    const { container } = renderHarness();
+    await screen.findByText("Upload images");
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["png"], "d.png", { type: "image/png" });
+    await user.upload(input, file);
+    await waitFor(() => expect(campaignMediaApi.upload).toHaveBeenCalledWith("camp-1", file, undefined));
+    expect(await screen.findByText("1 image uploaded to the campaign.")).toBeInTheDocument();
+  });
+
+  it("keeps the saved order after a reload", async () => {
+    const first = renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Move image 1 down" }));
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo b", "Photo a"]));
+    first.unmount();
+
+    renderHarness();
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo b", "Photo a"]));
+  });
+
+  it("shows the selection without controls in read-only mode", async () => {
+    renderHarness(<Harness readOnly />);
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo a", "Photo b"]));
+    expect(screen.queryByRole("button", { name: /Move image/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Upload images")).not.toBeInTheDocument();
+  });
+
+  it("surfaces a save error as a toast", async () => {
+    vi.mocked(campaignMediaApi.setSelection).mockRejectedValueOnce(new Error("nope"));
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Move image 1 down" }));
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith("The images could not be saved.", "error"),
+    );
+    expect(orderedImageAlts()).toEqual(["Photo a", "Photo b"]);
+  });
+
+  // Review fixes (Story 28.2 review).
+
+  it("auto-saves an edited caption when focus leaves the field", async () => {
+    renderHarness();
+    const slide = await screen.findByLabelText("Caption for image 1 (optional)");
+    fireEvent.change(slide, { target: { value: "First step" } });
+    fireEvent.blur(slide);
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+        items: [{ media_item_id: "a", caption: "First step" }, { media_item_id: "b" }],
+        caption: "Post caption",
+      }),
+    );
+  });
+
+  it("does not auto-save an unchanged caption on blur", async () => {
+    renderHarness();
+    const slide = await screen.findByLabelText("Caption for image 1 (optional)");
+    fireEvent.blur(slide);
+    expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
+  });
+
+  it("blocks saving an over-limit slide caption, keeps the draft, and sends the saved value on reorder", async () => {
+    setServer(["a", "b", "c"]);
+    renderHarness();
+    const slide = await screen.findByLabelText("Caption for image 3 (optional)");
+    const tooLong = "x".repeat(2201);
+    fireEvent.change(slide, { target: { value: tooLong } });
+
+    expect(screen.getByText("2201 / 2200 (over the limit)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save captions" })).toBeDisabled();
+    fireEvent.blur(slide);
+    expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove image 1 from the post" }));
+    await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo b", "Photo c"]));
+    // The order change persisted the saved (empty) caption, not the over-limit draft.
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "b" }, { media_item_id: "c" }],
+      caption: "Post caption",
+    });
+    // The edited draft survives the server update for the image still in the post.
+    expect(screen.getByLabelText("Caption for image 2 (optional)")).toHaveValue(tooLong);
+  });
+
+  it("moves focus to the next image's Remove button after removing, then to the heading", async () => {
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove image 1 from the post" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Remove image 1 from the post" }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove image 1 from the post" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Images in this post" })),
+    );
+  });
+
+  it("deletes a pool image after confirmation and refreshes the post", async () => {
+    vi.mocked(campaignMediaApi.remove).mockResolvedValue(undefined);
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Photo c from the campaign" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/removes the image from the campaign/)).toBeInTheDocument();
+    const callsBefore = vi.mocked(campaignsApi.getPostFormats).mock.calls.length;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete image" }));
+
+    await waitFor(() => expect(campaignMediaApi.remove).toHaveBeenCalledWith("camp-1", "c"));
+    await waitFor(() =>
+      expect(vi.mocked(campaignsApi.getPostFormats).mock.calls.length).toBeGreaterThan(callsBefore),
+    );
+  });
+
+  it("shows a 409 pool delete error as a toast", async () => {
+    const { APIError } = await import("@/lib/api");
+    vi.mocked(campaignMediaApi.remove).mockRejectedValue(
+      new APIError("This image is part of a published post and cannot be removed.", "MEDIA_ITEM_PUBLISHED", 409),
+    );
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Photo a from the campaign" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete image" }));
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith(
+        "This image is part of a published post and cannot be removed.",
+        "error",
+      ),
+    );
+  });
+
+  it("disables pool Delete while a selection save is in flight", async () => {
+    let resolveSave: (v: CampaignPostFormatState) => void = () => {};
+    vi.mocked(campaignMediaApi.setSelection).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveSave = resolve)),
+    );
+    renderHarness();
+    fireEvent.click(await screen.findByRole("button", { name: "Move image 1 down" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Delete Photo c from the campaign" })).toBeDisabled(),
+    );
+    resolveSave(igState(["b", "a"]));
+  });
+
+  it("rejects oversized or unsupported files before uploading", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const { container } = renderHarness();
+    await screen.findByText("Upload images");
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const big = new File(["x"], "big.png", { type: "image/png" });
+    Object.defineProperty(big, "size", { value: 6 * 1024 * 1024 });
+    const gif = new File(["gif"], "anim.gif", { type: "image/gif" });
+    await user.upload(input, [big, gif]);
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith("big.png: Image must be under 5 MB.", "error"),
+    );
+    expect(mockAddToast).toHaveBeenCalledWith(
+      "anim.gif: Only .png, .jpg, .jpeg, and .webp files are supported.",
+      "error",
+    );
+    expect(campaignMediaApi.upload).not.toHaveBeenCalled();
+  });
+
+  it("labels the read-only caption without a label element", async () => {
+    renderHarness(<Harness readOnly />);
+    const heading = await screen.findByRole("heading", { name: "Caption" });
+    expect(heading.tagName).toBe("H5");
+    expect(screen.getByText("Post caption")).toHaveAttribute("aria-labelledby", heading.id);
+  });
+});

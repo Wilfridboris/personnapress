@@ -1,23 +1,48 @@
-"""Valid Post Formats per platform (Story 27.6).
+"""Valid Post Formats per platform (Stories 27.6 and 28.2).
 
 The single backend source of truth for which Post Formats a platform may hold.
 The selector endpoint and PATCH route both read from here; the frontend never
 hardcodes its own list but fetches it via ``GET /campaigns/{id}/post-formats``.
 
-Phase 1 scope: X offers Feed, Poll, and Thread; every other social platform is
+Scope: X offers Feed, Poll, Thread, and Multi-image; LinkedIn offers Feed and
+Multi-image; Instagram offers Feed and Carousel; every other social platform is
 Feed-only; non-social platforms (blog/site destinations) have no selectable
 Post Format at all and return an empty list.
+
+A selectable format is not necessarily publishable yet: ``carousel`` and
+``multi_image`` are selectable from Story 28.2 so a user can build the ordered
+media selection, but their publishers arrive in Stories 28.3 to 28.5. Until a
+format is listed in ``PUBLISHABLE_FORMATS_BY_PLATFORM`` the publish and
+schedule gate rejects it and the dispatcher marks the leg failed, so it is
+never silently published as a feed post.
 """
 from app.db.repositories.models import PostFormat, Platform
 
 # Canonical per-platform allow-list. Social platforms only; a platform absent
 # from this map is non-social and offers no Post Format (empty list).
 VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
-    Platform.x.value: [PostFormat.feed, PostFormat.poll, PostFormat.thread],
-    Platform.linkedin.value: [PostFormat.feed],
-    Platform.instagram.value: [PostFormat.feed],
+    Platform.x.value: [PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image],
+    Platform.linkedin.value: [PostFormat.feed, PostFormat.multi_image],
+    Platform.instagram.value: [PostFormat.feed, PostFormat.carousel],
     Platform.facebook_page.value: [PostFormat.feed],
     Platform.threads.value: [PostFormat.feed],
+}
+
+# Formats whose post holds an ordered media selection (``campaign_posts.media_refs``)
+# edited through ``PUT /campaigns/{id}/post-formats/{platform}/media``.
+MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
+    {PostFormat.carousel, PostFormat.multi_image}
+)
+
+# Formats the dispatcher can actually publish today, per platform. Feed
+# everywhere plus X poll and thread. Stories 28.3 to 28.5 add carousel and
+# multi_image here together with their registry steps.
+PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
+    Platform.x.value: frozenset({PostFormat.feed, PostFormat.poll, PostFormat.thread}),
+    Platform.linkedin.value: frozenset({PostFormat.feed}),
+    Platform.instagram.value: frozenset({PostFormat.feed}),
+    Platform.facebook_page.value: frozenset({PostFormat.feed}),
+    Platform.threads.value: frozenset({PostFormat.feed}),
 }
 
 
@@ -35,7 +60,21 @@ FORMAT_DISPLAY_NAMES: dict[str, str] = {
     PostFormat.feed.value: "Feed",
     PostFormat.poll.value: "Poll",
     PostFormat.thread.value: "Thread",
+    PostFormat.carousel.value: "Carousel",
+    PostFormat.multi_image.value: "Multi-image",
 }
+
+# Subject phrases for media-count messages, with the right article for how the
+# name is spoken ("An X", "A LinkedIn").
+_MEDIA_POST_SUBJECTS: dict[tuple[str, str], str] = {
+    (Platform.instagram.value, PostFormat.carousel.value): "An Instagram Carousel",
+    (Platform.x.value, PostFormat.multi_image.value): "An X Multi-image post",
+    (Platform.linkedin.value, PostFormat.multi_image.value): "A LinkedIn Multi-image post",
+}
+
+
+def _format_value(post_format) -> str:
+    return post_format.value if hasattr(post_format, "value") else str(post_format)
 
 
 def platform_display_name(platform: str) -> str:
@@ -58,3 +97,47 @@ def is_format_valid(platform: str, post_format: str) -> bool:
     """True when ``post_format`` is a valid Post Format for ``platform``."""
     valid = VALID_FORMATS_BY_PLATFORM.get(platform, [])
     return any(fmt.value == post_format for fmt in valid)
+
+
+def is_media_selection_format(post_format) -> bool:
+    """True when the format holds an ordered media selection."""
+    value = _format_value(post_format)
+    return any(fmt.value == value for fmt in MEDIA_SELECTION_FORMATS)
+
+
+def is_format_publishable(platform: str, post_format) -> bool:
+    """True when the dispatcher can publish ``post_format`` on ``platform`` today.
+
+    A platform with no Post Format concept (blog destinations) is always
+    publishable here; this gate only concerns selectable social formats.
+    """
+    if platform not in VALID_FORMATS_BY_PLATFORM:
+        return True
+    value = _format_value(post_format)
+    return any(
+        fmt.value == value for fmt in PUBLISHABLE_FORMATS_BY_PLATFORM.get(platform, frozenset())
+    )
+
+
+def unpublishable_formats(platform: str) -> list[PostFormat]:
+    """Selectable formats for ``platform`` that cannot be published yet."""
+    publishable = PUBLISHABLE_FORMATS_BY_PLATFORM.get(platform, frozenset())
+    return [fmt for fmt in available_formats(platform) if fmt not in publishable]
+
+
+def format_not_publishable_message(platform: str, post_format) -> str:
+    """Plain-language reason a selectable format cannot be published yet."""
+    value = _format_value(post_format)
+    return (
+        f"{platform_display_name(platform)} {format_display_name(value)} "
+        "publishing is not available yet."
+    )
+
+
+def media_post_subject(platform: str, post_format) -> str:
+    """Return the message subject for a media post, e.g. "An Instagram Carousel"."""
+    value = _format_value(post_format)
+    subject = _MEDIA_POST_SUBJECTS.get((platform, value))
+    if subject is not None:
+        return subject
+    return f"A {platform_display_name(platform)} {format_display_name(value)} post"
