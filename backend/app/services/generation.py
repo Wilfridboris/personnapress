@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 # Thinking token budgets (NFR-9)
 _BLOG_THINKING_TOKENS = 1024
 _FIDELITY_THINKING_TOKENS = 256
+# Story 26.4: hard cap on each of the repair call and the rescore so the
+# best-effort repair pass can never stall a generation job.
+_REPAIR_STEP_TIMEOUT_SECONDS = 180
 _SOCIAL_THINKING_TOKENS = 0
 _ESTIMATED_TOTAL_TOKENS = _BLOG_THINKING_TOKENS + _FIDELITY_THINKING_TOKENS + _SOCIAL_THINKING_TOKENS
 
@@ -525,11 +528,14 @@ async def _maybe_repair_blog_voice(
             campaign.id,
             failing_dimensions,
         )
-        repaired_html = await _llm.repair_blog_voice(
-            blog_html,
-            failing_dimensions,
-            voice_section,
-            voice_samples=voice_samples,
+        repaired_html = await asyncio.wait_for(
+            _llm.repair_blog_voice(
+                blog_html,
+                failing_dimensions,
+                voice_section,
+                voice_samples=voice_samples,
+            ),
+            timeout=_REPAIR_STEP_TIMEOUT_SECONDS,
         )
 
         if not repaired_html or not repaired_html.strip():
@@ -540,12 +546,15 @@ async def _maybe_repair_blog_voice(
             return {**voice_score, "repaired": False}
 
         # Re-score the repaired HTML (one rescore, no recursion)
-        repaired_score = await _llm.check_fidelity(
-            repaired_html,
-            brand_voice_profile,
-            _FIDELITY_THINKING_TOKENS,
-            campaign.brain_dump,
-            voice_samples=voice_samples,
+        repaired_score = await asyncio.wait_for(
+            _llm.check_fidelity(
+                repaired_html,
+                brand_voice_profile,
+                _FIDELITY_THINKING_TOKENS,
+                campaign.brain_dump,
+                voice_samples=voice_samples,
+            ),
+            timeout=_REPAIR_STEP_TIMEOUT_SECONDS,
         )
 
         # Pick the higher-scoring version: compare tone + cadence, tiebreak fewer jargon
@@ -555,7 +564,9 @@ async def _maybe_repair_blog_voice(
                 -(s.get("jargon_violations", 0)),  # negate: fewer violations is higher score
             )
 
-        if _composite(repaired_score) >= _composite(initial_score):
+        # Strictly higher wins: on a tie the original stays, since the rewrite
+        # bought nothing and the original is the untouched generation.
+        if _composite(repaired_score) > _composite(initial_score):
             campaign.blog_html = repaired_html
             final_score = repaired_score
             logger.info(

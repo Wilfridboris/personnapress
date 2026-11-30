@@ -25,31 +25,31 @@ so that low-fidelity output fixes itself before I see it and blog, social, and t
 
 ## Tasks / Subtasks
 
-- [ ] Task 1: Repair pass in the pipeline (AC: 1, 2)
-  - [ ] New `repair_blog_voice(html, failing_dimensions, voice_section, samples)` in both providers: prompt states the specific failures ("tone scored 5/10 against this profile", "2 banned words found: ...") and instructs a minimal rewrite preserving structure (H1, H2s, FAQ, TL;DR, links, authored passages) while fixing only the failing dimensions. Returns full HTML.
-  - [ ] In `run_generation_pipeline` (`services/generation.py:98-233`): after fidelity result arrives, if failing, call repair once, re-run `check_fidelity` on the repaired HTML, pick the higher-scoring version (compare tone_score + cadence_score, tiebreak fewer jargon_violations), store `voice_score = {**final_flat_fields, "initial": {...}, "final": {...}, "repaired": true/false}`.
-  - [ ] CRITICAL sequencing: since 3-25, fidelity and social generation run in parallel via `asyncio.gather`. Repair the BLOG only, after the gather resolves; social posts were generated from the original blog and remain as-is (social has its own voice rules; a repaired blog body does not invalidate them). Do not serialize fidelity before social; do not regenerate social after repair.
-  - [ ] Failure safety: repair call raising or timing out falls back to the original HTML and original score with `repaired: false`; the pipeline never fails a campaign because of repair.
-- [ ] Task 2: voice_score backward compatibility (AC: 1, 2)
-  - [ ] Keep the existing flat keys (`tone_score`, `cadence_score`, `jargon_violations`, seo_* fields, `tags`) at the top level holding FINAL values so the existing badge and any consumers keep working unchanged; `initial`, `final`, `repaired` are additive keys.
-  - [ ] Frontend `VoiceFidelityBadge` (story 4-1): when `repaired` is true and the final score passes, show a "Voice-tuned" variant; when `repaired` is true and still failing, keep the existing failing badge. Campaigns with legacy flat-only `voice_score` render exactly as today.
-- [ ] Task 3: Per-surface voice application layer (AC: 3)
-  - [ ] New `build_voice_for_surface(bvp, surface)` in `generation_prompts.py` with surfaces: `blog`, `linkedin`, `x`, `instagram`, `facebook`, `threads`. Internally reuses the existing builders; each surface selects a documented subset:
+- [x] Task 1: Repair pass in the pipeline (AC: 1, 2)
+  - [x] New `repair_blog_voice(html, failing_dimensions, voice_section, samples)` in both providers: prompt states the specific failures ("tone scored 5/10 against this profile", "2 banned words found: ...") and instructs a minimal rewrite preserving structure (H1, H2s, FAQ, TL;DR, links, authored passages) while fixing only the failing dimensions. Returns full HTML.
+  - [x] In `run_generation_pipeline` (`services/generation.py:98-233`): after fidelity result arrives, if failing, call repair once, re-run `check_fidelity` on the repaired HTML, pick the higher-scoring version (compare tone_score + cadence_score, tiebreak fewer jargon_violations), store `voice_score = {**final_flat_fields, "initial": {...}, "final": {...}, "repaired": true/false}`.
+  - [x] CRITICAL sequencing: since 3-25, fidelity and social generation run in parallel via `asyncio.gather`. Repair the BLOG only, after the gather resolves; social posts were generated from the original blog and remain as-is (social has its own voice rules; a repaired blog body does not invalidate them). Do not serialize fidelity before social; do not regenerate social after repair.
+  - [x] Failure safety: repair call raising or timing out falls back to the original HTML and original score with `repaired: false`; the pipeline never fails a campaign because of repair.
+- [x] Task 2: voice_score backward compatibility (AC: 1, 2)
+  - [x] Keep the existing flat keys (`tone_score`, `cadence_score`, `jargon_violations`, seo_* fields, `tags`) at the top level holding FINAL values so the existing badge and any consumers keep working unchanged; `initial`, `final`, `repaired` are additive keys.
+  - [x] Frontend `VoiceFidelityBadge` (story 4-1): when `repaired` is true and the final score passes, show a "Voice-tuned" variant; when `repaired` is true and still failing, keep the existing failing badge. Campaigns with legacy flat-only `voice_score` render exactly as today.
+- [x] Task 3: Per-surface voice application layer (AC: 3)
+  - [x] New `build_voice_for_surface(bvp, surface)` in `generation_prompts.py` with surfaces: `blog`, `linkedin`, `x`, `instagram`, `facebook`, `threads`. Internally reuses the existing builders; each surface selects a documented subset:
     - blog: full voice section (current `_build_voice_injection` output).
     - linkedin: compressed brief (first 2 sentences of voice_brief) + structure signals (opening/closing pattern, post_structure_template) + cadence + banned words.
     - x: cadence + casing + banned words + fixed line "Punchier and more compressed than the blog voice; shorter sentences than the profile average."
     - instagram/facebook: warm-register subset: compressed brief + contraction rule forced toward casual + cadence + banned words.
     - threads: existing raw-register platform rule + casing + banned words (no brief).
-  - [ ] Rewire `_SOCIAL_PROMPT` and `_SOCIAL_STANDALONE_PROMPT` platform sections to consume `build_voice_for_surface` instead of the shared whole-brief injection (today LinkedIn/IG/FB get the full `voice_brief` verbatim and Threads gets its first 2 sentences; X gets none).
-  - [ ] Each surface's built section must differ from every other surface's for the same BVP (test asserts pairwise inequality).
-- [ ] Task 4: Template voice lines (AC: 4)
-  - [ ] In the blog voice section, append exactly one line for `thought-leadership` ("Lead with opinion and first-person stance; take positions plainly") and `how-to` ("Prefer imperative mood and concrete numbered steps"); `standard` and `listicle` add nothing.
-- [ ] Task 5: Assist invariance (AC: 5)
-  - [ ] Assert no code path adds repair, surfaces, or template lines to assist prompts; `voice_score` stays null for assist campaigns (both blog and social assist).
-- [ ] Task 6: Tests (AC: 6)
-  - [ ] Pipeline tests: repair fires on each failing dimension independently; does not fire on passing scores; better-score-wins both directions; single call bound (mock call counts); repair exception falls back cleanly; `repaired` flag and `initial`/`final` persisted; flat keys hold final values.
-  - [ ] Prompt tests (both providers): pairwise surface inequality, X punchier line, LinkedIn compressed brief is exactly 2 sentences, template lines present/absent per template, assist untouched.
-  - [ ] Frontend: badge voice-tuned variant, legacy flat voice_score rendering, failing-after-repair state.
+  - [x] Rewire `_SOCIAL_PROMPT` and `_SOCIAL_STANDALONE_PROMPT` platform sections to consume `build_voice_for_surface` instead of the shared whole-brief injection (today LinkedIn/IG/FB get the full `voice_brief` verbatim and Threads gets its first 2 sentences; X gets none).
+  - [x] Each surface's built section must differ from every other surface's for the same BVP (test asserts pairwise inequality).
+- [x] Task 4: Template voice lines (AC: 4)
+  - [x] In the blog voice section, append exactly one line for `thought-leadership` ("Lead with opinion and first-person stance; take positions plainly") and `how-to` ("Prefer imperative mood and concrete numbered steps"); `standard` and `listicle` add nothing.
+- [x] Task 5: Assist invariance (AC: 5)
+  - [x] Assert no code path adds repair, surfaces, or template lines to assist prompts; `voice_score` stays null for assist campaigns (both blog and social assist).
+- [x] Task 6: Tests (AC: 6)
+  - [x] Pipeline tests: repair fires on each failing dimension independently; does not fire on passing scores; better-score-wins both directions; single call bound (mock call counts); repair exception falls back cleanly; `repaired` flag and `initial`/`final` persisted; flat keys hold final values.
+  - [x] Prompt tests (both providers): pairwise surface inequality, X punchier line, LinkedIn compressed brief is exactly 2 sentences, template lines present/absent per template, assist untouched.
+  - [x] Frontend: badge voice-tuned variant, legacy flat voice_score rendering, failing-after-repair state.
 
 ## Dev Notes
 
@@ -114,6 +114,9 @@ so that low-fidelity output fixes itself before I see it and blog, social, and t
 ### Debug Log References
 
 ### Completion Notes List
+
+- Earlier code review (recorded in sprint-status): 4 patches (voice_samples in the repair prompt, curly-brace escaping in the `.format()` call, empty repair HTML guard, Story 26.4 reference removed from a types.ts comment), 5 deferred.
+- Closeout review (2026-11-30, unattended): all 6 ACs verified (`_maybe_repair_blog_voice` after the 3-25 gather, additive `initial`/`final`/`repaired` keys with flat final values, `build_voice_for_surface` wired into linked and standalone social prompts on both providers, template voice lines, assist and social-only untouched, Voice-tuned badge). Task checkboxes ticked. 3 patches: (1) the earlier brace-escaping patch was itself a bug: `str.format()` does not re-parse substituted values, so doubling braces showed the model `{{` and could corrupt code samples in the repaired blog; removed in both providers. (2) Repair and rescore had no time bound beyond the SDK default; each is now capped by `asyncio.wait_for` (180s) and a timeout falls back to the original with `repaired: false`. (3) A tie replaced the original HTML with an equally scored rewrite; strictly higher now wins. Tests added: tie keeps original, timeout fallback, repair prompt keeps braces and strips em-dashes for both providers. Tests: `test_26_4_voice_repair.py` 37 passed; repair + generation service + both provider + prompt suites 367 passed, 0 failed; `VoiceFidelityBadge.test.tsx` 18 passed. No new deferrals. Status -> done.
 
 ### File List
 

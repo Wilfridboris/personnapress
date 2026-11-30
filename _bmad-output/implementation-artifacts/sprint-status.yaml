@@ -406,7 +406,7 @@ development_status:
   26-1-character-limit-single-source-of-truth-enforcement: done
   26-2-micro-style-stylometry-full-bvp-injection: done
   26-3-few-shot-voice-exemplars-stored-samples: done
-  26-4-fidelity-repair-loop-per-mode-voice-differentiation: review
+  26-4-fidelity-repair-loop-per-mode-voice-differentiation: done
   26-5-onboarding-friction-reduction-early-voice-proof: review
 
   # Epic 27: Post Format Foundation and Zero-Media Publishing (Rich-Media Publishing Phase 1). Per epics-rich-media-publishing.md + architecture-PersonnaPress-rich-media-2026-09-19 spine. Model foundation (campaign_posts/media_items expand+dual-write) + X poll/thread.

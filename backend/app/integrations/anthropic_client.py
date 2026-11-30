@@ -355,13 +355,14 @@ async def repair_blog_voice(
     """
     failing_text = "\n".join(f"- {d}" for d in failing_dimensions) if failing_dimensions else "- general voice mismatch"
     samples_block = _build_samples_block(voice_samples, max_count=3) if voice_samples else ""
-    safe_html = html.replace("{", "{{").replace("}", "}}")
+    # No brace escaping: str.format() does not re-parse substituted values, so
+    # doubling braces here would show the model "{{" and corrupt code samples.
 
     prompt = _REPAIR_BLOG_VOICE_PROMPT.format(
         failing_dimensions=failing_text,
         voice_section=voice_section,
         samples_block=samples_block,
-        blog_html=safe_html,
+        blog_html=html,
     )
 
     max_tokens = max(8192, thinking_tokens + 4096)
