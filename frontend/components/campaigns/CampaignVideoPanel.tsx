@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { campaignVideosKey, useCampaignVideos, useDeleteCampaignVideo } from "@/hooks/useCampaignVideos";
 import { readVideoFacts, uploadVideoResumable, VideoUploadError, UPLOAD_MAX_ATTEMPTS } from "@/lib/videoUpload";
-import type { VideoAsset, VideoUploadLimits } from "@/lib/types";
+import type { VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
 
 const PLATFORM_NAMES: Record<string, string> = {
   instagram: "Instagram",
@@ -54,6 +54,30 @@ export function uploadProblem(file: File, limits: VideoUploadLimits): string | n
   return null;
 }
 
+/** A pending upload past its expiry (the server no longer counts it). */
+export function isExpired(item: VideoAsset, now: number = Date.now()): boolean {
+  if (item.status !== "pending") return false;
+  if (!item.expires_at) return true;
+  const expires = Date.parse(item.expires_at);
+  return Number.isNaN(expires) || expires <= now;
+}
+
+/**
+ * Instant length feedback from the browser: a note when no connected format
+ * with known rules accepts this length. The server check after upload stays
+ * the authority, so this never blocks the upload.
+ */
+export function lengthWarning(duration: number, formats: VideoTargetFormat[]): string | null {
+  const ruled = formats.filter((f) => !f.blocker);
+  if (!ruled.length || !(duration > 0)) return null;
+  const fitsOne = ruled.some((f) => {
+    const { min_duration_seconds: min, max_duration_seconds: max } = f.limits;
+    return (min === null || duration >= min) && (max === null || duration <= max);
+  });
+  if (fitsOne) return null;
+  return `It is ${formatLength(duration)} long, which none of your connected video formats accepts. Check the reasons below.`;
+}
+
 type Phase =
   | { kind: "idle" }
   | { kind: "reading"; name: string }
@@ -81,11 +105,15 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const pendingIdRef = useRef<string | null>(null);
+  // The video a chosen file replaces. A ref, so a dismissed file picker never
+  // leaves a stale value behind: every "Choose a video" click resets it.
+  const replaceRef = useRef<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [replaceId, setReplaceId] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<VideoAsset | null>(null);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [activeUploadId, setActiveUploadId] = useState<string | null>(null);
   const inputId = useId();
   const statusId = useId();
 
@@ -95,12 +123,24 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
   const items = data?.items ?? [];
   const formats = data?.formats ?? [];
   const busy = phase.kind !== "idle";
-  const atMax = !!limits && items.length >= limits.max_items && !replaceId;
+  // Count what the server counts: ready videos and unexpired pending uploads.
+  const liveCount = items.filter((i) => i.status === "ready" || !isExpired(i)).length;
+  const atMax = !!limits && liveCount >= limits.max_items;
+
+  // Warn before leaving the page while a video is uploading.
+  useEffect(() => {
+    if (!busy) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [busy]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: campaignVideosKey(campaignId) });
 
   const chooseFile = (forReplace: string | null) => {
-    setReplaceId(forReplace);
+    replaceRef.current = forReplace;
     setError(null);
     setNotice(null);
     inputRef.current?.click();
@@ -108,6 +148,8 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
 
   async function handleFile(file: File) {
     if (!limits) return;
+    const replaceId = replaceRef.current;
+    replaceRef.current = null;
     const problem = uploadProblem(file, limits);
     if (problem) {
       setError(problem);
@@ -115,37 +157,52 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
     }
     setError(null);
     setNotice(null);
-    setPhase({ kind: "reading", name: file.name });
-    const facts = await readVideoFacts(file);
     const controller = new AbortController();
     abortRef.current = controller;
+    setPhase({ kind: "reading", name: file.name });
+    let keepPending = false;
     try {
+      const facts = await readVideoFacts(file);
+      if (controller.signal.aborted) throw new VideoUploadError("Upload cancelled.", true);
+      const warning = facts ? lengthWarning(facts.duration, formats) : null;
       const { item, upload } = await campaignVideosApi.startUpload(campaignId, {
         filename: file.name,
-        content_type: file.type || upload_type(file.name, limits),
+        content_type: file.type || uploadTypeFor(file.name, limits),
         byte_size: file.size,
+        ...(replaceId ? { replaces_id: replaceId } : {}),
       });
       pendingIdRef.current = item.id;
+      setActiveUploadId(item.id);
+      if (controller.signal.aborted) throw new VideoUploadError("Upload cancelled.", true);
       setPhase({ kind: "uploading", name: file.name, sent: 0, total: file.size, retry: 0 });
       await uploadVideoResumable(file, upload, {
         signal: controller.signal,
         onProgress: (p) => setPhase({ kind: "uploading", name: file.name, ...p }),
       });
       setPhase({ kind: "checking", name: file.name });
-      await campaignVideosApi.confirm(campaignId, item.id);
+      try {
+        await campaignVideosApi.confirm(campaignId, item.id);
+      } catch (err) {
+        // A temporary storage problem: the server kept the upload, so keep it
+        // here too and offer "Check again" on its row.
+        if (err instanceof APIError && err.status === 503) keepPending = true;
+        throw err;
+      }
       pendingIdRef.current = null;
+      let replaceProblem = false;
       if (replaceId) {
         try {
           await campaignVideosApi.remove(campaignId, replaceId);
         } catch {
-          setNotice("The new video is ready. The earlier video could not be removed; remove it below.");
+          replaceProblem = true;
         }
       }
-      setNotice((current) =>
-        current ??
-          (facts
-            ? `${file.name} is ready (${formatLength(facts.duration)}).`
-            : `${file.name} is ready.`),
+      setNotice(
+        replaceProblem
+          ? "The new video is ready. The earlier video could not be removed. Remove it below."
+          : [facts ? `${file.name} is ready (${formatLength(facts.duration)}).` : `${file.name} is ready.`, warning]
+              .filter(Boolean)
+              .join(" "),
       );
     } catch (err) {
       const pendingId = pendingIdRef.current;
@@ -157,26 +214,43 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
       } else {
         setError("The upload did not finish. Try again.");
       }
-      if (pendingId) {
+      if (pendingId && !keepPending) {
         // Best effort: a confirm refusal already removed it; otherwise drop the
         // unfinished upload now (the cleanup scheduler catches anything left).
         campaignVideosApi.remove(campaignId, pendingId).catch(() => undefined);
       }
     } finally {
       abortRef.current = null;
-      setReplaceId(null);
+      setActiveUploadId(null);
       setPhase({ kind: "idle" });
       refresh();
     }
   }
 
+  async function checkAgain(item: VideoAsset) {
+    setCheckingId(item.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await campaignVideosApi.confirm(campaignId, item.id);
+      setNotice(`${item.filename ?? "The video"} is ready.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "We could not check the uploaded video. Try again in a moment.");
+    } finally {
+      setCheckingId(null);
+      refresh();
+    }
+  }
+
+  // The live region changes only on phase changes and every 10 percent, so a
+  // screen reader is not flooded; the progress bar carries the fine detail.
   const statusLine = (() => {
     switch (phase.kind) {
       case "reading":
         return `Reading ${phase.name}`;
       case "uploading": {
-        const percent = phase.total ? Math.floor((phase.sent / phase.total) * 100) : 0;
-        const base = `Uploading ${phase.name}: ${formatBytes(phase.sent)} of ${formatBytes(phase.total)} (${percent} percent)`;
+        const percent = phase.total ? Math.floor((phase.sent / phase.total) * 10) * 10 : 0;
+        const base = `Uploading ${phase.name}: ${percent} percent`;
         return phase.retry
           ? `${base}. Connection dropped, resuming (attempt ${phase.retry} of ${UPLOAD_MAX_ATTEMPTS - 1})`
           : base;
@@ -265,7 +339,7 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
               <Upload className="size-4" aria-hidden="true" />
               Choose a video
             </button>
-            {busy && phase.kind === "uploading" && (
+            {(phase.kind === "uploading" || phase.kind === "reading") && (
               <button type="button" className={buttonClass} onClick={() => abortRef.current?.abort()}>
                 <X className="size-4" aria-hidden="true" />
                 Cancel upload
@@ -273,15 +347,20 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
             )}
           </div>
           {atMax && (
-            <p className="text-sm text-graphite">This campaign holds the most videos it can. Remove or replace one to add another.</p>
+            <p className="text-sm text-graphite">This campaign holds the most videos it can. Replace one, or remove one to add another.</p>
           )}
           {phase.kind === "uploading" && (
-            <progress
-              className="w-full h-2 accent-ink"
-              max={phase.total || 1}
-              value={phase.sent}
-              aria-label="Upload progress"
-            />
+            <div className="space-y-1">
+              <progress
+                className="w-full h-2 accent-ink"
+                max={phase.total || 1}
+                value={phase.sent}
+                aria-label="Upload progress"
+              />
+              <p className="font-mono text-xs text-graphite">
+                {formatBytes(phase.sent)} of {formatBytes(phase.total)}
+              </p>
+            </div>
           )}
         </div>
       )}
@@ -298,16 +377,20 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
 
       {items.length > 0 && (
         <ul className="space-y-3" aria-label="Campaign videos">
-          {items.map((item) => (
-            <VideoRow
-              key={item.id}
-              item={item}
-              readOnly={readOnly}
-              disabled={busy}
-              onReplace={() => chooseFile(item.id)}
-              onRemove={() => setRemoveTarget(item)}
-            />
-          ))}
+          {items
+            .filter((item) => item.id !== activeUploadId)
+            .map((item) => (
+              <VideoRow
+                key={item.id}
+                item={item}
+                readOnly={readOnly}
+                disabled={busy || checkingId !== null}
+                checking={checkingId === item.id}
+                onReplace={() => chooseFile(item.id)}
+                onRemove={() => setRemoveTarget(item)}
+                onCheckAgain={() => void checkAgain(item)}
+              />
+            ))}
         </ul>
       )}
 
@@ -337,7 +420,7 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
   );
 }
 
-function upload_type(name: string, limits: VideoUploadLimits): string {
+function uploadTypeFor(name: string, limits: VideoUploadLimits): string {
   // Some browsers leave File.type empty for .mov; map the extension to the
   // server's accepted type list order (mp4 then quicktime).
   const lower = name.toLowerCase();
@@ -349,11 +432,14 @@ interface VideoRowProps {
   item: VideoAsset;
   readOnly: boolean;
   disabled: boolean;
+  checking: boolean;
   onReplace: () => void;
   onRemove: () => void;
+  onCheckAgain: () => void;
 }
 
-function VideoRow({ item, readOnly, disabled, onReplace, onRemove }: VideoRowProps) {
+function VideoRow({ item, readOnly, disabled, checking, onReplace, onRemove, onCheckAgain }: VideoRowProps) {
+  const expired = isExpired(item);
   const meta = item.metadata;
   const name = item.filename ?? "Video";
   const facts: string[] = [];
@@ -372,11 +458,21 @@ function VideoRow({ item, readOnly, disabled, onReplace, onRemove }: VideoRowPro
           {item.status === "ready" ? (
             <p className="font-mono text-xs text-graphite">{facts.join(", ")}</p>
           ) : (
-            <p className="text-sm text-graphite">This upload did not finish. Remove it and upload the video again.</p>
+            <p className="text-sm text-graphite">
+              {expired
+                ? "This upload did not finish. Remove it and upload the video again."
+                : "This video is uploaded but not checked yet. Check it again, or remove it."}
+            </p>
           )}
         </div>
         {!readOnly && (
           <div className="flex flex-wrap gap-2 shrink-0">
+            {item.status === "pending" && !expired && (
+              <button type="button" className={buttonClass} onClick={onCheckAgain} disabled={disabled}>
+                <RefreshCw className="size-4" aria-hidden="true" />
+                {checking ? "Checking" : "Check again"}<span className="sr-only"> {name}</span>
+              </button>
+            )}
             {item.status === "ready" && (
               <button type="button" className={buttonClass} onClick={onReplace} disabled={disabled}>
                 <RefreshCw className="size-4" aria-hidden="true" />

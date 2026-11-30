@@ -109,4 +109,54 @@ describe("uploadVideoResumable", () => {
       uploadVideoResumable(new Blob(["0123"]), ticket, { fetchImpl: fetchImpl as unknown as typeof fetch }),
     ).rejects.toThrow("This video is larger than storage accepts. Choose a smaller file.");
   });
+
+  it("retries a transient create failure", async () => {
+    let creates = 0;
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        creates += 1;
+        if (creates === 1) return response(503);
+        return response(201, { Location: "https://x/upload/1" });
+      }
+      const headers = init?.headers as Record<string, string>;
+      return response(204, { "Upload-Offset": String(Number(headers["Upload-Offset"]) + (init?.body as Blob).size) });
+    });
+    await uploadVideoResumable(new Blob(["0123"]), ticket, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      wait: async () => undefined,
+    });
+    expect(creates).toBe(2);
+  });
+
+  it("says the link expired on a 403", async () => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") return response(201, { Location: "https://x/upload/1" });
+      return response(403);
+    });
+    await expect(
+      uploadVideoResumable(new Blob(["0123"]), ticket, { fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).rejects.toThrow("The upload link expired. Upload the video again.");
+  });
+
+  it("cancels during the retry wait and terminates the upload", async () => {
+    const controller = new AbortController();
+    const methods: string[] = [];
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      methods.push(init?.method ?? "GET");
+      if (init?.method === "POST") return response(201, { Location: "https://x/upload/1" });
+      if (init?.method === "DELETE") return response(204);
+      return response(503);
+    });
+    const err = await uploadVideoResumable(new Blob(["0123"]), ticket, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      signal: controller.signal,
+      wait: () => {
+        controller.abort();
+        return new Promise(() => undefined);
+      },
+    }).catch((e) => e);
+    expect((err as VideoUploadError).cancelled).toBe(true);
+    expect(methods).toEqual(["POST", "PATCH", "DELETE"]);
+  });
 });
+

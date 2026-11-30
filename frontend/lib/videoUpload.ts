@@ -71,6 +71,43 @@ function isAbort(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
+const EXPIRED = "The upload link expired. Upload the video again.";
+
+function backoff(retry: number): number {
+  return Math.min(1000 * 2 ** (retry - 1), 8000);
+}
+
+/** A wait that ends early (rejecting) when the upload is cancelled. */
+function abortable(wait: (ms: number) => Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return wait(ms);
+  if (signal.aborted) return Promise.reject(new VideoUploadError(CANCELLED, true));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new VideoUploadError(CANCELLED, true));
+    signal.addEventListener("abort", onAbort, { once: true });
+    wait(ms).then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function transient(status: number): boolean {
+  return status >= 500 || status === 409 || status === 429;
+}
+
+function readOffset(res: Response): number | null {
+  const raw = res.headers.get("Upload-Offset");
+  if (raw === null || raw.trim() === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /** Upload `file` with the ticket; resolves when Storage holds the whole file. */
 export async function uploadVideoResumable(
   file: Blob,
@@ -81,76 +118,98 @@ export async function uploadVideoResumable(
   const chunk = ticket.chunk_size;
   if (!(chunk > 0)) throw new VideoUploadError("Storage did not accept the upload. Try again in a moment.");
   const headers = baseHeaders(ticket);
+  let uploadUrl: string | null = null;
 
   const guard = () => {
     if (signal?.aborted) throw new VideoUploadError(CANCELLED, true);
   };
 
-  let create: Response;
   try {
-    guard();
-    create = await fetchImpl(ticket.endpoint, {
-      method: "POST",
-      headers: { ...headers, "Upload-Length": String(total), "Upload-Metadata": tusMetadata(ticket) },
-      signal,
-    });
-  } catch (err) {
-    if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
-    throw new VideoUploadError(FAILED);
-  }
-  const location = create.headers.get("Location");
-  if (create.status !== 201 || !location) {
-    throw new VideoUploadError(
-      create.status === 413
-        ? "This video is larger than storage accepts. Choose a smaller file."
-        : "Storage did not accept the upload. Try again in a moment.",
-    );
-  }
-  const uploadUrl = new URL(location, ticket.endpoint).toString();
+    // Create the upload, retrying a dropped connection or a transient status.
+    let retry = 0;
+    while (uploadUrl === null) {
+      guard();
+      let create: Response | null = null;
+      try {
+        create = await fetchImpl(ticket.endpoint, {
+          method: "POST",
+          headers: { ...headers, "Upload-Length": String(total), "Upload-Metadata": tusMetadata(ticket) },
+          signal,
+        });
+      } catch (err) {
+        if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
+      }
+      if (create) {
+        const location = create.headers.get("Location");
+        if (create.status === 201 && location) {
+          uploadUrl = new URL(location, ticket.endpoint).toString();
+          break;
+        }
+        if (create.status === 413) {
+          throw new VideoUploadError("This video is larger than storage accepts. Choose a smaller file.");
+        }
+        if (create.status === 401 || create.status === 403) throw new VideoUploadError(EXPIRED);
+        if (!transient(create.status)) {
+          throw new VideoUploadError("Storage did not accept the upload. Try again in a moment.");
+        }
+      }
+      retry += 1;
+      if (retry >= UPLOAD_MAX_ATTEMPTS) throw new VideoUploadError(FAILED);
+      onProgress?.({ sent: 0, total, retry });
+      await abortable(wait, backoff(retry), signal);
+    }
 
-  let offset = 0;
-  let retry = 0;
-  onProgress?.({ sent: 0, total, retry: 0 });
-  while (offset < total) {
-    guard();
-    try {
-      const res = await fetchImpl(uploadUrl, {
-        method: "PATCH",
-        headers: {
-          ...headers,
-          "Upload-Offset": String(offset),
-          "Content-Type": "application/offset+octet-stream",
-        },
-        body: file.slice(offset, Math.min(offset + chunk, total)),
-        signal,
-      });
-      if (res.status === 204) {
-        const next = Number(res.headers.get("Upload-Offset"));
-        offset = Number.isFinite(next) && next > offset ? next : Math.min(offset + chunk, total);
-        retry = 0;
-        onProgress?.({ sent: offset, total, retry: 0 });
-        continue;
+    let offset = 0;
+    retry = 0;
+    onProgress?.({ sent: 0, total, retry: 0 });
+    while (offset < total) {
+      guard();
+      try {
+        const res = await fetchImpl(uploadUrl, {
+          method: "PATCH",
+          headers: {
+            ...headers,
+            "Upload-Offset": String(offset),
+            "Content-Type": "application/offset+octet-stream",
+          },
+          body: file.slice(offset, Math.min(offset + chunk, total)),
+          signal,
+        });
+        if (res.status === 204) {
+          // Trust the server's offset (even if it did not move); the next
+          // PATCH resends from there.
+          offset = readOffset(res) ?? Math.min(offset + chunk, total);
+          retry = 0;
+          onProgress?.({ sent: offset, total, retry: 0 });
+          continue;
+        }
+        if (res.status === 401 || res.status === 403) throw new VideoUploadError(EXPIRED);
+        if (!transient(res.status)) {
+          throw new VideoUploadError("Storage refused part of the upload. Upload the video again.");
+        }
+      } catch (err) {
+        if (err instanceof VideoUploadError) throw err;
+        if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
       }
-      if (res.status < 500 && res.status !== 409 && res.status !== 429) {
-        throw new VideoUploadError("Storage refused part of the upload. Upload the video again.");
+      // A dropped connection, a 5xx, a 409 offset mismatch, or a 429: resume.
+      retry += 1;
+      if (retry >= UPLOAD_MAX_ATTEMPTS) throw new VideoUploadError(FAILED);
+      onProgress?.({ sent: offset, total, retry });
+      await abortable(wait, backoff(retry), signal);
+      try {
+        const head = await fetchImpl(uploadUrl, { method: "HEAD", headers, signal });
+        const serverOffset = head.ok ? readOffset(head) : null;
+        if (serverOffset !== null) offset = serverOffset;
+      } catch (err) {
+        if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
       }
-    } catch (err) {
-      if (err instanceof VideoUploadError) throw err;
-      if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
     }
-    // A dropped connection, a 5xx, a 409 offset mismatch, or a 429: resume.
-    retry += 1;
-    if (retry >= UPLOAD_MAX_ATTEMPTS) throw new VideoUploadError(FAILED);
-    onProgress?.({ sent: offset, total, retry });
-    await wait(Math.min(1000 * 2 ** (retry - 1), 8000));
-    guard();
-    try {
-      const head = await fetchImpl(uploadUrl, { method: "HEAD", headers, signal });
-      const serverOffset = Number(head.headers.get("Upload-Offset"));
-      if (head.ok && Number.isFinite(serverOffset) && serverOffset >= 0) offset = serverOffset;
-    } catch (err) {
-      if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
+  } catch (err) {
+    if (err instanceof VideoUploadError && err.cancelled && uploadUrl) {
+      // TUS termination: ask Storage to drop the partial upload (best effort).
+      fetchImpl(uploadUrl, { method: "DELETE", headers }).catch(() => undefined);
     }
+    throw err;
   }
 }
 

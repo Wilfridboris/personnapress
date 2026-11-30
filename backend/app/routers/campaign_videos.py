@@ -83,14 +83,20 @@ async def start_campaign_video_upload(
     """Check type and size, create a pending video, and sign one upload to its server-chosen path."""
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
+    # Read before the pending row is created, so a failure here leaves nothing behind.
+    keys = await video_assets.connected_video_formats(db, campaign)
     try:
         item, ticket = await video_assets.sign_video_upload(
-            db, campaign, filename=body.filename, content_type=body.content_type, byte_size=body.byte_size
+            db,
+            campaign,
+            filename=body.filename,
+            content_type=body.content_type,
+            byte_size=body.byte_size,
+            replaces_id=body.replaces_id,
         )
     except VideoUploadRefused as exc:
         await db.rollback()
         raise _refused(exc)
-    keys = await video_assets.connected_video_formats(db, campaign)
     return VideoUploadResponse(item=VideoAsset(**video_assets.video_asset_payload(item, keys)), upload=ticket)
 
 
@@ -107,10 +113,15 @@ async def confirm_campaign_video_upload(
     pending upload so the confirm can be retried (503).
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
-    _require_editable(campaign)
     item = await video_assets.get_video_item(db, campaign.id, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail=_VIDEO_NOT_FOUND)
+    if _status_value(campaign.status) not in _EDITABLE_STATUSES:
+        # The campaign locked while the upload ran: drop the unconfirmed upload
+        # now instead of leaving it for the sweeper.
+        if video_assets.is_pending(item):
+            await video_assets.delete_video_asset(db, campaign, item)
+        _require_editable(campaign)
     try:
         item = await video_assets.confirm_video_upload(db, campaign, item)
     except VideoUploadRefused as exc:
@@ -128,10 +139,13 @@ async def delete_campaign_video(
 ) -> Response:
     """Cancel a pending upload or remove a video, its stored file, and its use in unpublished posts."""
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
-    _require_editable(campaign)
     item = await video_assets.get_video_item(db, campaign.id, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail=_VIDEO_NOT_FOUND)
+    # Cancelling an unconfirmed upload is always allowed; removing a ready
+    # video needs an editable campaign.
+    if not video_assets.is_pending(item):
+        _require_editable(campaign)
     try:
         await video_assets.delete_video_asset(db, campaign, item)
     except MediaInPublishedPostError:

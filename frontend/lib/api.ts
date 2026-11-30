@@ -261,7 +261,10 @@ export const campaignMediaApi = {
 export const campaignVideosApi = {
   list: (campaignId: string) =>
     apiFetch<VideoAssetListResponse>(`/campaigns/${campaignId}/videos`),
-  startUpload: (campaignId: string, body: { filename: string; content_type: string; byte_size: number }) =>
+  startUpload: (
+    campaignId: string,
+    body: { filename: string; content_type: string; byte_size: number; replaces_id?: string },
+  ) =>
     apiFetch<VideoUploadResponse>(`/campaigns/${campaignId}/videos/uploads`, {
       method: "POST",
       body: JSON.stringify(body),

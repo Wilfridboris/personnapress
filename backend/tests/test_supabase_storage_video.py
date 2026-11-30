@@ -82,12 +82,50 @@ async def test_range_read_refuses_an_ignored_range_past_offset_zero():
             await supabase_storage.read_range("campaign-videos", "c/i.mp4", 5, 2)
 
 
-@pytest.mark.parametrize("status", [400, 404, 416])
+@pytest.mark.parametrize(
+    "status,body",
+    [(400, '{"statusCode":"404","error":"not_found","message":"Object not found"}'), (404, ""), (416, "")],
+)
 @pytest.mark.asyncio
-async def test_range_read_reports_a_missing_object(status):
-    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(lambda r: httpx.Response(status))):
+async def test_range_read_reports_a_missing_object(status, body):
+    with patch.object(
+        supabase_storage.httpx, "AsyncClient", _client_factory(lambda r: httpx.Response(status, text=body))
+    ):
         with pytest.raises(supabase_storage.StorageObjectMissing):
             await supabase_storage.read_range("campaign-videos", "c/i.mp4", 0, 10)
+
+
+@pytest.mark.asyncio
+async def test_range_read_other_400_is_not_a_missing_object():
+    def handler(request):
+        return httpx.Response(400, text='{"error":"InvalidJWT","message":"jwt malformed"}')
+
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(handler)):
+        with pytest.raises(httpx.HTTPStatusError):
+            await supabase_storage.read_range("campaign-videos", "c/i.mp4", 0, 10)
+
+
+@pytest.mark.asyncio
+async def test_range_read_refuses_a_range_that_starts_elsewhere():
+    def handler(request):
+        return httpx.Response(206, content=b"abcd", headers={"content-range": "bytes 0-3/100"})
+
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(handler)):
+        with pytest.raises(httpx.HTTPStatusError):
+            await supabase_storage.read_range("campaign-videos", "c/i.mp4", 50, 4)
+
+
+@pytest.mark.asyncio
+async def test_bucket_setup_network_error_is_only_logged():
+    def handler(request):
+        raise httpx.ConnectError("down")
+
+    supabase_storage._bucket_settings_applied.clear()
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(handler)):
+        await supabase_storage.ensure_public_bucket(
+            "campaign-videos", file_size_limit=1, allowed_mime_types=["video/mp4"]
+        )
+    assert "campaign-videos" not in supabase_storage._bucket_settings_applied
 
 
 @pytest.mark.asyncio

@@ -299,15 +299,19 @@ async def ensure_public_bucket(bucket: str, *, file_size_limit: int, allowed_mim
         "file_size_limit": file_size_limit,
         "allowed_mime_types": list(wanted[1]),
     }
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(_storage_url("/bucket"), json=body, headers=_headers())
-        if resp.status_code == 409 or (resp.status_code == 400 and "already exists" in resp.text.lower()):
-            update = {k: v for k, v in body.items() if k not in ("id", "name")}
-            resp = await client.put(_storage_url(f"/bucket/{bucket}"), json=update, headers=_headers())
-        if resp.is_success:
-            _bucket_settings_applied[bucket] = wanted
-        else:
-            logger.warning("ensure_public_bucket: %s -> %d", bucket, resp.status_code)
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(_storage_url("/bucket"), json=body, headers=_headers())
+            if resp.status_code == 409 or (resp.status_code == 400 and "already exists" in resp.text.lower()):
+                update = {k: v for k, v in body.items() if k not in ("id", "name")}
+                resp = await client.put(_storage_url(f"/bucket/{bucket}"), json=update, headers=_headers())
+    except httpx.HTTPError as exc:
+        logger.warning("ensure_public_bucket: %s failed: %s", bucket, type(exc).__name__)
+        return
+    if resp.is_success:
+        _bucket_settings_applied[bucket] = wanted
+    else:
+        logger.warning("ensure_public_bucket: %s -> %d", bucket, resp.status_code)
 
 
 def _token_from_signed_url(value: str) -> Optional[str]:
@@ -347,6 +351,16 @@ class RangeRead:
     etag: Optional[str]
 
 
+def _range_start(resp: httpx.Response) -> Optional[int]:
+    value = resp.headers.get("content-range", "")
+    try:
+        unit_and_range = value.split("/", 1)[0].strip()
+        start = unit_and_range.split(" ", 1)[1].split("-", 1)[0]
+        return int(start)
+    except (IndexError, ValueError):
+        return None
+
+
 def _total_from_headers(resp: httpx.Response) -> Optional[int]:
     content_range = resp.headers.get("content-range", "")
     if "/" in content_range:
@@ -376,14 +390,21 @@ async def read_range(bucket: str, object_path: str, offset: int, length: int) ->
     timeout = httpx.Timeout(30.0, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         async with client.stream("GET", _storage_url(f"/object/{bucket}/{object_path}"), headers=headers) as resp:
-            if resp.status_code in (400, 404):
+            if resp.status_code == 404 or resp.status_code == 416:
                 raise StorageObjectMissing(f"{bucket}/{object_path}")
-            if resp.status_code == 416:
-                raise StorageObjectMissing(f"{bucket}/{object_path} range")
+            if resp.status_code == 400:
+                # Storage answers 400 for a missing object AND for other errors
+                # (bad token, bad request); only the first means "gone".
+                body = (await resp.aread())[:2000].decode("utf-8", "replace").lower()
+                if "not found" in body or "not_found" in body:
+                    raise StorageObjectMissing(f"{bucket}/{object_path}")
+                raise httpx.HTTPStatusError("storage 400", request=resp.request, response=resp)
             if resp.status_code not in (200, 206):
                 raise httpx.HTTPStatusError(
                     f"range read {resp.status_code}", request=resp.request, response=resp
                 )
+            if resp.status_code == 206 and _range_start(resp) != offset:
+                raise httpx.HTTPStatusError("range mismatch", request=resp.request, response=resp)
             total = _total_from_headers(resp)
             if total is None:
                 raise httpx.HTTPStatusError("no object size", request=resp.request, response=resp)

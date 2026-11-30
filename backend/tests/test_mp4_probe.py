@@ -255,7 +255,7 @@ async def test_no_video_track_is_refused_plainly():
     "data",
     [
         [b"\x1aE\xdf\xa3" + b"\x00" * 60],  # WEBM / Matroska
-        [box("moov", b"") + b"\x00" * 40],  # no ftyp first
+        [box("abcd", b"") + b"\x00" * 40],  # neither ftyp nor a QuickTime box first
         [ftyp(), mdat_header(40), 40],  # no moov at all
         [ftyp(), struct.pack(">I4s", 99999, b"moov") + b"\x00" * 20],  # box past end of file
         [b"\x00" * 8],  # too small
@@ -281,10 +281,11 @@ async def test_moov_over_the_budget_is_refused_without_reading_it():
 @pytest.mark.asyncio
 async def test_many_tiny_top_level_boxes_are_bounded():
     data = [ftyp(), mdat_header(0), *[box("free", b"") for _ in range(200)] , moov(video_trak())]
-    # boxes after the 64 KiB head need reads; with only 8 byte boxes they stay in the head,
-    # so the box count bound is what stops the walk.
-    with pytest.raises(ProbeError):
+    # With only 8 byte boxes everything stays in the 64 KiB head, so the box
+    # count bound is what stops the walk.
+    with pytest.raises(ProbeError) as exc:
         await run(data)
+    assert exc.value.detail == "too many top-level boxes"
 
 
 @pytest.mark.asyncio
@@ -295,3 +296,34 @@ async def test_truncated_stts_is_refused():
     trak = box("trak", tkhd(640, 360) + mdia)
     with pytest.raises(ProbeError):
         await run([ftyp(), moov(trak), mdat_header(4), 4])
+
+
+@pytest.mark.asyncio
+async def test_legacy_quicktime_without_ftyp_reads_as_mov():
+    data = [box("wide"), moov(video_trak(), audio_trak()), mdat_header(4), 4]
+    result, _ = await run(data)
+    assert result.container == "mov"
+
+
+@pytest.mark.asyncio
+async def test_known_non_mp4_major_brand_is_not_taken_for_mp4():
+    data = [ftyp("3gp4", ("3gp4", "isom")), moov(video_trak()), mdat_header(4), 4]
+    result, _ = await run(data)
+    assert result.container == "3gp"
+
+
+@pytest.mark.asyncio
+async def test_unknown_64_bit_movie_duration_falls_back_to_the_track():
+    trak = video_trak(timescale=30, frames=90, delta=1)
+    data = [ftyp(), moov(trak, duration=0xFFFFFFFFFFFFFFFF, mvhd_version=1), mdat_header(4), 4]
+    result, _ = await run(data)
+    assert result.duration_seconds == pytest.approx(3.0)
+
+
+@pytest.mark.asyncio
+async def test_half_known_track_size_uses_the_coded_size():
+    stbl = box("stbl", stsd(visual_entry("avc1", 720, 1280)) + stts([(30, 1)]))
+    mdia = box("mdia", mdhd(30, 30) + hdlr("vide") + box("minf", stbl))
+    trak = box("trak", tkhd(720, 0) + mdia)
+    result, _ = await run([ftyp(), moov(trak), mdat_header(4), 4])
+    assert (result.width, result.height) == (720, 1280)

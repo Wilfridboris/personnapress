@@ -29,6 +29,21 @@ from tests.test_mp4_probe import audio_trak, ftyp, mdat_header, moov, video_trak
 
 CAMPAIGN_ID = uuid.uuid4()
 CLIENT_ID = uuid.uuid4()
+_ITEMS: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _video_rows():
+    """Serve rows built by the helpers below through get_video_item; no lock needed."""
+    _ITEMS.clear()
+
+    async def get_video_item(db, campaign_id, item_id):
+        return _ITEMS.get(item_id)
+
+    with patch.object(video_assets, "get_video_item", AsyncMock(side_effect=get_video_item)), patch.object(
+        video_assets, "lock_campaign_media", AsyncMock()
+    ):
+        yield
 
 
 def _campaign(status="pending_approval"):
@@ -49,7 +64,7 @@ def _db():
 
 def _pending_item(declared=None, path=None, expires_in=timedelta(hours=1), container="mp4"):
     item_id = uuid.uuid4()
-    return MediaItem(
+    item = MediaItem(
         id=item_id,
         campaign_id=CAMPAIGN_ID,
         client_id=CLIENT_ID,
@@ -66,6 +81,8 @@ def _pending_item(declared=None, path=None, expires_in=timedelta(hours=1), conta
         },
         created_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
+    _ITEMS[item_id] = item
+    return item
 
 
 def _reel_file(major="isom", compatible=("isom", "mp42")) -> bytes:
@@ -219,13 +236,71 @@ async def test_confirm_verifies_and_registers_the_video():
 
 
 @pytest.mark.asyncio
-async def test_confirm_reads_a_mov_named_mp4_as_mov():
+async def test_confirm_refuses_a_mov_named_mp4_and_deletes_it():
     data = _reel_file("qt  ", ("qt  ",))
     item = _pending_item(declared=len(data))
+    db = _db()
+    delete = AsyncMock()
+    with patch.object(supabase_storage, "read_range", _storage_reader(data)), patch.object(
+        supabase_storage, "delete_file", delete
+    ):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.confirm_video_upload(db, _campaign(), item)
+    assert exc.value.code == "VIDEO_EXTENSION_MISMATCH"
+    assert exc.value.message == "This file is a MOV video with a .mp4 name. Rename it to .mov and upload it again."
+    delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_confirm_registers_a_mov_named_mov():
+    data = _reel_file("qt  ", ("qt  ",))
+    item = _pending_item(declared=len(data), container="mov")
     with patch.object(supabase_storage, "read_range", _storage_reader(data)):
         result = await video_assets.confirm_video_upload(_db(), _campaign(), item)
     assert result.meta["container"] == "mov"
-    assert result.meta["mime_type"] == "video/quicktime"
+
+
+@pytest.mark.asyncio
+async def test_confirm_refuses_a_non_mp4_iso_file_plainly():
+    data = _reel_file("3gp4", ("3gp4", "isom"))
+    item = _pending_item(declared=len(data))
+    db = _db()
+    delete = AsyncMock()
+    with patch.object(supabase_storage, "read_range", _storage_reader(data)), patch.object(
+        supabase_storage, "delete_file", delete
+    ):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.confirm_video_upload(db, _campaign(), item)
+    assert exc.value.code == "VIDEO_TYPE_NOT_ALLOWED"
+    db.delete.assert_awaited_once_with(item)
+    delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_confirm_of_a_deleted_video_is_a_404():
+    item = _pending_item(declared=10)
+    _ITEMS.clear()
+    with pytest.raises(VideoUploadRefused) as exc:
+        await video_assets.confirm_video_upload(_db(), _campaign(), item)
+    assert exc.value.status == 404
+
+
+def test_ready_payload_carries_the_verified_metadata():
+    from app.schemas.video_assets import VideoAsset
+
+    payload = video_assets.video_asset_payload(_ready_item(), [("instagram", "reel")])
+    asset = VideoAsset(**payload)
+    assert asset.status == "ready"
+    assert asset.metadata.duration_seconds == 30.0
+    assert (asset.metadata.width, asset.metadata.height) == (1080, 1920)
+    assert asset.metadata.video_codec == "h264" and asset.metadata.has_audio is True
+    assert asset.fits[0].fits is True
+
+
+def test_metadata_without_has_audio_reads_as_silent():
+    meta = dict(_ready_item().meta)
+    meta.pop("has_audio")
+    assert video_metadata_from_meta(meta).has_audio is False
 
 
 @pytest.mark.asyncio
@@ -325,8 +400,10 @@ def _ready_item(**overrides):
         "byte_size": 20_000_000, "has_audio": True, "filename": "clip.mp4",
     }
     meta.update(overrides)
-    return MediaItem(id=uuid.uuid4(), campaign_id=CAMPAIGN_ID, client_id=CLIENT_ID, url="https://x/v.mp4",
+    item = MediaItem(id=uuid.uuid4(), campaign_id=CAMPAIGN_ID, client_id=CLIENT_ID, url="https://x/v.mp4",
                      media_type="video", meta=meta, created_at=datetime(2026, 11, 30))
+    _ITEMS[item.id] = item
+    return item
 
 
 def test_fits_per_connected_format_with_plain_reasons_and_facebook_blocker():
@@ -417,7 +494,7 @@ async def test_sign_route_maps_refusals_to_422():
     from app.schemas.video_assets import VideoUploadRequest
 
     user, owned = _owned()
-    with owned:
+    with owned, patch.object(video_assets, "connected_video_formats", AsyncMock(return_value=[])):
         with pytest.raises(HTTPException) as exc:
             await campaign_videos.start_campaign_video_upload(
                 CAMPAIGN_ID, VideoUploadRequest(filename="a.webm", content_type="video/webm", byte_size=5), user, _db()
@@ -579,3 +656,118 @@ def test_video_cleanup_job_is_scheduled_hourly():
     job = calls["video_upload_cleanup"]
     assert job.args[0] is module.video_upload_cleanup
     assert job.kwargs["trigger"] == "interval" and job.kwargs["hours"] == 1
+
+
+def _pending_live(n, expired=False):
+    delta = timedelta(hours=-1) if expired else timedelta(hours=1)
+    return [_pending_item(declared=1, expires_in=delta) for _ in range(n)]
+
+
+@pytest.mark.asyncio
+async def test_unexpired_pending_uploads_count_toward_the_maximum():
+    with patch.object(video_assets, "list_video_items", AsyncMock(return_value=_pending_live(5))):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.sign_video_upload(
+                _db(), _campaign(), filename="a.mp4", content_type="video/mp4", byte_size=10
+            )
+    assert exc.value.code == "VIDEO_LIMIT_REACHED"
+
+
+@pytest.mark.asyncio
+async def test_expired_pending_uploads_and_the_replaced_video_do_not_count():
+    rows = _pending_live(4, expired=True) + [_ready_item() for _ in range(5)]
+    with patch.object(video_assets, "list_video_items", AsyncMock(return_value=rows)), patch.object(
+        supabase_storage, "ensure_public_bucket", AsyncMock()
+    ), patch.object(supabase_storage, "create_signed_upload", AsyncMock(return_value="t")):
+        item, _ = await video_assets.sign_video_upload(
+            _db(), _campaign(), filename="a.mp4", content_type="video/mp4", byte_size=10,
+            replaces_id=str(rows[-1].id),
+        )
+    assert item.meta["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_sign_failure_removes_the_pending_row_again():
+    db = _db()
+    with patch.object(video_assets, "list_video_items", AsyncMock(return_value=[])), patch.object(
+        supabase_storage, "ensure_public_bucket", AsyncMock()
+    ), patch.object(supabase_storage, "create_signed_upload", AsyncMock(side_effect=RuntimeError("no token"))):
+        with pytest.raises(VideoUploadRefused):
+            await video_assets.sign_video_upload(
+                db, _campaign(), filename="a.mp4", content_type="video/mp4", byte_size=10
+            )
+    db.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sweeper_cutoff_is_ttl_plus_grace():
+    db = _db()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    db.execute.return_value = result
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+    await video_assets.sweep_expired_video_uploads(db, now=now)
+    sql = str(db.execute.await_args.args[0].compile(dialect=postgresql.dialect(),
+                                                   compile_kwargs={"literal_binds": True}))
+    assert "2026-11-29 11:00:00" in sql  # 24 hours TTL plus 1 hour grace
+
+
+@pytest.mark.asyncio
+async def test_sign_route_404_for_another_tenant():
+    from app.routers import campaign_videos
+    from app.schemas.video_assets import VideoUploadRequest
+
+    with patch("app.routers.campaign_media.get_campaign", AsyncMock(return_value=_campaign())), patch(
+        "app.routers.campaign_media.get_client", AsyncMock(return_value=SimpleNamespace(user_id=uuid.uuid4()))
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await campaign_videos.start_campaign_video_upload(
+                CAMPAIGN_ID, VideoUploadRequest(filename="a.mp4", content_type="video/mp4", byte_size=5), _user(), _db()
+            )
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pool_delete_is_a_404_for_a_video():
+    from app.routers import campaign_media
+
+    item = _ready_item()
+    with patch.object(campaign_media, "_get_owned_campaign", AsyncMock(return_value=_campaign())), patch.object(
+        campaign_media, "lock_campaign_media", AsyncMock()
+    ), patch.object(campaign_media, "get_media_item", AsyncMock(return_value=item)), patch.object(
+        campaign_media, "delete_media_item", AsyncMock()
+    ) as delete:
+        with pytest.raises(HTTPException) as exc:
+            await campaign_media.delete_campaign_media_item(CAMPAIGN_ID, item.id, _user(), _db())
+    assert exc.value.status_code == 404
+    delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_a_pending_upload_is_allowed_on_a_locked_campaign():
+    from app.routers import campaign_videos
+
+    item = _pending_item(declared=1)
+    user, owned = _owned("scheduled")
+    with owned, patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()), patch.object(
+        supabase_storage, "delete_file", AsyncMock()
+    ):
+        response = await campaign_videos.delete_campaign_video(CAMPAIGN_ID, item.id, user, _db())
+    assert response.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_confirm_on_a_locked_campaign_drops_the_pending_upload():
+    from app.routers import campaign_videos
+
+    item = _pending_item(declared=1)
+    db = _db()
+    user, owned = _owned("scheduled")
+    with owned, patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()), patch.object(
+        supabase_storage, "delete_file", AsyncMock()
+    ) as delete:
+        with pytest.raises(HTTPException) as exc:
+            await campaign_videos.confirm_campaign_video_upload(CAMPAIGN_ID, item.id, user, db)
+    assert exc.value.status_code == 409
+    db.delete.assert_awaited_once_with(item)
+    delete.assert_awaited_once()

@@ -140,6 +140,10 @@ def _parse_time(value) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def is_pending(item: MediaItem) -> bool:
+    return (item.meta or {}).get("status") != STATUS_READY
+
+
 def is_expired(item: MediaItem, now: Optional[datetime] = None) -> bool:
     expires = _parse_time((item.meta or {}).get("expires_at"))
     return expires is None or (now or utc_now()) >= expires
@@ -161,6 +165,7 @@ async def get_video_item(db: AsyncSession, campaign_id: uuid.UUID, item_id: uuid
             MediaItem.campaign_id == campaign_id,
             MediaItem.media_type == VIDEO_MEDIA_TYPE,
         )
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 
@@ -245,6 +250,7 @@ async def sign_video_upload(
     filename: str,
     content_type: str,
     byte_size: int,
+    replaces_id: Optional[str] = None,
 ) -> tuple[MediaItem, dict]:
     """Create a pending video row and a signed upload ticket for its server-chosen path.
 
@@ -260,9 +266,16 @@ async def sign_video_upload(
             f"This video is {format_bytes(byte_size)}. Videos can be at most {format_bytes(cap)}.",
         )
 
+    # Count and insert under the campaign media lock, then commit (releasing
+    # the lock) BEFORE any Storage call, so a slow Storage API never blocks
+    # the campaign's other media writes.
     await lock_campaign_media(db, campaign.id)
     existing = await list_video_items(db, campaign.id)
-    live = [i for i in existing if (i.meta or {}).get("status") == STATUS_READY or not is_expired(i)]
+    live = [
+        i for i in existing
+        if str(i.id) != (replaces_id or "")
+        and ((i.meta or {}).get("status") == STATUS_READY or not is_expired(i))
+    ]
     if len(live) >= VIDEO_ASSETS_MAX_PER_CAMPAIGN:
         raise VideoUploadRefused(
             "VIDEO_LIMIT_REACHED",
@@ -272,21 +285,6 @@ async def sign_video_upload(
     item_id = uuid.uuid4()
     path = object_path(campaign.id, item_id, container)
     mime_type = next(m for m, c in VIDEO_UPLOAD_MIME_TYPES.items() if c == container)
-    try:
-        await supabase_storage.ensure_public_bucket(
-            VIDEO_BUCKET,
-            file_size_limit=cap,
-            allowed_mime_types=sorted(VIDEO_UPLOAD_MIME_TYPES),
-        )
-        token = await supabase_storage.create_signed_upload(VIDEO_BUCKET, path)
-    except supabase_storage.StorageNotConfigured as exc:
-        raise VideoUploadRefused("STORAGE_UNAVAILABLE", "Video uploads are not available right now.", 503) from exc
-    except (httpx.HTTPError, RuntimeError) as exc:
-        logger.warning("video sign failed campaign=%s: %s", campaign.id, type(exc).__name__)
-        raise VideoUploadRefused(
-            "STORAGE_UNAVAILABLE", "We could not start the upload. Try again in a moment.", 503
-        ) from exc
-
     expires_at = utc_now() + PENDING_UPLOAD_TTL
     item = MediaItem(
         id=item_id,
@@ -310,6 +308,27 @@ async def sign_video_upload(
     await db.flush()
     await db.commit()
     await db.refresh(item)
+
+    try:
+        await supabase_storage.ensure_public_bucket(
+            VIDEO_BUCKET,
+            file_size_limit=cap,
+            allowed_mime_types=sorted(VIDEO_UPLOAD_MIME_TYPES),
+        )
+        token = await supabase_storage.create_signed_upload(VIDEO_BUCKET, path)
+    except Exception as exc:
+        # No token was handed out: drop the pending row again.
+        await db.delete(item)
+        await db.commit()
+        if isinstance(exc, supabase_storage.StorageNotConfigured):
+            raise VideoUploadRefused("STORAGE_UNAVAILABLE", "Video uploads are not available right now.", 503) from exc
+        if not isinstance(exc, (httpx.HTTPError, RuntimeError)):
+            raise
+        logger.warning("video sign failed campaign=%s: %s", campaign.id, type(exc).__name__)
+        raise VideoUploadRefused(
+            "STORAGE_UNAVAILABLE", "We could not start the upload. Try again in a moment.", 503
+        ) from exc
+
     ticket = {
         "endpoint": supabase_storage.resumable_upload_endpoint(),
         "bucket": VIDEO_BUCKET,
@@ -352,6 +371,13 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
     A ready row is returned unchanged (idempotent). A temporary storage error
     keeps the pending row so the user can try again.
     """
+    # Serialize with delete and with a second confirm of the same video:
+    # re-read the row under the campaign media lock (held until commit).
+    await lock_campaign_media(db, campaign.id)
+    current = await get_video_item(db, campaign.id, item.id)
+    if current is None:
+        raise VideoUploadRefused("VIDEO_NOT_FOUND", NOT_FOUND_MESSAGE, 404)
+    item = current
     meta = dict(item.meta or {})
     if meta.get("status") == STATUS_READY:
         return item
@@ -359,7 +385,7 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
     expected_path_prefix = f"{object_prefix(campaign.id)}/{item.id}."
     if not isinstance(path, str) or not path.startswith(expected_path_prefix):
         await _discard(db, item)
-        raise VideoUploadRefused("VIDEO_NOT_FOUND", NOT_FOUND_MESSAGE)
+        raise VideoUploadRefused("VIDEO_NOT_FOUND", NOT_FOUND_MESSAGE, 404)
     if is_expired(item):
         await _discard(db, item)
         raise VideoUploadRefused("VIDEO_UPLOAD_EXPIRED", EXPIRED_MESSAGE)
@@ -407,6 +433,16 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
             "VIDEO_TYPE_NOT_ALLOWED",
             f"Upload an {upload_container_summary()} file. Other video types are not accepted yet.",
         )
+    if probe.container != declared_container:
+        # The stored URL and content type follow the extension; platforms
+        # pulling the URL must get a file that is what its name says.
+        await _discard(db, item)
+        actual = probe.container.upper()
+        raise VideoUploadRefused(
+            "VIDEO_EXTENSION_MISMATCH",
+            f"This file is a {actual} video with a .{declared_container} name. "
+            f"Rename it to .{probe.container} and upload it again.",
+        )
 
     meta.update(
         {
@@ -435,9 +471,6 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
     )
     meta.pop("expires_at", None)
     meta.pop("declared_bytes", None)
-    # The real container may differ from the extension (a MOV named .mp4): the
-    # mime type follows what the file is.
-    meta["mime_type"] = next(m for m, c in VIDEO_UPLOAD_MIME_TYPES.items() if c == probe.container)
     item.meta = meta
     flag_modified(item, "meta")
     db.add(item)
@@ -465,9 +498,7 @@ async def delete_video_asset(db: AsyncSession, campaign: Campaign, item: MediaIt
 
 async def delete_campaign_videos(campaign_ids: list[uuid.UUID]) -> None:
     """Delete every stored video for these Campaigns (best effort, after their rows are gone)."""
-    if not isinstance(campaign_ids, (list, tuple)):
-        return
-    for campaign_id in campaign_ids:
+    for campaign_id in list(campaign_ids or []):
         try:
             await supabase_storage.delete_prefix(VIDEO_BUCKET, object_prefix(campaign_id))
         except Exception as exc:

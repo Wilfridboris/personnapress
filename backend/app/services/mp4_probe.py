@@ -20,6 +20,7 @@ read much. Anything unreadable raises ``ProbeError`` with a plain message.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import struct
 from dataclasses import dataclass, field
@@ -302,11 +303,21 @@ def parse_moov(data: bytes) -> tuple[Optional[float], list[TrackInfo]]:
     for kind, s, e in _children(data, 0, len(data)):
         if kind == "mvhd":
             timescale, length = _parse_mvhd(data, s, e)
-            if timescale > 0 and length > 0 and length != 0xFFFFFFFF:
+            if timescale > 0 and _known_length(length):
                 duration = length / timescale
         elif kind == "trak":
             tracks.append(_parse_trak(data, s, e))
     return duration, tracks
+
+
+_UNKNOWN_LENGTHS = (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+# Boxes an old QuickTime file may start with when it has no ftyp.
+_LEGACY_QT_FIRST_BOXES = frozenset({"wide", "free", "skip", "mdat", "moov", "pnot"})
+
+
+def _known_length(value: int) -> bool:
+    """A duration that is set: not zero and not the all-ones "unknown" value (32 or 64 bit)."""
+    return value > 0 and value not in _UNKNOWN_LENGTHS
 
 
 def _parse_ftyp(payload: bytes) -> tuple[str, list[str]]:
@@ -318,9 +329,16 @@ def _parse_ftyp(payload: bytes) -> tuple[str, list[str]]:
 
 
 def container_from_brands(major: str, compatible: list[str], accepted: frozenset[str]) -> Optional[str]:
-    """The container named by the major brand; a compatible brand only when the major one is unknown."""
+    """The container named by the major brand; a compatible brand only when the major one is unknown.
+
+    A known major brand outside ``accepted`` (``3gp4`` reads as ``3gp``) is
+    returned as is, so a 3GP file listing ``isom`` is never taken for MP4.
+    """
     named = normalize_container(major)
     if named in accepted:
+        return named
+    known = named is not None and named != major.strip().lower()
+    if known:
         return named
     for brand in compatible:
         candidate = normalize_container(brand)
@@ -381,7 +399,10 @@ async def probe_mp4(
         if box_size < header or offset + box_size > size:
             raise ProbeError(NOT_MP4_MESSAGE, f"bad top-level box {kind!r}")
         if boxes == 1 and kind != "ftyp":
-            raise ProbeError(NOT_MP4_MESSAGE, f"first box is {kind!r}")
+            if kind not in _LEGACY_QT_FIRST_BOXES:
+                raise ProbeError(NOT_MP4_MESSAGE, f"first box is {kind!r}")
+            # An old QuickTime movie with no ftyp box: read it as MOV.
+            ftyp = ("qt  ", [])
         payload_len = box_size - header
         if kind == "ftyp":
             if payload_len > 4096:
@@ -407,7 +428,8 @@ async def probe_mp4(
         raise ProbeError(NOT_MP4_MESSAGE, "missing ftyp or moov")
 
     major, compatible = ftyp
-    movie_duration, tracks = parse_moov(moov)
+    # Parsing a large index is CPU work; keep it off the event loop.
+    movie_duration, tracks = await asyncio.to_thread(parse_moov, moov)
     video = next((t for t in tracks if t.handler == "vide" and t.enabled), None) or next(
         (t for t in tracks if t.handler == "vide"), None
     )
@@ -415,13 +437,16 @@ async def probe_mp4(
         raise ProbeError(NO_VIDEO_TRACK_MESSAGE, "no video track")
     audio = next((t for t in tracks if t.handler == "soun"), None)
 
-    width = round(video.tkhd_width) or video.coded_width or None
-    height = round(video.tkhd_height) or video.coded_height or None
+    if round(video.tkhd_width) and round(video.tkhd_height):
+        width, height = round(video.tkhd_width), round(video.tkhd_height)
+    else:
+        # Never mix the track header size with the coded size.
+        width, height = video.coded_width or None, video.coded_height or None
     if video.rotation in (90, 270) and width and height:
         width, height = height, width
 
     duration = movie_duration
-    if duration is None and video.timescale > 0 and video.duration > 0:
+    if duration is None and video.timescale > 0 and _known_length(video.duration):
         duration = video.duration / video.timescale
 
     return ProbeResult(

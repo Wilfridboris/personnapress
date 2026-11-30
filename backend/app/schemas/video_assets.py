@@ -1,7 +1,7 @@
 """Video Asset API shapes (Story 29.2)."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -37,7 +37,7 @@ class VideoFormatFit(BaseModel):
 
 class VideoAsset(BaseModel):
     id: str
-    status: str  # pending | ready
+    status: Literal["pending", "ready"]
     url: str
     filename: Optional[str] = None
     created_at: datetime
@@ -76,6 +76,9 @@ class VideoUploadRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     content_type: str = Field(min_length=1, max_length=100)
     byte_size: int = Field(gt=0)
+    # A ready video of this campaign this upload replaces: it does not count
+    # toward the per-campaign maximum (the panel removes it after confirm).
+    replaces_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class VideoUploadTicket(BaseModel):

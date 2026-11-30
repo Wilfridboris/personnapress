@@ -1271,5 +1271,5 @@ def video_metadata_from_meta(meta: Optional[dict]) -> Optional[VideoMetadata]:
         audio_codec=meta.get("audio_codec"),
         frame_rate=meta.get("frame_rate"),
         byte_size=meta.get("byte_size"),
-        has_audio=bool(meta.get("has_audio", True)),
+        has_audio=bool(meta.get("has_audio", False)),
     )
