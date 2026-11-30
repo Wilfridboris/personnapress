@@ -1685,7 +1685,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
           value={rejectionReason}
           onChange={(e) => setRejectionReason(e.target.value)}
         />
-        <div className="flex items-center justify-end gap-3 mt-6">
+        <div data-modal-actions className="flex items-center justify-end gap-3 mt-6">
           <button
             type="button"
             onClick={() => {

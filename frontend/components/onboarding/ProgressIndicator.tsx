@@ -15,7 +15,7 @@ interface Props {
 export function ProgressIndicator({ step }: Props) {
   return (
     <nav aria-label="Onboarding progress" className="mb-6">
-      <ol className="flex items-center gap-0">
+      <ol className="flex items-center gap-0 max-md:flex-wrap max-md:gap-y-1">
         {STEP_LABELS.map((label, i) => {
           const stepNum = i + 1;
           const isCompleted = stepNum < step;

@@ -9,11 +9,17 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-let mockListboxOpen = false;
-vi.mock("@/components/layout/ClientSwitcher", () => ({
-  ClientSwitcher: () =>
-    mockListboxOpen ? <div role="listbox" aria-label="Client list" /> : null,
-}));
+// The real switcher portals its mobile sheet to <body>; the mock mirrors that.
+let mockClientSheetOpen = false;
+vi.mock("@/components/layout/ClientSwitcher", async () => {
+  const { createPortal } = await import("react-dom");
+  return {
+    ClientSwitcher: () =>
+      mockClientSheetOpen
+        ? createPortal(<div role="dialog" data-client-sheet="open" />, document.body)
+        : null,
+  };
+});
 vi.mock("@/components/layout/sidebar", () => ({
   Sidebar: () => null,
 }));
@@ -68,7 +74,7 @@ function openDrawer() {
 describe("Mobile navigation (Story 22.1)", () => {
   beforeEach(() => {
     mockPathname = "/dashboard";
-    mockListboxOpen = false;
+    mockClientSheetOpen = false;
     document.body.style.overflow = "";
     act(() => {
       useUIStore.setState({ isMobileDrawerOpen: false });
@@ -179,12 +185,25 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(getTrigger()).not.toHaveFocus();
     });
 
-    it("lets an open client listbox consume Escape", () => {
-      mockListboxOpen = true;
+    it("lets an open client sheet consume Escape (drawer stays open)", () => {
+      mockClientSheetOpen = true;
       renderNav();
       openDrawer();
       fireEvent.keyDown(document, { key: "Escape" });
       expect(useUIStore.getState().isMobileDrawerOpen).toBe(true);
+    });
+
+    it("does not trap Tab while the client sheet is open", () => {
+      mockClientSheetOpen = true;
+      renderNav();
+      openDrawer();
+      const focusable = Array.from(
+        getDrawer().querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      );
+      const last = focusable[focusable.length - 1];
+      last.focus();
+      expect(fireEvent.keyDown(document, { key: "Tab" })).toBe(true);
+      expect(last).toHaveFocus();
     });
 
     it("restores the previous body overflow value on close", () => {

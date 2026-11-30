@@ -1,13 +1,22 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
+import { X } from "lucide-react";
+import { clsx } from "clsx";
 import { useUIStore } from "@/lib/stores/useUIStore";
+import {
+  MODAL_CLOSE_BUTTON_CLASSES,
+  MODAL_MOBILE_PANEL_CLASSES_P8,
+} from "@/components/ui/Modal";
+import { trapTabKey } from "@/lib/focus";
+import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
 
 export function UpgradePromptModal() {
   const message = useUIStore((s) => s.upgradePromptMessage);
   const hide = useUIStore((s) => s.hideUpgradePrompt);
   const subscribeRef = useRef<HTMLButtonElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+  const keyboardOffset = useKeyboardOffset(Boolean(message));
 
   useEffect(() => {
     if (!message) return;
@@ -24,27 +33,8 @@ export function UpgradePromptModal() {
         hide();
         return;
       }
-      if (e.key === "Tab" && innerRef.current) {
-        const focusable = Array.from(
-          innerRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-          )
-        );
-        if (focusable.length === 0) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
-      }
+      // Shared filter skips the mobile-only close button on desktop.
+      if (innerRef.current) trapTabKey(e, innerRef.current);
     }
 
     document.addEventListener("keydown", onKeyDown);
@@ -67,17 +57,29 @@ export function UpgradePromptModal() {
     >
       <div
         ref={innerRef}
-        className="bg-[#F9F9F6] border border-[#E5E5E5] p-8 max-w-sm w-full mx-4"
+        className={clsx(
+          "bg-[#F9F9F6] border border-[#E5E5E5] p-8 max-w-sm w-full mx-4",
+          MODAL_MOBILE_PANEL_CLASSES_P8
+        )}
+        style={{ "--kb-offset": `${keyboardOffset}px` } as CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          onClick={hide}
+          aria-label="Close dialog"
+          className={clsx(MODAL_CLOSE_BUTTON_CLASSES, "md:hidden absolute top-4 right-4")}
+        >
+          <X className="size-5" aria-hidden="true" />
+        </button>
         <h2
           id="upgrade-modal-title"
-          className="font-serif text-xl text-[#111111] mb-3"
+          className="font-serif text-xl text-[#111111] mb-3 max-md:pr-12"
         >
           Subscription required
         </h2>
         <p className="text-sm text-[#555555] mb-6">{message}</p>
-        <div className="flex gap-3">
+        <div data-modal-actions className="flex gap-3">
           <button
             ref={subscribeRef}
             onClick={() => {

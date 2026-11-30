@@ -12,16 +12,11 @@ import {
   ACCOUNT_NAV_ITEM,
   MOBILE_NAV_TRIGGER_ID,
   MOBILE_NAV_DRAWER_ID,
+  OPEN_CLIENT_SHEET_SELECTOR,
 } from "./nav-items";
+import { FOCUSABLE_SELECTOR, trapTabKey } from "@/lib/focus";
 
-export const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])';
-
-function getFocusable(panel: HTMLElement): HTMLElement[] {
-  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.closest('[hidden], [inert], [aria-hidden="true"]')
-  );
-}
+export { FOCUSABLE_SELECTOR };
 
 const NAV_LABEL_CLASS = "font-mono";
 const SECTION_HEADING_CLASS =
@@ -88,27 +83,14 @@ export function MobileDrawer() {
     function onKey(e: KeyboardEvent) {
       const panel = panelRef.current;
       if (!panel) return;
+      // The client switcher's bottom sheet is portaled to <body> and owns
+      // Escape and Tab while it is open; the drawer stays open underneath.
+      if (document.querySelector(OPEN_CLIENT_SHEET_SELECTOR)) return;
       if (e.key === "Escape") {
-        // An open client listbox consumes Escape first.
-        if (panel.querySelector('[role="listbox"]')) return;
         dismiss();
         return;
       }
-      if (e.key !== "Tab") return;
-      const focusable = getFocusable(panel);
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || !panel.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !panel.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
+      trapTabKey(e, panel);
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -157,7 +139,7 @@ export function MobileDrawer() {
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
-        <ClientSwitcher />
+        <ClientSwitcher mobileSheet />
         <nav aria-label="Main navigation" className="flex-1 overflow-y-auto pb-2">
           <h2 className={SECTION_HEADING_CLASS}>Workspace</h2>
           {NAV_ITEMS.slice(0, calendarIdx).map((item) => (

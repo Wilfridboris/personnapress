@@ -283,7 +283,7 @@ export function PlatformConnectionsClient({ clientId }: Props) {
           <p className="text-xs text-red-600 mt-2">{pickerError}</p>
         )}
 
-        <div className="flex gap-3 mt-4">
+        <div data-modal-actions className="flex gap-3 mt-4">
           <button
             onClick={handlePickerCancel}
             className="border border-[#111111] text-[#111111] text-xs font-medium px-4 min-h-[44px] rounded-none hover:bg-[#F5F5F5]"
@@ -323,7 +323,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
 
   return (
     <div className="bg-white border border-[#E5E5E5] rounded-none p-5">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
         <div>
           <div className="flex items-center gap-1.5 mb-1">
             {!hasFBIG && (
@@ -347,7 +347,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
           </p>
         </div>
 
-        <div className="shrink-0 w-56">
+        <div className="shrink-0 w-56 max-md:w-full">
           {enabled ? (
             <div className="flex flex-col gap-2">
               {!hasFBIG && (
@@ -370,7 +370,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
               )}
             </div>
           ) : (
-            <div className="flex flex-col items-end gap-2">
+            <div className="flex flex-col items-end gap-2 max-md:items-stretch">
               <button
                 type="button"
                 onClick={onUnlock}
@@ -380,7 +380,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
               </button>
               <a
                 href="mailto:support@personnapress.com?subject=Beta%20Access%20Request%20-%20PersonnaPress"
-                className="text-xs text-[#555555] underline underline-offset-2 hover:text-[#111111] transition-colors"
+                className="text-xs text-[#555555] underline underline-offset-2 hover:text-[#111111] transition-colors max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px]"
               >
                 Request early access
               </a>

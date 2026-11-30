@@ -1,11 +1,14 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useId } from "react";
+import { createPortal } from "react-dom";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
-import { ChevronDown, Check, Plus } from "lucide-react";
+import { ChevronDown, Check, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { getFocusableElements, trapTabKey } from "@/lib/focus";
 
 // Top-level routes that are safe to stay on as-is when switching clients.
 const SAFE_BASES = new Set(["/dashboard", "/articles", "/campaigns", "/calendar", "/clients", "/roadmap"]);
@@ -33,12 +36,33 @@ function getTargetPath(pathname: string, newClientId: string): string {
   return SAFE_BASES.has(base) ? base : "/dashboard";
 }
 
-export function ClientSwitcher() {
+interface ClientSwitcherProps {
+  /**
+   * Render the list as a portaled bottom sheet below md. Only the mobile
+   * drawer opts in; the CSS-hidden sidebar instance never mounts a sheet.
+   */
+  mobileSheet?: boolean;
+}
+
+export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}) {
   const router = useRouter();
   const pathname = usePathname();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const sheetRootRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
+  const sheetMode = mobileSheet && isMobile;
+  const sheetTitleId = useId();
+
+  // Never carry open state across a breakpoint crossing or a navigation
+  // (state adjusted during render rather than in an effect).
+  const [openContext, setOpenContext] = useState({ isMobile, pathname });
+  if (openContext.isMobile !== isMobile || openContext.pathname !== pathname) {
+    setOpenContext({ isMobile, pathname });
+    setIsOpen(false);
+  }
 
   const clients = useClientStore((s) => s.clients);
   const activeClientId = useClientStore((s) => s.activeClientId);
@@ -54,7 +78,11 @@ export function ClientSwitcher() {
     if (!isOpen) return;
 
     function handleMouseDown(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      // The mobile sheet is portaled out of the container; its backdrop
+      // handles its own dismissal.
+      if (sheetRootRef.current?.contains(target)) return;
+      if (containerRef.current && !containerRef.current.contains(target)) {
         setIsOpen(false);
       }
     }
@@ -62,7 +90,11 @@ export function ClientSwitcher() {
       if (e.key === "Escape") {
         setIsOpen(false);
         triggerRef.current?.focus();
+        return;
       }
+      // Keep Tab inside the mobile sheet (the drawer's trap yields to it).
+      const sheet = sheetRef.current;
+      if (sheetMode && sheet) trapTabKey(e, sheet);
     }
 
     document.addEventListener("mousedown", handleMouseDown);
@@ -71,11 +103,34 @@ export function ClientSwitcher() {
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen]);
+  }, [isOpen, sheetMode]);
+
+  // Mobile sheet: move focus to the selected (or first) row on open, and again
+  // when the client list arrives or changes while focus is not yet inside.
+  useEffect(() => {
+    if (!isOpen || !sheetMode) return;
+    const sheet = sheetRef.current;
+    if (!sheet || sheet.contains(document.activeElement)) return;
+    const target =
+      sheet.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ??
+      sheet.querySelector<HTMLElement>('[role="option"]') ??
+      getFocusableElements(sheet)[0];
+    target?.focus();
+  }, [isOpen, sheetMode, clients.length]);
+
+  /** Closes the sheet and parks focus on the trigger (never in the inert sheet). */
+  function dismissSheet() {
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  }
 
   function selectClient(id: string) {
     setActiveClientId(id);
-    setIsOpen(false);
+    if (sheetMode) {
+      dismissSheet();
+    } else {
+      setIsOpen(false);
+    }
     router.push(getTargetPath(pathname, id));
   }
 
@@ -86,7 +141,7 @@ export function ClientSwitcher() {
         type="button"
         onClick={() => setIsOpen((v) => !v)}
         aria-expanded={isOpen}
-        aria-haspopup="listbox"
+        aria-haspopup={sheetMode ? "dialog" : "listbox"}
         aria-label="Switch client"
         className={cn(
           "flex items-center w-full h-14 gap-2 border-b border-[#E5E5E5]",
@@ -110,7 +165,7 @@ export function ClientSwitcher() {
         />
       </button>
 
-      {isOpen && (
+      {isOpen && !sheetMode && (
         <div
           role="listbox"
           aria-label="Client list"
@@ -183,6 +238,122 @@ export function ClientSwitcher() {
           )}
         </div>
       )}
+
+      {sheetMode &&
+        createPortal(
+          <div ref={sheetRootRef}>
+            <div
+              aria-hidden="true"
+              data-testid="client-sheet-backdrop"
+              onClick={dismissSheet}
+              className={cn(
+                "fixed inset-0 z-[60] bg-[#111111]/40 transition-opacity duration-300 motion-reduce:transition-none",
+                isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+              )}
+            />
+            <div
+              ref={sheetRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={sheetTitleId}
+              aria-hidden={isOpen ? undefined : true}
+              inert={!isOpen}
+              data-client-sheet={isOpen ? "open" : "closed"}
+              className={cn(
+                "fixed bottom-0 inset-x-0 z-[70] max-h-[60dvh] overflow-y-auto overscroll-contain",
+                "border-t border-[#111111] bg-[#FFFFFF] rounded-none",
+                "transition-transform duration-300 ease-out motion-reduce:transition-none",
+                isOpen ? "translate-y-0" : "translate-y-full"
+              )}
+            >
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#FFFFFF] border-b border-[#E5E5E5] pl-4 pr-1">
+                <h2
+                  id={sheetTitleId}
+                  className="font-heading text-lg font-bold text-[#111111] py-2"
+                >
+                  Switch client
+                </h2>
+                <button
+                  type="button"
+                  onClick={dismissSheet}
+                  aria-label="Close client list"
+                  className="flex items-center justify-center min-h-[44px] min-w-[44px] rounded-none text-[#111111] hover:bg-[#FFF1B8] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+                >
+                  <X className="size-5" aria-hidden="true" />
+                </button>
+              </div>
+              {clients.length === 0 ? (
+                <div className="px-4 pb-4 text-sm text-[#555555]">
+                  <p className="mb-2">No clients yet.</p>
+                  <Link
+                    href="/clients/new"
+                    onClick={dismissSheet}
+                    className="flex items-center w-full min-h-[44px] text-[#111111] underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+                  >
+                    Create client
+                  </Link>
+                </div>
+              ) : (
+                <>
+                  <div role="listbox" aria-label="Client list" className="pb-1">
+                    {clients.map((client) => {
+                      const isActive = client.id === activeClientId;
+                      return (
+                        <button
+                          key={client.id}
+                          role="option"
+                          aria-selected={isActive}
+                          type="button"
+                          onClick={() => selectClient(client.id)}
+                          className={cn(
+                            "flex items-center gap-2 w-full min-h-[44px] py-2 px-4 text-base text-left rounded-none transition-colors motion-reduce:transition-none",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]",
+                            isActive
+                              ? "bg-[#FFF1B8] text-[#111111] border-l-2 border-[#111111]"
+                              : "text-[#555555] hover:bg-[#FFF1B8]"
+                          )}
+                        >
+                          <Check
+                            className={cn("size-4 shrink-0", isActive ? "opacity-100" : "opacity-0")}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{client.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!planAtLimit && (
+                    <div className="border-t border-[#E5E5E5] pb-2">
+                      <Link
+                        href="/clients/new"
+                        onClick={dismissSheet}
+                        className="flex items-center gap-2 w-full min-h-[44px] py-2 px-4 text-base text-[#555555] hover:bg-[#FFF1B8] hover:text-[#111111] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+                      >
+                        <Plus className="size-4 shrink-0" aria-hidden="true" />
+                        <span>New client</span>
+                      </Link>
+                    </div>
+                  )}
+                  {planAtLimit && (
+                    <div className="border-t border-[#E5E5E5] px-4 pt-2 pb-4">
+                      <p className="text-xs text-[#555555] mb-1">
+                        {clients.length}/{clientLimit} clients
+                      </p>
+                      <Link
+                        href="/account#choose-plan"
+                        onClick={dismissSheet}
+                        className="flex items-center w-full min-h-[44px] text-base text-[#111111] underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
+                      >
+                        Upgrade plan
+                      </Link>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

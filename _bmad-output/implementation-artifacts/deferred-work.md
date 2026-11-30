@@ -1022,3 +1022,9 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/spec-22-3-approval-gate-mobile-layout.md`
   summary: Fixed Approval Gate footers do not pad for env(safe-area-inset-bottom), so Approve and Reject sit near the iOS home indicator.
   evidence: Same root cause as the 22.1 and 22.2 safe-area items (no viewport-fit=cover); fix all fixed-bottom mobile bars together. Low.
+
+## Deferred from: code review of 22-4-connections-client-switcher-modals-mobile (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-4-connections-client-switcher-modals-mobile.md`
+  summary: Client switcher `role="listbox"` (desktop dropdown and mobile sheet) has no listbox keyboard model: no Arrow Up/Down, Home/End or typeahead, no roving tabindex or aria-activedescendant; options are plain buttons reached with Tab.
+  evidence: Pre-existing in ClientSwitcher.tsx before Epic 22; Story 22.4 only moved the list into a mobile bottom sheet. Either implement the WAI-ARIA listbox pattern or drop the listbox/option roles in favour of a plain list of buttons. Medium a11y.

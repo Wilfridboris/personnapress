@@ -464,7 +464,7 @@ export function GitHubConnect({ clientId, connection }: Props) {
         {disconnectError && (
           <p className="text-xs text-[#C0392B] mb-4" role="alert">{disconnectError}</p>
         )}
-        <div className="flex gap-3">
+        <div data-modal-actions className="flex gap-3">
           <Button
             variant="danger"
             onClick={handleDisconnect}

@@ -523,7 +523,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div data-modal-actions className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={closeDialog}
@@ -619,7 +619,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               </p>
             </div>
 
-            <div className="flex items-center justify-between pt-2">
+            <div data-modal-actions className="flex items-center justify-between pt-2">
               {editorState?.isLink && (
                 <button
                   type="button"
@@ -634,7 +634,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               )}
               <div
                 className={cn(
-                  "flex items-center gap-3",
+                  "flex items-center gap-3 max-md:[&>button]:flex-1 max-md:[&>button]:justify-center",
                   !editorState?.isLink && "ml-auto",
                 )}
               >
