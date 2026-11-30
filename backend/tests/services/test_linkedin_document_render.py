@@ -126,12 +126,15 @@ def test_overlong_slide_shrinks_then_continues_on_next_page():
     for page in pages[1:]:
         assert page.body_size == document_pdf.BODY_SIZES[1]
         used = (
-            document_pdf._block_height(page.title_lines, page.title_size)
+            document_pdf._title_height(page.title_lines, page.title_size)
             + 2 * document_pdf.HEADING_GAP
             + document_pdf.HIGHLIGHT_BAR[1]
             + document_pdf._block_height(page.body_lines, page.body_size)
         )
         assert used <= height + 1e-6
+        # Continued pages are top aligned so the repeated heading never moves.
+        assert page.continued is True
+        assert document_pdf.block_top(page) == document_pdf._inner_box()[1]
     assert [p.label for p in pages] == [f"{i:02d} / {len(pages):02d}" for i in range(1, len(pages) + 1)]
 
 
@@ -483,7 +486,7 @@ async def test_run_format_generation_rerenders_without_redrafting(mock_llm, mock
     from app.services.generation import run_format_generation
 
     campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), brain_dump="dump")
-    client = SimpleNamespace(brand_voice_profile=None, voice_samples=None)
+    client = SimpleNamespace(brand_voice_profile=None, voice_samples=None, name="Northwind Studio")
     job = SimpleNamespace(id=uuid.uuid4(), campaign_id=campaign.id, status="pending",
                           started_at=None, completed_at=None, error_details=None)
     leg = _doc_leg()  # drafted, render pending
@@ -495,6 +498,8 @@ async def test_run_format_generation_rerenders_without_redrafting(mock_llm, mock
     mock_llm.generate_document.assert_not_awaited()
     mock_update.assert_not_awaited()
     mock_render.assert_awaited_once()
+    # The Client name goes to the renderer for the cover and footer.
+    assert mock_render.await_args.kwargs["client_name"] == "Northwind Studio"
     assert job.status == "complete"
 
 
@@ -694,3 +699,235 @@ async def test_switch_out_of_document_drops_the_pdf_and_clears_refs():
     # The media seed ran after the reset, so slides match the (empty) refs.
     assert switched.content["slides"] == []
     assert state.document is None
+
+
+# ---------------------------------------------------------------------------
+# Layout polish: vertical rhythm, Client identity, cover, heading weight
+# ---------------------------------------------------------------------------
+
+def _drawn_texts(title, slides, **kwargs):
+    """Render for real and record every text run: (page, text, x, y, size, resource, faux_bold)."""
+    calls = []
+    original_draw = document_pdf._draw_text
+    original_stream = document_pdf._page_stream
+    page_index = {"n": 0}
+
+    def page_stream(page, faces, name):
+        page_index["n"] += 1
+        return original_stream(page, faces, name)
+
+    def draw(stream, face, text, x, y, size, color, faux_bold=False):
+        calls.append((page_index["n"], text, x, y, size, face.resource, faux_bold))
+        return original_draw(stream, face, text, x, y, size, color, faux_bold)
+
+    with patch.object(document_pdf, "_draw_text", draw), \
+            patch.object(document_pdf, "_page_stream", page_stream):
+        rendered = render_document_pdf(title, slides, **kwargs)
+    return rendered, calls
+
+
+def _inner_bottom():
+    _, top, _, height = document_pdf._inner_box()
+    return top - height
+
+
+def _footer(calls):
+    return [c for c in calls if c[3] == document_pdf.MARGIN and c[4] == document_pdf.FOOTER_SIZE]
+
+
+def test_short_slide_block_is_placed_with_an_upper_bias():
+    pages, _ = layout_pages("Deck", [SlideText("Short", "One line.")])
+    page = pages[1]
+    _, top, _, height = document_pdf._inner_box()
+    block = document_pdf._slide_block_height(page)
+    start = document_pdf.block_top(page)
+    above = top - start
+    below = (start - block) - _inner_bottom()
+    # Not pinned to the top, and more room below than above (upper bias).
+    assert above > 100
+    assert above < below
+    assert above == pytest.approx((height - block) * document_pdf.SLIDE_BLOCK_BIAS)
+
+
+def test_long_single_page_slide_sits_higher_and_never_overflows():
+    body = "A sentence that fills the slide body with words. " * 8
+    pages, _ = layout_pages("Deck", [SlideText("A heading", body)])
+    assert len(pages) == 2 and pages[1].continued is False
+    page = pages[1]
+    start = document_pdf.block_top(page)
+    short_start = document_pdf.block_top(layout_pages("Deck", [SlideText("A heading", "x")])[0][1])
+    # Longer content starts higher than short content; its bottom stays inside the card.
+    assert start > short_start
+    assert start - document_pdf._slide_block_height(page) >= _inner_bottom() - 1e-6
+
+
+def test_every_text_line_stays_inside_the_card_for_varied_content():
+    slides = [
+        SlideText("Short", "One line."),
+        SlideText("A much longer heading that needs to wrap across two or three lines of type", "Body."),
+        SlideText("Long body", "Words that wrap and wrap again across the card. " * 70),
+        SlideText("Привет, мир", "Кириллица и 中文."),
+        SlideText("Heading only", ""),
+    ]
+    _, calls = _drawn_texts("Ship a month of content", slides, client_name="Northwind Studio")
+    x, top, width, _ = document_pdf._inner_box()
+    font = document_pdf._font()
+    footer = _footer(calls)
+    for call in calls:
+        if call in footer:
+            continue
+        _, text, tx, ty, size, resource, _ = call
+        face = document_pdf._title_font() if resource == "F2" else font
+        assert tx >= x - 1e-6
+        assert tx + face.width(text, size) <= x + width + 1e-6
+        assert _inner_bottom() - 1e-6 <= ty <= top
+
+
+def test_footer_carries_client_name_and_counter_on_every_page():
+    rendered, calls = _drawn_texts(FIXTURE["title"], _slides(), client_name="  Northwind   Studio ")
+    assert rendered.client_name == "Northwind Studio"
+    footer = _footer(calls)
+    for n in range(1, rendered.page_count + 1):
+        assert [c[1] for c in footer if c[0] == n] == ["Northwind Studio", f"{n:02d} / {rendered.page_count:02d}"]
+    # The name starts at the page margin; the counter is right aligned to it.
+    font = document_pdf._font()
+    for _, text, tx, _, size, _, _ in footer:
+        if "/" in text:
+            assert tx + font.width(text, size) == pytest.approx(document_pdf.PAGE_WIDTH - document_pdf.MARGIN)
+        else:
+            assert tx == document_pdf.MARGIN
+    # The footer sits under the card's shadow.
+    _, card_bottom, _, _ = document_pdf._card_box()
+    assert document_pdf.MARGIN + document_pdf.FOOTER_SIZE < card_bottom - document_pdf.SHADOW_OFFSET
+    # The cover also carries the name as an overline at the top of the card.
+    _, top, _, _ = document_pdf._inner_box()
+    overline = [c for c in calls if c[0] == 1 and c[4] == document_pdf.OVERLINE_SIZE]
+    assert [c[1] for c in overline] == ["Northwind Studio"]
+    assert overline[0][3] == pytest.approx(top - document_pdf.OVERLINE_SIZE)
+    assert not [c for c in calls if c[0] > 1 and c[4] == document_pdf.OVERLINE_SIZE]
+
+
+@pytest.mark.parametrize("name", [None, "", "   ", "東京スタジオ"])
+def test_footer_and_overline_omitted_cleanly_without_a_drawable_name(name):
+    rendered, calls = _drawn_texts(FIXTURE["title"], _slides(), client_name=name)
+    assert rendered.client_name is None
+    assert rendered.replaced_characters == 0  # an undrawable name is left off, never counted
+    footer = [c[1] for c in _footer(calls)]
+    assert footer == [f"{n:02d} / {rendered.page_count:02d}" for n in range(1, rendered.page_count + 1)]
+    assert not [c for c in calls if c[4] == document_pdf.OVERLINE_SIZE]
+
+
+def test_long_client_name_is_shortened_to_fit_beside_the_counter():
+    name = "The Exceptionally Long Named Consulting and Advisory Partnership of Northern Europe Limited"
+    rendered, calls = _drawn_texts("Deck", [SlideText("One", "Two")], client_name=name)
+    assert rendered.client_name == name
+    font = document_pdf._font()
+    for n in range(1, rendered.page_count + 1):
+        drawn_name, counter = [c for c in _footer(calls) if c[0] == n]
+        assert drawn_name[1].endswith("…") and drawn_name[1] != name
+        name_end = drawn_name[2] + font.width(drawn_name[1], drawn_name[4])
+        assert name_end + document_pdf.FOOTER_NAME_GAP <= counter[2] + 1e-6
+    _, _, width, _ = document_pdf._inner_box()
+    overline = [c for c in calls if c[4] == document_pdf.OVERLINE_SIZE][0]
+    assert font.width(overline[1], overline[4]) <= width + 1e-6
+    assert document_pdf.fit_line("Short", 10, 500) == "Short"
+
+
+def test_client_name_never_changes_wrapping_or_pagination():
+    plain, _ = layout_pages(FIXTURE["title"], _slides())
+    named = render_document_pdf(FIXTURE["title"], _slides(), client_name="Northwind Studio")
+    unnamed = render_document_pdf(FIXTURE["title"], _slides())
+    assert named.page_count == unnamed.page_count == len(plain)
+    assert named.pdf != unnamed.pdf
+
+
+def test_render_with_client_name_is_deterministic():
+    first = render_document_pdf(FIXTURE["title"], _slides(), client_name="Northwind Studio")
+    second = render_document_pdf(FIXTURE["title"], _slides(), client_name="Northwind Studio")
+    assert first.pdf == second.pdf and first.sha256 == second.sha256
+
+
+def test_cover_title_sits_low_under_the_overline_room():
+    pages, _ = layout_pages(FIXTURE["title"], _slides())
+    cover = pages[0]
+    _, top, _, height = document_pdf._inner_box()
+    start = document_pdf.block_top(cover)
+    assert cover.cover and cover.title_size == document_pdf.COVER_TITLE_SIZES[0]
+    assert start <= top - document_pdf._overline_room()
+    # The title block sits low: more free space above it than below it, and
+    # the bar stays inside the card.
+    end = start - document_pdf._cover_block_height(cover)
+    assert (top - document_pdf._overline_room()) - start > end - _inner_bottom()
+    assert end >= _inner_bottom() - 1e-6
+
+
+def test_headings_use_the_semibold_face_when_it_can_draw_them():
+    from app.services.document_pdf import REGULAR, SEMIBOLD, title_face
+
+    assert title_face("Ship a month of content") == SEMIBOLD
+    assert title_face("Zażółć gęślą jaźń") == SEMIBOLD  # Latin Extended
+    assert title_face("Привет") == REGULAR  # Cyrillic: Regular with a faux bold stroke
+    rendered, calls = _drawn_texts("Deck", [SlideText("Привет", "Тело"), SlideText("Latin", "Body")])
+    headings = {c[1]: (c[5], c[6]) for c in calls if c[4] >= document_pdf.SLIDE_TITLE_SIZES[1]}
+    assert headings["Deck"] == ("F2", False)
+    assert headings["Latin"] == ("F2", False)
+    assert headings["Привет"] == ("F1", True)
+    bodies = {c[1]: (c[5], c[6]) for c in calls if c[4] == document_pdf.BODY_SIZES[0]}
+    assert bodies == {"Тело": ("F1", False), "Body": ("F1", False)}
+    inflated = _inflated(rendered.pdf)
+    assert b"Geist-SemiBold" in inflated and b"Geist-Regular" in inflated
+    # Headings all outside the SemiBold face: only Regular is embedded.
+    only_regular = render_document_pdf("Привет", [SlideText("Мир", "Тело")])
+    assert b"Geist-SemiBold" not in _inflated(only_regular.pdf)
+
+
+def test_bundled_fonts_carry_the_open_font_licence():
+    from fontTools.ttLib import TTFont
+
+    for path in (document_pdf.FONT_PATH, document_pdf.TITLE_FONT_PATH):
+        name = TTFont(str(path))["name"]
+        assert "Geist Project Authors" in name.getDebugName(0)
+        assert "Open Font License" in (name.getDebugName(13) or "")
+    assert "Geist-SemiBold.ttf" in (document_pdf.FONT_DIR / "OFL.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_render_records_the_drawn_client_name_and_keeps_the_content_hash():
+    from app.services import document_render as dr
+
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4())
+    leg = _doc_leg()
+    item = SimpleNamespace(id=uuid.uuid4())
+    with patch.object(dr, "lock_document_leg", AsyncMock(return_value=leg)), \
+            patch.object(dr, "lock_campaign_media", AsyncMock()), \
+            patch.object(dr, "create_media_item", AsyncMock(return_value=item)), \
+            patch.object(dr, "drop_document_items", AsyncMock()), \
+            patch.object(dr.supabase_storage, "upload_public_bytes", AsyncMock(return_value="https://cdn/d.pdf")):
+        ok = await dr.render_document_leg(MagicMock(), campaign, leg, client_name="Northwind Studio")
+    assert ok is True
+    state = leg.meta["document_render"]
+    assert state["client_name"] == "Northwind Studio"
+    # content_hash covers content only: a layout change or a Client rename
+    # never makes a rendered PDF stale.
+    assert state["content_hash"] == content_fingerprint(FIXTURE)
+    assert dr.document_publish_blocker(leg) is None
+
+
+def test_pdf_rendered_before_the_layout_polish_still_publishes():
+    """A stored Story 28.9 render (no client_name key) stays current and publishable."""
+    from app.services.document_render import document_publish_blocker
+
+    item_id = str(uuid.uuid4())
+    meta = {"document_render": {
+        "status": "ready", "media_item_id": item_id, "url": "https://cdn/old.pdf",
+        "content_hash": content_fingerprint(FIXTURE), "page_count": 6, "slide_count": 5,
+    }}
+    leg = _doc_leg(meta=meta, media_refs=[item_id])
+    assert document_publish_blocker(leg) is None
+    state = _state_for(leg, job_active=False)
+    assert state.document.stale is False
+    assert state.document.client_name is None
+
+    meta["document_render"]["client_name"] = "Northwind Studio"
+    named = _state_for(_doc_leg(meta=meta, media_refs=[item_id]), job_active=False)
+    assert named.document.client_name == "Northwind Studio"

@@ -828,7 +828,9 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
                 # so the render reads the committed content.
                 await db.refresh(leg)
                 if needs_render(leg):
-                    await render_document_leg(db, campaign, leg)
+                    await render_document_leg(
+                        db, campaign, leg, client_name=getattr(client, "name", None)
+                    )
                     await db.commit()
 
         logger.info(

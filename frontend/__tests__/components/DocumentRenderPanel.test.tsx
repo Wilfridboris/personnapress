@@ -175,6 +175,35 @@ describe("DocumentRenderPanel", () => {
     expect(screen.getByRole("link", { name: /Open the PDF/ })).toBeInTheDocument();
   });
 
+  // Layout polish: the preview mirrors the PDF's Client name overline and footer.
+  it("shows the Client name the PDF carries as the cover overline and in every footer", () => {
+    const { container } = renderPanel({
+      readOnly: true,
+      formatState: state({
+        document: { status: "ready", url: "u", page_count: 3, client_name: "Northwind Studio" },
+      }),
+    });
+    const cover = container.querySelector('[data-document-page="1"]') as HTMLElement;
+    expect(cover.querySelector("[data-document-overline]")).toHaveTextContent("Northwind Studio");
+    expect(cover.querySelector('[data-document-card="cover"]')).not.toBeNull();
+    const footer = cover.querySelector("[data-document-footer]") as HTMLElement;
+    expect(footer).toHaveTextContent("Northwind Studio");
+    expect(footer).toHaveTextContent("Cover");
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    const slide = container.querySelector('[data-document-page="2"]') as HTMLElement;
+    expect(slide.querySelector("[data-document-overline]")).toBeNull();
+    expect(slide.querySelector('[data-document-card="slide"]')).not.toBeNull();
+    expect(slide.querySelector("[data-document-footer]")).toHaveTextContent(/Northwind Studio\s*Slide 1/);
+  });
+
+  it("leaves the name out cleanly when the PDF carries none", () => {
+    const { container } = renderPanel({ readOnly: true });
+    const cover = container.querySelector('[data-document-page="1"]') as HTMLElement;
+    expect(cover.querySelector("[data-document-overline]")).toBeNull();
+    const footer = cover.querySelector("[data-document-footer]") as HTMLElement;
+    expect(footer.textContent).toBe("Cover");
+  });
+
   it("gives the summary verdict once for a failed render and a failed publish", () => {
     renderPanel({
       formatState: state({

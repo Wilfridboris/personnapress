@@ -26,6 +26,7 @@ and a superseded PDF is removed when a newer render replaces it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -154,10 +155,12 @@ def needs_render(leg) -> bool:
     return bool(leg.content) and render_state(leg).get("status") == RENDER_PENDING
 
 
-async def _render_with_bounds(content: DocumentContent) -> RenderedDocument:
+async def _render_with_bounds(content: DocumentContent, client_name: Optional[str] = None) -> RenderedDocument:
     slides = [SlideText(title=s.title, body=s.body) for s in content.slides]
     return await asyncio.wait_for(
-        asyncio.to_thread(render_document_pdf, content.title, slides),
+        asyncio.to_thread(
+            functools.partial(render_document_pdf, content.title, slides, client_name=client_name)
+        ),
         timeout=DOCUMENT_RENDER_TIMEOUT_SECONDS,
     )
 
@@ -188,8 +191,15 @@ async def _record_failure(db: AsyncSession, campaign_id: uuid.UUID, platform: st
     db.add(leg)
 
 
-async def render_document_leg(db: AsyncSession, campaign, leg: CampaignPost) -> bool:
+async def render_document_leg(
+    db: AsyncSession, campaign, leg: CampaignPost, *, client_name: Optional[str] = None
+) -> bool:
     """Render, store, and reference the PDF for one document leg.
+
+    ``client_name`` (the Campaign's Client) is drawn on the cover and in each
+    page's footer when given; the name actually drawn (or None) is recorded as
+    ``meta.document_render.client_name`` so the preview shows the same. It is
+    not part of ``content_hash``: renaming a Client never makes a PDF stale.
 
     Never raises for an expected failure: a render or storage failure is
     recorded on the leg as ``failed`` with a plain message and False is
@@ -206,7 +216,7 @@ async def render_document_leg(db: AsyncSession, campaign, leg: CampaignPost) -> 
     fingerprint = content_fingerprint(leg.content)
 
     try:
-        rendered = await _render_with_bounds(content)
+        rendered = await _render_with_bounds(content, client_name)
     except DocumentRenderError as exc:
         await _record_failure(db, campaign.id, platform, str(exc))
         return False
@@ -278,6 +288,7 @@ async def _reference_render(db, campaign, platform, content, rendered, fingerpri
         "sha256": rendered.sha256,
         "content_hash": fingerprint,
         "replaced_characters": rendered.replaced_characters,
+        "client_name": rendered.client_name,
         "rendered_at": _now_iso(),
     })
     db.add(locked)

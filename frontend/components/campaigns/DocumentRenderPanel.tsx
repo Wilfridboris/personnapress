@@ -117,7 +117,7 @@ export function DocumentRenderPanel({
               This preview shows the current slides. The PDF was made from an earlier version.
             </p>
           )}
-          <DocumentSlidePreview content={content} />
+          <DocumentSlidePreview content={content} clientName={render?.client_name ?? null} />
         </>
       )}
 
