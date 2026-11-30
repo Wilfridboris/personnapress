@@ -1184,3 +1184,12 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/26-3-few-shot-voice-exemplars-stored-samples.md`
   summary: No code path stores `source="transcript"` samples. Voice notes are transcribed into the brain dump or questionnaire textareas and arrive as plain text, so a dictated questionnaire answer is stored as `questionnaire`.
   evidence: The story scoped transcripts to "only where transcripts already reach ingestion" and none do; the UI label "Voice note" and the merge logic already support the source. Tag dictated questionnaire answers (send a per-sample origin flag from the questionnaire form) if the distinction matters. Low.
+
+## Deferred from: closeout review of 26-5-onboarding-friction-reduction-early-voice-proof (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/26-5-onboarding-friction-reduction-early-voice-proof.md`
+  summary: Step 2 failure copy always talks about the website. When a questionnaire-only user's extraction job fails, the "failed" view says "We could not finish analyzing your site", and after "Complete questionnaire" the same sentence repeats above the form.
+  evidence: `Step2Content` keys the copy off `job.error_details` without knowing which job (scrape or questionnaire) failed. Track the job origin (or the presence of a website URL) and give questionnaire failures their own line. Low.
+- source_spec: `_bmad-output/implementation-artifacts/26-5-onboarding-friction-reduction-early-voice-proof.md`
+  summary: Resuming at Step 2 while the website scrape is still running shows the questionnaire instead of the in-progress state, because `ClientListItem` carries `brand_voice_profile_status` but no active job id to poll.
+  evidence: Closeout fixed the ready-profile case (resumes at review). For "analyzing", expose the active ingestion job id on the list item (the repository already computes `has_active_ingestion`) and resume into the polling view. Low.

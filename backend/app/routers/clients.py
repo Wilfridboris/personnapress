@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Union
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,6 +45,7 @@ from app.schemas.client import (
     QuestionnaireRequest,
 )
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.integrations.generation_prompts import _build_voice_injection, _DEFAULT_VOICE
 from app.services.stylometry import COMPUTED_FIELD_NAMES
 from app.services.subscription_service import check_client_limit, get_user_plan_info
@@ -639,7 +640,9 @@ class VoicePreviewResponse(BaseModel):
 
 
 @router.post("/{client_id}/voice-preview", response_model=VoicePreviewResponse)
+@limiter.limit("10/minute")
 async def get_voice_preview(
+    request: Request,
     client_id: uuid.UUID,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
@@ -647,7 +650,8 @@ async def get_voice_preview(
     """Generate a live voice proof paragraph for the onboarding InlineProfileReview.
 
     Synchronous (no job row). Returns 502 quickly on any provider error.
-    Ownership check + 404 if no BVP yet.
+    Ownership check + 404 if no BVP yet. Each call is a paid LLM request, so it
+    carries a light per-IP limit (the UI makes one request per profile).
     """
     try:
         user_id = uuid.UUID(current_user["user_id"])
@@ -676,7 +680,9 @@ async def get_voice_preview(
         logger.warning("voice-preview: provider error for client %s: %s", client_id, exc)
         raise HTTPException(status_code=502, detail={"error": {"code": "PROVIDER_ERROR", "message": "Voice preview unavailable.", "detail": {}}})
 
-    preview_text = preview_text.strip()
+    # The prompt forbids em-dashes, but models still emit them; apply the same
+    # output sanitization as every other generation path (project rule).
+    preview_text = preview_text.replace("—", ", ").replace("--", ", ").strip()
     if not preview_text:
         raise HTTPException(status_code=502, detail={"error": {"code": "PROVIDER_ERROR", "message": "Voice preview unavailable.", "detail": {}}})
 
