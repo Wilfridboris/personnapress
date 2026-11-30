@@ -375,7 +375,7 @@ development_status:
   # Epic 22: Mobile Responsive Web
   epic-22: in-progress
   22-1-mobile-navigation-global-touch-targets: done
-  22-2-campaign-dashboard-brain-dump-mobile-ux: backlog
+  22-2-campaign-dashboard-brain-dump-mobile-ux: done
   22-3-approval-gate-mobile-layout: backlog
   22-4-connections-client-switcher-modals-mobile: backlog
   22-5-calendar-roadmap-mobile-reflow: backlog

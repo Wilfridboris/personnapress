@@ -1007,3 +1007,12 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
 - source_spec: `_bmad-output/implementation-artifacts/spec-22-1-mobile-navigation-global-touch-targets.md`
   summary: Fixed mobile chrome (top bar, pt-14 main, full-height drawer) ignores env(safe-area-inset-*) on notched iPhones in standalone/PWA mode.
   evidence: MobileTopBar is fixed top-0 h-14 and the drawer is fixed inset-0; neither pads for safe-area insets and the root layout sets no viewport-fit=cover. Pre-existing shell behaviour; out of Epic 22 scope (no new CSS, no viewport meta changes requested). Low severity.
+
+## Deferred from: code review of 22-2-campaign-dashboard-brain-dump-mobile-ux (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-2-campaign-dashboard-brain-dump-mobile-ux.md`
+  summary: Campaign list rows are clickable divs with no focus or role, so desktop keyboard and screen-reader users have no link to open a campaign.
+  evidence: CampaignList rows use div onClick router.push; pre-existing. Story 22.2 added a real Open link on mobile only (md:hidden) per its scope. Fix by making the title a Link or the row a focusable link on desktop. Medium a11y.
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-2-campaign-dashboard-brain-dump-mobile-ux.md`
+  summary: Mobile FAB (bottom-6) and the sticky Brain Dump submit area (bottom-0) do not offset for env(safe-area-inset-bottom) on iOS.
+  evidence: Same root cause as the 22.1 safe-area item (no viewport-fit=cover); handle both together. Low.

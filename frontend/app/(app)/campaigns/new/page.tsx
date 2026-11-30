@@ -228,6 +228,24 @@ export default function NewCampaignPage() {
     resizeTextarea(ta, MAX_TEXTAREA_HEIGHT);
   }, [brainDump]);
 
+  // iOS Safari ignores interactive-widget, so the layout viewport does not
+  // shrink when the keyboard opens. Track how much of the layout viewport the
+  // keyboard covers and lift the sticky submit area by that amount.
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!vv) return;
+    const update = () => {
+      setKeyboardOffset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    };
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+    };
+  }, []);
+
   function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     userHasTypedRef.current = true;
     setBrainDump(e.target.value.slice(0, MAX_CHARS));
@@ -317,10 +335,13 @@ export default function NewCampaignPage() {
   }
 
   return (
-    <div className="max-w-2xl mx-auto">
+    <div
+      data-testid="brain-dump-page"
+      className="max-w-2xl mx-auto max-md:min-h-[calc(100dvh-7.5rem)] max-md:flex max-md:flex-col"
+    >
       <Link
         href="/campaigns"
-        className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10"
+        className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10 max-md:min-h-[44px] max-md:self-start"
       >
         <ArrowLeft className="size-4" aria-hidden="true" />
         Back to campaigns
@@ -392,7 +413,7 @@ export default function NewCampaignPage() {
       {isInitialized && !hasActiveClient && (
         <div className="mb-6 border border-danger/20 bg-danger/5 px-4 py-3">
           <p className="text-sm font-mono text-danger">
-            Select a client first — use the switcher in the sidebar.
+            Select a client first using the client switcher in the navigation.
           </p>
           <Link
             href="/clients"
@@ -523,7 +544,7 @@ export default function NewCampaignPage() {
             : `e.g. "I ran a 90-day test comparing 3 LinkedIn posting strategies, daily tips vs. 3x storytelling vs. 2x case studies. Case studies drove 4x more DMs. Most people post daily tips because it feels safe. Here's what I found and why I switched..."`
           }
           className={cn(
-            "w-full bg-transparent resize-none font-mono text-sm text-ink leading-[1.7]",
+            "w-full bg-transparent resize-none font-mono text-sm max-md:text-base text-ink leading-[1.7]",
             "border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink",
             "py-3 focus:outline-none transition-[border-width] duration-100 min-h-[200px]",
             "placeholder:text-graphite/40"
@@ -633,7 +654,7 @@ export default function NewCampaignPage() {
               onChange={(e) => { userHasTypedRef.current = true; setTargetKeyword(e.target.value); }}
               maxLength={200}
               placeholder="e.g. how to scale a subscription mobile app"
-              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40"
+              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
               tabIndex={campaignType === "social_only" ? -1 : undefined}
             />
           </div>
@@ -648,7 +669,7 @@ export default function NewCampaignPage() {
               onChange={(e) => { userHasTypedRef.current = true; setSupportingKeywords(e.target.value); }}
               maxLength={500}
               placeholder="e.g. SaaS growth, bootstrapped startup, MRR expansion"
-              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40"
+              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
               tabIndex={campaignType === "social_only" ? -1 : undefined}
             />
             <p className="font-mono text-xs text-graphite/50 normal-case tracking-normal">
@@ -668,7 +689,7 @@ export default function NewCampaignPage() {
           onChange={(e) => { userHasTypedRef.current = true; setTargetAudience(e.target.value); }}
           maxLength={500}
           placeholder="e.g. indie app developers, solo founders building iOS apps"
-          className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40"
+          className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
         />
       </div>
 
@@ -699,26 +720,32 @@ export default function NewCampaignPage() {
         </label>
       </div>
 
-      <Button
-        variant="primary"
-        disabled={isDisabled}
-        onClick={handleSubmit}
-        className="w-full sm:w-auto"
+      <div
+        data-testid="brain-dump-submit-area"
+        style={{ "--kb-offset": `${keyboardOffset}px` } as React.CSSProperties}
+        className="max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto max-md:-mx-4 max-md:px-4 max-md:py-3 max-md:bg-paper max-md:border-t max-md:border-[#E5E5E5]"
       >
-        {isSubmitting ? (
-          <>
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            Starting generation...
-          </>
-        ) : (
-          "Generate campaign"
+        <Button
+          variant="primary"
+          disabled={isDisabled}
+          onClick={handleSubmit}
+          className="w-full md:w-auto"
+        >
+          {isSubmitting ? (
+            <>
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              Starting generation...
+            </>
+          ) : (
+            "Generate campaign"
+          )}
+        </Button>
+        {hasActiveClient && !isSubmitting && (
+          <p className="max-md:hidden text-xs font-mono text-graphite mt-2">
+            Tip: Cmd+Enter submits
+          </p>
         )}
-      </Button>
-      {hasActiveClient && !isSubmitting && (
-        <p className="text-xs font-mono text-graphite mt-2">
-          Tip: Cmd+Enter submits
-        </p>
-      )}
+      </div>
     </div>
   );
 }
