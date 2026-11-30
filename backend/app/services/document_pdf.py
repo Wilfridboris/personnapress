@@ -11,7 +11,8 @@ Layout is a restrained take on the app's Paper Style: a paper background, a
 white card with a 1.5pt ink border and a hard 4pt offset ink shadow, square
 corners, SemiBold ink headings over Regular ink body text, and a short
 highlighter bar under each heading. Under the card a graphite footer row
-carries the Client name (when the caller knows it) and the page counter.
+carries the Client name (when the caller knows it; not on the cover, which
+already shows it) and the page counter.
 Page 1 is the cover: the Client name as a small overline at the top of the
 card and the document title set large and low with a wider highlighter bar.
 Each slide follows on its own page, its heading and body block placed in the
@@ -577,8 +578,12 @@ def _draw_text(stream: pydyf.Stream, face: _Embedded, text: str, x: float, y: fl
 
 
 def _footer_texts(page: _Page, client_name: str | None, font: _Font) -> tuple[str | None, str]:
-    """The (Client name as fitted, page counter) drawn in the footer row."""
-    if not client_name:
+    """The (Client name as fitted, page counter) drawn in the footer row.
+
+    The cover already shows the Client name as its overline, so its footer
+    carries the page counter only.
+    """
+    if not client_name or page.cover:
         return None, page.label
     room = PAGE_WIDTH - 2 * MARGIN - font.width(page.label, FOOTER_SIZE) - FOOTER_NAME_GAP
     return (fit_line(client_name, FOOTER_SIZE, room, font) or None), page.label

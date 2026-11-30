@@ -7,7 +7,8 @@ interface DocumentSlidePreviewProps {
   content: DocumentContent;
   /**
    * The Client name drawn on the PDF (`document.client_name`), shown as the
-   * cover overline and in each page's footer. Omitted when the PDF has none.
+   * cover overline and in each slide's footer (the cover footer shows only
+   * its label, like the PDF). Omitted when the PDF has none.
    */
   clientName?: string | null;
 }
@@ -22,7 +23,7 @@ interface DocumentSlidePreviewProps {
  * space with an upper bias (2 parts above, 3 below), the cover carries the
  * Client name as an overline with the title set low (2 parts above, 1
  * below) and a wider bar, and a footer row under the card shows the Client
- * name and the page label. No PDF is rasterised here; "Open the PDF" stays the
+ * name (not on the cover, which already shows it) and the page label. No PDF is rasterised here; "Open the PDF" stays the
  * way to see the exact file. A long body may take more than one PDF page, so
  * the position counts preview pages (the cover, then one per slide), not PDF
  * pages.
@@ -77,7 +78,7 @@ export function DocumentSlidePreview({ content, clientName }: DocumentSlidePrevi
                 className="mt-3 flex items-baseline gap-4 text-[11px] text-graphite"
                 data-document-footer=""
               >
-                {name && <p className="min-w-0 truncate">{name}</p>}
+                {name && !page.cover && <p className="min-w-0 truncate">{name}</p>}
                 <p className="ml-auto shrink-0 font-mono">{page.cover ? "Cover" : `Slide ${i}`}</p>
               </div>
             </div>

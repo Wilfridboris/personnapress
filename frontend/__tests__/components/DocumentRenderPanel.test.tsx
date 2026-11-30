@@ -176,7 +176,7 @@ describe("DocumentRenderPanel", () => {
   });
 
   // Layout polish: the preview mirrors the PDF's Client name overline and footer.
-  it("shows the Client name the PDF carries as the cover overline and in every footer", () => {
+  it("shows the Client name as the cover overline and in every slide footer, not the cover footer", () => {
     const { container } = renderPanel({
       readOnly: true,
       formatState: state({
@@ -187,8 +187,8 @@ describe("DocumentRenderPanel", () => {
     expect(cover.querySelector("[data-document-overline]")).toHaveTextContent("Northwind Studio");
     expect(cover.querySelector('[data-document-card="cover"]')).not.toBeNull();
     const footer = cover.querySelector("[data-document-footer]") as HTMLElement;
-    expect(footer).toHaveTextContent("Northwind Studio");
-    expect(footer).toHaveTextContent("Cover");
+    // The cover shows the name once (its overline), like the PDF.
+    expect(footer.textContent).toBe("Cover");
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     const slide = container.querySelector('[data-document-page="2"]') as HTMLElement;
     expect(slide.querySelector("[data-document-overline]")).toBeNull();

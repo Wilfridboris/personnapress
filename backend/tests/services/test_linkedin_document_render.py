@@ -784,11 +784,13 @@ def test_every_text_line_stays_inside_the_card_for_varied_content():
         assert _inner_bottom() - 1e-6 <= ty <= top
 
 
-def test_footer_carries_client_name_and_counter_on_every_page():
+def test_footer_carries_client_name_and_counter_on_every_page_but_the_cover():
     rendered, calls = _drawn_texts(FIXTURE["title"], _slides(), client_name="  Northwind   Studio ")
     assert rendered.client_name == "Northwind Studio"
     footer = _footer(calls)
-    for n in range(1, rendered.page_count + 1):
+    # The cover shows the name once, as its overline: its footer has the counter only.
+    assert [c[1] for c in footer if c[0] == 1] == [f"01 / {rendered.page_count:02d}"]
+    for n in range(2, rendered.page_count + 1):
         assert [c[1] for c in footer if c[0] == n] == ["Northwind Studio", f"{n:02d} / {rendered.page_count:02d}"]
     # The name starts at the page margin; the counter is right aligned to it.
     font = document_pdf._font()
@@ -823,7 +825,7 @@ def test_long_client_name_is_shortened_to_fit_beside_the_counter():
     rendered, calls = _drawn_texts("Deck", [SlideText("One", "Two")], client_name=name)
     assert rendered.client_name == name
     font = document_pdf._font()
-    for n in range(1, rendered.page_count + 1):
+    for n in range(2, rendered.page_count + 1):
         drawn_name, counter = [c for c in _footer(calls) if c[0] == n]
         assert drawn_name[1].endswith("…") and drawn_name[1] != name
         name_end = drawn_name[2] + font.width(drawn_name[1], drawn_name[4])
