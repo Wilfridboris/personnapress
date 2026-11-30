@@ -71,3 +71,8 @@ if "google.genai.types" not in sys.modules:
 import importlib as _importlib
 _importlib.import_module("app.integrations.gemini")
 _importlib.import_module("app.services.generation")
+# Same for the generation worker: tests/routers/test_campaigns.py does
+# sys.modules.setdefault("app.workers.generate", MagicMock()), which otherwise
+# replaced the real worker for every later test (test_generation_service.py's
+# run_generation tests failed only in a full run).
+_importlib.import_module("app.workers.generate")
