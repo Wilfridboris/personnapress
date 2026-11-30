@@ -1286,6 +1286,37 @@ async def _stamp_published_from_earlier_plan(
     await clear_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt)
 
 
+async def _stamp_if_already_posted(
+    db: AsyncSession, campaign, source, *, platform: str, fmt: str, post_prefix: str,
+    require_ref: bool, permalink_resolver,
+) -> bool:
+    """Stamp the leg published when its LOCKED progress already holds a post (FN-10).
+
+    Runs right after the row lock and before any validation, pool lookup or
+    author resolution, so a post that is already live is never marked failed
+    because of later, fallible work (an edited selection, an expired token).
+    Any recorded post step counts, from this plan or an earlier one. Returns
+    True when the leg was stamped.
+    """
+    progress = list((source.meta or {}).get("publish_progress", []))
+    posted = [
+        record for record in progress
+        if str(record.get("step", "")).startswith(post_prefix)
+        and (record.get("ref") or not require_ref)
+    ]
+    if not posted:
+        return False
+    post_id = posted[-1].get("ref") or ""
+    logger.warning(
+        "%s %s already posted campaign=%s ref=%s; stamping it published", platform, fmt, campaign.id, post_id,
+    )
+    await _stamp_published_from_earlier_plan(
+        db, campaign, platform=platform, fmt=fmt, content=source.content or {},
+        post_id=post_id, permalink_resolver=permalink_resolver,
+    )
+    return True
+
+
 async def _discard_dead_instagram_containers(
     db: AsyncSession, campaign, error, *, fmt: str, step_prefix: str, publish_prefix: str
 ) -> None:
@@ -1335,16 +1366,33 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
     """
     platform = Platform.instagram.value
     fmt = PostFormat.carousel.value
-    content = carousel_leg.content or {}
-    media_refs = list(carousel_leg.media_refs or [])
 
-    leg_status = (
-        carousel_leg.status.value if hasattr(carousel_leg.status, "value") else carousel_leg.status
-    )
-    if leg_status == CampaignPostStatus.published.value:
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(carousel_leg):
         # A live carousel is never re-validated (its images may have changed
         # since) and never posted again.
         return "already_published"
+
+    # FN-10: lock the row first, then check for a recorded publish, then
+    # validate the LOCKED content (mirrors _publish_facebook_story).
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    source = fresh if isinstance(fresh, CampaignPost) else carousel_leg
+    if _is_published(source):
+        return "already_published"
+
+    async def _ig_permalink(post_id: str) -> Optional[str]:
+        return await meta_integration.fetch_instagram_permalink(post_id, creds.get("page_access_token", ""))
+
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_IG_CAROUSEL_PUBLISH_PREFIX,
+        require_ref=True, permalink_resolver=_ig_permalink,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
 
     guard = await _reject_if_invalid(
         db, campaign, fmt, content, platform=platform, media_refs=media_refs
@@ -1376,34 +1424,8 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
             caption=parsed.caption,
         )
         plan_names = {step_call["name"] for step_call in step_calls}
-        # Re-read the leg under a row lock so pruning works from the latest
-        # recorded progress, not the snapshot the dispatcher loaded.
-        fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
-        source = fresh if isinstance(fresh, CampaignPost) else carousel_leg
+        # Pruning works from the progress read under the row lock above.
         progress = list((source.meta or {}).get("publish_progress", []))
-        published_elsewhere = [
-            record for record in progress
-            if str(record.get("step", "")).startswith(_IG_CAROUSEL_PUBLISH_PREFIX)
-            and record.get("step") not in plan_names
-            and record.get("ref")
-        ]
-        if published_elsewhere:
-            # A carousel was already posted for an earlier version of this leg;
-            # never post a second one. Stamp the leg with that live post so it
-            # does not stay pending or failed.
-            media_id = published_elsewhere[-1].get("ref")
-            logger.warning(
-                "Instagram carousel already published for an earlier plan campaign=%s media_id=%s",
-                campaign.id, media_id,
-            )
-            async def _ig_permalink(post_id: str) -> Optional[str]:
-                return await meta_integration.fetch_instagram_permalink(post_id, access_token)
-
-            await _stamp_published_from_earlier_plan(
-                db, campaign, platform=platform, fmt=fmt, content=content,
-                post_id=media_id, permalink_resolver=_ig_permalink,
-            )
-            return "already_published"
         pruned = prune_instagram_carousel_progress(progress, plan_names, utcnow())
         if pruned != progress:
             await set_publish_progress(
@@ -2395,12 +2417,30 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
     """
     platform = Platform.linkedin.value
     fmt = PostFormat.multi_image.value
-    content = multi_leg.content or {}
-    media_refs = list(multi_leg.media_refs or [])
 
-    leg_status = multi_leg.status.value if hasattr(multi_leg.status, "value") else multi_leg.status
-    if leg_status == CampaignPostStatus.published.value:
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(multi_leg):
         return "already_published"
+
+    async def _permalink_resolver(urn: str) -> Optional[str]:
+        return linkedin_permalink(urn)
+
+    # FN-10: lock first, stamp a recorded post (LinkedIn answered 201, even
+    # with an empty URN), then validate the LOCKED row and resolve the author.
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    source = fresh if isinstance(fresh, CampaignPost) else multi_leg
+    if _is_published(source):
+        return "already_published"
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_LI_MULTI_IMAGE_POST_PREFIX,
+        require_ref=False, permalink_resolver=_permalink_resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
 
     guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform, media_refs=media_refs)
     if guard is not None:
@@ -2415,9 +2455,6 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
         # Never fall back to the member profile silently: the user chose a page.
         logger.warning("LinkedIn multi-image blocked campaign=%s: organization target without org_id", campaign.id)
         return await _fail(LINKEDIN_ORG_MISSING)
-
-    async def _permalink_resolver(urn: str) -> Optional[str]:
-        return linkedin_permalink(urn)
 
     try:
         access_token = creds["access_token"]
@@ -2438,13 +2475,6 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             logger.warning("LinkedIn multi-image blocked campaign=%s: unsupported image format", campaign.id)
             return await _fail(" ".join(unsupported))
 
-        # Re-read the leg under a row lock BEFORE any LinkedIn call, so a run
-        # that lost a race to another publish never posts again.
-        fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
-        source = fresh if isinstance(fresh, CampaignPost) else multi_leg
-        fresh_status = source.status.value if hasattr(source.status, "value") else source.status
-        if fresh_status == CampaignPostStatus.published.value:
-            return "already_published"
         progress = list((source.meta or {}).get("publish_progress", []))
 
         resolved = await resolve_linkedin_author(access_token, creds)
@@ -2459,24 +2489,6 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             caption=parsed.caption,
         )
         plan_names = {step_call["name"] for step_call in step_calls}
-        # A recorded post step means LinkedIn answered 201, even when the
-        # response carried no post URN (empty ref), so it is never posted again.
-        posted_elsewhere = [
-            record for record in progress
-            if str(record.get("step", "")).startswith(_LI_MULTI_IMAGE_POST_PREFIX)
-            and record.get("step") not in plan_names
-        ]
-        if posted_elsewhere:
-            post_urn = posted_elsewhere[-1].get("ref") or ""
-            logger.warning(
-                "LinkedIn multi-image already posted for an earlier plan campaign=%s urn=%s",
-                campaign.id, post_urn,
-            )
-            await _stamp_published_from_earlier_plan(
-                db, campaign, platform=platform, fmt=fmt, content=content,
-                post_id=post_urn, permalink_resolver=_permalink_resolver,
-            )
-            return "already_published"
         pruned = prune_linkedin_multi_image_progress(progress, plan_names, utcnow())
         if pruned != progress:
             await set_publish_progress(
@@ -2597,6 +2609,19 @@ async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_l
     source = fresh if isinstance(fresh, CampaignPost) else poll_leg
     if _is_published(source):
         return "already_published"
+
+    async def _permalink_resolver(urn: str) -> Optional[str]:
+        return linkedin_permalink(urn)
+
+    # FN-10: a recorded post step means LinkedIn answered 201 (even with an
+    # empty URN). A poll is posted once per leg: checked BEFORE validation and
+    # any LinkedIn call (the author lookup included), so a later edit or an
+    # expired token after a recorded 201 still stamps the leg published.
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_LI_POLL_POST_PREFIX,
+        require_ref=False, permalink_resolver=_permalink_resolver,
+    ):
+        return "already_published"
     content = source.content or {}
 
     guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform)
@@ -2612,35 +2637,12 @@ async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_l
         logger.warning("LinkedIn poll blocked campaign=%s: organization target without org_id", campaign.id)
         return await _fail(LINKEDIN_ORG_MISSING)
 
-    async def _permalink_resolver(urn: str) -> Optional[str]:
-        return linkedin_permalink(urn)
-
     try:
         parsed = content_schemas.parse_content(PostFormat.poll, content)
         duration = linkedin_poll_duration_enum(parsed.duration_minutes)
         if duration is None:
             # Validation already blocks this; never send a duration LinkedIn refuses.
             return await _fail(_LI_POLL_DURATION_UNSUPPORTED)
-        progress = list((source.meta or {}).get("publish_progress", []))
-        # A recorded post step means LinkedIn answered 201 (even with an empty
-        # URN). A poll is posted once per leg: checked BEFORE any LinkedIn call
-        # (the author lookup included), so an expired token after a recorded
-        # 201 still stamps the leg published instead of failing it.
-        posted = [
-            record for record in progress
-            if str(record.get("step", "")).startswith(_LI_POLL_POST_PREFIX)
-        ]
-        if posted:
-            post_urn = posted[-1].get("ref") or ""
-            logger.warning(
-                "LinkedIn poll already posted campaign=%s urn=%s", campaign.id, post_urn,
-            )
-            await _stamp_published_from_earlier_plan(
-                db, campaign, platform=platform, fmt=fmt, content=content,
-                post_id=post_urn, permalink_resolver=_permalink_resolver,
-            )
-            return "already_published"
-
         access_token = creds["access_token"]
         author = await resolve_linkedin_author(access_token, creds)
         step_calls = build_linkedin_poll_step_calls(

@@ -581,7 +581,8 @@ async def test_retry_after_recorded_publish_never_publishes_twice():
 
     again = _meta_mocks()
     result, _ = await _run_publisher(leg, pool, again)
-    assert result == "success"
+    # FN-10: the recorded publish is stamped from the locked row, before any work.
+    assert result == "already_published"
     for mock in again.values():
         if mock is not again["fetch_instagram_permalink"]:
             mock.assert_not_awaited()
@@ -898,3 +899,21 @@ async def test_resume_at_the_ready_step_commits_before_the_wait():
     assert result == "success"
     assert "status" in events
     assert "commit" in events[: events.index("status")]
+
+
+async def test_recorded_publish_is_stamped_before_validation_even_after_an_edit():
+    """FN-10: a live carousel is never marked failed because its selection changed since."""
+    leg, pool, _ = _three_image_leg()
+    await _run_publisher(leg, pool, _meta_mocks())
+    leg.media_refs = [str(uuid.uuid4())]  # one image (out of range) and not in the pool
+
+    later = _meta_mocks()
+    repo = _Repo(leg)
+    result, repo = await _run_publisher(leg, [], later, repo=repo)
+    assert result == "already_published"
+    assert repo.failures == []
+    for name, mock in later.items():
+        if name != "fetch_instagram_permalink":
+            mock.assert_not_awaited()
+    stamp = [u for u in repo.upserts if u["status"] == "published"]
+    assert stamp and stamp[-1]["platform_post_id"] == "media-1"

@@ -837,3 +837,20 @@ async def test_failed_or_worse_redraft_keeps_first_draft(mock_llm, mock_list, mo
         await run_format_generation(job.id, _gen_db(job, campaign, client))
         assert job.status == "complete"
         assert mock_update.await_args.kwargs["content"] == first
+
+
+async def test_recorded_post_is_stamped_before_validation_even_after_an_edit():
+    """FN-10: a live poll is never marked failed because its content became invalid since."""
+    leg = _leg(
+        content={"question": "", "options": ["only one"], "duration_minutes": 1},
+        meta={"publish_progress": [
+            {"step": "li_poll_post_abc", "ref": "urn:li:share:7", "done_at": "2026-11-30T10:00:00"}
+        ]},
+    )
+    mocks = _mocks()
+    result, repo = await _run(leg, mocks)
+    assert result == "already_published"
+    assert repo.failures == []
+    mocks["create_poll_post"].assert_not_awaited()
+    mocks["author"].assert_not_awaited()
+    assert [u for u in repo.upserts if u["status"] == "published"][0]["platform_post_id"] == "urn:li:share:7"

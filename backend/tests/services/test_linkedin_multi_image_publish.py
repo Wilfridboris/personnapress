@@ -611,7 +611,8 @@ async def test_post_failure_then_retry_posts_once_without_reupload():
 
     again = _li_mocks()
     result, _ = await _run(leg, pool, again, repo=repo)
-    assert result == "success"
+    # FN-10: the recorded post is stamped from the locked row, before any work.
+    assert result == "already_published"
     again["upload_image"].assert_not_awaited()
     again["create_multi_image_post"].assert_not_awaited()
 
@@ -1130,3 +1131,24 @@ async def test_composer_state_shows_webp_inline_and_survives_lookup_failure():
     with patch("app.services.pre_publish_validation.get_media_items_by_ids", AsyncMock(side_effect=RuntimeError("db"))):
         assert await post_format_file_messages(AsyncMock(), uuid.uuid4(), "linkedin", leg) == []
     assert await post_format_file_messages(AsyncMock(), uuid.uuid4(), "x", leg) == []
+
+
+async def test_recorded_post_is_stamped_before_validation_even_after_an_edit():
+    """FN-10: a live post is never marked failed because the selection changed since."""
+    leg, pool, _ = _three_image_leg()
+    failing = _li_mocks()
+    failing["create_multi_image_post"] = AsyncMock(side_effect=PlatformError("LinkedIn", 400, "down"))
+    _, repo = await _run(leg, pool, failing)
+    progress = list(leg.meta["publish_progress"])
+    leg.meta = {"publish_progress": progress + [
+        {"step": "li_multi_image_post_old", "ref": "urn:li:share:9", "done_at": progress[0]["done_at"]}
+    ]}
+    leg.media_refs = [str(uuid.uuid4())]  # now invalid: one image, not in the pool
+
+    later = _li_mocks()
+    result, repo = await _run(leg, [], later, repo=repo)
+    assert result == "already_published"
+    for mock in later.values():
+        mock.assert_not_awaited()
+    stamp = [u for u in repo.upserts if u["status"] == "published"]
+    assert stamp and stamp[-1]["platform_post_id"] == "urn:li:share:9"
