@@ -468,10 +468,20 @@ development_status:
   31-6-pause-cleanup: backlog
   31-7-vertical-reframe: backlog
   31-8-captions-with-editable-words-and-styles: backlog
-  31-9-in-browser-export-and-upload: backlog
+  31-9-export-with-local-or-cloud-choice-in-browser-path: backlog
   31-10-clip-to-campaign-with-voice-matched-copy: backlog
   31-11-clipping-usage-limits-by-plan: backlog
   31-12-clips-library-navigation-and-feature-page: backlog
+  31-13-cloud-export-on-modal: backlog
+
+  # Epic 32: TikTok and YouTube Shorts Publishing. Per epics-video-clipping.md
+  epic-32: backlog
+  32-1-add-tiktok-and-youtube-as-platforms: backlog
+  32-2-connect-a-tiktok-account: backlog
+  32-3-publish-a-video-to-tiktok: backlog
+  32-4-connect-a-youtube-channel: backlog
+  32-5-publish-a-youtube-short: backlog
+  32-6-approval-gate-preview-and-clip-pre-selection-for-tiktok-and-youtube: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27

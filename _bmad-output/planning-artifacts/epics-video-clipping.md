@@ -8,11 +8,12 @@ Turn one long recording (podcast, webinar, tutorial, call recording) into severa
 
 ## Decisions (owner-confirmed 2026-11-30: optimise for cost efficiency and performance; new accounts are acceptable)
 
-- D-1. **Rendering happens in the user's browser, never on the server.** The API host is small. The rich-media invariant "no server-side video assembly, rendering, or audio mixing" stays fully intact. Cutting, cropping, caption drawing, and encoding use WebCodecs with a maintained MP4 muxing library, on the user's hardware encoder.
+- D-1. **Rendering never happens on the PersonnaPress API host.** The host is small. Each export runs in one of two places, chosen by the user per export: locally in the browser (WebCodecs with a maintained MP4 muxing library, on the user's hardware encoder) or in the cloud on Modal (pay-per-second serverless compute, scale to zero). The default is local when the browser reports a hardware encoder and cloud when it does not; both options are always offered when available. The publish path stays render-free.
 - D-2. **The long recording is never uploaded.** The browser reads the local file, extracts only the audio track for transcription, and uploads only finished short clips. This removes long-video storage and upload time.
-- D-3. **Transcription sits behind one provider interface.** Primary provider: Groq `whisper-large-v3-turbo` (about one ninth of the OpenAI whisper-1 hourly price at planning time, and faster). Fallback: OpenAI `whisper-1` using the existing key, so the feature works before the Groq account exists. The provider is chosen by configuration, with automatic fallback when the primary key is absent.
+- D-3. **Transcription uses OpenAI as the main provider** (`whisper-1` with word timestamps, existing `OPENAI_API_KEY`), behind one provider interface so another provider can be added by configuration later. No second provider is built in this epic.
 - D-4. A finished clip is stored as an ordinary Video Asset (Story 29.2) and published by the unchanged Epic 29 steps.
-- D-5. Clipping is a desktop feature at launch (Chromium-based browsers first). Unsupported browsers and phones get a clear capability message, never a broken editor.
+- D-5. The editor (preview, trim, reframe, captions) is a desktop feature at launch (Chromium-based browsers first). Unsupported browsers and phones get a clear capability message, never a broken editor. Cloud export covers machines that cannot encode locally.
+- D-7. Clips publish to TikTok and YouTube Shorts as well as the Epic 29 video formats (Epic 32).
 - D-6. No import from a YouTube URL (conflicts with YouTube terms of service). Local file only.
 
 ## Architecture rules for this epic
@@ -30,8 +31,7 @@ Turn one long recording (podcast, webinar, tutorial, call recording) into severa
 - Multi-track timeline editor, B-roll library, overlays, music.
 - AI image, voice, and video generation, faceless video.
 - Public API, SDK, CLI, MCP server.
-- Background rendering with the tab closed, and export on phones.
-- Publishing to TikTok and YouTube Shorts (each needs a new developer app and review; see Deferred, needs accounts).
+- Editing on phones.
 
 ## Functional Requirements
 
@@ -121,11 +121,11 @@ So that clips, captions, and pause removal can be computed.
 
 **Given** `services/transcription/`
 **When** built
-**Then** a `TranscriptionProvider` protocol returns ordered words with start and end times, with a Groq implementation (`whisper-large-v3-turbo`) and an OpenAI implementation (`whisper-1`), selected by `TRANSCRIPTION_PROVIDER` with automatic fallback to OpenAI when `GROQ_API_KEY` is absent
+**Then** a `TranscriptionProvider` protocol returns ordered words with start and end times, with one OpenAI implementation (`whisper-1`, word timestamp granularity) selected by `TRANSCRIPTION_PROVIDER` (default `openai`)
 
-**Given** the Groq implementation
+**Given** the OpenAI implementation
 **When** written
-**Then** word-level timestamp support, request shape, and file size limit are verified against Groq's current official API reference and recorded in the story; if word timestamps are not available on that model, the story switches the primary to the cheapest verified provider that has them and records why
+**Then** the word-timestamp request shape and the file size limit are verified against OpenAI's current official API reference and recorded in the story
 
 **Given** uploaded audio parts
 **When** the transcription job runs
@@ -259,16 +259,24 @@ So that clips are watchable without sound.
 **When** captions render
 **Then** fonts are bundled with the app under a licence that permits embedding, and loaded before the first frame is drawn
 
-### Story 31.9: In-browser export and upload
+### Story 31.9: Export with local or cloud choice, in-browser path
 
 As a user,
-I want each clip exported to a finished file,
+I want each clip exported to a finished file, on my computer or in the cloud,
 So that I can download it or publish it.
 
 **Acceptance Criteria:**
 
+**Given** an accepted clip
+**When** the user opens export
+**Then** an `ExportTarget` interface offers Local and Cloud, with Local preselected when a hardware encoder is detected and Cloud preselected otherwise, the choice is remembered per user, and Cloud is shown as unavailable with a reason when it is not configured (Story 31.13)
+
+**Given** a slow local export
+**When** software encoding is in use or the measured encode rate is below real time
+**Then** the user is offered 720p output or a switch to Cloud
+
 **Given** an accepted clip and the local file
-**When** the user chooses export
+**When** the user chooses local export
 **Then** a worker decodes the keep-segments, applies the crop path, draws captions, and encodes H.264 video and AAC audio at 1080 by 1920 (or the target aspect equivalent) into a fast-start MP4, streaming frames with bounded memory, preferring hardware encoding
 
 **Given** the exported file
@@ -351,9 +359,153 @@ So that I can find and reuse them.
 **When** the feature page is added
 **Then** its H1 and title follow the Feature plus Action plus Platform naming rule, with metadata and JSON-LD, and no claim the product does not deliver
 
+### Story 31.13: Cloud export on Modal
+
+As a user,
+I want to export a clip in the cloud,
+So that a slow computer or a closed tab does not stop me.
+
+**Acceptance Criteria:**
+
+**Given** the user chooses Cloud export with the local file open
+**When** export starts
+**Then** the browser uploads only the clip's source segment (stream-copied around the clip range, not the whole recording) plus the clip's edit description (keep-segments, crop path, caption lines and style) to private Supabase Storage, and a durable `jobs` record is created
+
+**Given** the job
+**When** the backend dispatches it
+**Then** a Modal function (`backend/modal_app/render_clip.py`, ffmpeg in its image, argument lists only, all caption text escaped) renders the same output spec as local export, writes the MP4 to storage through a short-lived signed URL, and reports completion to a signed callback endpoint; the PersonnaPress API host does no media processing
+
+**Given** local and cloud export
+**When** the same clip is exported both ways
+**Then** both follow one shared output spec (dimensions, codec, caption layout) defined once and consumed by both renderers
+
+**Given** the result
+**When** the job completes
+**Then** it is validated against the Story 29.1 constraint-map, stored as a Video Asset, linked to the clip, and the uploaded source segment is deleted; the user may close the tab after upload and sees the result on return
+
+**Given** a failed, timed-out, or cancelled cloud job
+**When** it ends
+**Then** the clip shows a clear state with retry, is never left processing, and the source segment is deleted
+
+**Given** cost control
+**When** cloud exports run
+**Then** they are metered per plan (Story 31.11 gains a monthly cloud export allowance), bounded by a per-job time limit, and limited in concurrency per user
+
+**Given** `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` are not set
+**When** the app runs
+**Then** Cloud export is reported unavailable, Local export works, and tests run against a fake dispatcher
+
+## Epic 32: TikTok and YouTube Shorts Publishing
+
+Adds two video destinations on top of the Epic 29 video foundation (constraint-map, Video Asset, durable publish job). Build after Epic 29. All platform facts are verified against current official documentation in Story 32.1 before publisher stories start. Code is built and tested against mocked APIs; going live needs the developer apps listed under Deferred.
+
+### Story 32.1: Add TikTok and YouTube as platforms
+
+As a platform engineer,
+I want TikTok and YouTube registered as platforms with verified constraints,
+So that connection, validation, and publishing can be added without special cases.
+
+**Acceptance Criteria:**
+
+**Given** current official TikTok Content Posting API and YouTube Data API documentation
+**When** reviewed
+**Then** OAuth scopes, upload flow, video constraints (duration, aspect, size, codec), rate and quota limits, and audit or verification requirements are recorded with sources
+
+**Given** the platform enum, `VALID_FORMATS_BY_PLATFORM`, and the constraint-map
+**When** extended
+**Then** `tiktok` (format `video`) and `youtube` (format `short`) exist with their constraints in the single constraint-map, a migration adds the enum values, and existing platforms are unaffected
+
+### Story 32.2: Connect a TikTok account
+
+As a user,
+I want to connect a TikTok account for a Client,
+So that I can publish videos to it.
+
+**Acceptance Criteria:**
+
+**Given** the Connections page
+**When** the user connects TikTok
+**Then** an OAuth flow with PKCE and state stores encrypted tokens per Client using the existing token encryption, with refresh handling and a disconnect action that revokes access
+
+**Given** missing TikTok app credentials
+**When** the page loads
+**Then** the TikTok card shows as not yet available, with no broken flow
+
+### Story 32.3: Publish a video to TikTok
+
+As a user,
+I want to publish a clip to TikTok,
+So that my short video reaches that audience.
+
+**Acceptance Criteria:**
+
+**Given** an approved Campaign with a TikTok video leg
+**When** publish runs
+**Then** it uses the Story 29.3 durable video job with thin TikTok steps (query creator info, initialise upload, transfer, poll status), resumable via `publish_progress`, capturing post id and permalink when available
+
+**Given** TikTok requirements for direct posting
+**When** the composer shows a TikTok leg
+**Then** the required creator-facing controls verified in Story 32.1 (privacy level, interaction settings, disclosure) are present and validated before publish
+
+**Given** an unaudited app
+**When** documented restrictions apply
+**Then** they are surfaced as a clear notice, not a failure
+
+### Story 32.4: Connect a YouTube channel
+
+As a user,
+I want to connect a YouTube channel for a Client,
+So that I can publish Shorts to it.
+
+**Acceptance Criteria:**
+
+**Given** the Connections page
+**When** the user connects YouTube
+**Then** a Google OAuth flow requests only the upload scope verified in Story 32.1, stores encrypted tokens per Client with refresh handling, shows the channel name, and supports disconnect with revocation
+
+**Given** missing Google app credentials
+**When** the page loads
+**Then** the YouTube card shows as not yet available
+
+### Story 32.5: Publish a YouTube Short
+
+As a user,
+I want to publish a clip as a YouTube Short,
+So that my short video reaches that audience.
+
+**Acceptance Criteria:**
+
+**Given** an approved Campaign with a YouTube short leg
+**When** publish runs
+**Then** it uses the Story 29.3 durable video job with a resumable upload session, resumable via `publish_progress`, sets title, description, and privacy status, and captures the video id and permalink
+
+**Given** the Shorts rules verified in Story 32.1
+**When** validation runs
+**Then** duration and aspect are enforced from the constraint-map before publish
+
+**Given** quota exhaustion
+**When** the API rejects the upload
+**Then** the leg fails with a distinct quota reason and a retry is possible later
+
+### Story 32.6: Approval Gate preview and clip pre-selection for TikTok and YouTube
+
+As a user,
+I want TikTok and YouTube legs to preview and pre-select like other video formats,
+So that clips flow to them without extra steps.
+
+**Acceptance Criteria:**
+
+**Given** a Campaign with a TikTok or YouTube leg
+**When** shown at the Approval Gate
+**Then** a format-aware vertical video preview with caption or title and description fields is rendered, consistent with Story 29.11
+
+**Given** Story 31.10 clip to Campaign
+**When** TikTok or YouTube is connected
+**Then** the matching format is pre-selected and post text is drafted in the Client voice within each platform's limits
+
 ## Deferred, needs accounts or external approval
 
-- Groq account and `GROQ_API_KEY` (until set, transcription runs on the existing OpenAI key).
-- TikTok publishing: needs a TikTok for Developers app and content posting audit.
-- YouTube Shorts publishing: needs a Google Cloud project, OAuth consent screen verification, and YouTube Data API quota.
+- Modal account, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, and a first deploy of the render function (until then, export is local only).
+- TikTok: a TikTok for Developers app with Content Posting API access and its audit for public posting.
+- YouTube: a Google Cloud project with the YouTube Data API enabled, OAuth consent screen verification, and quota.
 - Live end-to-end check of exported clips against real platform accounts.
