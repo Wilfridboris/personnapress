@@ -510,7 +510,8 @@ class SourceRecordingStatus(str, Enum):
     move to failed (cancel, stale upload sweep); failed, created, and
     audio_expired can restart the upload (audio_uploading). audio_ready moves
     to audio_expired when the retention window deletes unused audio. Story 31.3
-    adds the transcription states after audio_ready.
+    adds the transcription states after audio_ready (see
+    ``app/services/recordings.py`` for every transition).
     """
 
     created = "created"
@@ -518,6 +519,10 @@ class SourceRecordingStatus(str, Enum):
     audio_ready = "audio_ready"
     audio_expired = "audio_expired"
     failed = "failed"
+    # Story 31.3: audio_ready -> transcribing -> transcribed | transcription_failed.
+    transcribing = "transcribing"
+    transcribed = "transcribed"
+    transcription_failed = "transcription_failed"
 
 
 class SourceRecording(SQLModel, table=True):
@@ -571,4 +576,100 @@ class SourceRecording(SQLModel, table=True):
     audio_ready_at: Optional[datetime] = Field(default=None, nullable=True)
     audio_deleted_at: Optional[datetime] = Field(default=None, nullable=True)
     created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SourceTranscript(SQLModel, table=True):
+    """The word-level transcript of one source recording (Epic 31, Story 31.3).
+
+    ``words`` and ``segments`` are columnar JSON (see
+    ``app/services/transcription/store.py``): times are source seconds,
+    ascending and non-overlapping. One row per recording.
+    """
+
+    __tablename__ = "source_transcripts"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    recording_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True),
+            ForeignKey("source_recordings.id", ondelete="CASCADE"),
+            nullable=False,
+            unique=True,
+        )
+    )
+    client_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
+    provider: str = Field(sa_column=Column(Text, nullable=False))
+    model: str = Field(sa_column=Column(Text, nullable=False))
+    language: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    duration_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    word_count: int = Field(sa_column=Column(Integer, nullable=False))
+    words: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    segments: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SourceTranscriptPart(SQLModel, table=True):
+    """One audio part's finished transcription, kept until the merge (Story 31.3).
+
+    Written as each part finishes so a retried or resumed job never sends a
+    finished part again; deleted once ``source_transcripts`` is written.
+    Times are relative to the part.
+    """
+
+    __tablename__ = "source_transcript_parts"
+    __table_args__ = (
+        UniqueConstraint("recording_id", "part_index", name="uq_source_transcript_parts_recording_part"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    recording_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True),
+            ForeignKey("source_recordings.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    part_index: int = Field(sa_column=Column(Integer, nullable=False))
+    #: Fingerprint of the part this result belongs to (object path, size, start);
+    #: a re-uploaded plan with other parts never reuses a stale result.
+    part_key: str = Field(sa_column=Column(Text, nullable=False))
+    language: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    duration_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    words: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    segments: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class TranscriptionUsage(SQLModel, table=True):
+    """Transcribed seconds per user, Client and calendar month (Story 31.3 hook for 31.11).
+
+    Only successful transcriptions are added (failed parts and failed jobs
+    are never charged). ``month`` is the first day of the UTC month.
+    """
+
+    __tablename__ = "transcription_usage"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_id", "month", name="uq_transcription_usage_user_client_month"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    )
+    client_id: Optional[uuid.UUID] = Field(
+        default=None,
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="SET NULL"), nullable=True),
+    )
+    month: date = Field(sa_column=Column(Date, nullable=False))
+    seconds: float = Field(default=0.0, sa_column=Column(Float, nullable=False, server_default="0"))
+    recordings: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     updated_at: datetime = Field(default_factory=utcnow)

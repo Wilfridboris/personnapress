@@ -138,10 +138,10 @@ async def test_sweep_fails_stale_uploads_and_expires_old_audio():
     stale = _rec(status="audio_uploading", parts=[{"index": 0}])
     old = _rec(status="audio_ready", parts=[{"index": 0}], audio_ready_at=datetime(2026, 1, 1))
     leftover = _rec(status="failed", parts=[{"index": 0}])
-    db = _sweep_db([[stale], [old], [leftover]])
+    db = _sweep_db([[stale], [], [old], [leftover]])
     with _storage(), patch.object(svc.supabase_storage, "delete_prefix", AsyncMock(return_value=1)):
         counts = await recording_cleanup.sweep_recordings(db)
-    assert counts == {"stale_uploads": 1, "expired_audio": 1, "leftover_audio": 1}
+    assert counts == {"stale_uploads": 1, "stale_transcriptions": 0, "expired_audio": 1, "leftover_audio": 1}
     assert stale.status == "failed" and stale.failure_reason == "upload_timed_out"
     assert old.status == "audio_expired"
     assert leftover.audio_parts == []
@@ -153,7 +153,7 @@ async def test_sweep_continues_after_a_failing_row():
     from app.workers import recording_cleanup
 
     a, b = _rec(status="created"), _rec(status="created")
-    db = _sweep_db([[a, b], [], []])
+    db = _sweep_db([[a, b], [], [], []])
     calls = {"n": 0}
 
     async def flaky(*_args, **_kw):
@@ -175,7 +175,7 @@ async def test_sweep_skips_a_row_locked_or_changed_meanwhile():
     from app.workers import recording_cleanup
 
     a = _rec(status="created")
-    db = _sweep_db([[a], [], []], gone={a.id})
+    db = _sweep_db([[a], [], [], []], gone={a.id})
     with patch.object(recording_cleanup, "release_recording_audio", AsyncMock()) as release:
         counts = await recording_cleanup.sweep_recordings(db)
     release.assert_not_awaited()
@@ -193,7 +193,7 @@ def test_sweep_statements_select_the_right_rows():
     from app.workers import recording_cleanup
 
     seen = []
-    db = _sweep_db([[], [], []], record=seen)
+    db = _sweep_db([[], [], [], []], record=seen)
     fixed = datetime(2026, 11, 30, 12, 0, 0)
     calls = []
 
@@ -205,15 +205,16 @@ def test_sweep_statements_select_the_right_rows():
 
     with patch.object(recording_cleanup, "hours_ago", side_effect=fake_hours_ago):
         asyncio.run(recording_cleanup.sweep_recordings(db))
-    stale, expired, leftover = (_where(s) for s in seen)
+    stale, transcribing, expired, leftover = (_where(s) for s in seen)
     assert calls == [recording_cleanup.STALE_UPLOAD_HOURS, recording_cleanup.AUDIO_RETENTION_HOURS]
     assert "status IN ('audio_uploading', 'created')" in stale
     assert "updated_at <= '2026-11-30 12:00:00'" in stale
-    assert "status = 'audio_ready'" in expired
+    assert "status = 'transcribing'" in transcribing and "updated_at <=" in transcribing
+    assert "status IN ('audio_ready', 'transcription_failed')" in expired
     assert "audio_ready_at <= '2026-11-30 12:00:00'" in expired
-    assert "status IN ('failed', 'audio_expired')" in leftover
+    assert "status IN ('failed', 'audio_expired', 'transcribed')" in leftover
     assert "jsonb_array_length(source_recordings.audio_parts) > 0" in leftover
-    assert all("LIMIT 50" in w for w in (stale, expired, leftover))
+    assert all("LIMIT 50" in w for w in (stale, transcribing, expired, leftover))
 
 
 def _sweep_db(phases, gone=frozenset(), record=None):

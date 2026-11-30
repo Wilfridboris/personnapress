@@ -135,3 +135,60 @@ class UploadTarget(BaseModel):
 class UploadTargetsResponse(BaseModel):
     recording: RecordingResponse
     targets: list[UploadTarget]
+
+
+# ── Transcription (Story 31.3) ───────────────────────────────────────────────
+
+
+class TranscriptionStartRequest(BaseModel):
+    #: Optional ISO-639-1 language hint ("en"); improves accuracy and latency.
+    language: Optional[str] = Field(default=None, pattern=r"^[a-z]{2}$")
+
+
+class TranscriptionStatusResponse(BaseModel):
+    recording_id: uuid.UUID
+    #: The recording status (``transcribing``, ``transcribed``, ``transcription_failed``, ...).
+    recording_status: str
+    job_id: Optional[uuid.UUID] = None
+    #: ``pending``, ``in_progress``, ``complete``, ``failed``, or None before any run.
+    job_status: Optional[str] = None
+    parts_done: int = 0
+    parts_total: int = 0
+    failure_code: Optional[str] = None
+    #: Plain-language reason, safe to show.
+    failure_message: Optional[str] = None
+    transcript_available: bool = False
+    word_count: Optional[int] = None
+    language: Optional[str] = None
+
+
+class TranscriptWord(BaseModel):
+    #: Position in the whole transcript (stable; use it to page and to select ranges).
+    i: int
+    start: float
+    end: float
+    #: Display form with punctuation and casing.
+    text: str
+    #: Provider token (no punctuation).
+    raw: str
+
+
+class TranscriptSegmentResponse(BaseModel):
+    start: float
+    end: float
+    text: str
+    first_word: int
+
+
+class TranscriptResponse(BaseModel):
+    recording_id: uuid.UUID
+    provider: str
+    model: str
+    language: Optional[str] = None
+    duration_seconds: float
+    word_count: int
+    #: Index of the first word returned and of the next page (None at the end).
+    offset: int
+    next_offset: Optional[int] = None
+    words: list[TranscriptWord]
+    segments: list[TranscriptSegmentResponse]

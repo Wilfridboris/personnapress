@@ -7,6 +7,11 @@ State machine (``SourceRecording.status``)::
        └────── abandon / sweep ──────┴──> failed                  └─ retention sweep ─> audio_expired
     failed, audio_expired, created ──upload-targets──> audio_uploading (retry)
 
+    audio_ready ──start──> transcribing ──> transcribed (audio deleted)
+                                  └────────> transcription_failed ──retry──> transcribing
+    transcription_failed ── retention sweep ──> audio_expired
+    transcribing past TRANSCRIPTION_STALE_MINUTES ── sweep ──> transcription_failed
+
 A row is never left in ``created`` or ``audio_uploading``: the cleanup sweep
 fails uploads that have not finished after ``STALE_UPLOAD_HOURS``. Audio
 parts live in the private ``recording-audio`` bucket under
@@ -36,10 +41,21 @@ S = SourceRecordingStatus
 TRANSITIONS: dict[str, frozenset[str]] = {
     S.created.value: frozenset({S.audio_uploading.value, S.failed.value}),
     S.audio_uploading.value: frozenset({S.audio_uploading.value, S.audio_ready.value, S.failed.value}),
-    S.audio_ready.value: frozenset({S.audio_expired.value}),
+    S.audio_ready.value: frozenset({S.audio_expired.value, S.transcribing.value}),
     S.audio_expired.value: frozenset({S.audio_uploading.value}),
     S.failed.value: frozenset({S.audio_uploading.value}),
+    # Story 31.3: transcription. A failed transcription keeps its audio so a
+    # retry needs no re-upload, until the retention sweep expires it.
+    S.transcribing.value: frozenset({S.transcribed.value, S.transcription_failed.value}),
+    S.transcription_failed.value: frozenset({S.transcribing.value, S.audio_expired.value}),
+    S.transcribed.value: frozenset(),
 }
+
+#: Statuses from which a transcription may start (or be retried).
+TRANSCRIBABLE_STATUSES = frozenset({S.audio_ready.value, S.transcription_failed.value})
+
+#: Statuses whose untranscribed audio the retention sweep expires.
+RETAINED_AUDIO_STATUSES = frozenset({S.audio_ready.value, S.transcription_failed.value})
 
 #: Statuses in which an upload is in progress (swept when stale).
 IN_PROGRESS_STATUSES = frozenset({S.created.value, S.audio_uploading.value})
@@ -63,7 +79,9 @@ def transition(recording: SourceRecording, target: str, *, reason: str | None = 
     if not can_transition(recording.status, target):
         raise InvalidTransitionError(f"{recording.status} -> {target}")
     recording.status = target
-    recording.failure_reason = reason if target == S.failed.value else None
+    recording.failure_reason = (
+        reason if target in (S.failed.value, S.transcription_failed.value) else None
+    )
     if target == S.audio_ready.value:
         recording.audio_ready_at = utcnow()
     recording.updated_at = utcnow()
@@ -104,7 +122,8 @@ ReleaseReason = Literal["transcribed", "expired", "cancelled", "upload_timed_out
 async def release_recording_audio(recording: SourceRecording, *, reason: ReleaseReason) -> None:
     """Delete the recording's audio and update its bookkeeping (caller commits).
 
-    ``expired`` moves ``audio_ready`` to ``audio_expired``; ``cancelled`` and
+    ``expired`` moves ``audio_ready`` or ``transcription_failed`` to
+    ``audio_expired``; ``cancelled`` and
     ``upload_timed_out`` move an unfinished upload to ``failed``;
     ``transcribed`` and ``deleted`` leave the status alone.
     """
@@ -120,7 +139,7 @@ async def release_recording_audio(recording: SourceRecording, *, reason: Release
         ]
     if had_parts or recording.audio_ready_at:
         recording.audio_deleted_at = utcnow()
-    if reason == "expired" and recording.status == S.audio_ready.value:
+    if reason == "expired" and recording.status in RETAINED_AUDIO_STATUSES:
         transition(recording, S.audio_expired.value)
     elif reason in ("cancelled", "upload_timed_out") and recording.status in IN_PROGRESS_STATUSES:
         transition(recording, S.failed.value, reason=reason)

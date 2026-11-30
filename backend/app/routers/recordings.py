@@ -10,6 +10,9 @@ POST   /clients/{client_id}/recordings/{recording_id}/audio/parts/{index}/confir
 POST   /clients/{client_id}/recordings/{recording_id}/audio/complete   every part confirmed -> audio_ready
 POST   /clients/{client_id}/recordings/{recording_id}/audio/abandon    cancel: delete audio, -> failed
 DELETE /clients/{client_id}/recordings/{recording_id}                  delete row and audio
+POST   /clients/{client_id}/recordings/{recording_id}/transcription    start (or join) transcription (Story 31.3)
+GET    /clients/{client_id}/recordings/{recording_id}/transcription    job state, parts done, plain failure reason
+GET    /clients/{client_id}/recordings/{recording_id}/transcript       words by time range or page
 
 Only metadata and extracted audio reach the server; the video never does
 (D-2). The browser uploads audio straight to private storage with signed URLs
@@ -23,7 +26,7 @@ import math
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +35,7 @@ from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clients import get_client
 from app.db.repositories.models import Client, SourceRecording, SourceRecordingStatus, utcnow
+from app.db.repositories.source_transcripts import get_transcript_row
 from app.db.repositories.source_recordings import (
     count_recordings,
     get_recording,
@@ -48,6 +52,11 @@ from app.schemas.recording import (
     RecordingListResponse,
     RecordingMatchResponse,
     RecordingResponse,
+    TranscriptionStartRequest,
+    TranscriptionStatusResponse,
+    TranscriptResponse,
+    TranscriptSegmentResponse,
+    TranscriptWord,
     UploadTarget,
     UploadTargetsResponse,
 )
@@ -67,6 +76,18 @@ from app.services.recordings import (
     release_recording_audio,
     transition,
 )
+
+from app.services.transcription import UnknownTranscriptionProviderError
+from app.services.transcription.job import (
+    TranscriptionStartError,
+    count_done_parts,
+    get_latest_transcription_job,
+    plain_failure_message,
+    reap_if_stale,
+    start_transcription,
+)
+from app.services.transcription.store import StoredTranscript
+from app.workers.recording_transcription import run_recording_transcription
 
 logger = logging.getLogger(__name__)
 
@@ -559,6 +580,169 @@ async def delete_recording(
     # audio is gone (best effort; nothing references these objects any more).
     await delete_audio_objects(owner_client_id, rid)
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+
+
+# ── Transcription (Story 31.3) ───────────────────────────────────────────────
+
+_START_ERROR_STATUS = {
+    "ALREADY_TRANSCRIBED": 409,
+    "AUDIO_NOT_READY": 409,
+    "TRANSCRIPTION_LIMIT": 422,
+    "TRANSCRIPTION_UNAVAILABLE": 503,
+}
+
+#: Most words one transcript read returns.
+TRANSCRIPT_PAGE_MAX = 5000
+
+
+async def _transcription_status(db: AsyncSession, recording: SourceRecording) -> TranscriptionStatusResponse:
+    job = await get_latest_transcription_job(db, recording.id)
+    result = (job.result or {}) if job else {}
+    transcript = None
+    if recording.status == S.transcribed.value:
+        transcript = await get_transcript_row(db, recording.client_id, recording.id)
+    failure_code = None
+    if recording.status == S.transcription_failed.value:
+        failure_code = recording.failure_reason or result.get("failure_code") or "internal"
+    parts_total = int(result.get("parts_total") or recording.audio_part_count or 0)
+    if transcript is not None:
+        parts_done = parts_total
+    elif recording.status in (S.transcribing.value, S.transcription_failed.value):
+        parts_done = await count_done_parts(db, recording)
+    else:
+        parts_done = 0
+    return TranscriptionStatusResponse(
+        recording_id=recording.id,
+        recording_status=recording.status,
+        job_id=job.id if job else None,
+        job_status=job.status if job else None,
+        parts_done=min(parts_done, parts_total) if parts_total else parts_done,
+        parts_total=parts_total,
+        failure_code=failure_code,
+        failure_message=plain_failure_message(failure_code),
+        transcript_available=transcript is not None,
+        word_count=transcript.word_count if transcript else None,
+        language=transcript.language if transcript else None,
+    )
+
+
+@router.post(
+    "/{recording_id}/transcription",
+    response_model=TranscriptionStatusResponse,
+    status_code=http_status.HTTP_202_ACCEPTED,
+)
+async def start_recording_transcription(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    body: Optional[TranscriptionStartRequest] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> TranscriptionStatusResponse:
+    """Start transcription, or return the run already in progress (one per recording).
+
+    A retry after a failure resumes: parts already transcribed are not sent again.
+    """
+    recording = await _get_owned_recording(client_id, recording_id, current_user, db, for_update=True)
+    try:
+        job, created = await start_transcription(
+            db, recording, _user_id(current_user), language=body.language if body else None
+        )
+    except TranscriptionStartError as exc:
+        await db.commit()  # keeps a stale run that was reaped on the way
+        raise HTTPException(
+            status_code=_START_ERROR_STATUS.get(exc.code, 409), detail=_error(exc.code, exc.message)
+        )
+    except UnknownTranscriptionProviderError:
+        await db.rollback()
+        logger.error("transcription provider misconfigured")
+        raise HTTPException(
+            status_code=503,
+            detail=_error("TRANSCRIPTION_UNAVAILABLE", "Transcription is not available right now. Try again later."),
+        )
+    await db.commit()
+    if created:
+        background_tasks.add_task(run_recording_transcription, job.id)
+    return await _transcription_status(db, recording)
+
+
+@router.get("/{recording_id}/transcription", response_model=TranscriptionStatusResponse)
+async def get_recording_transcription(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> TranscriptionStatusResponse:
+    """Progress of the latest run. A run that died is failed here, never left transcribing."""
+    recording = await _get_owned_recording(client_id, recording_id, current_user, db)
+    if recording.status == S.transcribing.value:
+        recording = await _get_owned_recording(client_id, recording_id, current_user, db, for_update=True)
+        if await reap_if_stale(db, recording):
+            await db.commit()
+    return await _transcription_status(db, recording)
+
+
+@router.get("/{recording_id}/transcript", response_model=TranscriptResponse)
+async def get_recording_transcript(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    start_seconds: Optional[float] = Query(default=None, ge=0),
+    end_seconds: Optional[float] = Query(default=None, ge=0),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=2000, ge=1, le=TRANSCRIPT_PAGE_MAX),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> TranscriptResponse:
+    """Words of the transcript, optionally within ``[start_seconds, end_seconds)``, paged.
+
+    ``offset`` counts words from the first word of the range (or of the
+    transcript); ``next_offset`` continues the page. Each word's ``i`` is its
+    index in the whole transcript.
+    """
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    if start_seconds is not None and end_seconds is not None and end_seconds <= start_seconds:
+        raise HTTPException(
+            status_code=422, detail=_error("INVALID_RANGE", "The end of the range must be after its start.")
+        )
+    row = await get_transcript_row(db, client_id, recording_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail=_error("TRANSCRIPT_NOT_FOUND", "This recording has no transcript yet.")
+        )
+    transcript = StoredTranscript.from_columns(
+        row.words, row.segments, language=row.language, duration_seconds=row.duration_seconds
+    )
+    lo, hi = 0, len(transcript)
+    if start_seconds is not None or end_seconds is not None:
+        lo, hi = transcript.word_range(
+            start_seconds if start_seconds is not None else 0.0,
+            end_seconds if end_seconds is not None else float("inf"),
+        )
+    first = min(hi, lo + offset)
+    last = min(hi, first + limit)
+    words = [
+        TranscriptWord(
+            i=i, start=transcript.starts[i], end=transcript.ends[i], text=transcript.text[i], raw=transcript.raw[i]
+        )
+        for i in range(first, last)
+    ]
+    segments = [
+        TranscriptSegmentResponse(start=s.start, end=s.end, text=s.text, first_word=s.first_word)
+        for s in transcript.segments
+        if first <= s.first_word < last or (words and s.start <= words[0].start < s.end)
+    ]
+    return TranscriptResponse(
+        recording_id=recording_id,
+        provider=row.provider,
+        model=row.model,
+        language=row.language,
+        duration_seconds=row.duration_seconds,
+        word_count=row.word_count,
+        offset=first - lo,
+        next_offset=(last - lo) if last < hi else None,
+        words=words,
+        segments=segments,
+    )
 
 
 __all__ = ["router"]

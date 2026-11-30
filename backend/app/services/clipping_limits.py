@@ -46,6 +46,9 @@ class ClippingLimits:
     max_audio_parts: int
     #: Longest single audio part, in seconds.
     max_audio_part_seconds: int
+    #: Transcribed seconds allowed per calendar month (UTC) across the
+    #: user's Clients; None means no limit. Placeholder until Story 31.11.
+    monthly_transcription_seconds: int | None = None
 
 
 DEFAULT_CLIPPING_LIMITS = ClippingLimits(
@@ -53,7 +56,26 @@ DEFAULT_CLIPPING_LIMITS = ClippingLimits(
     max_audio_part_bytes=20_000_000,
     max_audio_parts=64,
     max_audio_part_seconds=900,
+    monthly_transcription_seconds=20 * 60 * 60,
 )
+
+# ── Transcription job (Story 31.3) ───────────────────────────────────────────
+
+#: Parts sent to the provider at once. The API host only streams bytes (no
+#: audio processing); three keeps memory under 3 x 20 MB and stays far below
+#: whisper-1's rate limits.
+TRANSCRIPTION_CONCURRENCY = 3
+#: Attempts per part (the first try plus retries) for retryable failures.
+TRANSCRIPTION_MAX_ATTEMPTS = 4
+#: Backoff before retry n (1-based): base * 2 ** (n - 1), capped, plus up to
+#: 25 percent jitter; a provider Retry-After is honoured up to the cap.
+TRANSCRIPTION_BACKOFF_BASE_SECONDS = 2.0
+TRANSCRIPTION_BACKOFF_CAP_SECONDS = 30.0
+#: Hard bound on one job run; finished parts are kept for the retry.
+TRANSCRIPTION_JOB_TIMEOUT_SECONDS = 45 * 60
+#: A transcribing recording whose job has not finished this long after it
+#: started is failed by the sweep or the next status read (the worker died).
+TRANSCRIPTION_STALE_MINUTES = 50
 
 #: Uploads that have not finished after this many hours are failed by the
 #: sweep (signed upload URLs are valid for 2 hours).
