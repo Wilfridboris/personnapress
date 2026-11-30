@@ -1,0 +1,168 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
+import { campaignMediaApi, campaignVideosApi } from "@/lib/api";
+import { isSingleVideoPostFormat } from "@/lib/types";
+import type { CampaignPostFormatState, VideoAsset } from "@/lib/types";
+
+vi.mock("@/lib/api", () => ({
+  campaignVideosApi: { list: vi.fn() },
+  campaignMediaApi: { setSelection: vi.fn() },
+  APIError: class APIError extends Error {
+    status: number;
+    constructor(message: string, _code = "", status = 0) {
+      super(message);
+      this.status = status;
+    }
+  },
+}));
+
+function video(id: string, fits: boolean, messages: string[] = []): VideoAsset {
+  return {
+    id,
+    status: "ready",
+    url: `https://store.example/${id}.mp4`,
+    filename: `${id}.mp4`,
+    created_at: "2026-11-30T00:00:00Z",
+    expires_at: null,
+    metadata: {
+      duration_seconds: 30,
+      width: 1080,
+      height: 1920,
+      rotation: 0,
+      container: "mp4",
+      video_codec: "h264",
+      audio_codec: "aac",
+      frame_rate: 30,
+      byte_size: 20_000_000,
+      has_audio: true,
+    },
+    fits: [{ platform: "instagram", post_format: "reel", label: "Instagram Reel", fits, messages, blocker: null }],
+  };
+}
+
+function leg(overrides: Partial<CampaignPostFormatState> = {}): CampaignPostFormatState {
+  return {
+    platform: "instagram",
+    post_format: "reel",
+    available_formats: ["feed", "carousel", "story", "reel"],
+    locked: false,
+    content: { caption: "Saved caption", share_to_feed: true },
+    media_refs: ["v1"],
+    validation: { valid: true, messages: [] },
+    ...overrides,
+  } as CampaignPostFormatState;
+}
+
+function renderPicker(state: CampaignPostFormatState, readOnly = false) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return render(
+    <LegVideoPicker campaignId="c1" platform="instagram" platformLabel="Instagram" formatState={state} readOnly={readOnly} />,
+    { wrapper },
+  );
+}
+
+describe("LegVideoPicker (Story 29.4)", () => {
+  beforeEach(() => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({
+      items: [video("v1", true), video("v2", false, ["This video is 20 minutes long. Instagram Reels can be at most 15 minutes long."])],
+      upload_limits: {} as never,
+      formats: [],
+    });
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(leg());
+  });
+
+  it("knows which formats take one video", () => {
+    expect(isSingleVideoPostFormat("reel")).toBe(true);
+    expect(isSingleVideoPostFormat("story")).toBe(false);
+  });
+
+  it("lists the ready videos with their fit for this format and saves a choice", async () => {
+    renderPicker(leg());
+    const first = await screen.findByRole("radio", { name: /v1\.mp4/ });
+    expect(first).toBeChecked();
+    expect(screen.getByText("Fits this Instagram Reel.")).toBeInTheDocument();
+    expect(screen.getByText("Does not fit this Instagram Reel.")).toBeInTheDocument();
+    expect(screen.getByText(/can be at most 15 minutes long/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: /v2\.mp4/ }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", { items: [{ media_item_id: "v2" }] }),
+    );
+  });
+
+  it("saves the caption and the Feed choice with the current video", async () => {
+    renderPicker(leg());
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    const save = screen.getByRole("button", { name: "Save caption" });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "New words" } });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", {
+        items: [{ media_item_id: "v1" }],
+        caption: "New words",
+      }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also show this Reel in the Instagram Feed/ }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", {
+        items: [{ media_item_id: "v1" }],
+        share_to_feed: false,
+      }),
+    );
+  });
+
+  it("shows plain checks from the API and a save error", async () => {
+    vi.mocked(campaignMediaApi.setSelection).mockRejectedValueOnce(new Error("boom"));
+    renderPicker(leg({ validation: { valid: false, messages: ["An Instagram Reel needs exactly one video."] } }));
+    expect(screen.getByText("An Instagram Reel needs exactly one video.")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("radio", { name: /v2\.mp4/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The video choice could not be saved. Try again.");
+  });
+
+  it("is read-only at the Approval Gate", async () => {
+    renderPicker(leg({ content: { caption: "Final words", share_to_feed: false } }), true);
+    expect(await screen.findByText("v1.mp4")).toBeInTheDocument();
+    expect(screen.getByText("Final words")).toBeInTheDocument();
+    expect(screen.getByText("Shown in the Reels tab only.")).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save caption" })).toBeNull();
+  });
+
+  it("never resends a chosen video that is gone and says so", async () => {
+    renderPicker(leg({ media_refs: ["removed"] }));
+    expect(await screen.findByText(/The video chosen for this Instagram Reel is no longer available/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "Edited" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save caption" }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", { items: [], caption: "Edited" }),
+    );
+  });
+
+  it("blocks saving a caption over the limit", async () => {
+    renderPicker(leg());
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "a".repeat(2201) } });
+    expect(screen.getByRole("button", { name: "Save caption" })).toBeDisabled();
+    expect(screen.getByText(/over the limit, shorten it to save/)).toBeInTheDocument();
+  });
+
+  it("hides the Feed choice for a leg without it", async () => {
+    renderPicker(leg({ content: { caption: "x" } }));
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("says so when no video is ready", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({ items: [], upload_limits: {} as never, formats: [] });
+    renderPicker(leg({ media_refs: [] }));
+    expect(await screen.findByText(/No video is ready yet/)).toBeInTheDocument();
+  });
+});

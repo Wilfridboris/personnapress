@@ -75,7 +75,7 @@ def test_publish_readiness_and_messages():
     )
 
     assert MEDIA_SELECTION_FORMATS == frozenset(
-        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story}
+        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel}
     )
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True
@@ -1266,7 +1266,7 @@ async def test_get_post_formats_exposes_media_fields():
     assert state.media_refs == ["m1"]
     assert (state.media_limits.min_items, state.media_limits.max_items) == (2, 10)
     assert state.publish_ready is True
-    assert state.publishable_formats == ["feed", "carousel", "story"]
+    assert state.publishable_formats == ["feed", "carousel", "story", "reel"]
     # Story 28.3: per-image text is Instagram alt text, capped at 1,000.
     assert state.media_limits.slide_caption_max_chars == 1000
     assert "alt text" in state.media_limits.slide_caption_hint

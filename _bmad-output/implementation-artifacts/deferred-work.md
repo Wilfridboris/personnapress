@@ -1527,3 +1527,23 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - No single test drives worker, APScheduler and engine together; they are covered in parts (engine with the fake platform, workers with mocks). Reason: no APScheduler or Postgres harness.
 - `set_publish_meta`, `clear_publish_meta` and `list_legs_with_continuation` are verified by compiling SQL only; run them against a live Postgres before the first format story ships. Reason: no live-Postgres harness.
 - Continuation state writes are not predicated on the claim token in SQL (the engine renews the claim right before each write). Reason: same lease model as `set_publish_progress`; a token predicate on every writer is a wider change.
+
+## Story 29.4: Publish Instagram Reel (2026-11-30)
+
+### Needs live account verification (Story 29.4)
+
+- Publish a real Reel end to end from a Business account through Facebook Login for Business (`instagram_basic`, `instagram_content_publish`, `pages_read_engagement`): container from our public `campaign-videos` URL, status IN_PROGRESS then FINISHED, `media_publish`, and `media_product_type` reading back REELS.
+- `share_to_feed=false` keeps the Reel out of the Feed grid (Meta says the setting does not guarantee placement).
+- Container creation and status reads with the token in an `Authorization: Bearer` header (the POST body no longer carries `access_token` for the Reel call).
+- Real processing time for long or large Reels against the 300 s maximum wait from the constraint-map (Meta's "once a minute for at most 5 minutes" guidance). If real Reels take longer, raise `max_wait_seconds` for `(instagram, reel)` in `video_constraints.py` (the only place it may live).
+- The error subcodes 2207026, 2207042, 2207020 and 2207003 arrive with `error_subcode` as an integer in the body as the error-code reference shows.
+- A probe of real encoder output (iPhone MOV, Premiere MP4) passes the Reel fit and Instagram accepts it (carried over from 29.2).
+
+### Other deferred items (Story 29.4)
+
+- Container ERROR reason: the status read asks only for `status_code`, so an ERROR shows a generic plain message. Reason: reading the container `status` field (Meta's error detail) needs a live check of its wording before it is shown or mapped.
+- A container that reads PUBLISHED during the status wait (an earlier publish whose answer was lost) fails with "already published, check your profile" and is not captured. Reason: the status read carries no media id; same behaviour as the 28.3 and 28.6 image paths, and the engine's attempt marker already stops a second publish. A read of recent media to recover the id needs live verification.
+- No cover image or `thumb_offset` choice: Instagram uses the first frame. Reason: no cover-image upload or frame picker exists; add with the 29.11 preview if users ask.
+- A Reel caption typed but not saved in `LegVideoPicker` is lost on leaving the page or switching format (it is outside the feed editors' dirty state). Reason: the picker saves per action like `MediaItemsManager`; a shared unsaved-changes guard for all leg editors is a wider change.
+- The publish and schedule HTTP routes and the approve action are not tested with a Reel; the shared `validate_campaign_for_publish` and the review state builder are. Reason: those routes are unchanged and call the same function; a route-level test harness for every format is a wider change.
+

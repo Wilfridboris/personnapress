@@ -59,9 +59,16 @@ from app.schemas.campaign import (
     MediaItemResponse,
     SetMediaSelectionRequest,
 )
-from app.schemas.content_schemas import CarouselContent, parse_content, validate_content
-from app.services.post_formats import available_formats, is_media_selection_format
+from app.schemas.content_schemas import CarouselContent, ReelContent, parse_content, validate_content
+from app.services.post_formats import (
+    available_formats,
+    is_media_selection_format,
+    is_single_video_format,
+    media_post_subject,
+    selection_media_types,
+)
 from app.services.pre_publish_validation import media_count_violation
+from app.services.video_publish import publish_activity
 
 logger = logging.getLogger(__name__)
 
@@ -292,13 +299,25 @@ async def set_post_media_selection(
             status_code=422,
             detail=_error(
                 "MEDIA_FORMAT_REQUIRED",
-                "Images can only be selected for a Carousel, Multi-image, or Story post.",
+                "Images can only be selected for a Carousel, Multi-image, or Story post, and a video for a Reel.",
             ),
         )
     if _status_value(leg.status) == CampaignPostStatus.published.value:
         raise HTTPException(
             status_code=409,
             detail=_error("MEDIA_LOCKED", "Images cannot change after publishing."),
+        )
+    activity = publish_activity(leg)
+    if activity and activity.get("in_flight"):
+        # Story 29.4: the video, caption and Feed choice are part of the
+        # platform container being processed; an edit now would start a
+        # second container. Wait for the result first.
+        raise HTTPException(
+            status_code=409,
+            detail=_error(
+                "MEDIA_PUBLISH_IN_PROGRESS",
+                "This post is being published. Wait for the result before changing it.",
+            ),
         )
 
     not_in_pool = HTTPException(
@@ -320,6 +339,15 @@ async def set_post_media_selection(
             detail=_error("MEDIA_DUPLICATE", "Each image can be added to a post only once."),
         )
 
+    single_video = is_single_video_format(platform, active)
+    if single_video and len(ids) > 1:
+        # Epic 29: a Reel holds exactly one video.
+        raise HTTPException(
+            status_code=422,
+            detail=_error(
+                "MEDIA_COUNT_EXCEEDED", f"{media_post_subject(platform, active)} needs exactly one video."
+            ),
+        )
     over_max = media_count_violation(platform, active, len(ids))
     if over_max is not None:
         raise HTTPException(status_code=422, detail=_error("MEDIA_COUNT_EXCEEDED", over_max))
@@ -328,36 +356,66 @@ async def set_post_media_selection(
     found_by_id = {str(item.id): item for item in found}
     if any(media_id not in found_by_id for media_id in ids):
         raise not_in_pool
-    if any((found_by_id[media_id].media_type or "image") != "image" for media_id in ids):
+    allowed = selection_media_types(platform, active)
+    if any((found_by_id[media_id].media_type or "image") not in allowed for media_id in ids):
+        if allowed == frozenset({"video"}):
+            raise HTTPException(
+                status_code=422,
+                detail=_error("MEDIA_NOT_VIDEO", "This post takes a video. Choose one of the campaign's videos."),
+            )
         raise HTTPException(
             status_code=422,
             detail=_error("MEDIA_NOT_IMAGE", "Only images can be added to this post."),
         )
+    for media_id in ids:
+        item = found_by_id[media_id]
+        meta = getattr(item, "meta", None)
+        meta = meta if isinstance(meta, dict) else {}
+        if getattr(item, "media_type", None) == "video" and meta.get("status") != "ready":
+            # A pending upload cannot be published; choose it once it is checked.
+            raise HTTPException(
+                status_code=422,
+                detail=_error(
+                    "MEDIA_VIDEO_NOT_READY",
+                    "This video is still uploading. Choose it again once it is ready.",
+                ),
+            )
 
+    existing = None
+    if leg.content:
+        try:
+            existing = parse_content(PostFormat(active), leg.content)
+        except Exception:
+            existing = None
     if body.caption is not None:
         caption = body.caption
     else:
-        caption = ""
-        if leg.content:
-            try:
-                existing = parse_content(PostFormat(active), leg.content)
-                if isinstance(existing, CarouselContent):
-                    caption = existing.caption
-            except Exception:
-                caption = ""
+        caption = existing.caption if isinstance(existing, CarouselContent) else ""
 
-    content = validate_content(
-        PostFormat(active),
-        {
-            "caption": caption,
-            "slides": [
-                {"caption": item.caption}
-                if item.caption and item.caption.strip()
-                else {}
-                for item in body.items
-            ],
-        },
-    )
+    if single_video:
+        # A Reel (Story 29.4) has a caption and the share_to_feed choice, and
+        # no per-item text.
+        share_to_feed = (
+            body.share_to_feed
+            if body.share_to_feed is not None
+            else (existing.share_to_feed if isinstance(existing, ReelContent) else True)
+        )
+        content = validate_content(
+            PostFormat(active), {"caption": caption, "share_to_feed": share_to_feed}
+        )
+    else:
+        content = validate_content(
+            PostFormat(active),
+            {
+                "caption": caption,
+                "slides": [
+                    {"caption": item.caption}
+                    if item.caption and item.caption.strip()
+                    else {}
+                    for item in body.items
+                ],
+            },
+        )
     set_media_selection(leg, media_refs=ids, content=content)
     db.add(leg)
     await db.commit()

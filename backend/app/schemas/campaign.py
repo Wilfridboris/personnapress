@@ -295,6 +295,9 @@ class SetMediaSelectionRequest(BaseModel):
 
     ``items`` is the full ordered selection (it replaces the previous one).
     ``caption`` replaces the post caption when present; omitted keeps it.
+    ``share_to_feed`` (Story 29.4, Reel legs only) replaces the Reel's choice to
+    also show in the Feed; omitted keeps it. Ignored for every other format.
     """
     items: list[MediaSelectionItem] = Field(default_factory=list, max_length=_MEDIA_SELECTION_MAX_ITEMS)
     caption: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)
+    share_to_feed: Optional[bool] = None

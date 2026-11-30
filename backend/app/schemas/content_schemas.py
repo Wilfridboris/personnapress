@@ -26,9 +26,10 @@ from app.db.repositories.models import PostFormat
 # Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
 # multi_image share ``CarouselContent`` (Story 28.2); 3 = story uses
 # ``StoryContent`` (Story 28.6).
-CONTENT_SCHEMA_VERSION: int = 4
+CONTENT_SCHEMA_VERSION: int = 5
 # 4 = document uses ``DocumentContent`` (Story 28.9): the AD-13 ``title, text``
 # shape plus ordered ``slides`` rendered into the LinkedIn Document PDF.
+# 5 = reel uses ``ReelContent`` (Story 29.4): a caption plus ``share_to_feed``.
 
 
 class UnsupportedFormatError(Exception):
@@ -154,6 +155,21 @@ class StoryContent(CarouselContent):
     """
 
 
+class ReelContent(CarouselContent):
+    """Reel content (Story 29.4, AD-13 ``text, caption?``), key ``reel``.
+
+    ``caption`` is the Reel caption (Instagram: up to 2,200 characters, from
+    ``platform_limits.HARD_LIMITS``) and may be empty. ``share_to_feed`` True
+    (the default) shows the Reel in the Feed and Reels tabs, False only in the
+    Reels tab. The one video lives in ``media_refs``, never in ``content``.
+    ``slides`` is inherited so the shared media selection route works; a Reel
+    stores none and publishes no per-item text. Facebook Reels (29.6) reuse
+    this model.
+    """
+
+    share_to_feed: bool = True
+
+
 class DocumentSlide(BaseModel):
     """One slide of a LinkedIn Document (Story 28.9): a heading and its body."""
 
@@ -210,6 +226,7 @@ CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
     PostFormat.carousel: CarouselContent,
     PostFormat.multi_image: CarouselContent,
     PostFormat.story: StoryContent,
+    PostFormat.reel: ReelContent,
 }
 
 

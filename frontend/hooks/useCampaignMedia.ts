@@ -60,11 +60,19 @@ export function useSetMediaSelection(campaignId: string) {
       platform,
       items,
       caption,
+      shareToFeed,
     }: {
       platform: string;
       items: MediaSelectionItem[];
       caption?: string;
-    }) => campaignMediaApi.setSelection(campaignId, platform, { items, ...(caption !== undefined ? { caption } : {}) }),
+      /** Reel legs only (Story 29.4): also show the Reel in the Feed. */
+      shareToFeed?: boolean;
+    }) =>
+      campaignMediaApi.setSelection(campaignId, platform, {
+        items,
+        ...(caption !== undefined ? { caption } : {}),
+        ...(shareToFeed !== undefined ? { share_to_feed: shareToFeed } : {}),
+      }),
     onSuccess: (state: CampaignPostFormatState) => {
       queryClient.setQueryData<{ posts: CampaignPostFormatState[] } | undefined>(
         postFormatsKey(campaignId),

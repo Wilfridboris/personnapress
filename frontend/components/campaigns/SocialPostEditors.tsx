@@ -14,8 +14,9 @@ import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
 import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
+import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
-import { isMediaPostFormat } from "@/lib/types";
+import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
 import type { CampaignPostFormatState, PostFormat, PollContent, ThreadContent } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
@@ -166,7 +167,7 @@ export const SocialPostEditors = forwardRef<
   async function handleSelectFormat(platform: string, format: PostFormat) {
     // A switch into a media format seeds its caption from the saved feed text,
     // so persist unsaved feed edits first.
-    if (isMediaPostFormat(format) && isDirty && !readOnly) {
+    if ((isMediaPostFormat(format) || isSingleVideoPostFormat(format)) && isDirty && !readOnly) {
       const saved = await handleSave();
       if (!saved) return;
     }
@@ -218,6 +219,8 @@ export const SocialPostEditors = forwardRef<
   const linkedinIsDrafting = !readOnly && linkedinIsPoll && !!linkedinDraftJobId && !linkedinHasDraft;
   const instagramFormatState = formatStateFor("instagram");
   const instagramIsMedia = isMediaPostFormat(instagramFormatState?.post_format);
+  // Instagram Reel (Story 29.4): one of the Campaign's videos, chosen in the leg video picker.
+  const instagramIsVideo = isSingleVideoPostFormat(instagramFormatState?.post_format);
   // Facebook Page image Story (Story 28.7) is a media format edited in the
   // Media Items manager, like the Instagram Story.
   const facebookFormatState = formatStateFor("facebook_page");
@@ -625,7 +628,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="instagram">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={instagramIsMedia ? undefined : "instagram-caption"}
+              htmlFor={instagramIsMedia || instagramIsVideo ? undefined : "instagram-caption"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="instagram" className="size-3" color="mono" aria-hidden="true" />
@@ -643,7 +646,15 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("instagram", format)}
             />
           )}
-          {instagramIsMedia && instagramFormatState ? (
+          {instagramIsVideo && instagramFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="instagram"
+              platformLabel="Instagram"
+              formatState={instagramFormatState}
+              readOnly={readOnly}
+            />
+          ) : instagramIsMedia && instagramFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="instagram"

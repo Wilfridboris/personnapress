@@ -192,10 +192,14 @@ def test_unknown_pair_blocks():
     assert not video_constraints_complete("instagram", "video")
 
 
-def test_no_video_format_is_selectable_yet():
+def test_only_shipped_video_formats_are_selectable():
+    # Story 29.4 made the Instagram Reel selectable; every other video-only
+    # format stays unselectable until its own story ships it.
+    shipped = {("instagram", PostFormat.reel.value)}
     for platform, formats in VALID_FORMATS_BY_PLATFORM.items():
         values = {f.value for f in formats}
-        assert not (values & VIDEO_ONLY_FORMATS), platform
+        unshipped = {v for v in values & VIDEO_ONLY_FORMATS if (platform, v) not in shipped}
+        assert not unshipped, platform
     assert PostFormat.carousel not in VALID_FORMATS_BY_PLATFORM["threads"]
 
 

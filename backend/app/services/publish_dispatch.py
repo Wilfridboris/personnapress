@@ -35,6 +35,7 @@ from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
 from app.integrations import supabase_storage
 from app.integrations import twitter as twitter_integration
+from app.services import video_publish
 from app.services.document_render import DOCUMENT_BUCKET as DOCUMENT_STORAGE_BUCKET
 from app.services.platform_limits import (
     LINKEDIN_DOCUMENT_MAX_BYTES,
@@ -530,6 +531,129 @@ async def instagram_story_step(
     raise ValueError(f"unknown instagram story step action: {action}")
 
 
+# Instagram video containers (Story 29.4 Reel; reused by 29.5 video Story).
+# Meta's status codes while a video is processed: IN_PROGRESS (keep waiting),
+# FINISHED (ready to publish), ERROR, EXPIRED, PUBLISHED. The durable engine
+# (Story 29.3) polls the ``status`` action; the wait policy (60 s cadence, 300 s
+# maximum) comes from the constraint-map, never from here.
+_INSTAGRAM_VIDEO_PENDING = frozenset({"IN_PROGRESS", ""})
+_INSTAGRAM_VIDEO_FAILED_BY_KIND: dict[str, dict[str, str]] = {
+    "reel": {
+        "ERROR": (
+            "Instagram could not process the Reel video, so it was not posted. "
+            "Check that the video fits the Reel rules and publish again."
+        ),
+        "EXPIRED": "The Instagram Reel expired before it was published. Publish it again.",
+        "PUBLISHED": (
+            "This Instagram Reel was already published. Check your Instagram "
+            "profile before publishing again."
+        ),
+    },
+    "story": {
+        "ERROR": (
+            "Instagram could not process the Story video, so it was not posted. "
+            "Check that the video fits the Story rules and publish again."
+        ),
+        "EXPIRED": "The Instagram Story expired before it was published. Publish it again.",
+        "PUBLISHED": (
+            "This Instagram Story was already published. Check your Instagram "
+            "profile before publishing again."
+        ),
+    },
+}
+
+
+class InstagramVideoProcessingError(video_publish.ProcessingFailedError):
+    """Instagram reported a video container it will never publish (Story 29.4).
+
+    A ``ProcessingFailedError`` (a definite failure, so the engine clears the
+    continuation) carrying the Graph ``container_status``, so the publisher
+    drops dead containers on ERROR or EXPIRED (FN-3) exactly as for images.
+    """
+
+    def __init__(self, message: str, *, container_status: str):
+        super().__init__("instagram", message)
+        self.container_status = container_status
+
+
+async def instagram_video_container_status(
+    creation_id: str, access_token: str, *, kind: str
+) -> PublishStepResult:
+    """ONE status read of an Instagram video container for the durable wait.
+
+    Returns ``processing_pending`` while Instagram is still processing,
+    ``processing_ready`` on FINISHED, and raises ``InstagramVideoProcessingError``
+    with a plain message on ERROR, EXPIRED, or PUBLISHED.
+    """
+    failed = _INSTAGRAM_VIDEO_FAILED_BY_KIND[kind]
+    try:
+        status = await meta_integration.get_instagram_container_status(creation_id, access_token)
+    except PlatformError as exc:
+        # A temporary read failure (5xx, 429) is not a processing result: keep
+        # waiting; the policy's maximum wait still bounds it. A clear 4xx
+        # (an expired token, a deleted container) fails the publish.
+        if (exc.status_code or 0) >= 500 or exc.status_code == 429:
+            logger.warning("Instagram video container status read failed with %s; still waiting", exc.status_code)
+            return video_publish.processing_pending(creation_id)
+        raise
+    except httpx.TransportError:
+        logger.warning("Instagram video container status read did not complete; still waiting")
+        return video_publish.processing_pending(creation_id)
+    if status in _INSTAGRAM_CONTAINER_READY:
+        return video_publish.processing_ready(creation_id, status_code=status)
+    if status in failed:
+        raise InstagramVideoProcessingError(failed[status], container_status=status)
+    if status in _INSTAGRAM_VIDEO_PENDING:
+        return video_publish.processing_pending(creation_id)
+    # An unknown status is not a failure Meta documents: keep waiting, the
+    # policy's maximum wait still bounds it.
+    logger.warning("Instagram video container status unknown: %s", status)
+    return video_publish.processing_pending(creation_id)
+
+
+@register_step(Platform.instagram.value, PostFormat.reel)
+async def instagram_reel_step(
+    action: str,
+    access_token: str,
+    instagram_user_id: str,
+    video_url: Optional[str] = None,
+    caption: str = "",
+    share_to_feed: bool = True,
+    creation_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of an Instagram Reel publish (Story 29.4, PULL recipe of 29.3).
+
+    One registered step for ``(instagram, reel)`` dispatching on ``action``,
+    each action ONE thin integration call:
+
+    - ``container``: create the ``media_type=REELS`` container from the public
+      ``video_url`` with the caption and ``share_to_feed``.
+    - ``status``: one container status read (``processing_wait`` step).
+    - ``publish``: publish ``creation_id``; the ref is the Instagram media id.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "container":
+        if not video_url:
+            raise ValueError("instagram reel container step needs a video_url")
+        ref = await meta_integration.create_instagram_reel_container(
+            instagram_user_id, access_token, video_url, caption, share_to_feed
+        )
+        return PublishStepResult(ref=ref)
+    if action == "status":
+        if not creation_id:
+            raise ValueError("instagram reel status step needs a creation_id")
+        return await instagram_video_container_status(creation_id, access_token, kind="reel")
+    if action == "publish":
+        if not creation_id:
+            raise ValueError("instagram reel publish step needs a creation_id")
+        ref = await meta_integration.publish_instagram_container(
+            instagram_user_id, access_token, creation_id
+        )
+        return PublishStepResult(ref=ref)
+    raise ValueError(f"unknown instagram reel step action: {action}")
+
+
 async def _reconcile_instagram_container_publish(
     action: str = "", access_token: str = "", creation_id: Optional[str] = None, **_ignored
 ) -> Optional[ReconcileResult]:
@@ -556,6 +680,7 @@ async def _reconcile_instagram_container_publish(
 
 register_reconcile(Platform.instagram.value, PostFormat.carousel)(_reconcile_instagram_container_publish)
 register_reconcile(Platform.instagram.value, PostFormat.story)(_reconcile_instagram_container_publish)
+register_reconcile(Platform.instagram.value, PostFormat.reel)(_reconcile_instagram_container_publish)
 
 
 @register_step(Platform.facebook_page.value, PostFormat.story)

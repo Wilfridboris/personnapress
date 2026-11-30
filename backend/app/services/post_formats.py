@@ -5,7 +5,7 @@ The selector endpoint and PATCH route both read from here; the frontend never
 hardcodes its own list but fetches it via ``GET /campaigns/{id}/post-formats``.
 
 Scope: X offers Feed, Poll, Thread, and Multi-image; LinkedIn offers Feed,
-Multi-image, and Poll (Story 28.8); Instagram offers Feed, Carousel, and Story (Story 28.6); every other social platform is
+Multi-image, and Poll (Story 28.8); Instagram offers Feed, Carousel, Story (Story 28.6), and Reel (Story 29.4); every other social platform is
 Feed-only; non-social platforms (blog/site destinations) have no selectable
 Post Format at all and return an empty list.
 
@@ -13,7 +13,7 @@ A selectable format is not necessarily publishable yet: ``carousel`` and
 ``multi_image`` are selectable from Story 28.2 so a user can build the ordered
 media selection; carousel publishes from Story 28.3, X multi_image from 28.4,
 LinkedIn multi_image from 28.5, Instagram story from 28.6, and Facebook Page
-story from 28.7. Until a future format is listed in
+story from 28.7, and Instagram reel from 29.4. Until a future format is listed in
 ``PUBLISHABLE_FORMATS_BY_PLATFORM``, the publish and schedule gate rejects it
 and the dispatcher marks the leg failed, so it is never silently published as
 a feed post.
@@ -25,7 +25,7 @@ from app.db.repositories.models import PostFormat, Platform
 VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
     Platform.x.value: [PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image],
     Platform.linkedin.value: [PostFormat.feed, PostFormat.multi_image, PostFormat.poll, PostFormat.document],
-    Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story],
+    Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story, PostFormat.reel],
     Platform.facebook_page.value: [PostFormat.feed, PostFormat.story],
     Platform.threads.value: [PostFormat.feed],
 }
@@ -35,8 +35,21 @@ VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
 # (Story 28.6) is a one-image selection; the same ``story`` key serves the
 # Instagram and Facebook image Stories and later video Stories.
 MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
-    {PostFormat.carousel, PostFormat.multi_image, PostFormat.story}
+    {PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel}
 )
+
+# (platform, format) pairs whose selection is exactly ONE ready video item
+# (Epic 29). The selection PUT accepts a video only for these pairs (and for the
+# pairs in ``VIDEO_OR_IMAGE_PAIRS``); every other media format takes images
+# only. 29.4 adds the Instagram Reel; 29.6 (Facebook Reel) and 29.10 (Threads
+# video) add theirs here. A count of one is structural, not a video limit, so
+# it lives here and not in the constraint-map.
+SINGLE_VIDEO_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {(Platform.instagram.value, PostFormat.reel.value)}
+)
+# Pairs whose one selected item may be an image OR a video (a Story: 29.5
+# Instagram, 29.7 Facebook). Empty until those stories land.
+VIDEO_OR_IMAGE_PAIRS: frozenset[tuple[str, str]] = frozenset()
 
 # Formats the dispatcher can actually publish today, per platform. Feed
 # everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image
@@ -52,7 +65,9 @@ PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.linkedin.value: frozenset(
         {PostFormat.feed, PostFormat.multi_image, PostFormat.poll, PostFormat.document}
     ),
-    Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.story}),
+    Platform.instagram.value: frozenset(
+        {PostFormat.feed, PostFormat.carousel, PostFormat.story, PostFormat.reel}
+    ),
     Platform.facebook_page.value: frozenset({PostFormat.feed, PostFormat.story}),
     Platform.threads.value: frozenset({PostFormat.feed}),
 }
@@ -75,6 +90,7 @@ FORMAT_DISPLAY_NAMES: dict[str, str] = {
     PostFormat.carousel.value: "Carousel",
     PostFormat.multi_image.value: "Multi-image",
     PostFormat.story.value: "Story",
+    PostFormat.reel.value: "Reel",
 }
 
 # Subject phrases for media-count messages, with the right article for how the
@@ -85,6 +101,7 @@ _MEDIA_POST_SUBJECTS: dict[tuple[str, str], str] = {
     (Platform.linkedin.value, PostFormat.multi_image.value): "A LinkedIn Multi-image post",
     (Platform.instagram.value, PostFormat.story.value): "An Instagram Story",
     (Platform.facebook_page.value, PostFormat.story.value): "A Facebook Story",
+    (Platform.instagram.value, PostFormat.reel.value): "An Instagram Reel",
 }
 
 
@@ -156,3 +173,27 @@ def media_post_subject(platform: str, post_format) -> str:
     if subject is not None:
         return subject
     return f"A {platform_display_name(platform)} {format_display_name(value)} post"
+
+
+def selection_media_types(platform: str, post_format) -> frozenset[str]:
+    """The ``media_items.media_type`` values a leg's selection may hold (Epic 29).
+
+    ``{"video"}`` for a single-video format (an Instagram Reel), ``{"image",
+    "video"}`` for a Story that also takes a video, ``{"image"}`` otherwise.
+    """
+    key = (platform, _format_value(post_format))
+    if key in SINGLE_VIDEO_PAIRS:
+        return frozenset({"video"})
+    if key in VIDEO_OR_IMAGE_PAIRS:
+        return frozenset({"image", "video"})
+    return frozenset({"image"})
+
+
+def is_single_video_format(platform: str, post_format) -> bool:
+    """True when the leg publishes exactly one video (an Instagram Reel, Story 29.4)."""
+    return (platform, _format_value(post_format)) in SINGLE_VIDEO_PAIRS
+
+
+def takes_video(platform: str, post_format) -> bool:
+    """True when the leg's selection may hold a video."""
+    return "video" in selection_media_types(platform, post_format)

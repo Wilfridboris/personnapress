@@ -17,7 +17,7 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
-export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story" | "document";
+export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story" | "document" | "reel";
 
 /** LinkedIn Document content (Story 28.9): a title, the post text, and ordered slides. */
 export interface DocumentSlide {
@@ -69,6 +69,26 @@ export const MEDIA_POST_FORMATS: readonly MediaPostFormat[] = ["carousel", "mult
 
 export function isMediaPostFormat(format: string | null | undefined): format is MediaPostFormat {
   return (MEDIA_POST_FORMATS as readonly string[]).includes(format ?? "");
+}
+
+/**
+ * Formats whose post is exactly one of the Campaign's videos (Epic 29): the
+ * Instagram Reel (Story 29.4); Facebook Reel (29.6) reuses it. Their leg uses
+ * the video picker, never the image Media Items manager.
+ */
+export type SingleVideoPostFormat = Extract<PostFormat, "reel">;
+
+export const SINGLE_VIDEO_POST_FORMATS: readonly SingleVideoPostFormat[] = ["reel"];
+
+export function isSingleVideoPostFormat(format: string | null | undefined): format is SingleVideoPostFormat {
+  return (SINGLE_VIDEO_POST_FORMATS as readonly string[]).includes(format ?? "");
+}
+
+/** Reel content (Story 29.4): the caption and whether the Reel also shows in the Feed. */
+export interface ReelContent {
+  caption: string;
+  share_to_feed?: boolean;
+  slides?: null;
 }
 
 /**
@@ -258,7 +278,7 @@ export interface CampaignPostFormatState {
   available_formats: PostFormat[];
   locked: boolean;
   /** Rich-format drafted content (Story 27.7), present once drafting completes. */
-  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | Record<string, never> | null;
+  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | ReelContent | Record<string, never> | null;
   status?: string | null;
   /** In-flight format_generation job to poll, when a draft is running. */
   job_id?: string | null;

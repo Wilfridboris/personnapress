@@ -46,6 +46,13 @@ vi.mock("@/components/campaigns/MediaItemsManager", () => ({
     </div>
   ),
 }));
+vi.mock("@/components/campaigns/LegVideoPicker", () => ({
+  LegVideoPicker: ({ platform, readOnly }: { platform: string; readOnly?: boolean }) => (
+    <div data-testid={`leg-video-${platform}`}>
+      video picker {platform} {readOnly ? "read-only" : "editable"}
+    </div>
+  ),
+}));
 vi.mock("@/components/campaigns/MediaFormatPreview", () => ({
   MediaFormatPreview: ({ platform, checks }: { platform: string; checks?: string }) => (
     <div data-testid={`media-preview-${platform}`}>media preview {platform} {checks}</div>
@@ -750,6 +757,43 @@ describe("SocialPostEditors", () => {
       expect(campaignsApi.patch).toHaveBeenCalledWith(
         "camp-1",
         expect.objectContaining({ linkedin_post: "latest LinkedIn text" })
+      );
+      const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
+      const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];
+      expect(patchOrder).toBeLessThan(switchOrder);
+    });
+
+    it("renders the leg video picker for an Instagram Reel, editable and read-only (Story 29.4)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "reel" }) as never);
+      const { unmount } = renderEditors({ metaContext: { instagram: true } });
+      expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("editable");
+      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-instagram")).toBeNull();
+      unmount();
+
+      renderEditors({ metaContext: { instagram: true }, readOnly: true });
+      expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("read-only");
+      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+    });
+
+    it("saves dirty feed edits before switching Instagram into a Reel", async () => {
+      const states = mediaStates();
+      states.posts[0].available_formats = ["feed", "carousel", "reel"];
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(states as never);
+      vi.mocked(campaignsApi.patch).mockResolvedValueOnce({} as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ metaContext: { instagram: true }, initialInstagramCaption: "old" });
+
+      fireEvent.change(await screen.findByLabelText("Instagram caption content"), {
+        target: { value: "latest caption" },
+      });
+      const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
+      fireEvent.click(within(ig).getByRole("radio", { name: "Reel" }));
+
+      await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "reel"));
+      expect(campaignsApi.patch).toHaveBeenCalledWith(
+        "camp-1",
+        expect.objectContaining({ instagram_caption: "latest caption" })
       );
       const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
       const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];

@@ -300,6 +300,102 @@ async def create_instagram_story_container(
     return container_id
 
 
+# Instagram video containers (Story 29.4 Reel, Story 29.5 video Story). Verified
+# 2026-11-30 against the IG User Media reference
+# (https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media,
+# no page date, API v27.0) and the content publishing guide
+# (https://developers.facebook.com/docs/instagram-platform/content-publishing, no page date):
+# a Reel container is ``media_type=REELS`` with a public ``video_url`` (Meta
+# pulls it), optional ``caption`` (2,200 characters), ``share_to_feed`` (true:
+# Feed and Reels tabs; false: Reels tab only), ``thumb_offset`` (cover frame in
+# milliseconds, default 0) or ``cover_url``, and ``audio_name``. The status is
+# read with ``get_instagram_container_status`` and published with
+# ``publish_instagram_container``. Error subcodes from the Graph error-code
+# reference (https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/error-codes):
+# 2207026 unsupported video format, 2207042 daily publishing limit reached,
+# 2207020 media expired, 2207003 download timed out. The token goes in the
+# Authorization header, never the URL or the logged body (FN-2).
+INSTAGRAM_VIDEO_SUBCODE_MESSAGES: dict[int, str] = {
+    2207026: (
+        "Instagram does not accept this video file. Upload an MP4 or MOV video "
+        "with H.264 or HEVC video and AAC sound, then publish again."
+    ),
+    2207042: (
+        "This Instagram account reached its daily publishing limit. Try publishing "
+        "again tomorrow."
+    ),
+    2207020: "The Instagram video expired before it was published. Publish it again.",
+    2207003: "Instagram could not download the video in time. Try publishing again.",
+}
+
+
+class InstagramMediaRefusedError(PlatformError):
+    """Instagram refused a video container with a known error subcode.
+
+    ``message`` is already plain language (from
+    ``INSTAGRAM_VIDEO_SUBCODE_MESSAGES``), so publishers show it as is.
+    """
+
+    def __init__(self, status_code: int, message: str, subcode: int):
+        super().__init__("instagram", status_code, message)
+        self.subcode = subcode
+
+
+def _graph_error_subcode(resp: httpx.Response) -> Optional[int]:
+    try:
+        body = resp.json()
+    except Exception:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    subcode = error.get("error_subcode") if isinstance(error, dict) else None
+    return subcode if isinstance(subcode, int) and not isinstance(subcode, bool) else None
+
+
+def _instagram_video_error(resp: httpx.Response) -> PlatformError:
+    subcode = _graph_error_subcode(resp)
+    if subcode in INSTAGRAM_VIDEO_SUBCODE_MESSAGES:
+        return InstagramMediaRefusedError(resp.status_code, INSTAGRAM_VIDEO_SUBCODE_MESSAGES[subcode], subcode)
+    return PlatformError("instagram", resp.status_code, _extract_error(resp))
+
+
+async def create_instagram_reel_container(
+    instagram_user_id: str,
+    page_access_token: str,
+    video_url: str,
+    caption: str,
+    share_to_feed: bool = True,
+) -> str:
+    """Create a Reel container (``media_type=REELS``) from a public video URL.
+
+    Story 29.4. ONE call; Instagram pulls ``video_url`` itself and processes it
+    asynchronously, so the container is published only after its status reads
+    FINISHED. No cover option is sent: Instagram uses the first frame
+    (``thumb_offset`` default 0). Returns the container id.
+    """
+    data = {
+        "media_type": "REELS",
+        "video_url": video_url,
+        "caption": caption or "",
+        "share_to_feed": "true" if share_to_feed else "false",
+    }
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{instagram_user_id}/media",
+            data=data,
+            headers=_bearer(page_access_token),
+        )
+    if resp.status_code != 200:
+        raise _instagram_video_error(resp)
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    container_id = body.get("id", "") if isinstance(body, dict) else ""
+    if not container_id:
+        raise PlatformError("instagram", 200, "reel container creation returned no id")
+    return container_id
+
+
 async def get_instagram_container_status(container_id: str, page_access_token: str) -> str:
     """Return a container's ``status_code`` (FINISHED, IN_PROGRESS, ERROR, EXPIRED, PUBLISHED)."""
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -325,7 +421,9 @@ async def publish_instagram_container(
             data={"creation_id": creation_id, "access_token": page_access_token},
         )
     if resp.status_code != 200:
-        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+        # Known subcodes (daily limit, expired media) read as plain messages
+        # (Story 29.4); any other error keeps Meta's text.
+        raise _instagram_video_error(resp)
     media_id = resp.json().get("id", "")
     if not media_id:
         raise PlatformError("instagram", 200, "media_publish returned no id")

@@ -63,6 +63,7 @@ from app.services.publish_dispatch import (
     INSTAGRAM_DEAD_CONTAINER_STATUSES,
     InstagramCarouselError,
     InstagramPublishError,
+    InstagramVideoProcessingError,
     LinkedInDocumentError,
     LinkedInMultiImageError,
     LinkedInPublishError,
@@ -94,6 +95,7 @@ from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
+from app.integrations.meta import InstagramMediaRefusedError
 from app.integrations import threads_auth as threads_auth_integration
 from app.integrations import twitter as twitter_integration
 from app.integrations import webflow as webflow_integration
@@ -2040,6 +2042,287 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
         return await _fail(_IG_STORY_UNEXPECTED)
 
 
+async def _resolve_selected_video(
+    db: AsyncSession,
+    campaign,
+    media_refs: list,
+    *,
+    missing_reason: str,
+    not_video_reason: str,
+    not_ready_reason: str,
+    count_reason: str,
+) -> tuple[Optional[object], Optional[str]]:
+    """Resolve a video leg's ONE selected item to its ready ``media_items`` row (Epic 29).
+
+    Returns ``(item, None)`` or ``(None, plain reason)``: a missing or
+    malformed ref, a non-video item, or a video that is not ``ready``. Shared by
+    every PULL video publisher (29.4 Reel, 29.5 video Story, 29.6/29.7 Facebook
+    ``file_url``, 29.10 Threads). The fit to the platform's video rules is
+    checked at approval and in the publish gate, never here at fire time.
+    """
+    if len(media_refs) != 1:
+        return None, count_reason
+    try:
+        item_id = UUID(str(media_refs[0]))
+    except (TypeError, ValueError):
+        return None, missing_reason
+    items = await get_media_items_by_ids(db, campaign.id, [item_id])
+    item = items[0] if items else None
+    if item is None or not (item.url or "").strip():
+        return None, missing_reason
+    if (item.media_type or "image") != "video":
+        return None, not_video_reason
+    meta = item.meta if isinstance(item.meta, dict) else {}
+    if meta.get("status") != "ready":
+        return None, not_ready_reason
+    return item, None
+
+
+async def _active_instagram_reel_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Instagram leg when its ONE active format is reel, else None (Story 29.4)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.instagram.value, PostFormat.reel)
+
+
+# Instagram Reel (Story 29.4). Same 24-hour container expiry as images, so
+# unpublished Reel progress older than 23 hours is rebuilt.
+_IG_REEL_STEP_PREFIX = "ig_reel_"
+_IG_REEL_PUBLISH_PREFIX = "ig_reel_publish_"
+
+_IG_REEL_VIDEO_MISSING = "The video in this Instagram Reel is no longer available. Choose a video again."
+_IG_REEL_NOT_VIDEO = "An Instagram Reel needs a video. Choose one of the campaign's videos."
+_IG_REEL_NOT_READY = "The video for this Instagram Reel is not ready yet. Wait until the upload is checked, then publish."
+_IG_REEL_COUNT = "An Instagram Reel needs exactly one video."
+_IG_REEL_NO_CONNECTION = (
+    "The Instagram connection is missing details PersonnaPress needs to publish. "
+    "Reconnect Instagram in Connections, then publish again."
+)
+_IG_REEL_UNEXPECTED = "Instagram Reel publishing failed unexpectedly. Try publishing again."
+_IG_REEL_FORMAT_CHANGED = "This Instagram post is no longer a Reel. Review it and publish again."
+# The Graph API value that marks a published media object as a Reel.
+_IG_REEL_PRODUCT_TYPE = "REELS"
+
+
+def _reel_fingerprint(
+    media_id: str, video_url: str, instagram_user_id: str, caption: str, share_to_feed: bool
+) -> str:
+    """Short stable hash of the account, the video, and the container options.
+
+    The caption and ``share_to_feed`` are part of the Reel container, so an
+    edit to either builds a new container instead of publishing the old one.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(
+        f"{instagram_user_id}\x1d{media_id}\x1f{video_url}\x1e{caption}\x1c{int(bool(share_to_feed))}".encode("utf-8")
+    )
+    return hasher.hexdigest()[:12]
+
+
+def build_instagram_reel_step_calls(
+    *,
+    access_token: str,
+    instagram_user_id: str,
+    media_id: str,
+    video_url: str,
+    caption: str,
+    share_to_feed: bool,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for an Instagram Reel (Story 29.4, PULL recipe).
+
+    ``container`` (Instagram pulls the public ``video_url``), the durable
+    ``status`` wait (``processing_wait``: polled by the engine within the
+    constraint-map policy, continued by the same job when Instagram needs
+    longer), then ``publish`` (``non_idempotent``). Tokens live only in kwargs,
+    never in step names, recorded progress, or logs.
+    """
+    fingerprint = _reel_fingerprint(media_id, video_url, instagram_user_id, caption, share_to_feed)
+    base = {"access_token": access_token, "instagram_user_id": instagram_user_id}
+    container = f"{_IG_REEL_STEP_PREFIX}container_{fingerprint}"
+    return [
+        {
+            "name": container,
+            "kwargs": {
+                **base, "action": "container", "video_url": video_url,
+                "caption": caption, "share_to_feed": bool(share_to_feed),
+            },
+        },
+        {
+            "name": f"{_IG_REEL_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"creation_id": container},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_IG_REEL_PUBLISH_PREFIX}{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"creation_id": container},
+            "non_idempotent": True,
+        },
+    ]
+
+
+def prune_instagram_reel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a Reel retry may safely resume from (24-hour container expiry)."""
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_IG_REEL_PUBLISH_PREFIX,
+        reuse_window=_INSTAGRAM_CONTAINER_REUSE_WINDOW,
+    )
+
+
+def _instagram_media_permalink_resolver(access_token: str, campaign_id, *, expected_product_type: str, label: str):
+    """Permalink resolver that also reads ``media_product_type`` (Stories 28.6 and 29.4).
+
+    A published Reel reads back with ``media_type`` VIDEO, so Meta's guide says
+    to request ``media_product_type`` (REELS) to tell it apart. A different
+    value is logged, never fatal: the media is live and must be captured.
+    """
+
+    async def _resolve(media_id: str) -> Optional[str]:
+        details = await meta_integration.fetch_instagram_media_details(media_id, access_token)
+        product_type = details.get("media_product_type")
+        if product_type and product_type != expected_product_type:
+            logger.warning(
+                "Instagram %s read back with media_product_type=%s campaign=%s media_id=%s",
+                label, product_type, campaign_id, media_id,
+            )
+        return details.get("permalink")
+
+    return _resolve
+
+
+async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_leg) -> str:
+    """Publish an active Instagram Reel leg through the durable engine (Story 29.4).
+
+    Lock first (FN-10): re-read the leg under a row lock, stamp a publish that
+    is already recorded (this plan or an earlier one) instead of posting again,
+    then re-check the business rules on the LOCKED row (one video, caption
+    length), resolve the ready video, prune stale or out-of-plan progress, and
+    run ``run_resumable_publish`` with ``build_instagram_reel_step_calls``.
+    The video's fit to the Reel rules was checked at approval and in the
+    publish gate, never here at fire time (AD-9).
+
+    Returns ``"success"``, ``"already_published"``, ``"processing"`` (the job
+    continues later), another engine token, or a plain failure reason after
+    marking the leg ``failed``. Writes ``campaign_posts`` only (media id,
+    permalink, ``published``); never a ``PublishedPost``. Tokens are never
+    logged or recorded.
+    """
+    platform = Platform.instagram.value
+    fmt = PostFormat.reel.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(reel_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("Instagram Reel blocked campaign=%s: row changed", campaign.id)
+        return _IG_REEL_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else reel_leg
+    if _is_published(source):
+        return "already_published"
+
+    access_token = creds.get("page_access_token", "")
+    resolver = _instagram_media_permalink_resolver(
+        access_token, campaign.id, expected_product_type=_IG_REEL_PRODUCT_TYPE, label="Reel"
+    )
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_IG_REEL_PUBLISH_PREFIX,
+        require_ref=True, permalink_resolver=resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    instagram_user_id = creds.get("instagram_user_id")
+    if not instagram_user_id or not access_token:
+        logger.warning("Instagram Reel blocked campaign=%s: connection details missing", campaign.id)
+        return await _fail(_IG_REEL_NO_CONNECTION)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.reel, content)
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_IG_REEL_VIDEO_MISSING,
+            not_video_reason=_IG_REEL_NOT_VIDEO,
+            not_ready_reason=_IG_REEL_NOT_READY,
+            count_reason=_IG_REEL_COUNT,
+        )
+        if missing is not None:
+            logger.warning("Instagram Reel blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_instagram_reel_step_calls(
+            access_token=access_token,
+            instagram_user_id=instagram_user_id,
+            media_id=str(item.id),
+            video_url=item.url,
+            caption=parsed.caption or "",
+            share_to_feed=parsed.share_to_feed,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_instagram_reel_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.reel,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except InstagramVideoProcessingError as pe:
+        # ERROR, EXPIRED, or PUBLISHED from the status wait: already plain.
+        logger.error("Instagram Reel publish failed campaign=%s: %s", campaign.id, pe.message)
+        await _discard_dead_instagram_containers(
+            db, campaign, pe, fmt=fmt, step_prefix=_IG_REEL_STEP_PREFIX,
+            publish_prefix=_IG_REEL_PUBLISH_PREFIX,
+        )
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError, InstagramMediaRefusedError) as pe:
+        # Plain messages PersonnaPress words itself (a timed-out wait, a
+        # refused video with a known Meta subcode).
+        logger.error("Instagram Reel publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error("Instagram Reel publish failed campaign=%s: %s", campaign.id, reason)
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "Instagram Reel publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_IG_REEL_UNEXPECTED)
+
+
 async def _active_facebook_story_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
     """Return the Facebook Page leg when its ONE active format is story, else None (Story 28.7)."""
     return await _active_leg_with_format(db, campaign_id, Platform.facebook_page.value, PostFormat.story)
@@ -3944,6 +4227,11 @@ async def dispatch_publish_for_platform(
             # Fire-and-forget capture (AD-A4 / AD-A10): never raises, never rolls back publish.
             await _capture_linkedin_post(db, campaign, li_post_urn)
         elif platform == "instagram":
+            # An active Reel leg (Story 29.4) is checked first: it routes through
+            # the durable video engine and never falls through to a feed post.
+            reel_leg = await _active_instagram_reel_leg(db, campaign_id)
+            if reel_leg is not None:
+                return {platform: await _publish_instagram_reel(db, campaign, creds, reel_leg)}
             # An active carousel leg (Story 28.3) routes through the resumable
             # engine before the legacy feed logic, so it never also posts a feed
             # image.
@@ -4229,6 +4517,13 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 last_linkedin_publish_time = asyncio.get_running_loop().time()
 
             elif platform == "instagram":
+                # An active Reel leg (Story 29.4) is checked first: it routes
+                # through the durable video engine and never falls through to
+                # a feed post.
+                reel_leg = await _active_instagram_reel_leg(db, campaign_id)
+                if reel_leg is not None:
+                    results[platform] = await _publish_instagram_reel(db, campaign, creds, reel_leg)
+                    continue
                 # An active carousel leg (Story 28.3) routes through the
                 # resumable engine before the legacy feed logic, so it never
                 # also posts a feed image.

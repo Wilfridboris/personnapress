@@ -249,7 +249,7 @@ export const campaignMediaApi = {
   setSelection: (
     campaignId: string,
     platform: string,
-    body: { items: MediaSelectionItem[]; caption?: string },
+    body: { items: MediaSelectionItem[]; caption?: string; share_to_feed?: boolean },
   ) =>
     apiFetch<CampaignPostFormatState>(
       `/campaigns/${campaignId}/post-formats/${encodeURIComponent(platform)}/media`,

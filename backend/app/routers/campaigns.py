@@ -27,7 +27,7 @@ from app.db.repositories.campaign_posts import (
     list_campaign_posts_for_campaign,
     set_post_format,
 )
-from app.db.repositories.media_items import ensure_media_item_for_url
+from app.db.repositories.media_items import ensure_media_item_for_url, get_media_items_by_ids
 from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job, PostFormat
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.schemas.content_schemas import validate_content
@@ -82,6 +82,8 @@ from app.services.post_formats import (
     is_format_publishable,
     is_format_valid,
     is_media_selection_format,
+    is_single_video_format,
+    selection_media_types,
     platform_display_name,
 )
 from app.services.pre_publish_validation import media_file_violations, media_file_warnings, validate_post
@@ -1036,6 +1038,19 @@ async def set_campaign_post_format(
         # ref so the two stay index-aligned.
         # An image-only Story (Story 28.6) shows no caption, so it is seeded
         # empty; the platform text stays on the campaign for the feed format.
+        # Epic 29: a switch into a media format keeps only the refs that format
+        # can hold (a Reel takes one video, a Carousel images only), so a
+        # video never lands in an image selection and an image never in a Reel.
+        if previous_format != active and active != document and is_media_selection_format(active):
+            old_refs = [str(r) for r in (row.media_refs if isinstance(row.media_refs, list) else [])]
+            if old_refs:
+                kept = await _refs_for_format(db, campaign_id, platform, active, old_refs)
+                if kept != old_refs:
+                    row.media_refs = kept
+                    if row.content:
+                        row.content = {}
+                    db.add(row)
+
         if is_media_selection_format(active) and not row.content:
             refs = row.media_refs if isinstance(row.media_refs, list) else []
             seed_caption = (
@@ -1043,13 +1058,14 @@ async def set_campaign_post_format(
                 if media_text_supported(platform, active)
                 else ""
             )
-            row.content = validate_content(
-                PostFormat(active),
-                {
-                    "caption": seed_caption,
-                    "slides": [{} for _ in refs],
-                },
-            )
+            if is_single_video_format(platform, active):
+                # A Reel (Story 29.4) reuses the caption a feed publish would
+                # use (the Client-voice ``instagram_caption``), so no separate
+                # drafting job runs; it shows in the Feed too by default.
+                seed = {"caption": seed_caption, "share_to_feed": True}
+            else:
+                seed = {"caption": seed_caption, "slides": [{} for _ in refs]}
+            row.content = validate_content(PostFormat(active), seed)
             db.add(row)
         await db.commit()
     except Exception:
@@ -1069,6 +1085,23 @@ async def set_campaign_post_format(
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
     )
+
+
+async def _refs_for_format(
+    db: AsyncSession, campaign_id: uuid.UUID, platform: str, post_format: str, refs: list[str]
+) -> list[str]:
+    """Drop the refs whose media type the format's selection refuses, keeping order (Epic 29)."""
+    allowed = selection_media_types(platform, post_format)
+    ids: list[uuid.UUID] = []
+    for ref in refs:
+        try:
+            ids.append(uuid.UUID(str(ref)))
+        except (TypeError, ValueError):
+            continue
+    items = await get_media_items_by_ids(db, campaign_id, ids) if ids else []
+    types = {str(item.id): (item.media_type or "image") for item in items}
+    # An unknown ref is kept: the publish checks report a missing item plainly.
+    return [ref for ref in refs if str(ref) not in types or types[str(ref)] in allowed]
 
 
 async def _ensure_format_job(

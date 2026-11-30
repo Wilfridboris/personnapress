@@ -158,8 +158,8 @@ def test_validate_post_empty_poll_or_thread_is_not_drafted():
 
 
 def test_validate_post_unregistered_format_does_not_raise():
-    # reel has no registered content schema; this layer stays silent.
-    assert validate_post("instagram", PostFormat.reel, {"any": "thing"}) == []
+    # video has no registered content schema; this layer stays silent.
+    assert validate_post("x", PostFormat.video, {"any": "thing"}) == []
 
 
 def test_validate_post_malformed_shape_does_not_raise():
