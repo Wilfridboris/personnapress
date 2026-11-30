@@ -6,6 +6,7 @@ Threads uses graph.threads.com/v1.0 (a separate host per the official Threads AP
 import asyncio
 import logging
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -17,6 +18,24 @@ logger = logging.getLogger(__name__)
 META_API_VERSION = "v25.0"
 META_GRAPH_BASE = f"https://graph.facebook.com/{META_API_VERSION}"
 THREADS_GRAPH_BASE = "https://graph.threads.com/v1.0"
+
+
+def _bearer(access_token: str) -> dict[str, str]:
+    """Send a Graph token in the Authorization header, never in the URL (FN-2).
+
+    httpx and error messages print the full request URL; a header stays out
+    of both. Graph API reads (graph.facebook.com) accept a Bearer token
+    (Instagram Content Publishing docs). Token-exchange calls and the Threads
+    host still take the token as a parameter.
+    """
+    return {"Authorization": f"Bearer {access_token}"}
+
+
+def _strip_access_token(url: str) -> str:
+    """Drop any ``access_token`` from a Graph ``paging.next`` URL before following it."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "access_token"]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 # Instagram permission names for the Facebook Login for Business flow (Story 28.1,
 # resolves OQ-4). Verified 2026-11-30 against
@@ -129,8 +148,8 @@ async def discover_accounts(long_lived_user_token: str) -> list[dict]:
             f"{META_GRAPH_BASE}/me/accounts",
             params={
                 "fields": "instagram_business_account{id,username},name,id,access_token",
-                "access_token": long_lived_user_token,
             },
+            headers=_bearer(long_lived_user_token),
         )
     if resp.status_code != 200:
         body = resp.json() if resp.content else {}
@@ -167,7 +186,8 @@ async def publish_instagram_feed_post(
         async with httpx.AsyncClient(timeout=15.0) as client:
             status_resp = await client.get(
                 f"{META_GRAPH_BASE}/{container_id}",
-                params={"fields": "status_code", "access_token": page_access_token},
+                params={"fields": "status_code"},
+                headers=_bearer(page_access_token),
             )
         if status_resp.status_code != 200:
             raise PlatformError("instagram", status_resp.status_code, _extract_error(status_resp))
@@ -284,7 +304,8 @@ async def get_instagram_container_status(container_id: str, page_access_token: s
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.get(
             f"{META_GRAPH_BASE}/{container_id}",
-            params={"fields": "status_code", "access_token": page_access_token},
+            params={"fields": "status_code"},
+            headers=_bearer(page_access_token),
         )
     if resp.status_code != 200:
         raise PlatformError("instagram", resp.status_code, _extract_error(resp))
@@ -475,7 +496,8 @@ async def fetch_facebook_story_url(
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 f"{META_GRAPH_BASE}/{page_id}/stories",
-                params={"fields": "post_id,url", "access_token": page_access_token},
+                params={"fields": "post_id,url"},
+                headers=_bearer(page_access_token),
             )
             for page_number in range(_FACEBOOK_STORY_READBACK_MAX_PAGES):
                 if resp.status_code != 200:
@@ -491,7 +513,10 @@ async def fetch_facebook_story_url(
                 next_url = paging.get("next") if isinstance(paging, dict) else None
                 if not next_url or page_number == _FACEBOOK_STORY_READBACK_MAX_PAGES - 1:
                     break
-                resp = await client.get(next_url)
+                if urlsplit(next_url).hostname != "graph.facebook.com":
+                    # The Bearer header only ever goes to the Graph host.
+                    break
+                resp = await client.get(_strip_access_token(next_url), headers=_bearer(page_access_token))
         logger.warning("fetch_facebook_story_url story not listed post_id=%s", post_id)
     except Exception:
         logger.warning("fetch_facebook_story_url failed for post_id=%s", post_id, exc_info=True)
@@ -574,7 +599,8 @@ async def fetch_facebook_permalink(post_id: str, page_access_token: str) -> Opti
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 f"{META_GRAPH_BASE}/{post_id}",
-                params={"fields": "permalink_url", "access_token": page_access_token},
+                params={"fields": "permalink_url"},
+                headers=_bearer(page_access_token),
             )
         if resp.status_code == 200:
             return resp.json().get("permalink_url")
@@ -590,7 +616,8 @@ async def fetch_instagram_permalink(media_id: str, page_access_token: str) -> Op
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 f"{META_GRAPH_BASE}/{media_id}",
-                params={"fields": "permalink", "access_token": page_access_token},
+                params={"fields": "permalink"},
+                headers=_bearer(page_access_token),
             )
         if resp.status_code == 200:
             return resp.json().get("permalink")
@@ -613,7 +640,8 @@ async def fetch_instagram_media_details(media_id: str, page_access_token: str) -
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 f"{META_GRAPH_BASE}/{media_id}",
-                params={"fields": "permalink,media_product_type", "access_token": page_access_token},
+                params={"fields": "permalink,media_product_type"},
+                headers=_bearer(page_access_token),
             )
         if resp.status_code == 200:
             body = resp.json()
@@ -657,10 +685,8 @@ async def discover_threads_user_id(
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 f"{META_GRAPH_BASE}/{instagram_user_id}",
-                params={
-                    "fields": "threads_user_id",
-                    "access_token": long_lived_user_token,
-                },
+                params={"fields": "threads_user_id"},
+                headers=_bearer(long_lived_user_token),
             )
         if resp.status_code != 200:
             logger.warning(

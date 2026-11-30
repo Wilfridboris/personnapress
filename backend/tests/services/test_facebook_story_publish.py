@@ -816,20 +816,45 @@ async def test_fetch_story_url_requests_fields_and_follows_paging():
     from app.integrations import meta
 
     pages = [
-        _resp(200, {"data": ["junk", {"post_id": "other", "url": "u"}], "paging": {"next": "https://graph/next"}}),
+        _resp(
+            200,
+            {
+                "data": ["junk", {"post_id": "other", "url": "u"}],
+                "paging": {"next": "https://graph.facebook.com/v25.0/page-1/stories?after=c1&access_token=tok"},
+            },
+        ),
         _resp(200, {"data": [{"post_id": "story-1", "url": STORY_URL}]}),
     ]
     calls = []
 
     class _Paged(_FakeClient):
-        async def get(self, url, params=None, **kwargs):
-            calls.append((url, params))
+        async def get(self, url, params=None, headers=None, **kwargs):
+            calls.append((url, params, headers))
             return pages[len(calls) - 1]
 
     with patch("app.integrations.meta.httpx.AsyncClient", _Paged):
         assert await meta.fetch_facebook_story_url("page-1", "tok", "story-1") == STORY_URL
-    assert calls[0][1]["fields"] == "post_id,url"
-    assert calls[1][0] == "https://graph/next"
+    assert calls[0][1] == {"fields": "post_id,url"}
+    # FN-2: the token rides in the header, and is stripped from the paging URL.
+    assert calls[0][2] == {"Authorization": "Bearer tok"}
+    assert calls[1][0] == "https://graph.facebook.com/v25.0/page-1/stories?after=c1"
+    assert calls[1][2] == {"Authorization": "Bearer tok"}
+
+
+async def test_fetch_story_url_never_follows_paging_off_the_graph_host():
+    from app.integrations import meta
+
+    pages = [_resp(200, {"data": [], "paging": {"next": "https://evil.example/next"}})]
+    calls = []
+
+    class _Paged(_FakeClient):
+        async def get(self, url, params=None, headers=None, **kwargs):
+            calls.append(url)
+            return pages[len(calls) - 1]
+
+    with patch("app.integrations.meta.httpx.AsyncClient", _Paged):
+        assert await meta.fetch_facebook_story_url("page-1", "tok", "story-1") is None
+    assert len(calls) == 1
 
 
 async def test_rate_limit_maps_to_plain_reason():

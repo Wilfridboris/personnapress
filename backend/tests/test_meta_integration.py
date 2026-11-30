@@ -7,6 +7,8 @@ import pytest
 import httpx
 from fastapi import HTTPException
 
+from app.core.safe_fetch import FetchedMedia
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -837,6 +839,8 @@ async def test_dispatch_publish_instagram_platform_independence():
         patch("app.services.publishing.twitter_integration.create_tweet_with_media", AsyncMock()),
         patch("app.services.publishing._refresh_x_token_if_needed",
               AsyncMock(return_value={"access_token": "x_tok"})),
+        patch("app.services.publishing.fetch_media",
+              AsyncMock(return_value=FetchedMedia(data=b"fake_image_bytes", content_type="image/png"))),
         patch("httpx.AsyncClient") as mock_http_cls,
     ):
         mock_http = AsyncMock()

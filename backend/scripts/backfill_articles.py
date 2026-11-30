@@ -13,11 +13,13 @@ import logging
 
 from sqlalchemy import select
 
+from app.core.logging_setup import quiet_http_client_loggers
 from app.db.connection import get_session_context
 from app.db.repositories.models import Article, Campaign, CampaignStatus
 from app.services.articles import create_or_update_article_from_campaign
 
 logging.basicConfig(level=logging.INFO)
+quiet_http_client_loggers()
 logger = logging.getLogger(__name__)
 
 

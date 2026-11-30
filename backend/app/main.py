@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.core.config import settings
+from app.core.logging_setup import quiet_http_client_loggers
 from app.core.rate_limit import limiter
 from app.routers import analytics, articles, auth, campaign_media, campaigns, clients, files, health, images, jobs, publishing, roadmaps, subscriptions, voice, webhooks
 from app.routers.public_articles import public_app
@@ -20,6 +21,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+# httpx logs full request URLs at INFO; keep tokens out of the logs (FN-2).
+quiet_http_client_loggers()
 logger = logging.getLogger(__name__)
 
 

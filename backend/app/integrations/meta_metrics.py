@@ -240,7 +240,8 @@ async def _fetch_facebook(client, post, creds: dict, now: datetime) -> MetricSna
     token = creds["page_access_token"]
     resp = await client.get(
         f"{META_GRAPH_BASE}/{post.platform_post_id}/insights",
-        params={"metric": _FB_METRICS, "access_token": token},
+        params={"metric": _FB_METRICS},
+        headers={"Authorization": f"Bearer {token}"},
     )
     raw = _safe_json(resp)
 
@@ -269,7 +270,8 @@ async def _fetch_facebook(client, post, creds: dict, now: datetime) -> MetricSna
     try:
         obj_resp = await client.get(
             f"{META_GRAPH_BASE}/{post.platform_post_id}",
-            params={"fields": "comments.summary(true),shares", "access_token": token},
+            params={"fields": "comments.summary(true),shares"},
+            headers={"Authorization": f"Bearer {token}"},
         )
         if obj_resp.status_code == 200:
             obj_data = _safe_json(obj_resp)
@@ -394,7 +396,8 @@ async def _fetch_instagram(client, post, creds: dict, now: datetime) -> MetricSn
     token = creds["page_access_token"]
     resp = await client.get(
         f"{META_GRAPH_BASE}/{post.platform_post_id}/insights",
-        params={"metric": _IG_METRICS, "access_token": token},
+        params={"metric": _IG_METRICS},
+        headers={"Authorization": f"Bearer {token}"},
     )
     raw = _safe_json(resp)
 
