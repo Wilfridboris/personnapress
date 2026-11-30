@@ -608,6 +608,35 @@ async def test_edited_selection_before_retry_rebuilds_containers():
     assert all(r["ref"] not in {"c1", "c2", "c3"} for r in leg.meta["publish_progress"])
 
 
+@pytest.mark.parametrize("dead", ["ERROR", "EXPIRED"])
+async def test_retry_after_dead_container_with_unchanged_selection_rebuilds_containers(dead):
+    """FN-3: an ERROR or EXPIRED parent is never polled again on retry."""
+    leg, pool, _ = _three_image_leg()
+    failing = _meta_mocks()
+    failing["get_instagram_container_status"] = AsyncMock(return_value=dead)
+    result, repo = await _run_publisher(leg, pool, failing)
+    assert result in {
+        "Instagram could not process the carousel images.",
+        "The Instagram carousel expired before it was published.",
+    }
+    # The dead containers were dropped before the failure was recorded.
+    assert leg.meta["publish_progress"] == []
+
+    retry = _meta_mocks(item_refs=("d1", "d2", "d3"))
+    retry["create_instagram_carousel_container"] = AsyncMock(return_value="parent-2")
+    result, _ = await _run_publisher(leg, pool, retry, repo=repo)
+    assert result == "success"
+    assert retry["create_instagram_carousel_item"].await_count == 3
+    retry["get_instagram_container_status"].assert_awaited_once_with("parent-2", "secret-token")
+
+
+async def test_timeout_keeps_recorded_containers_for_the_next_check():
+    leg, pool, _ = _three_image_leg()
+    slow = _meta_mocks(status="IN_PROGRESS")
+    await _run_publisher(leg, pool, slow)
+    assert [r["ref"] for r in leg.meta["publish_progress"]] == ["c1", "c2", "c3", "parent-1"]
+
+
 async def test_stale_unpublished_containers_are_rebuilt():
     leg, pool, _ = _three_image_leg()
     failing = _meta_mocks()

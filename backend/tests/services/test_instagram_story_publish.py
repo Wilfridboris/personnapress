@@ -427,6 +427,20 @@ async def test_container_error_reports_story_wording():
     assert repo.failures[-1]["reason"] == result
 
 
+async def test_retry_after_container_error_with_unchanged_image_builds_a_new_container():
+    """FN-3: an ERROR container is dropped, so the retry creates a fresh one."""
+    leg, pool, _ = _one_image_leg()
+    result, repo = await _run(leg, pool, _meta_mocks(status="ERROR"))
+    assert result == "Instagram could not process the Story image."
+    assert leg.meta["publish_progress"] == []
+
+    retry = _meta_mocks(container="cont-2")
+    result, _ = await _run(leg, pool, retry, repo=repo)
+    assert result == "success"
+    retry["create_instagram_story_container"].assert_awaited_once()
+    retry["publish_instagram_container"].assert_awaited_once_with("ig-1", "secret-token", "cont-2")
+
+
 async def test_stale_container_is_rebuilt():
     leg, pool, _ = _one_image_leg()
     failing = _meta_mocks()

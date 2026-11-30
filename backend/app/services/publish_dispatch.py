@@ -337,8 +337,16 @@ class InstagramPublishError(PlatformError):
     image Story (28.6); ``InstagramCarouselError`` is the original name.
     """
 
-    def __init__(self, message: str):
+    def __init__(self, message: str, *, container_status: str = ""):
         super().__init__("instagram", 422, message)
+        # The Graph ``status_code`` that ended the wait (ERROR, EXPIRED,
+        # PUBLISHED), or "" for a timeout. ERROR and EXPIRED mean the recorded
+        # containers can never be published, so the publisher drops them.
+        self.container_status = container_status
+
+
+# Container states after which the recorded containers are dead (FN-3).
+INSTAGRAM_DEAD_CONTAINER_STATUSES = frozenset({"ERROR", "EXPIRED"})
 
 
 # The 28.3 name, kept so existing imports and handlers keep working.
@@ -398,7 +406,7 @@ async def _await_instagram_container_ready(
         if last_status in _INSTAGRAM_CONTAINER_READY:
             return last_status
         if last_status in failed:
-            raise InstagramPublishError(failed[last_status])
+            raise InstagramPublishError(failed[last_status], container_status=last_status)
     raise InstagramPublishError(_INSTAGRAM_CONTAINER_TIMEOUT_BY_KIND[kind])
 
 

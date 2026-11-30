@@ -55,6 +55,7 @@ from app.db.repositories.campaign_posts import (
 )
 from app.schemas import content_schemas
 from app.services.publish_dispatch import (
+    INSTAGRAM_DEAD_CONTAINER_STATUSES,
     InstagramCarouselError,
     InstagramPublishError,
     LinkedInDocumentError,
@@ -1285,6 +1286,36 @@ async def _stamp_published_from_earlier_plan(
     await clear_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt)
 
 
+async def _discard_dead_instagram_containers(
+    db: AsyncSession, campaign, error, *, fmt: str, step_prefix: str, publish_prefix: str
+) -> None:
+    """Drop recorded containers Instagram reported as ERROR or EXPIRED (FN-3).
+
+    A dead parent (and its children) can never be published, so a retry with
+    an unchanged selection must build new containers instead of polling the
+    same dead one until the 23-hour reuse window ends. Every unpublished record
+    of this format is dropped; a recorded publish (terminal) is always kept.
+    Best effort: a failed write is logged and the failure is still reported.
+    """
+    if getattr(error, "container_status", "") not in INSTAGRAM_DEAD_CONTAINER_STATUSES:
+        return
+    try:
+        post = await get_campaign_post(db, campaign.id, Platform.instagram.value, fmt)
+        meta = (post.meta if isinstance(post, CampaignPost) else None) or {}
+        progress = list(meta.get("publish_progress", []))
+        kept = [
+            record for record in progress
+            if not str(record.get("step", "")).startswith(step_prefix)
+            or str(record.get("step", "")).startswith(publish_prefix)
+        ]
+        if kept != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=Platform.instagram.value, post_format=fmt, progress=kept
+            )
+    except Exception:
+        logger.warning("Could not drop dead Instagram containers campaign=%s", campaign.id, exc_info=True)
+
+
 async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, carousel_leg) -> str:
     """Publish an active Instagram Carousel leg through the resumable engine (Story 28.3).
 
@@ -1398,6 +1429,10 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
     except InstagramCarouselError as ce:
         # Container states PersonnaPress interprets itself: already plain.
         logger.error("Instagram carousel publish failed campaign=%s: %s", campaign.id, ce.message)
+        await _discard_dead_instagram_containers(
+            db, campaign, ce, fmt=fmt, step_prefix=_IG_CAROUSEL_STEP_PREFIX,
+            publish_prefix=_IG_CAROUSEL_PUBLISH_PREFIX,
+        )
         return await _fail(ce.message)
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
@@ -1642,6 +1677,10 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
     except InstagramPublishError as ie:
         # Container states PersonnaPress interprets itself: already plain.
         logger.error("Instagram Story publish failed campaign=%s: %s", campaign.id, ie.message)
+        await _discard_dead_instagram_containers(
+            db, campaign, ie, fmt=fmt, step_prefix=_IG_STORY_STEP_PREFIX,
+            publish_prefix=_IG_STORY_PUBLISH_PREFIX,
+        )
         return await _fail(ie.message)
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
