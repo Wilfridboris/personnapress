@@ -520,7 +520,7 @@ async def test_sweep_runs_the_stale_transcription_phase():
 
 def test_reaper_only_fires_after_the_stale_window():
     fresh = _recording(status="transcribing")
-    old = _recording(status="transcribing", updated_at=utcnow() - timedelta(minutes=51))
+    old = _recording(status="transcribing", updated_at=utcnow() - timedelta(minutes=61))
     assert not job_mod.is_stale(fresh) and job_mod.is_stale(old)
     assert job_mod.plain_failure_message("timed_out").startswith("Transcription took too long")
     for message in job_mod.FAILURE_MESSAGES.values():
@@ -553,3 +553,67 @@ async def test_no_key_in_any_log_record(caplog):
         text = record.getMessage()
         assert SECRET not in text and "Bearer" not in text and "token=" not in text
     assert SECRET not in repr(job.result) and SECRET not in repr(db.rows[SourceTranscript][0].words)
+
+
+# ── Review fixes: superseded runs, charging, lost jobs, re-upload ─────────────
+
+
+async def test_an_older_superseded_run_never_touches_the_recording():
+    rec = _recording(parts=_parts(n=1, last=30.0))
+    old = _job(rec, status="pending")
+    old.created_at = utcnow() - timedelta(hours=1)
+    newer = _job(rec, status="in_progress")
+    db = FakeSession(rec, [old])  # the fake ignores WHERE; the latest run is patched in below
+    stack, release = _storage(rec)
+    with stack, patch.object(job_mod, "get_latest_transcription_job", AsyncMock(return_value=newer)):
+        out = await job_mod.run_transcription_job(db, old.id, provider=FakeProvider(), sleep=_no_sleep)
+    assert out == "failed" and old.status == "failed"
+    assert rec.status == "transcribing" and newer.status == "in_progress"
+    assert db.usage == [] and db.rows[SourceTranscript] == []
+    release.assert_not_awaited()
+
+
+async def test_usage_is_charged_to_the_user_who_started_the_run():
+    rec = _recording(parts=_parts(n=1, last=30.0))
+    job = _job(rec)
+    job.user_id = uuid.uuid4()
+    db = FakeSession(rec, [job])
+    stack, _ = _storage(rec)
+    with stack:
+        await job_mod.run_transcription_job(db, job.id, provider=FakeProvider(), sleep=_no_sleep)
+    assert db.usage[0]["user_id"] == job.user_id
+
+
+async def test_a_pending_job_that_never_started_is_replaced():
+    rec = _recording(status="transcribing")
+    lost = _job(rec, status="pending")
+    lost.created_at = utcnow() - timedelta(minutes=10)
+    db = FakeSession(rec, [lost])
+    with _allow():
+        job, created = await job_mod.start_transcription(db, rec, rec.user_id, provider=FakeProvider())
+    assert created and job is not lost and lost.status == "failed"
+
+
+def test_a_failed_transcription_can_prepare_its_sound_again():
+    assert rec_svc.can_transition("transcription_failed", "audio_uploading")
+    assert "transcription_failed" in rec_svc.UPLOADABLE_STATUSES
+    part = _parts(n=1)[0]
+    assert job_mod.part_key(part) != job_mod.part_key({**part, "confirmed_at": "2026-12-01T00:00:00"})
+
+
+def test_overlapping_segments_keep_words_in_time_order():
+    from app.services.transcription.openai_whisper import parse_verbose_json
+
+    out = parse_verbose_json({
+        "text": "a b c d",
+        "segments": [
+            {"start": 0.0, "end": 3.0, "text": "a b"},
+            {"start": 1.0, "end": 5.0, "text": "c d"},
+        ],
+        "words": [
+            {"word": "a", "start": 0.0, "end": 0.5}, {"word": "b", "start": 0.6, "end": 1.0},
+            {"word": "c", "start": 2.8, "end": 3.2}, {"word": "d", "start": 1.5, "end": 2.0},
+        ],
+    })
+    starts = [w.start for w in out.words]
+    assert starts == sorted(starts)

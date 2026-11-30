@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TranscriptionStatus } from "@/components/clipping/TranscriptionStatus";
+import { APIError } from "@/lib/api";
 import { groupTranscriptLines, TranscriptView } from "@/components/clipping/TranscriptView";
 import {
   formatTimestamp,
@@ -142,7 +143,11 @@ describe("TranscriptionStatus", () => {
   });
 
   it("explains a refused start and a failed status read", async () => {
-    const api = fakeApi({ start: vi.fn(async () => Promise.reject(new Error("This recording would go over this month's transcription allowance."))) });
+    const api = fakeApi({
+      start: vi.fn(async () =>
+        Promise.reject(new APIError("This recording would go over this month's transcription allowance.", "TRANSCRIPTION_LIMIT", 422)),
+      ),
+    });
     render(<TranscriptionStatus clientId="c1" recordingId="r1" api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("transcription allowance");
@@ -151,6 +156,65 @@ describe("TranscriptionStatus", () => {
     render(<TranscriptionStatus clientId="c1" recordingId="r2" api={broken} />);
     expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
+  });
+});
+
+describe("TranscriptionStatus resilience", () => {
+  it("keeps following a run through a failed status read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const responses: Array<Status | Error> = [
+      status({ recording_status: "transcribing", parts_done: 1 }),
+      new Error("offline"),
+      status({ recording_status: "transcribing", parts_done: 2 }),
+    ];
+    const api = fakeApi({
+      status: vi.fn(async () => {
+        const next = responses.shift() ?? status({ recording_status: "transcribed", transcript_available: true });
+        if (next instanceof Error) throw next;
+        return next;
+      }),
+    });
+    render(<TranscriptionStatus clientId="c1" recordingId="r1" api={api} pollMs={1000} />);
+    expect(await screen.findByText("Transcribing: 1 of 3 parts done.")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+    expect(screen.getByRole("button", { name: "Check again" })).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(await screen.findByText("Transcribing: 2 of 3 parts done.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a friendly message when the start fails offline", async () => {
+    const api = fakeApi({ start: vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))) });
+    render(<TranscriptionStatus clientId="c1" recordingId="r1" api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Check your connection");
+    expect(alert).not.toHaveTextContent("Failed to fetch");
+  });
+
+  it("ignores a late answer for a recording it no longer shows", async () => {
+    let resolveOld: (s: Status) => void = () => {};
+    const api = fakeApi({
+      status: vi.fn((_c: string, rid: string) =>
+        rid === "old"
+          ? new Promise<Status>((res) => {
+              resolveOld = res;
+            })
+          : Promise.resolve(status({ recording_id: "new", recording_status: "audio_ready" })),
+      ),
+    });
+    const { rerender } = render(<TranscriptionStatus clientId="c1" recordingId="old" api={api} />);
+    rerender(<TranscriptionStatus clientId="c1" recordingId="new" api={api} />);
+    expect(await screen.findByRole("button", { name: "Transcribe" })).toBeInTheDocument();
+    await act(async () => {
+      resolveOld(status({ recording_id: "old", recording_status: "transcribed", word_count: 5, transcript_available: true }));
+    });
+    expect(screen.queryByText("Transcript ready: 5 words.")).not.toBeInTheDocument();
   });
 });
 

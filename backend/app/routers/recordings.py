@@ -726,11 +726,13 @@ async def get_recording_transcript(
         )
         for i in range(first, last)
     ]
-    segments = [
-        TranscriptSegmentResponse(start=s.start, end=s.end, text=s.text, first_word=s.first_word)
-        for s in transcript.segments
-        if first <= s.first_word < last or (words and s.start <= words[0].start < s.end)
-    ]
+    segments = []
+    for k, s in enumerate(transcript.segments):
+        nxt = transcript.segments[k + 1].first_word if k + 1 < len(transcript.segments) else len(transcript)
+        if words and s.first_word < last and nxt > first:  # the segment holds a returned word
+            segments.append(
+                TranscriptSegmentResponse(start=s.start, end=s.end, text=s.text, first_word=s.first_word)
+            )
     return TranscriptResponse(
         recording_id=recording_id,
         provider=row.provider,

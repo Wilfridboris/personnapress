@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, RotateCcw } from "lucide-react";
 import {
   formatTimestamp,
   transcriptionApi,
@@ -54,36 +54,40 @@ export function TranscriptView({ clientId, recordingId, api = transcriptionApi, 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [total, setTotal] = useState<number | null>(null);
-  const aliveRef = useRef(true);
+  /** Bumped per recording and on unmount; older responses are ignored. */
+  const genRef = useRef(0);
+  const lineRef = useRef<HTMLParagraphElement>(null);
 
   const load = useCallback(
-    async (offset: number, replace: boolean) => {
+    async (gen: number, offset: number, replace: boolean) => {
       setLoading(true);
       setError(null);
       try {
         const page = await api.transcript(clientId, recordingId, { offset, limit: pageSize });
-        if (!aliveRef.current) return;
+        if (gen !== genRef.current) return;
         setWords((prev) => (replace ? page.words : [...prev, ...page.words]));
         setSegments((prev) => {
           const seen = new Set((replace ? [] : prev).map((s) => s.first_word));
           return [...(replace ? [] : prev), ...page.segments.filter((s) => !seen.has(s.first_word))];
         });
         setNextOffset(page.next_offset);
+        // "Show more" disappears after the last page: keep focus in the section.
+        if (!replace && page.next_offset === null) lineRef.current?.focus();
         setTotal(page.word_count);
       } catch {
-        if (aliveRef.current) setError("The transcript could not be loaded. Try again.");
+        if (gen === genRef.current) setError("The transcript could not be loaded. Try again.");
       } finally {
-        if (aliveRef.current) setLoading(false);
+        if (gen === genRef.current) setLoading(false);
       }
     },
     [api, clientId, recordingId, pageSize],
   );
 
   useEffect(() => {
-    aliveRef.current = true;
-    void load(0, true);
+    const gen = ++genRef.current;
+    void load(gen, 0, true);
     return () => {
-      aliveRef.current = false;
+      genRef.current += 1;
     };
   }, [load]);
 
@@ -97,7 +101,13 @@ export function TranscriptView({ clientId, recordingId, api = transcriptionApi, 
       <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
         Transcript
       </h2>
-      <p role="status" aria-live="polite" className="mt-3 max-w-full truncate font-mono text-sm text-graphite">
+      <p
+        ref={lineRef}
+        tabIndex={-1}
+        role="status"
+        aria-live="polite"
+        className="mt-3 max-w-full truncate font-mono text-sm text-graphite focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+      >
         {loading
           ? "Loading the transcript."
           : total === null
@@ -130,10 +140,20 @@ export function TranscriptView({ clientId, recordingId, api = transcriptionApi, 
         <button
           type="button"
           disabled={loading}
-          onClick={() => void load(error && words.length === 0 ? 0 : (nextOffset ?? 0), error !== null && words.length === 0)}
+          onClick={() =>
+            void load(
+              genRef.current,
+              error && words.length === 0 ? 0 : (nextOffset ?? 0),
+              error !== null && words.length === 0,
+            )
+          }
           className="mt-6 inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
         >
-          <ChevronDown className="size-4" aria-hidden="true" />
+          {error ? (
+            <RotateCcw className="size-4" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="size-4" aria-hidden="true" />
+          )}
           {error ? "Try again" : "Show more"}
         </button>
       ) : null}

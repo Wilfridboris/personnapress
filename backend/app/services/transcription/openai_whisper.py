@@ -95,8 +95,7 @@ class OpenAIWhisperProvider:
         language: Optional[str] = None,
         prompt: Optional[str] = None,
     ) -> PartTranscript:
-        key = self._key()
-        if not key:
+        if not self._key():
             raise TranscriptionProviderError(
                 "not_configured", "Transcription provider is not configured.", retryable=False
             )
@@ -115,7 +114,7 @@ class OpenAIWhisperProvider:
             async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, transport=self._transport) as client:
                 response = await client.post(
                     OPENAI_TRANSCRIPTION_URL,
-                    headers={"Authorization": f"Bearer {key}"},
+                    headers={"Authorization": f"Bearer {self._key()}"},
                     data=data,
                     files={"file": (filename, audio, base_type)},
                 )
@@ -225,11 +224,15 @@ def parse_verbose_json(body: Any) -> PartTranscript:
         return PartTranscript(words=out_words, text=full_text.strip(), language=language, duration=duration, segments=segments)
 
     # Assign each word to the segment holding its midpoint (else the nearest one).
+    # Assignment never moves back to an earlier segment, so the emitted words
+    # stay in time order even when Whisper's segments overlap.
     buckets: list[list[tuple[float, float, str]]] = [[] for _ in segments_in]
+    floor = 0
     for w in words:
         mid = (w[0] + w[1]) / 2
-        best, best_dist = 0, float("inf")
-        for i, seg in enumerate(segments_in):
+        best, best_dist = floor, float("inf")
+        for i in range(floor, len(segments_in)):
+            seg = segments_in[i]
             s, e = _num(seg["start"]), _num(seg["end"])
             dist = 0.0 if s <= mid <= e else min(abs(mid - s), abs(mid - e))
             if dist < best_dist:
@@ -237,6 +240,7 @@ def parse_verbose_json(body: Any) -> PartTranscript:
                 if dist == 0.0:
                     break
         buckets[best].append(w)
+        floor = best
 
     out_words: list[TranscribedWord] = []
     segments: list[TranscribedSegment] = []

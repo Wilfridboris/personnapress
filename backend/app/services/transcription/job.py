@@ -52,6 +52,7 @@ from app.services.clipping_limits import (
     TRANSCRIPTION_BACKOFF_CAP_SECONDS,
     TRANSCRIPTION_CONCURRENCY,
     TRANSCRIPTION_JOB_TIMEOUT_SECONDS,
+    TRANSCRIPTION_LOST_PENDING_MINUTES,
     TRANSCRIPTION_MAX_ATTEMPTS,
     TRANSCRIPTION_STALE_MINUTES,
 )
@@ -147,7 +148,10 @@ async def count_done_parts(db: AsyncSession, recording: SourceRecording) -> int:
 
 def part_key(part: dict) -> str:
     """Identity of one uploaded part; a different plan never reuses a stale result."""
-    return f"{part.get('object_path')}|{part.get('byte_size')}|{float(part.get('start_seconds', 0.0)):.6f}"
+    return (
+        f"{part.get('object_path')}|{part.get('byte_size')}|"
+        f"{float(part.get('start_seconds', 0.0)):.6f}|{part.get('confirmed_at')}"
+    )
 
 
 def is_stale(recording: SourceRecording, *, now=None) -> bool:
@@ -201,7 +205,12 @@ async def start_transcription(
     if recording.status == S.transcribing.value:
         if not await reap_if_stale(db, recording):
             job = await get_latest_transcription_job(db, recording.id)
-            if job is not None and job.status in ACTIVE_JOB_STATUSES:
+            lost = (
+                job is not None
+                and job.status == "pending"
+                and job.created_at <= utcnow() - timedelta(minutes=TRANSCRIPTION_LOST_PENDING_MINUTES)
+            )
+            if job is not None and job.status in ACTIVE_JOB_STATUSES and not lost:
                 return job, False
             # No live job behind the status (it was lost): fail it so it can restart.
             await fail_transcription(db, recording, job, "interrupted")
@@ -293,11 +302,9 @@ async def _transcribe_part(
             if info is None:
                 raise PartFailure("audio_missing", part_index=part.index)
             content_type = (info.get("content_type") or "").split(";")[0].strip().lower()
-            if (
-                info.get("size") != part.byte_size
-                or content_type != part.content_type
-                or part.byte_size > OPENAI_TRANSCRIPTION_FILE_LIMIT_BYTES
-            ):
+            if part.byte_size > OPENAI_TRANSCRIPTION_FILE_LIMIT_BYTES:
+                raise PartFailure("provider_rejected", part_index=part.index)
+            if info.get("size") != part.byte_size or content_type != part.content_type:
                 raise PartFailure("audio_changed", part_index=part.index)
             audio = await supabase_storage.download_file(RECORDING_AUDIO_BUCKET, part.object_path)
             if len(audio) != part.byte_size:
@@ -336,8 +343,19 @@ async def _transcribe_part(
 async def _load_recording(db: AsyncSession, recording_id: uuid.UUID, *, for_update: bool = False) -> Optional[SourceRecording]:
     stmt = select(SourceRecording).where(SourceRecording.id == recording_id)
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     return (await db.execute(stmt)).scalars().first()
+
+
+async def _load_job(db: AsyncSession, job_id: uuid.UUID) -> Optional[Job]:
+    stmt = select(Job).where(Job.id == job_id).execution_options(populate_existing=True)
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def _owns_recording(db: AsyncSession, recording_id: uuid.UUID, job_id: uuid.UUID) -> bool:
+    """Only the latest run may change the recording (an older, reaped run never does)."""
+    latest = await get_latest_transcription_job(db, recording_id)
+    return latest is not None and latest.id == job_id
 
 
 async def run_transcription_job(
@@ -371,20 +389,13 @@ async def run_transcription_job(
     job.attempt_count = (job.attempt_count or 0) + 1
     await db.commit()
 
-    parts = [
-        _Part(
-            index=int(p["index"]),
-            start_seconds=float(p["start_seconds"]),
-            duration_seconds=float(p["duration_seconds"]),
-            byte_size=int(p["byte_size"]),
-            content_type=str(p["content_type"]),
-            object_path=str(p["object_path"]),
-            key=part_key(p),
-        )
-        for p in sorted(recording.audio_parts or [], key=lambda x: x["index"])
-    ]
-    language = result.get("language") or None
-    provider = provider or get_transcription_provider()
+    try:
+        parts = _parts_of(recording)
+        language = result.get("language") or None
+        provider = provider or get_transcription_provider()
+    except Exception as exc:  # noqa: BLE001 - bad bookkeeping or provider setup
+        logger.error("transcription job %s could not start (%s)", job_id, type(exc).__name__)
+        return await _finish_failed(db, job_id, recording_id, "internal")
 
     try:
         await asyncio.wait_for(
@@ -405,6 +416,21 @@ async def run_transcription_job(
         logger.error("transcription job %s could not store the transcript (%s)", job_id, type(exc).__name__)
         sentry_sdk.capture_exception(exc)
         return await _finish_failed(db, job_id, recording_id, "internal")
+
+
+def _parts_of(recording: SourceRecording) -> list[_Part]:
+    return [
+        _Part(
+            index=int(p["index"]),
+            start_seconds=float(p["start_seconds"]),
+            duration_seconds=float(p["duration_seconds"]),
+            byte_size=int(p["byte_size"]),
+            content_type=str(p["content_type"]),
+            object_path=str(p["object_path"]),
+            key=part_key(p),
+        )
+        for p in sorted(recording.audio_parts or [], key=lambda x: x["index"])
+    ]
 
 
 async def _run_parts(
@@ -461,7 +487,13 @@ async def _run_parts(
                 )
                 progress["parts_done"] = progress["parts_done"] + 1
                 job.result = dict(progress)
-                await db.commit()
+                try:
+                    # Shielded: a run timeout never cancels a commit half way.
+                    await asyncio.shield(db.commit())
+                except Exception:
+                    stop.set()
+                    await db.rollback()
+                    raise
 
     outcomes = await asyncio.gather(*(one(p) for p in todo), return_exceptions=True)
     failures = [o for o in outcomes if isinstance(o, BaseException)]
@@ -480,8 +512,12 @@ async def _finish_complete(
     provider: TranscriptionProvider,
 ) -> str:
     recording = await _load_recording(db, recording_id, for_update=True)
-    job = (await db.execute(select(Job).where(Job.id == job_id))).scalars().first()
-    if recording is None or recording.status not in (S.transcribing.value, S.transcription_failed.value):
+    job = await _load_job(db, job_id)
+    if (
+        recording is None
+        or recording.status not in (S.transcribing.value, S.transcription_failed.value)
+        or not await _owns_recording(db, recording_id, job_id)
+    ):
         await db.rollback()
         return await _finish_failed(db, job_id, recording_id, "interrupted")
     rows = (
@@ -531,7 +567,10 @@ async def _finish_complete(
     await db.execute(delete(SourceTranscriptPart).where(SourceTranscriptPart.recording_id == recording_id))
     seconds = min(recording.duration_seconds, sum(p.duration_seconds for p in parts))
     await record_transcription_usage(
-        db, user_id=recording.user_id, client_id=recording.client_id, seconds=seconds
+        db,
+        user_id=(job.user_id if job is not None and job.user_id else recording.user_id),
+        client_id=recording.client_id,
+        seconds=seconds,
     )
     if recording.status == S.transcription_failed.value:
         # The sweep failed it while the last part was finishing: the work is done, keep it.
@@ -565,11 +604,11 @@ async def _finish_failed(db: AsyncSession, job_id: uuid.UUID, recording_id: uuid
     try:
         await db.rollback()
         recording = await _load_recording(db, recording_id, for_update=True)
-        job = (await db.execute(select(Job).where(Job.id == job_id))).scalars().first()
-        if recording is not None:
+        job = await _load_job(db, job_id)
+        if recording is not None and await _owns_recording(db, recording_id, job_id):
             await fail_transcription(db, recording, job, code)
         else:
-            _fail_job(job, code)
+            _fail_job(job, code)  # superseded or deleted: leave the recording to its owner
         await db.commit()
     except Exception as exc:  # noqa: BLE001
         await db.rollback()

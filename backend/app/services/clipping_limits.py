@@ -75,7 +75,11 @@ TRANSCRIPTION_BACKOFF_CAP_SECONDS = 30.0
 TRANSCRIPTION_JOB_TIMEOUT_SECONDS = 45 * 60
 #: A transcribing recording whose job has not finished this long after it
 #: started is failed by the sweep or the next status read (the worker died).
-TRANSCRIPTION_STALE_MINUTES = 50
+#: Kept well above the run timeout so a live run is never reaped.
+TRANSCRIPTION_STALE_MINUTES = 60
+#: A job still ``pending`` this long after it was created never started
+#: (the process restarted before the BackgroundTask ran): a start replaces it.
+TRANSCRIPTION_LOST_PENDING_MINUTES = 5
 
 #: Uploads that have not finished after this many hours are failed by the
 #: sweep (signed upload URLs are valid for 2 hours).

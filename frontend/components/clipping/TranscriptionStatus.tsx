@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { FileText, RotateCcw } from "lucide-react";
+import { APIError } from "@/lib/api";
 import {
   isTranscriptionRunning,
   transcriptionApi,
@@ -41,65 +42,113 @@ export function TranscriptionStatus({
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const aliveRef = useRef(true);
-  const notifiedRef = useRef(false);
+  const lineRef = useRef<HTMLParagraphElement>(null);
+  /** Bumped per recording and on unmount; a response from an older generation is ignored. */
+  const genRef = useRef(0);
+  const statusRef = useRef<Status | null>(null);
+  const failuresRef = useRef(0);
+  const notifiedRef = useRef<string | null>(null);
   const onTranscribedRef = useRef(onTranscribed);
+  /** The latest poll, so a scheduled tick can call it without a self-reference. */
+  const pollRef = useRef<(gen: number, keepError?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
     onTranscribedRef.current = onTranscribed;
   }, [onTranscribed]);
 
-  const apply = useCallback((next: Status) => {
-    setStatus(next);
-    setError(null);
-    if (next.transcript_available && !notifiedRef.current) {
-      notifiedRef.current = true;
-      onTranscribedRef.current?.(next);
-    }
+  const schedule = useCallback((gen: number, delay: number, run: (gen: number) => void) => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const tick = () => {
+      if (gen !== genRef.current) return;
+      // Pause while the tab is hidden; check again a moment later.
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        timerRef.current = setTimeout(tick, delay);
+        return;
+      }
+      run(gen);
+    };
+    timerRef.current = setTimeout(tick, delay);
   }, []);
 
-  const poll = useCallback(async () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = null;
-    try {
-      const next = await api.status(clientId, recordingId);
-      if (!aliveRef.current) return;
-      apply(next);
-      if (isTranscriptionRunning(next)) {
-        timerRef.current = setTimeout(() => void poll(), pollMs);
+  const apply = useCallback(
+    (next: Status, keepError = false) => {
+      statusRef.current = next;
+      failuresRef.current = 0;
+      setStatus(next);
+      if (!keepError) setError(null);
+      const key = `${clientId}/${recordingId}`;
+      if (next.transcript_available && notifiedRef.current !== key) {
+        notifiedRef.current = key;
+        onTranscribedRef.current?.(next);
       }
-    } catch {
-      if (aliveRef.current) setError(LOAD_ERROR);
-    }
-  }, [api, apply, clientId, recordingId, pollMs]);
+    },
+    [clientId, recordingId],
+  );
+
+  const poll = useCallback(
+    async (gen: number, keepError = false) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
+      setChecking(true);
+      try {
+        const next = await api.status(clientId, recordingId);
+        if (gen !== genRef.current) return;
+        apply(next, keepError);
+        if (isTranscriptionRunning(next)) schedule(gen, pollMs, (g) => void pollRef.current(g));
+      } catch {
+        if (gen !== genRef.current) return;
+        if (!keepError) setError(LOAD_ERROR);
+        // Keep following a run through a network blip, backing off up to 30 seconds.
+        if (isTranscriptionRunning(statusRef.current)) {
+          failuresRef.current += 1;
+          const delay = Math.min(30_000, pollMs * 2 ** failuresRef.current);
+          schedule(gen, delay, (g) => void pollRef.current(g));
+        }
+      } finally {
+        if (gen === genRef.current) setChecking(false);
+      }
+    },
+    [api, apply, clientId, recordingId, pollMs, schedule],
+  );
 
   useEffect(() => {
-    aliveRef.current = true;
-    notifiedRef.current = false;
-    void poll();
+    pollRef.current = poll;
+  }, [poll]);
+
+  useEffect(() => {
+    const gen = ++genRef.current;
+    statusRef.current = null;
+    failuresRef.current = 0;
+    void poll(gen);
     return () => {
-      aliveRef.current = false;
+      genRef.current += 1;
       if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
     };
   }, [poll]);
 
   async function start() {
+    const gen = genRef.current;
     setStarting(true);
     try {
       const next = await api.start(clientId, recordingId);
-      if (!aliveRef.current) return;
+      if (gen !== genRef.current) return;
       apply(next);
-      if (isTranscriptionRunning(next)) {
-        if (timerRef.current) clearTimeout(timerRef.current);
-        timerRef.current = setTimeout(() => void poll(), pollMs);
-      }
+      lineRef.current?.focus(); // the button that had focus is gone
+      if (isTranscriptionRunning(next)) schedule(gen, pollMs, (g) => void poll(g));
     } catch (err) {
-      if (!aliveRef.current) return;
-      const message = err instanceof Error && err.message ? err.message : "";
-      setError(message || "Transcription could not start. Try again in a few minutes.");
+      if (gen !== genRef.current) return;
+      // Server refusals carry a plain message; anything else (offline) gets ours.
+      setError(
+        err instanceof APIError && err.message
+          ? err.message
+          : "Transcription could not start. Check your connection and try again.",
+      );
+      void poll(gen, true); // the state may have moved on; keep the reason on screen
     } finally {
-      if (aliveRef.current) setStarting(false);
+      if (gen === genRef.current) setStarting(false);
     }
   }
 
@@ -120,11 +169,17 @@ export function TranscriptionStatus({
         <FileText className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
-            Transcript
+            Transcription
           </h2>
 
-          <p role="status" aria-live="polite" className="mt-3 max-w-full truncate font-mono text-sm text-graphite">
-            {transcriptionLine(status)}
+          <p
+            ref={lineRef}
+            tabIndex={-1}
+            role="status"
+            aria-live="polite"
+            className="mt-3 max-w-full truncate font-mono text-sm text-graphite focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+          >
+            {error && !status ? "Status not available." : transcriptionLine(status)}
           </p>
 
           {percent !== null && (
@@ -134,6 +189,7 @@ export function TranscriptionStatus({
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={percent}
+              aria-valuetext={`${status?.parts_done ?? 0} of ${status?.parts_total ?? 0} parts done`}
               className="mt-2 h-2 w-full border-[1.5px] border-ink bg-paper"
             >
               <div
@@ -161,7 +217,7 @@ export function TranscriptionStatus({
             </p>
           )}
 
-          {(canStart || failed || (error && !running)) && (
+          {(canStart || failed || error) && (
             <div className="mt-6 flex flex-wrap items-center gap-3">
               {canStart && (
                 <button
@@ -188,7 +244,8 @@ export function TranscriptionStatus({
               {error && !canStart && !failed && (
                 <button
                   type="button"
-                  onClick={() => void poll()}
+                  disabled={checking}
+                  onClick={() => void poll(genRef.current)}
                   className={`${BUTTON} bg-paper text-ink hover:bg-ink hover:text-paper`}
                 >
                   <RotateCcw className="size-4" aria-hidden="true" />

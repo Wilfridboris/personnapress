@@ -19,7 +19,8 @@ async def get_recording(
         SourceRecording.id == recording_id, SourceRecording.client_id == client_id
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        # Re-read the locked row even when the session already holds it.
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
 

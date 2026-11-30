@@ -47,7 +47,9 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     # Story 31.3: transcription. A failed transcription keeps its audio so a
     # retry needs no re-upload, until the retention sweep expires it.
     S.transcribing.value: frozenset({S.transcribed.value, S.transcription_failed.value}),
-    S.transcription_failed.value: frozenset({S.transcribing.value, S.audio_expired.value}),
+    S.transcription_failed.value: frozenset(
+        {S.transcribing.value, S.audio_expired.value, S.audio_uploading.value}
+    ),
     S.transcribed.value: frozenset(),
 }
 
@@ -62,7 +64,15 @@ IN_PROGRESS_STATUSES = frozenset({S.created.value, S.audio_uploading.value})
 
 #: Statuses from which the browser may (re)start uploading audio.
 UPLOADABLE_STATUSES = frozenset(
-    {S.created.value, S.audio_uploading.value, S.failed.value, S.audio_expired.value}
+    {
+        S.created.value,
+        S.audio_uploading.value,
+        S.failed.value,
+        S.audio_expired.value,
+        # A failed transcription whose audio is missing or unreadable is
+        # prepared again (stored part results are keyed to the old upload).
+        S.transcription_failed.value,
+    }
 )
 
 
