@@ -406,13 +406,26 @@ def _ready_item(**overrides):
     return item
 
 
-def test_fits_per_connected_format_with_plain_reasons_and_facebook_blocker():
+def test_fits_per_connected_format_with_plain_reasons_and_facebook_blocker(monkeypatch):
     keys = [("instagram", "reel"), ("instagram", "story"), ("facebook_page", "reel")]
     fits = {(f["platform"], f["post_format"]): f for f in video_assets.format_fits(_ready_item(), keys)}
     assert fits[("instagram", "reel")]["fits"] is True
     assert fits[("instagram", "reel")]["messages"] == []
     assert fits[("instagram", "story")]["fits"] is True
-    fb = fits[("facebook_page", "reel")]
+    # Story 29.6 completed the Facebook Reel entry (app upload cap), so it fits.
+    assert fits[("facebook_page", "reel")]["fits"] is True
+    assert fits[("facebook_page", "reel")]["blocker"] is None
+    # An incomplete entry still reports its blocker as a reason.
+    import dataclasses
+
+    from app.services import video_constraints as vc
+
+    incomplete = dict(vc.VIDEO_CONSTRAINTS)
+    incomplete[("facebook_page", "reel")] = dataclasses.replace(
+        vc.FACEBOOK_REEL, max_bytes=None, max_bytes_source=None, missing=("max_bytes",)
+    )
+    monkeypatch.setattr(vc, "VIDEO_CONSTRAINTS", incomplete)
+    fb = video_assets.format_fits(_ready_item(), [("facebook_page", "reel")])[0]
     assert fb["fits"] is False
     assert fb["blocker"] and fb["blocker"] in fb["messages"]
 

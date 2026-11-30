@@ -166,3 +166,85 @@ describe("LegVideoPicker (Story 29.4)", () => {
     expect(await screen.findByText(/No video is ready yet/)).toBeInTheDocument();
   });
 });
+
+describe("LegVideoPicker for a Facebook Reel (Story 29.6)", () => {
+  function fbVideo(id: string): VideoAsset {
+    const base = video(id, true);
+    return {
+      ...base,
+      fits: [{ platform: "facebook_page", post_format: "reel", label: "Facebook Reels", fits: true, messages: [], blocker: null }],
+    };
+  }
+
+  function fbLeg(overrides: Partial<CampaignPostFormatState> = {}): CampaignPostFormatState {
+    return leg({
+      platform: "facebook_page",
+      available_formats: ["feed", "story", "reel"],
+      content: { caption: "Facebook words", share_to_feed: true },
+      ...overrides,
+    });
+  }
+
+  function renderFacebook(state: CampaignPostFormatState, readOnly = false) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return render(
+      <LegVideoPicker
+        campaignId="c1"
+        platform="facebook_page"
+        platformLabel="Facebook"
+        formatState={state}
+        readOnly={readOnly}
+        withFeedChoice={false}
+      />,
+      { wrapper },
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({
+      items: [fbVideo("v1"), fbVideo("v2")],
+      upload_limits: {} as never,
+      formats: [],
+    });
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(fbLeg());
+  });
+
+  it("shows the fit for the Facebook Reel, the caption, and no Feed choice", async () => {
+    const { container } = renderFacebook(fbLeg());
+    expect(await screen.findByRole("radio", { name: /v1\.mp4/ })).toBeChecked();
+    expect(screen.getAllByText("Fits this Facebook Reel.")).toHaveLength(2);
+    expect(screen.getByText("Video for this Facebook Reel")).toBeInTheDocument();
+    expect(screen.getByLabelText("Caption")).toHaveValue("Facebook words");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-leg-video="facebook_page"]')).not.toBeNull();
+  });
+
+  it("saves a video choice and the caption without a Feed choice", async () => {
+    renderFacebook(fbLeg());
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    fireEvent.click(screen.getByRole("radio", { name: /v2\.mp4/ }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "facebook_page", { items: [{ media_item_id: "v2" }] }),
+    );
+    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "New words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save caption" }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "facebook_page", {
+        items: [{ media_item_id: "v1" }],
+        caption: "New words",
+      }),
+    );
+  });
+
+  it("is read-only at the Approval Gate", async () => {
+    renderFacebook(fbLeg(), true);
+    expect(await screen.findByText("v1.mp4")).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save caption" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByText("Facebook words")).toBeInTheDocument();
+  });
+});

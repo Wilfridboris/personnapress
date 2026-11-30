@@ -226,6 +226,9 @@ export const SocialPostEditors = forwardRef<
   // Media Items manager, like the Instagram Story.
   const facebookFormatState = formatStateFor("facebook_page");
   const facebookIsMedia = isMediaPostFormat(facebookFormatState?.post_format);
+  // Facebook Reel (Story 29.6): one of the Campaign's videos, chosen in the
+  // same leg video picker as the Instagram Reel, with no Feed choice.
+  const facebookIsVideo = isSingleVideoPostFormat(facebookFormatState?.post_format);
 
   // Clear local X feed state when the X format switches away from feed so stale
   // feed text is never re-patched to the legacy `x_post` column on approve
@@ -712,7 +715,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="facebook">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={facebookIsMedia ? undefined : "facebook-post"}
+              htmlFor={facebookIsMedia || facebookIsVideo ? undefined : "facebook-post"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="facebook_page" className="size-3" color="mono" aria-hidden="true" />
@@ -731,7 +734,16 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("facebook_page", format)}
             />
           )}
-          {facebookIsMedia && facebookFormatState ? (
+          {facebookIsVideo && facebookFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="facebook_page"
+              platformLabel="Facebook"
+              formatState={facebookFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+            />
+          ) : facebookIsMedia && facebookFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="facebook_page"

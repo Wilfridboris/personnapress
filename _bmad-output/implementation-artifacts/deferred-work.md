@@ -1564,3 +1564,23 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - A 200 container answer without an id shows developer wording ("instagram returned 200: ... returned no id"). Reason: the same pattern exists in every Instagram container call (28.3, 28.6, 29.4); fix all at once.
 - Four near-identical Instagram container POST helpers in `meta.py`. Reason: a shared helper is a refactor across 28.x and 29.4 code; do it with 29.7 or 29.10.
 - Story permalink expiry (from 28.6): no UI shows a Story permalink today, so nothing was relabelled. Reason: whoever first shows a Story link (29.11 preview, analytics) must label it as expired 24 hours after `published_at` instead of linking.
+
+## Story 29.6: Publish Facebook Reel (2026-11-30)
+
+### Needs live account verification (Story 29.6)
+
+- Publish a real Facebook Reel end to end on a Page (`pages_manage_posts`, `pages_read_engagement`, `pages_show_list`, CREATE_CONTENT task): `POST /{page-id}/video_reels` start on Graph v25.0 (the guide's examples use v27.0), the rupload call `POST https://rupload.facebook.com/video-upload/v25.0/{video-id}` with `Authorization: OAuth` and a `file_url` header pointing at our public `campaign-videos` URL (the Storage host must allow facebookexternalhit), `GET /{video-id}?fields=status`, then finish with `video_state=PUBLISHED` and `description`.
+- Whether Facebook processes the video before `finish` (the wait accepts "upload complete and processing not started" as ready, so it never waits forever if processing only starts at finish) and what the status object really looks like (`complete` versus `completed`, `errors` versus `error`).
+- Whether the finish answer carries `post_id`, whether `GET /{video-id}?fields=permalink_url` returns the Reel link, and whether the fallback `https://www.facebook.com/reel/{video_id}` opens the Reel.
+- File size: Meta documents no maximum for Reels or video Stories. PersonnaPress enforces its own upload cap (`effective_max_bytes`, the live `video_upload_max_bytes`, 1 GB by default); check that Facebook accepts a file at that size.
+- Real processing time against the 15 minute wait (`_PLATFORM_WAIT_OVERRIDES["facebook_page"]`), and the 30 API-published Reels per Page per 24 hours limit (which Graph code Meta returns).
+- Whether the video refusal codes 1363040, 1363127, 1363128 and 1363129 arrive as `error.code` or `error.error_subcode` (both are read).
+
+### Other deferred items (Story 29.6)
+
+- The Reel is stamped published when `finish` succeeds; nothing polls `publishing_phase` afterwards, so a Reel Facebook later fails to publish still reads as published. Reason: the orchestrator fixed `finish` as the terminal non_idempotent step; a post-publish watch (a status read on the published leg) needs the 29.3 surface to show "published, then failed".
+- Meta's `post_id` from the finish answer is not stored; `platform_post_id` is the Reel's video id. Reason: the engine records only the step ref; storing an extra id needs a meta key or column and a use (analytics) that does not exist for Reels yet.
+- Upload sessions dropped after 23 hours or reported dead are never deleted on the Page (an unpublished video stays there). Reason: deleting needs a new Graph call (`DELETE /{video-id}`) that was not verified live.
+- No pre-check of the 30 Reels per Page per 24 hours limit; a batch finds it at `start` (plain rate-limit message). Reason: needs a per-Page publish count across Campaigns.
+- The `upload_url` returned by `start` is not used; the upload is addressed by `video_id` on `RUPLOAD_VIDEO_BASE` with the app's Graph version. Reason: storing a URL in kwargs or progress was avoided; revisit with the Epic 30 version bump.
+

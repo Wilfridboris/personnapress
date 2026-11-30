@@ -607,7 +607,8 @@ def test_reel_is_selectable_publishable_and_complete():
     from app.services.video_constraints import video_format_blocker
 
     assert PostFormat.reel in VALID_FORMATS_BY_PLATFORM["instagram"]
-    assert PostFormat.reel not in VALID_FORMATS_BY_PLATFORM["facebook_page"]
+    # Story 29.6 made the Facebook Reel selectable too.
+    assert PostFormat.reel in VALID_FORMATS_BY_PLATFORM["facebook_page"]
     assert is_format_publishable("instagram", "reel") is True
     assert unpublishable_formats("instagram") == []
     assert video_format_blocker("instagram", "reel") is None

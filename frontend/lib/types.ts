@@ -73,8 +73,9 @@ export function isMediaPostFormat(format: string | null | undefined): format is 
 
 /**
  * Formats whose post is exactly one of the Campaign's videos (Epic 29): the
- * Instagram Reel (Story 29.4); Facebook Reel (29.6) reuses it. Their leg uses
- * the video picker, never the image Media Items manager.
+ * Instagram Reel (Story 29.4) and the Facebook Reel (Story 29.6), both on the
+ * `reel` key (mirrors `SINGLE_VIDEO_PAIRS` in the backend). Their leg uses the
+ * video picker, never the image Media Items manager.
  */
 export type SingleVideoPostFormat = Extract<PostFormat, "reel">;
 

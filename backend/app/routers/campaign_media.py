@@ -400,6 +400,10 @@ async def set_post_media_selection(
             if body.share_to_feed is not None
             else (existing.share_to_feed if isinstance(existing, ReelContent) else True)
         )
+        if platform != "instagram":
+            # Only an Instagram Reel has a Feed choice; a Facebook Reel (Story
+            # 29.6) sends none, so the stored value stays the unused default.
+            share_to_feed = True
         content = validate_content(
             PostFormat(active), {"caption": caption, "share_to_feed": share_to_feed}
         )

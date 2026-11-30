@@ -126,6 +126,12 @@ class VideoConstraints:
     missing: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     planned_epic: Optional[int] = None
+    # Where ``max_bytes`` comes from when the platform documents no maximum
+    # (Story 29.6): None means the platform's own documented limit; otherwise
+    # a plain note (``APP_UPLOAD_CAP_SOURCE``) saying the number is
+    # PersonnaPress's own upload cap, so messages never pass it off as the
+    # platform's rule.
+    max_bytes_source: Optional[str] = None
 
     def __post_init__(self) -> None:
         pairs = (
@@ -246,6 +252,21 @@ FACEBOOK_VIDEO_MIN_FRAME_RATE = 24
 FACEBOOK_VIDEO_MAX_FRAME_RATE = 60
 _NINE_SIXTEEN = 9 / 16
 
+# Conservative default cap for one stored video when no setting overrides it.
+# It covers Instagram Reels (300 MB), LinkedIn (500 MB) and Threads (1 GB);
+# X allows 8 GB, which is far beyond what a small host should accept by default.
+VIDEO_UPLOAD_DEFAULT_MAX_BYTES = 1 * _GB
+# Story 29.6 (orchestrator decision): Meta documents NO maximum file size for
+# Facebook Reels or video Stories. Their ``max_bytes`` is PersonnaPress's own
+# default upload cap, so one real number is enforced, and the entry is marked
+# complete with this source note. What is ENFORCED is ``effective_max_bytes``:
+# the live upload cap (``video_upload_max_bytes`` with the
+# ``VIDEO_UPLOAD_MAX_BYTES`` setting), so the upload and the Facebook fit
+# check always agree on one number. Listed under "Needs live account verification".
+APP_UPLOAD_CAP_SOURCE = (
+    "PersonnaPress upload cap (VIDEO_UPLOAD_DEFAULT_MAX_BYTES); not documented by Meta"
+)
+
 _FACEBOOK_SCOPES = ("pages_manage_posts", "pages_read_engagement", "pages_show_list")
 _INSTAGRAM_SCOPES = ("instagram_basic", "instagram_content_publish", "pages_read_engagement")
 _THREADS_SCOPES = ("threads_basic", "threads_content_publish")
@@ -360,7 +381,7 @@ FACEBOOK_REEL = VideoConstraints(
     min_frame_rate=FACEBOOK_VIDEO_MIN_FRAME_RATE,
     max_frame_rate=FACEBOOK_VIDEO_MAX_FRAME_RATE,
     min_bytes=None,
-    max_bytes=None,
+    max_bytes=VIDEO_UPLOAD_DEFAULT_MAX_BYTES,
     max_video_bitrate_bps=None,
     ingest=IngestMethod.UPLOAD_SESSION,
     ingest_note=(
@@ -375,9 +396,10 @@ FACEBOOK_REEL = VideoConstraints(
     poll_interval_seconds=None,
     max_wait_seconds=None,
     sources=(_FB_REELS,),
-    missing=("max_bytes",),
+    max_bytes_source=APP_UPLOAD_CAP_SOURCE,
     notes=(
-        "Meta's Reels spec table names no maximum file size; third party guides disagree (1 GB to 10 GB).",
+        "Meta's Reels spec table names no maximum file size (not documented by Meta, rechecked 2026-11-30); "
+        "max_bytes is PersonnaPress's own upload cap (Story 29.6).",
         "MP4 is the documented (recommended) file type; AAC LC 48 kHz stereo; fixed frame rate; closed GOP of 2 to 5 seconds.",
     ),
 )
@@ -401,7 +423,7 @@ FACEBOOK_VIDEO_STORY = VideoConstraints(
     min_frame_rate=FACEBOOK_VIDEO_MIN_FRAME_RATE,
     max_frame_rate=FACEBOOK_VIDEO_MAX_FRAME_RATE,
     min_bytes=None,
-    max_bytes=None,
+    max_bytes=VIDEO_UPLOAD_DEFAULT_MAX_BYTES,
     max_video_bitrate_bps=None,
     ingest=IngestMethod.UPLOAD_SESSION,
     ingest_note=(
@@ -414,8 +436,12 @@ FACEBOOK_VIDEO_STORY = VideoConstraints(
     poll_interval_seconds=None,
     max_wait_seconds=None,
     sources=(_FB_STORIES,),
-    missing=("max_bytes",),
-    notes=("The 10 MB limit on that page applies to photo Stories only; no video file size is stated.",),
+    max_bytes_source=APP_UPLOAD_CAP_SOURCE,
+    notes=(
+        "The 10 MB limit on that page applies to photo Stories only; no video file size is stated "
+        "(not documented by Meta); max_bytes is PersonnaPress's own upload cap (Story 29.6). "
+        "Complete for the constraint-map only: the video Story is not selectable until Story 29.7.",
+    ),
 )
 
 X_VIDEO = VideoConstraints(
@@ -946,10 +972,12 @@ def requirements_summary(entry: VideoConstraints) -> list[str]:
     if entry.video_codecs:
         sound = f" with {_codec_labels(entry.audio_codecs)} sound" if entry.audio_codecs else ""
         lines.append(f"{_codec_labels(entry.video_codecs)} video{sound}")
-    if entry.max_bytes is not None and entry.min_bytes is not None:
-        lines.append(f"{format_bytes(entry.min_bytes)} to {format_bytes(entry.max_bytes)}")
-    elif entry.max_bytes is not None:
-        lines.append(f"Up to {format_bytes(entry.max_bytes)}")
+    max_bytes = effective_max_bytes(entry)
+    suffix = " (the PersonnaPress limit)" if entry.max_bytes_source else ""
+    if max_bytes is not None and entry.min_bytes is not None:
+        lines.append(f"{format_bytes(entry.min_bytes)} to {format_bytes(max_bytes)}{suffix}")
+    elif max_bytes is not None:
+        lines.append(f"Up to {format_bytes(max_bytes)}{suffix}")
     elif entry.min_bytes is not None:
         lines.append(f"At least {format_bytes(entry.min_bytes)}")
     low_d, high_d = entry.min_duration_seconds, entry.max_duration_seconds
@@ -1079,15 +1107,18 @@ def check_video(entry: VideoConstraints, metadata: VideoMetadata) -> list[str]:
 
     # File size.
     size = metadata.byte_size
-    if entry.max_bytes is not None or entry.min_bytes is not None:
+    max_bytes = effective_max_bytes(entry)
+    if max_bytes is not None or entry.min_bytes is not None:
         if not _readable(size):
             messages.append(f"We could not read the size of this video file. {label} need a file with a known size.")
         else:
-            if entry.max_bytes is not None and size > entry.max_bytes:
-                messages.append(
-                    f"This video file is {_size_beyond(size, entry.max_bytes)}. "
-                    f"{label} accept files up to {format_bytes(entry.max_bytes)}."
-                )
+            if max_bytes is not None and size > max_bytes:
+                if entry.max_bytes_source:
+                    # The platform states no limit; the number is PersonnaPress's own cap.
+                    limit_sentence = f"PersonnaPress accepts {label} files up to {format_bytes(max_bytes)}."
+                else:
+                    limit_sentence = f"{label} accept files up to {format_bytes(max_bytes)}."
+                messages.append(f"This video file is {_size_beyond(size, max_bytes)}. {limit_sentence}")
             if entry.min_bytes is not None and size < entry.min_bytes:
                 messages.append(
                     f"This video file is {_size_beyond(size, entry.min_bytes)}. "
@@ -1187,7 +1218,7 @@ def video_limits_payload(platform, post_format) -> Optional[dict]:
         "min_duration_seconds": entry.min_duration_seconds,
         "max_duration_seconds": entry.max_duration_seconds,
         "min_bytes": entry.min_bytes,
-        "max_bytes": entry.max_bytes,
+        "max_bytes": effective_max_bytes(entry),
         "min_aspect_ratio": entry.min_aspect_ratio,
         "max_aspect_ratio": entry.max_aspect_ratio,
         "recommended_aspect_ratio": (
@@ -1224,17 +1255,17 @@ VIDEO_UPLOAD_MIME_TYPES: Mapping[str, str] = MappingProxyType(
 VIDEO_UPLOAD_EXTENSIONS: Mapping[str, str] = MappingProxyType(
     {".mp4": "mp4", ".mov": "mov"}
 )
-# Conservative default cap for one stored video when no setting overrides it.
-# It covers Instagram Reels (300 MB), LinkedIn (500 MB) and Threads (1 GB);
-# X allows 8 GB, which is far beyond what a small host should accept by default.
-VIDEO_UPLOAD_DEFAULT_MAX_BYTES = 1 * _GB
 # Videos (pending plus ready) one Campaign may hold at a time.
 VIDEO_ASSETS_MAX_PER_CAMPAIGN = 5
 
 
 def largest_complete_max_bytes() -> Optional[int]:
     """The largest ``max_bytes`` among complete registered entries, or None."""
-    sizes = [c.max_bytes for c in VIDEO_CONSTRAINTS.values() if c.complete and c.max_bytes]
+    # An app-cap entry (Story 29.6) never inflates the upload cap it was derived from.
+    sizes = [
+        c.max_bytes for c in VIDEO_CONSTRAINTS.values()
+        if c.complete and c.max_bytes and not c.max_bytes_source
+    ]
     return max(sizes) if sizes else None
 
 
@@ -1247,6 +1278,24 @@ def video_upload_max_bytes(configured: Optional[int] = None) -> int:
     bound = configured if configured and configured > 0 else VIDEO_UPLOAD_DEFAULT_MAX_BYTES
     largest = largest_complete_max_bytes()
     return min(bound, largest) if largest else bound
+
+
+def effective_max_bytes(entry: VideoConstraints) -> Optional[int]:
+    """The file size limit actually enforced for ``entry`` (Story 29.6).
+
+    The platform's documented ``max_bytes``; for an app-cap entry (Meta states
+    no maximum for Facebook Reels or video Stories) the live upload cap, so the
+    upload and the fit check use one number whatever ``VIDEO_UPLOAD_MAX_BYTES`` says.
+    """
+    if not entry.max_bytes_source:
+        return entry.max_bytes
+    try:
+        from app.core.config import settings  # lazy: this module stays import-light
+
+        configured = getattr(settings, "VIDEO_UPLOAD_MAX_BYTES", None)
+    except Exception:  # pragma: no cover - settings unavailable
+        configured = None
+    return video_upload_max_bytes(configured)
 
 
 def upload_container_summary() -> str:

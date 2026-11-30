@@ -1061,7 +1061,9 @@ async def set_campaign_post_format(
             if is_single_video_format(platform, active):
                 # A Reel (Story 29.4) reuses the caption a feed publish would
                 # use (the Client-voice ``instagram_caption``), so no separate
-                # drafting job runs; it shows in the Feed too by default.
+                # drafting job runs; it shows in the Feed too by default. A
+                # Facebook Reel (Story 29.6) seeds its description the same
+                # way from ``facebook_post``; its Feed choice is never sent.
                 seed = {"caption": seed_caption, "share_to_feed": True}
             else:
                 seed = {"caption": seed_caption, "slides": [{} for _ in refs]}

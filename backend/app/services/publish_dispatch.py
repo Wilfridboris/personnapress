@@ -732,6 +732,193 @@ async def facebook_story_step(
     raise ValueError(f"unknown facebook story step action: {action}")
 
 
+# Facebook video status values (Story 29.6, Reels Publishing guide). The guide's
+# phase table says "completed" while its examples say "complete": accept both.
+_FACEBOOK_PHASE_DONE = frozenset({"complete", "completed"})
+_FACEBOOK_VIDEO_DEAD = frozenset({"error", "expired", "upload_failed"})
+_FACEBOOK_REEL_FAILED_MESSAGES: dict[str, str] = {
+    "expired": "The Facebook upload of this Reel expired before it was published. Publish it again.",
+    "upload_failed": (
+        "Facebook could not fetch the video for this Reel. Try publishing again; if it keeps "
+        "failing, upload the video again."
+    ),
+    "error": (
+        "Facebook could not process the video for this Reel, so it was not posted. "
+        "Check the video against the Facebook Reel rules and publish again."
+    ),
+}
+
+
+class FacebookVideoProcessingError(video_publish.ProcessingFailedError):
+    """Facebook reported an upload session it will never publish (Story 29.6).
+
+    A ``ProcessingFailedError`` (definite: the engine clears the continuation)
+    carrying ``session_dead``, so the publisher drops the recorded session and
+    a retry starts a new one instead of polling the dead video id.
+    """
+
+    def __init__(self, message: str, *, video_status: str, session_dead: bool = True):
+        super().__init__("facebook_page", message)
+        self.video_status = video_status
+        self.session_dead = session_dead
+
+
+def _phase_status(status: dict, phase: str) -> str:
+    value = status.get(phase)
+    if not isinstance(value, dict):
+        return ""
+    return str(value.get("status", "") or "").lower()
+
+
+def _phase_error_message(status: dict, phase_name: str) -> Optional[str]:
+    """Meta's own error text, when the named phase carries one (``error`` or ``errors``)."""
+    phase = status.get(phase_name)
+    if not isinstance(phase, dict):
+        return None
+    errors = phase.get("errors")
+    error = phase.get("error") or (errors[0] if isinstance(errors, list) and errors else None)
+    message = error.get("message") if isinstance(error, dict) else None
+    return str(message).strip() if message else None
+
+
+def classify_facebook_reel_status(video_id: str, status: dict) -> PublishStepResult:
+    """Turn one ``GET /{video-id}?fields=status`` answer into a wait result (Story 29.6).
+
+    The wait runs BEFORE ``finish``. Ready when ``video_status`` is ``ready``, or
+    when the upload phase is complete and processing is not running (not
+    started or complete): the guide says processing happens "during or after
+    upload" and that ``ready`` means ready to publish, and does not say whether
+    processing waits for ``finish``, so a finished upload with processing not
+    started is publishable rather than waited on forever. Failed when
+    ``video_status`` is error, expired or upload_failed, or any phase reports
+    ``error``; otherwise still pending (the policy's maximum wait bounds it).
+    """
+    video_status = str(status.get("video_status", "") or "").lower()
+    uploading = _phase_status(status, "uploading_phase")
+    processing = _phase_status(status, "processing_phase")
+    publishing = _phase_status(status, "publishing_phase")
+    if video_status in _FACEBOOK_VIDEO_DEAD or "error" in (uploading, processing, publishing):
+        key = video_status if video_status in _FACEBOOK_VIDEO_DEAD else "error"
+        if uploading == "error":
+            key = "upload_failed"
+        message = _FACEBOOK_REEL_FAILED_MESSAGES[key]
+        detail = (
+            _phase_error_message(status, "uploading_phase")
+            if key == "upload_failed"
+            else _phase_error_message(status, "processing_phase")
+        )
+        if detail and key != "expired":
+            # Meta's own words name the problem ("Resolution too low...").
+            message = f"{message} Facebook said: {detail}"
+        raise FacebookVideoProcessingError(message, video_status=video_status or key)
+    if video_status == "ready":
+        return video_publish.processing_ready(video_id, video_status=video_status)
+    if processing == "in_progress" or (video_status == "processing" and not processing):
+        # Facebook is processing (the phase says so, or the overall status does
+        # and no processing phase is reported): never finish mid-processing.
+        return video_publish.processing_pending(video_id)
+    upload_done = uploading in _FACEBOOK_PHASE_DONE or (not uploading and video_status == "upload_complete")
+    if upload_done and processing in (_FACEBOOK_PHASE_DONE | {"not_started", ""}):
+        return video_publish.processing_ready(video_id, video_status=video_status or "upload_complete")
+    return video_publish.processing_pending(video_id)
+
+
+async def facebook_reel_video_status(video_id: str, access_token: str) -> PublishStepResult:
+    """ONE status read of a Facebook Reel upload for the durable wait (Story 29.6).
+
+    A temporary read failure (5xx, 429, transport) keeps waiting within the
+    policy's maximum wait; a clear 4xx (expired token, deleted video) fails.
+    """
+    try:
+        status = await meta_integration.get_facebook_video_status(video_id, access_token)
+    except PlatformError as exc:
+        if (exc.status_code or 0) >= 500 or exc.status_code == 429:
+            logger.warning("Facebook Reel status read failed with %s; still waiting", exc.status_code)
+            return video_publish.processing_pending(video_id)
+        if exc.status_code == 404:
+            # The video id no longer exists: the session is dead, start again.
+            raise FacebookVideoProcessingError(
+                _FACEBOOK_REEL_FAILED_MESSAGES["expired"], video_status="missing"
+            ) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("Facebook Reel status read did not complete; still waiting")
+        return video_publish.processing_pending(video_id)
+    return classify_facebook_reel_status(video_id, status)
+
+
+@register_step(Platform.facebook_page.value, PostFormat.reel)
+async def facebook_reel_step(
+    action: str,
+    access_token: str,
+    page_id: str,
+    video_url: Optional[str] = None,
+    description: str = "",
+    video_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of a Facebook Page Reel publish (Story 29.6, upload-session flow).
+
+    One registered step for ``(facebook_page, reel)`` dispatching on ``action``,
+    each action ONE thin integration call, in the order the Reels guide gives:
+
+    - ``start``: open the upload session; the ref is the ``video_id``.
+    - ``upload``: hand Facebook the public ``video_url`` as ``file_url`` (Meta
+      fetches it, the API host relays no bytes); the ref stays the ``video_id``.
+    - ``status``: one status read (``processing_wait`` step) until the upload
+      is complete and processing is not running.
+    - ``publish``: ``finish`` with ``video_state=PUBLISHED`` and the
+      description (``non_idempotent``: it makes the Reel visible); the ref is
+      the ``video_id`` (the Reel's id), and Meta's ``post_id`` rides in ``extra``.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "start":
+        ref = await meta_integration.start_facebook_reel_upload(page_id, access_token)
+        return PublishStepResult(ref=ref)
+    if not video_id:
+        raise ValueError(f"facebook reel {action} step needs a video_id")
+    if action == "upload":
+        if not video_url:
+            raise ValueError("facebook reel upload step needs a video_url")
+        await meta_integration.upload_facebook_reel_hosted_file(video_id, access_token, video_url)
+        return PublishStepResult(ref=video_id)
+    if action == "status":
+        return await facebook_reel_video_status(video_id, access_token)
+    if action == "publish":
+        body = await meta_integration.finish_facebook_reel(page_id, access_token, video_id, description)
+        post_id = body.get("post_id")
+        return PublishStepResult(ref=video_id, extra={"post_id": str(post_id)} if post_id else {})
+    raise ValueError(f"unknown facebook reel step action: {action}")
+
+
+async def _reconcile_facebook_reel_finish(
+    action: str = "", access_token: str = "", video_id: Optional[str] = None, **_ignored
+) -> Optional[ReconcileResult]:
+    """Settle a lost ``finish`` answer from the existing status read (Story 29.6).
+
+    Only a positive answer settles it: a publishing phase that reads complete,
+    or ``publish_status`` published, means the Reel is live, so it is recorded
+    (ref = ``video_id``). Anything else (including not started, which may only
+    lag behind an accepted finish) stays unknown, so the user confirms before a
+    second post. A read failure also stays unknown.
+    """
+    if action != "publish" or not video_id:
+        return None
+    try:
+        status = await meta_integration.get_facebook_video_status(video_id, access_token)
+    except Exception:
+        logger.warning("Facebook Reel reconcile: status read failed", exc_info=True)
+        return None
+    phase = status.get("publishing_phase") if isinstance(status.get("publishing_phase"), dict) else {}
+    publish_status = str(phase.get("publish_status", "") or "").lower()
+    if _phase_status(status, "publishing_phase") in _FACEBOOK_PHASE_DONE or publish_status == "published":
+        return ReconcileResult.found(video_id)
+    return None
+
+
+register_reconcile(Platform.facebook_page.value, PostFormat.reel)(_reconcile_facebook_reel_finish)
+
+
 class XMultiImageError(PlatformError):
     """An X Multi-image failure whose ``message`` is already plain language.
 

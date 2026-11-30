@@ -61,6 +61,7 @@ from app.db.repositories.campaign_posts import (
 from app.schemas import content_schemas
 from app.services.publish_dispatch import (
     INSTAGRAM_DEAD_CONTAINER_STATUSES,
+    FacebookVideoProcessingError,
     InstagramCarouselError,
     InstagramPublishError,
     InstagramVideoProcessingError,
@@ -95,7 +96,7 @@ from bs4 import BeautifulSoup
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
-from app.integrations.meta import InstagramMediaRefusedError
+from app.integrations.meta import FacebookVideoRefusedError, InstagramMediaRefusedError
 from app.integrations import threads_auth as threads_auth_integration
 from app.integrations import twitter as twitter_integration
 from app.integrations import webflow as webflow_integration
@@ -2787,6 +2788,320 @@ async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story
         return await _fail(_FB_STORY_UNEXPECTED)
 
 
+async def _active_facebook_reel_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Facebook Page leg when its ONE active format is reel, else None (Story 29.6)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.facebook_page.value, PostFormat.reel)
+
+
+# Facebook Page Reel (Story 29.6). Upload-session flow per Meta's Reels
+# Publishing guide: start, hosted-file upload, status wait, finish. Every step
+# name carries the Page tag and a fingerprint, so a Page reconnect or a changed
+# video or description never resumes onto the old session. Meta documents no
+# session lifetime (only an ``expired`` status), so an unposted session older
+# than 23 hours is rebuilt, and one Meta reports dead is dropped at once.
+_FB_REEL_STEP_PREFIX = "fb_reel_"
+_FB_REEL_PUBLISH_PREFIX = "fb_reel_publish_"
+_FB_REEL_SESSION_REUSE_WINDOW = timedelta(hours=23)
+
+_FB_REEL_VIDEO_MISSING = "The video in this Facebook Reel is no longer available. Choose a video again."
+_FB_REEL_NOT_VIDEO = "A Facebook Reel needs a video. Choose one of the campaign's videos."
+_FB_REEL_NOT_READY = "The video for this Facebook Reel is not ready yet. Wait until the upload is checked, then publish."
+_FB_REEL_COUNT = "A Facebook Reel needs exactly one video."
+_FB_REEL_NO_CONNECTION = (
+    "The Facebook Page connection is missing details PersonnaPress needs to publish. "
+    "Reconnect Facebook in Connections, then publish again."
+)
+_FB_REEL_UNEXPECTED = "Facebook Reel publishing failed unexpectedly. Try publishing again."
+_FB_REEL_EXPIRED = "Facebook Page connection expired. Reconnect it in Connections, then publish again."
+_FB_REEL_UNREACHABLE = "PersonnaPress could not reach Facebook to publish this Reel. Try publishing again."
+_FB_REEL_FORMAT_CHANGED = "This Facebook post is no longer a Reel. Review it and publish again."
+_FB_REEL_REFUSED = (
+    "Facebook refused this Reel. Check that your account can create content on this "
+    "Page and that PersonnaPress still has permission to post to it, then publish again."
+)
+_FB_REEL_RATE_LIMITED = (
+    "Facebook is limiting Reels for this Page right now (at most 30 a day through the API). "
+    "Wait a while, then publish again."
+)
+# Public Reel link used when the ``permalink_url`` read-back gives nothing.
+_FB_REEL_URL_TEMPLATE = "https://www.facebook.com/reel/{video_id}"
+
+
+def _facebook_reel_fingerprint(media_id: str, video_url: str, page_id: str, description: str) -> str:
+    """Short stable hash of the Page, the one video, and the description.
+
+    The description is sent with ``finish``; it is in the fingerprint so an
+    edit never publishes the old text from a recorded plan.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"reel\x1d{page_id}\x1d{media_id}\x1f{video_url}\x1e{description}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_facebook_reel_step_calls(
+    *,
+    access_token: str,
+    page_id: str,
+    media_id: str,
+    video_url: str,
+    description: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a Facebook Page Reel (Story 29.6).
+
+    Order follows the Reels guide: ``start`` (session, ref ``video_id``),
+    ``upload`` (hosted ``file_url``, fed the ``video_id``), the durable
+    ``status`` wait (``processing_wait``; ``finish`` is only sent once Facebook
+    has the whole file and is not mid-processing, so a processing error is
+    reported before anything is posted), then ``publish`` (``finish`` with
+    ``video_state=PUBLISHED``, the only ``non_idempotent`` step: it is the call
+    that makes the Reel visible, so it is terminal and a wait never follows
+    it). Names are ``fb_reel_{action}_{page_tag}_{fp}``. Tokens live only in
+    kwargs, never in step names, recorded progress, or logs.
+    """
+    fingerprint = _facebook_reel_fingerprint(media_id, video_url, page_id, description)
+    tag = _facebook_page_tag(page_id)
+    base = {"access_token": access_token, "page_id": page_id}
+    start = f"{_FB_REEL_STEP_PREFIX}start_{tag}_{fingerprint}"
+    upload = f"{_FB_REEL_STEP_PREFIX}upload_{tag}_{fingerprint}"
+    return [
+        {"name": start, "kwargs": {**base, "action": "start"}},
+        {
+            "name": upload,
+            "kwargs": {**base, "action": "upload", "video_url": video_url},
+            "refs_from": {"video_id": start},
+        },
+        {
+            "name": f"{_FB_REEL_STEP_PREFIX}ready_{tag}_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"video_id": start},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_FB_REEL_PUBLISH_PREFIX}{tag}_{fingerprint}",
+            "kwargs": {**base, "action": "publish", "description": description},
+            "refs_from": {"video_id": start},
+            "non_idempotent": True,
+        },
+    ]
+
+
+def prune_facebook_reel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a Facebook Reel retry may safely resume from.
+
+    See ``_prune_media_progress``: out-of-plan records are dropped and an
+    unposted session older than 23 hours is opened again; a recorded Reel
+    publish is never dropped.
+    """
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_FB_REEL_PUBLISH_PREFIX,
+        reuse_window=_FB_REEL_SESSION_REUSE_WINDOW,
+    )
+
+
+def _facebook_reel_permalink_resolver(access_token: str, campaign_id):
+    """Permalink resolver for a Reel: ``permalink_url`` of the video, else the public Reel link.
+
+    Reuses the existing thin read ``fetch_facebook_permalink`` (``GET
+    /{id}?fields=permalink_url``, best effort). The Reels guide documents no
+    permalink, so when the read gives nothing the leg keeps the public
+    ``facebook.com/reel/{video_id}`` link (listed for live verification).
+    """
+
+    async def _resolve(video_id: str) -> Optional[str]:
+        permalink = None
+        try:
+            permalink = await meta_integration.fetch_facebook_permalink(video_id, access_token)
+        except Exception:
+            logger.warning("Facebook Reel permalink read failed campaign=%s", campaign_id, exc_info=True)
+        if permalink and permalink.startswith("/"):
+            permalink = f"https://www.facebook.com{permalink}"
+        return permalink or (_FB_REEL_URL_TEMPLATE.format(video_id=video_id) if video_id else None)
+
+    return _resolve
+
+
+def _facebook_reel_platform_reason(pe: PlatformError) -> str:
+    """Plain reason for a Meta error on a Facebook Reel call."""
+    if pe.status_code == 401:
+        return _FB_REEL_EXPIRED
+    if pe.status_code == 403:
+        return _FB_REEL_REFUSED
+    if pe.status_code == 429:
+        return _FB_REEL_RATE_LIMITED
+    return f"Facebook returned {pe.status_code}: {pe.message}"
+
+
+async def _discard_dead_facebook_reel_session(db: AsyncSession, campaign) -> None:
+    """Drop the recorded upload session Facebook reported dead (expired, failed, error).
+
+    A retry with an unchanged selection then opens a new session instead of
+    polling the dead ``video_id`` until the 23-hour window ends. A recorded
+    publish is always kept. Best effort.
+    """
+    platform = Platform.facebook_page.value
+    fmt = PostFormat.reel.value
+    try:
+        post = await get_campaign_post(db, campaign.id, platform, fmt)
+        meta = (post.meta if isinstance(post, CampaignPost) else None) or {}
+        progress = list(meta.get("publish_progress", []))
+        kept = [
+            record for record in progress
+            if not str(record.get("step", "")).startswith(_FB_REEL_STEP_PREFIX)
+            or str(record.get("step", "")).startswith(_FB_REEL_PUBLISH_PREFIX)
+        ]
+        if kept != progress:
+            await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=kept)
+    except Exception:
+        logger.warning("Could not drop a dead Facebook Reel session campaign=%s", campaign.id, exc_info=True)
+
+
+async def _publish_facebook_reel(db: AsyncSession, campaign, creds: dict, reel_leg) -> str:
+    """Publish an active Facebook Page Reel leg through the durable engine (Story 29.6).
+
+    The 29.4 Reel shape: a published snapshot returns ``already_published``;
+    lock first (FN-10) and stamp a Reel publish already recorded on THIS Page
+    (any plan) instead of posting again; re-check the business rules on the
+    LOCKED row (one video, description length); check the connection;
+    resolve the ready video; prune stale or out-of-plan progress; run
+    ``run_resumable_publish`` with ``build_facebook_reel_step_calls``. The
+    video's fit to the Facebook Reel rules was checked at approval and in the
+    publish gate, never here at fire time (AD-9).
+
+    Returns ``"success"``, ``"already_published"``, ``"processing"`` (the job
+    continues later), another engine token, or a plain failure reason after
+    marking the leg ``failed``. Writes ``campaign_posts`` only (the Reel's
+    video id, permalink, ``published``); never a ``PublishedPost``.
+    """
+    platform = Platform.facebook_page.value
+    fmt = PostFormat.reel.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(reel_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("Facebook Reel blocked campaign=%s: row changed", campaign.id)
+        return _FB_REEL_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else reel_leg
+    if _is_published(source):
+        return "already_published"
+
+    access_token = creds.get("page_access_token", "")
+    page_id = creds.get("page_id")
+    resolver = _facebook_reel_permalink_resolver(access_token, campaign.id)
+    # Only a Reel recorded on THIS Page counts (a Page reconnect must not
+    # block the post to the new Page); without a Page id, any recorded Reel.
+    post_prefix = (
+        f"{_FB_REEL_PUBLISH_PREFIX}{_facebook_page_tag(page_id)}_" if page_id else _FB_REEL_PUBLISH_PREFIX
+    )
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=post_prefix,
+        require_ref=True, permalink_resolver=resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    if not page_id or not access_token:
+        logger.warning("Facebook Reel blocked campaign=%s: connection details missing", campaign.id)
+        return await _fail(_FB_REEL_NO_CONNECTION)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.reel, content)
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_FB_REEL_VIDEO_MISSING,
+            not_video_reason=_FB_REEL_NOT_VIDEO,
+            not_ready_reason=_FB_REEL_NOT_READY,
+            count_reason=_FB_REEL_COUNT,
+        )
+        if missing is not None:
+            logger.warning("Facebook Reel blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_facebook_reel_step_calls(
+            access_token=access_token,
+            page_id=page_id,
+            media_id=str(item.id),
+            video_url=item.url,
+            description=parsed.caption or "",
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_facebook_reel_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.reel,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except FacebookVideoProcessingError as pe:
+        # Expired, failed, or errored session from the status wait: already plain.
+        logger.error("Facebook Reel publish failed campaign=%s: %s", campaign.id, pe.message)
+        if pe.session_dead:
+            await _discard_dead_facebook_reel_session(db, campaign)
+        return await _fail(pe.message)
+    except FacebookVideoRefusedError as pe:
+        # A refused video with a known Meta code: plain message, code logged for support.
+        logger.error(
+            "Facebook Reel refused campaign=%s graph_code=%s: %s", campaign.id, pe.graph_code, pe.message
+        )
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError) as pe:
+        # Plain messages PersonnaPress words itself (a timed-out wait).
+        logger.error("Facebook Reel publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = _facebook_reel_platform_reason(pe)
+        logger.error(
+            "Facebook Reel publish failed campaign=%s: status=%s %s",
+            campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        return await _fail(reason)
+    except httpx.TransportError as exc:
+        # A start, upload or status call that never completed (a definite
+        # failure for those steps; an unknown finish is handled by the engine).
+        logger.error("Facebook Reel publish could not reach Meta campaign=%s: %s", campaign.id, type(exc).__name__)
+        return await _fail(_FB_REEL_UNREACHABLE)
+    except Exception as exc:
+        logger.error(
+            "Facebook Reel publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_FB_REEL_UNEXPECTED)
+
+
 async def _active_leg_with_format(
     db: AsyncSession, campaign_id: UUID, platform: str, post_format: PostFormat
 ) -> Optional[CampaignPost]:
@@ -4478,6 +4793,12 @@ async def dispatch_publish_for_platform(
             # An active photo Story leg (Story 28.7) routes through the
             # resumable engine before the legacy feed logic, so it never also
             # posts to the Page feed.
+            # An active Reel leg (Story 29.6) routes the same way. The Page has
+            # ONE active format (``_active_leg_with_format``), so at most one of
+            # these branches applies.
+            fb_reel_leg = await _active_facebook_reel_leg(db, campaign_id)
+            if fb_reel_leg is not None:
+                return {platform: await _publish_facebook_reel(db, campaign, creds, fb_reel_leg)}
             fb_story_leg = await _active_facebook_story_leg(db, campaign_id)
             if fb_story_leg is not None:
                 return {platform: await _publish_facebook_story(db, campaign, creds, fb_story_leg)}
@@ -4776,6 +5097,12 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 # An active photo Story leg (Story 28.7) routes through the
                 # resumable engine before the legacy feed logic, so it never
                 # also posts to the Page feed.
+                # An active Reel leg (Story 29.6) routes the same way; the Page
+                # has ONE active format, so at most one branch applies.
+                fb_reel_leg = await _active_facebook_reel_leg(db, campaign_id)
+                if fb_reel_leg is not None:
+                    results[platform] = await _publish_facebook_reel(db, campaign, creds, fb_reel_leg)
+                    continue
                 fb_story_leg = await _active_facebook_story_leg(db, campaign_id)
                 if fb_story_leg is not None:
                     results[platform] = await _publish_facebook_story(db, campaign, creds, fb_story_leg)

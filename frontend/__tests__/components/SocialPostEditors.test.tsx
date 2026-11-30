@@ -47,9 +47,17 @@ vi.mock("@/components/campaigns/MediaItemsManager", () => ({
   ),
 }));
 vi.mock("@/components/campaigns/LegVideoPicker", () => ({
-  LegVideoPicker: ({ platform, readOnly }: { platform: string; readOnly?: boolean }) => (
+  LegVideoPicker: ({
+    platform,
+    readOnly,
+    withFeedChoice = true,
+  }: {
+    platform: string;
+    readOnly?: boolean;
+    withFeedChoice?: boolean;
+  }) => (
     <div data-testid={`leg-video-${platform}`}>
-      video picker {platform} {readOnly ? "read-only" : "editable"}
+      video picker {platform} {readOnly ? "read-only" : "editable"} {withFeedChoice ? "feed-choice" : "no-feed-choice"}
     </div>
   ),
 }));
@@ -883,6 +891,48 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByTestId("media-preview-facebook_page")).toHaveTextContent("full");
       expect(screen.queryByTestId("media-manager-facebook_page")).not.toBeInTheDocument();
       expect(screen.queryByRole("radiogroup", { name: "Post format for Facebook" })).not.toBeInTheDocument();
+    });
+
+    // Story 29.6: the Facebook Reel uses the leg video picker, without a Feed choice.
+    it("offers Reel for Facebook and saves dirty feed edits before switching into it", async () => {
+      const states = facebookStates();
+      states.posts[0].available_formats = ["feed", "story", "reel"];
+      states.posts[0].publishable_formats = ["feed", "story", "reel"];
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(states as never);
+      vi.mocked(campaignsApi.patch).mockResolvedValueOnce({} as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ metaContext: { facebook_page: true }, initialFacebookPost: "old" });
+
+      fireEvent.change(await screen.findByLabelText("Facebook post content"), {
+        target: { value: "latest Facebook text" },
+      });
+      const fb = screen.getByRole("radiogroup", { name: "Post format for Facebook" });
+      fireEvent.click(within(fb).getByRole("radio", { name: "Reel" }));
+
+      await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "facebook_page", "reel"));
+      expect(campaignsApi.patch).toHaveBeenCalledWith(
+        "camp-1",
+        expect.objectContaining({ facebook_post: "latest Facebook text" })
+      );
+      const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
+      const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];
+      expect(patchOrder).toBeLessThan(switchOrder);
+    });
+
+    it("renders the leg video picker for a Facebook Reel, editable and read-only", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(facebookStates("reel") as never);
+      const { unmount } = renderEditors({ metaContext: { facebook_page: true } });
+      const picker = await screen.findByTestId("leg-video-facebook_page");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker.closest("[data-social-section='facebook']")).not.toBeNull();
+      expect(screen.queryByLabelText("Facebook post content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-facebook_page")).toBeNull();
+      unmount();
+
+      renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
+      expect(await screen.findByTestId("leg-video-facebook_page")).toHaveTextContent("read-only");
+      expect(screen.queryByLabelText("Facebook post content")).toBeNull();
     });
   });
 

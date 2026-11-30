@@ -171,17 +171,72 @@ def test_planned_epic_32_entries_are_recorded_but_never_registered():
 # --- phase gate (AC 3) -------------------------------------------------------
 
 
-def test_incomplete_entries_block_their_format():
+def _incomplete(entry):
+    """The entry as Story 29.1 left it: no documented maximum file size."""
+    return dataclasses.replace(entry, max_bytes=None, max_bytes_source=None, missing=("max_bytes",))
+
+
+def test_incomplete_entries_block_their_format(monkeypatch):
+    # Story 29.6 filled Facebook's size with the app cap; an entry that still
+    # lacks a required field must keep blocking its format.
+    incomplete = dict(VIDEO_CONSTRAINTS)
+    incomplete[("facebook_page", "reel")] = _incomplete(vc.FACEBOOK_REEL)
+    monkeypatch.setattr(vc, "VIDEO_CONSTRAINTS", incomplete)
     assert not video_constraints_complete("facebook_page", "reel")
     message = video_format_blocker("facebook_page", "reel")
     assert message is not None
     assert "Facebook Reels" in message and "maximum file size" in message
+    assert video_limits_payload("facebook_page", "reel")["complete"] is False
+
+
+def test_publishable_guard_fails_for_an_incomplete_video_pair(monkeypatch):
+    """29.1's guard stays meaningful: an incomplete publishable video pair is caught."""
+    incomplete = dict(VIDEO_CONSTRAINTS)
+    incomplete[("facebook_page", "reel")] = _incomplete(vc.FACEBOOK_REEL)
+    monkeypatch.setattr(vc, "VIDEO_CONSTRAINTS", incomplete)
+    assert PostFormat.reel in PUBLISHABLE_FORMATS_BY_PLATFORM["facebook_page"]
+    with pytest.raises(AssertionError):
+        test_every_publishable_video_format_has_complete_constraints()
+
+
+def test_facebook_size_is_the_app_cap_and_says_so():
+    """Story 29.6: Meta documents no maximum, so the app's own cap is enforced and labelled."""
+    for entry in (vc.FACEBOOK_REEL, vc.FACEBOOK_VIDEO_STORY):
+        assert entry.complete
+        assert entry.max_bytes == vc.VIDEO_UPLOAD_DEFAULT_MAX_BYTES
+        assert entry.max_bytes_source == vc.APP_UPLOAD_CAP_SOURCE
+        assert "not documented by Meta" in entry.max_bytes_source
+    messages = check_video(vc.FACEBOOK_REEL, _good(byte_size=vc.VIDEO_UPLOAD_DEFAULT_MAX_BYTES + 1))
+    assert messages == [
+        "This video file is 1,000,000,001 bytes. PersonnaPress accepts Facebook Reels files up to 1 GB."
+    ]
+    assert "Up to 1 GB (the PersonnaPress limit)" in vc.requirements_summary(vc.FACEBOOK_REEL)
+    # An app-cap entry never raises the upload cap it comes from.
+    assert vc.largest_complete_max_bytes() == vc.X_VIDEO.max_bytes
+
+
+def test_facebook_size_follows_the_configured_upload_cap(monkeypatch):
+    """One number: the Facebook fit uses the same cap the upload enforces."""
+    from app.core.config import settings
+
+    for configured, expected in ((2_000_000_000, 2_000_000_000), (500_000_000, 500_000_000), (None, 1_000_000_000)):
+        monkeypatch.setattr(settings, "VIDEO_UPLOAD_MAX_BYTES", configured)
+        cap = vc.video_upload_max_bytes(settings.VIDEO_UPLOAD_MAX_BYTES)
+        assert cap == expected
+        assert vc.effective_max_bytes(vc.FACEBOOK_REEL) == cap
+        assert check_video(vc.FACEBOOK_REEL, _good(byte_size=cap)) == []
+        assert check_video(vc.FACEBOOK_REEL, _good(byte_size=cap + 1))
+        assert video_limits_payload("facebook_page", "reel")["max_bytes"] == cap
+    # A documented platform limit is never moved by the setting.
+    monkeypatch.setattr(settings, "VIDEO_UPLOAD_MAX_BYTES", 2_000_000_000)
+    assert vc.effective_max_bytes(vc.INSTAGRAM_REEL) == vc.INSTAGRAM_REEL.max_bytes
 
 
 def test_complete_entries_do_not_block():
     for key in (
         ("instagram", "reel"), ("instagram", "story"), ("x", "video"),
         ("linkedin", "video"), ("threads", "video"), ("threads", "carousel"),
+        ("facebook_page", "reel"), ("facebook_page", "story"),
     ):
         assert video_constraints_complete(*key)
         assert video_format_blocker(*key) is None
@@ -195,7 +250,7 @@ def test_unknown_pair_blocks():
 def test_only_shipped_video_formats_are_selectable():
     # Story 29.4 made the Instagram Reel selectable; every other video-only
     # format stays unselectable until its own story ships it.
-    shipped = {("instagram", PostFormat.reel.value)}
+    shipped = {("instagram", PostFormat.reel.value), ("facebook_page", PostFormat.reel.value)}
     for platform, formats in VALID_FORMATS_BY_PLATFORM.items():
         values = {f.value for f in formats}
         unshipped = {v for v in values & VIDEO_ONLY_FORMATS if (platform, v) not in shipped}
@@ -447,7 +502,7 @@ def test_post_format_state_carries_video_limits_on_story_legs_only():
     assert ig.video_limits.summary == vc.requirements_summary(vc.INSTAGRAM_VIDEO_STORY)
 
     fb = build_post_format_state("facebook_page", available_formats("facebook_page"), story_leg("facebook_page"))
-    assert fb.video_limits is not None and fb.video_limits.complete is False
+    assert fb.video_limits is not None and fb.video_limits.complete is True
 
     feed = build_post_format_state("instagram", available_formats("instagram"), None)
     assert feed.post_format == "feed"
@@ -501,5 +556,5 @@ def test_payload_carries_the_map_numbers_and_summary():
 
 
 def test_payload_marks_incomplete_formats():
-    assert video_limits_payload("facebook_page", "reel")["complete"] is False
+    assert video_limits_payload("facebook_page", "reel")["complete"] is True
     assert video_limits_payload("instagram", "feed") is None

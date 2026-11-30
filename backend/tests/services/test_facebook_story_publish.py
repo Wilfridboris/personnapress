@@ -638,7 +638,7 @@ def test_story_is_selectable_media_and_publishable_on_facebook_page():
         unpublishable_formats,
     )
 
-    assert [f.value for f in available_formats("facebook_page")] == ["feed", "story"]
+    assert [f.value for f in available_formats("facebook_page")] == ["feed", "story", "reel"]
     assert is_format_valid("facebook_page", "story")
     assert is_format_publishable("facebook_page", "story")
     assert unpublishable_formats("facebook_page") == []
@@ -762,7 +762,7 @@ def test_post_format_state_exposes_story_limits_and_text_note():
     leg, _, _ = _one_image_leg()
     state = build_post_format_state("facebook_page", available_formats("facebook_page"), leg)
     assert state.post_format == "story"
-    assert state.available_formats == ["feed", "story"]
+    assert state.available_formats == ["feed", "story", "reel"]
     assert "story" in state.publishable_formats
     assert (state.media_limits.min_items, state.media_limits.max_items) == (1, 1)
     assert state.media_limits.text_supported is False

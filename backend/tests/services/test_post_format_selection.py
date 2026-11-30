@@ -44,7 +44,7 @@ def test_available_formats_other_social_feed_only():
 
     assert [f.value for f in available_formats("threads")] == ["feed"]
     # Facebook Page gained the image Story (Story 28.7).
-    assert [f.value for f in available_formats("facebook_page")] == ["feed", "story"]
+    assert [f.value for f in available_formats("facebook_page")] == ["feed", "story", "reel"]
 
 
 def test_available_formats_non_social_empty():

@@ -25,6 +25,11 @@ interface LegVideoPickerProps {
    * caption field and no Feed choice; choosing a video saves an empty caption.
    */
   withCaption?: boolean;
+  /**
+   * False for a Reel with no Feed choice (a Facebook Reel, Story 29.6): only an
+   * Instagram Reel sends share_to_feed, so the choice is shown only there.
+   */
+  withFeedChoice?: boolean;
 }
 
 function fitFor(item: VideoAsset, platform: string, postFormat: string): VideoFormatFit | undefined {
@@ -82,7 +87,8 @@ function videoFacts(item: VideoAsset): string {
 
 /**
  * The video for one single-video leg (Story 29.4, an Instagram Reel; reused by
- * the Facebook Reel and other video formats). Choose one of the Campaign's
+ * the Facebook Reel with `withFeedChoice={false}`, Story 29.6, and other video
+ * formats). Choose one of the Campaign's
  * ready videos (from the Campaign video panel's data), see whether it fits
  * this format from the API, and edit the caption and the Feed choice. With
  * `withCaption={false}` (a video Story, Story 29.5) there is no caption or
@@ -98,6 +104,7 @@ export function LegVideoPicker({
   formatState,
   readOnly,
   withCaption = true,
+  withFeedChoice = true,
 }: LegVideoPickerProps) {
   const editable = !readOnly && !formatState.locked;
   const postFormat = formatState.post_format;
@@ -145,7 +152,7 @@ export function LegVideoPicker({
         items: id ? [{ media_item_id: id }] : [],
         // A video-only format (a Story) never carries text: clear any left over.
         caption: withCaption ? update.caption : "",
-        shareToFeed: withCaption ? update.shareToFeed : undefined,
+        shareToFeed: withCaption && withFeedChoice ? update.shareToFeed : undefined,
       },
       {
         onError: (err) => {
@@ -313,7 +320,7 @@ export function LegVideoPicker({
         </div>
       ) : null}
 
-      {withCaption && "share_to_feed" in content ? (
+      {withCaption && withFeedChoice && "share_to_feed" in content ? (
         editable ? (
           <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-ink">
             <input
