@@ -11,7 +11,10 @@ external API, hold no orchestration/retry/state, and never write
 ``campaign_posts`` (the orchestrator owns capture).
 """
 import asyncio
+import hashlib
 import logging
+import re
+import zlib
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
@@ -21,8 +24,12 @@ from app.core.exceptions import PlatformError
 from app.db.repositories.models import PostFormat, Platform
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
+from app.integrations import supabase_storage
 from app.integrations import twitter as twitter_integration
+from app.services.document_render import DOCUMENT_BUCKET as DOCUMENT_STORAGE_BUCKET
 from app.services.platform_limits import (
+    LINKEDIN_DOCUMENT_MAX_BYTES,
+    LINKEDIN_DOCUMENT_MAX_PAGES,
     LINKEDIN_MULTI_IMAGE_FORMATS,
     LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES,
     LINKEDIN_MULTI_IMAGE_MAX_PIXELS,
@@ -703,6 +710,209 @@ async def linkedin_multi_image_step(
         )
         return PublishStepResult(ref=post_urn, extra={"image_urns": list(image_urns)})
     raise ValueError(f"unknown linkedin multi_image step action: {action}")
+
+
+class LinkedInDocumentError(LinkedInPublishError):
+    """A LinkedIn Document failure whose ``message`` is already plain (Story 28.10).
+
+    ``discard_upload`` is True when a recorded upload can never be posted
+    (LinkedIn failed to process it, no longer finds it, or never received its
+    bytes), so the publisher drops the recorded upload and a retry uploads again.
+    """
+
+    def __init__(self, message: str, *, discard_upload: bool = False):
+        super().__init__(message)
+        self.discard_upload = discard_upload
+
+
+# Document processing wait (Story 28.10). LinkedIn documents no processing time;
+# a PDF of at most 20 pages usually finishes within seconds. The first check is
+# immediate, then one check every interval until the maximum wait has passed.
+LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS = 5
+LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS = 300
+LINKEDIN_DOCUMENT_READY = "AVAILABLE"
+LINKEDIN_DOCUMENT_PROCESSING_FAILED = "PROCESSING_FAILED"
+LINKEDIN_DOCUMENT_WAITING_UPLOAD = "WAITING_UPLOAD"
+# Status-check failures worth checking again inside the bounded wait.
+_LINKEDIN_DOCUMENT_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+# Page counting inflates compressed object streams; each is capped so a large
+# image stream can never balloon memory.
+_PDF_MAX_INFLATED_STREAM_BYTES = 5_000_000
+
+LINKEDIN_DOCUMENT_LOAD_FAILED = (
+    "The LinkedIn Document PDF could not be loaded. Create the PDF again, then publish."
+)
+LINKEDIN_DOCUMENT_CHANGED = (
+    "The LinkedIn Document PDF no longer matches the slides it was made from. "
+    "Create the PDF again, then publish."
+)
+LINKEDIN_DOCUMENT_TOO_LARGE = (
+    "The LinkedIn Document PDF is larger than the LinkedIn limit of "
+    f"{LINKEDIN_DOCUMENT_MAX_BYTES // 1_000_000} MB. Shorten or remove slides, "
+    "then create the PDF again."
+)
+LINKEDIN_DOCUMENT_TOO_MANY_PAGES = (
+    f"The LinkedIn Document PDF has more than {LINKEDIN_DOCUMENT_MAX_PAGES} pages, the LinkedIn limit. "
+    "Shorten or remove slides, then create the PDF again."
+)
+LINKEDIN_DOCUMENT_PROCESSING_FAILED_MESSAGE = (
+    "LinkedIn could not process the Document PDF. Create the PDF again, then publish."
+)
+LINKEDIN_DOCUMENT_TIMEOUT = (
+    "LinkedIn did not finish processing the Document PDF in time. Try publishing again."
+)
+
+_PDF_PAGE_OBJECT = re.compile(rb"/Type\s*/Page\b")
+_PDF_STREAM = re.compile(rb"stream\r?\n(.*?)\s*endstream", re.DOTALL)
+
+
+def pdf_page_count(data: bytes) -> int:
+    """Count ``/Type /Page`` objects in a PDF (``/Pages`` does not match); 0 when none.
+
+    Page objects may sit in plain text or inside compressed object streams
+    (pydyf, which renders our PDFs, writes them into a Flate ``/ObjStm``), so
+    every stream that inflates is searched too. A stream that does not
+    inflate (an image, a font) is skipped.
+    """
+    count = len(_PDF_PAGE_OBJECT.findall(data))
+    for match in _PDF_STREAM.finditer(data):
+        try:
+            inflated = zlib.decompressobj().decompress(match.group(1), _PDF_MAX_INFLATED_STREAM_BYTES)
+        except zlib.error:
+            continue
+        if b"/Type" in inflated:
+            count += len(_PDF_PAGE_OBJECT.findall(inflated))
+    return count
+
+
+async def _load_linkedin_document(
+    storage_path: Optional[str], url: Optional[str], expected_sha256: str
+) -> bytes:
+    """Read the rendered PDF from PersonnaPress storage (Story 28.10). Not a LinkedIn call.
+
+    Reads ``campaign-documents/{storage_path}`` when the path is known, else
+    the public ``url``. Refuses, with a plain ``LinkedInDocumentError``, a
+    body that cannot be read, is not a PDF, does not match the recorded
+    ``sha256`` (the stored file changed after the plan was made), is over
+    ``LINKEDIN_DOCUMENT_MAX_BYTES``, or has more than
+    ``LINKEDIN_DOCUMENT_MAX_PAGES`` pages.
+    """
+    data = b""
+    if storage_path:
+        try:
+            data = await supabase_storage.download_file(DOCUMENT_STORAGE_BUCKET, storage_path)
+        except Exception:
+            # Storage errors of any kind fall back to the public URL when known.
+            logger.warning("LinkedIn document: storage read failed; trying the public URL", exc_info=True)
+            data = b""
+    if not data and url:
+        try:
+            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+                resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.content
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise LinkedInDocumentError(LINKEDIN_DOCUMENT_LOAD_FAILED) from exc
+    if not data:
+        raise LinkedInDocumentError(LINKEDIN_DOCUMENT_LOAD_FAILED)
+    # Nothing is uploaded yet at this point; these checks refuse before any
+    # LinkedIn call. A sha256 match proves these are the rendered bytes.
+    if not data.startswith(b"%PDF-") or hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise LinkedInDocumentError(LINKEDIN_DOCUMENT_CHANGED)
+    if len(data) > LINKEDIN_DOCUMENT_MAX_BYTES:
+        raise LinkedInDocumentError(LINKEDIN_DOCUMENT_TOO_LARGE)
+    # Inflating streams is CPU work: keep it off the event loop.
+    if await asyncio.to_thread(pdf_page_count, data) > LINKEDIN_DOCUMENT_MAX_PAGES:
+        raise LinkedInDocumentError(LINKEDIN_DOCUMENT_TOO_MANY_PAGES)
+    return data
+
+
+async def _await_linkedin_document_ready(access_token: str, document_urn: str) -> str:
+    """Poll a document's status until AVAILABLE, within a fixed bound (Story 28.10).
+
+    Each check is ONE call to the thin ``get_document_status``; this loop is the
+    only polling in the Document flow. PROCESSING_FAILED raises a plain
+    ``LinkedInDocumentError`` that discards the upload; running out of time
+    raises the distinct timeout message (the upload is kept, so a retry checks
+    it again). No database lock is held while it waits: the engine commits
+    after every recorded step.
+    """
+    checks = 1 + LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS // LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS
+    last_status = ""
+    for attempt in range(checks):
+        if attempt > 0:
+            await asyncio.sleep(LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS)
+        try:
+            status = await linkedin_integration.get_document_status(access_token, document_urn)
+        except PlatformError as exc:
+            if exc.status_code == 404:
+                # The document is gone (expired or never created): upload again.
+                logger.warning("LinkedIn document %s not found while waiting; discarding the upload", document_urn)
+                raise LinkedInDocumentError(LINKEDIN_DOCUMENT_PROCESSING_FAILED_MESSAGE, discard_upload=True) from exc
+            if exc.status_code in _LINKEDIN_DOCUMENT_TRANSIENT_STATUSES:
+                # A rate limit or a server hiccup on one check: check again later.
+                logger.warning("LinkedIn document status check returned %s; checking again", exc.status_code)
+                continue
+            raise
+        last_status = status
+        if status == LINKEDIN_DOCUMENT_READY:
+            return status
+        if status == LINKEDIN_DOCUMENT_PROCESSING_FAILED:
+            raise LinkedInDocumentError(LINKEDIN_DOCUMENT_PROCESSING_FAILED_MESSAGE, discard_upload=True)
+    # Still WAITING_UPLOAD (or no readable status) after the whole wait means the
+    # bytes never arrived: that upload can never be posted, so a retry uploads
+    # again. Still PROCESSING keeps the upload so a retry checks it again.
+    discard = last_status in ("", LINKEDIN_DOCUMENT_WAITING_UPLOAD)
+    raise LinkedInDocumentError(LINKEDIN_DOCUMENT_TIMEOUT, discard_upload=discard)
+
+
+@register_step(Platform.linkedin.value, PostFormat.document)
+async def linkedin_document_step(
+    action: str,
+    access_token: str,
+    owner: Optional[str] = None,
+    storage_path: Optional[str] = None,
+    pdf_url: Optional[str] = None,
+    sha256: Optional[str] = None,
+    document_urn: Optional[str] = None,
+    author: Optional[str] = None,
+    title: str = "",
+    commentary: str = "",
+) -> PublishStepResult:
+    """Run one step of a LinkedIn Document publish (Story 28.10).
+
+    One registered step per ``(linkedin, document)`` dispatching on ``action``:
+
+    - ``upload``: read the rendered PDF from storage (checked against its
+      recorded ``sha256`` and LinkedIn's size and page limits), then upload it
+      with ``upload_document`` (initializeUpload plus the PUT) owned by
+      ``owner``. The ref is the ``urn:li:document`` URN.
+    - ``await_ready``: bounded status poll of ``document_urn`` until AVAILABLE.
+      The ref is the document URN.
+    - ``post``: create ONE Document post as ``author`` with ``title`` and the
+      little-text ``commentary``. The ref is the post URN.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "upload":
+        if not owner or not sha256:
+            raise ValueError("linkedin document upload step needs an owner and a sha256")
+        data = await _load_linkedin_document(storage_path, pdf_url, sha256)
+        urn = await linkedin_integration.upload_document(access_token, owner, data)
+        return PublishStepResult(ref=urn, extra={"byte_size": len(data)})
+    if action == "await_ready":
+        if not document_urn:
+            raise ValueError("linkedin document await_ready step needs a document_urn")
+        status = await _await_linkedin_document_ready(access_token, document_urn)
+        return PublishStepResult(ref=document_urn, extra={"status": status})
+    if action == "post":
+        if not author or not document_urn or not title:
+            raise ValueError("linkedin document post step needs an author, a document_urn, and a title")
+        post_urn = await linkedin_integration.create_document_post(
+            access_token, author, title, document_urn, commentary
+        )
+        return PublishStepResult(ref=post_urn, extra={"document_urn": document_urn})
+    raise ValueError(f"unknown linkedin document step action: {action}")
 
 
 @register_step(Platform.linkedin.value, PostFormat.poll)

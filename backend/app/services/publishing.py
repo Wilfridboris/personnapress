@@ -29,7 +29,13 @@ from app.db.repositories.models import (
     utcnow,
 )
 from app.db.repositories.jobs import get_published_platforms_for_campaign
-from app.db.repositories.media_items import get_media_items_by_ids
+from app.db.repositories.media_items import DOCUMENT_MEDIA_TYPE, get_media_items_by_ids
+from app.services.document_render import (
+    DOCUMENT_PDF_MISSING_MESSAGE,
+    DOCUMENT_POST_STEP_PREFIX,
+    document_publish_blocker,
+    render_state,
+)
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
@@ -46,6 +52,7 @@ from app.schemas import content_schemas
 from app.services.publish_dispatch import (
     InstagramCarouselError,
     InstagramPublishError,
+    LinkedInDocumentError,
     LinkedInMultiImageError,
     LinkedInPublishError,
     XMultiImageError,
@@ -2353,6 +2360,285 @@ async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_l
         return await _fail(_LI_POLL_UNEXPECTED)
 
 
+# LinkedIn Document (Story 28.10). An uploaded document that no post uses yet is
+# rebuilt after 23 hours, like Multi-image uploads (LinkedIn documents no
+# retention for unused uploads).
+_LI_DOCUMENT_STEP_PREFIX = "li_document_"
+_LI_DOCUMENT_UPLOAD_PREFIX = "li_document_upload_"
+_LI_DOCUMENT_READY_PREFIX = "li_document_ready_"
+_LI_DOCUMENT_POST_PREFIX = DOCUMENT_POST_STEP_PREFIX  # "li_document_post_", shared with the gate
+_LI_DOCUMENT_UNEXPECTED = "LinkedIn Document publishing failed unexpectedly. Try publishing again."
+_LI_DOCUMENT_FORMAT_CHANGED = "This LinkedIn post is no longer a Document. Review it and publish again."
+
+
+async def _active_linkedin_document_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the LinkedIn leg when its ONE active format is document, else None (Story 28.10)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.linkedin.value, PostFormat.document)
+
+
+def _linkedin_document_upload_fingerprint(author: str, sha256: str) -> str:
+    """Hash of the owner and the PDF bytes' sha256: an upload depends on nothing else."""
+    payload = json.dumps([author, sha256], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _linkedin_document_post_fingerprint(author: str, sha256: str, title: str, text: str) -> str:
+    """Hash of the author, the PDF sha256, the document title, and the commentary."""
+    payload = json.dumps([author, sha256, title, text], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def build_linkedin_document_step_calls(
+    *,
+    access_token: str,
+    author: str,
+    storage_path: Optional[str],
+    pdf_url: Optional[str],
+    sha256: str,
+    title: str,
+    commentary: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a LinkedIn Document post (Story 28.10).
+
+    ``li_document_upload_{fp}`` (read the PDF, initializeUpload plus PUT, owned
+    by ``author``), ``li_document_ready_{fp}`` (bounded wait until AVAILABLE),
+    then ``li_document_post_{post_fp}`` (``content.media {title, id}``). The
+    readiness and post steps take the document URN from the upload with
+    ``refs_from``. The upload fingerprint hashes the author and the PDF sha256;
+    the post fingerprint adds the title and commentary, so a re-rendered PDF,
+    an edited text, a reconnect, or a switch between profile and page is a new
+    plan. Tokens live only in kwargs, never in step names or recorded progress.
+    """
+    upload_fp = _linkedin_document_upload_fingerprint(author, sha256)
+    post_fp = _linkedin_document_post_fingerprint(author, sha256, title, commentary)
+    upload_name = f"{_LI_DOCUMENT_UPLOAD_PREFIX}{upload_fp}"
+    return [
+        {
+            "name": upload_name,
+            "kwargs": {
+                "action": "upload",
+                "access_token": access_token,
+                "owner": author,
+                "storage_path": storage_path,
+                "pdf_url": pdf_url,
+                "sha256": sha256,
+            },
+        },
+        {
+            "name": f"{_LI_DOCUMENT_READY_PREFIX}{upload_fp}",
+            "kwargs": {"action": "await_ready", "access_token": access_token},
+            "refs_from": {"document_urn": upload_name},
+        },
+        {
+            "name": f"{_LI_DOCUMENT_POST_PREFIX}{post_fp}",
+            "kwargs": {
+                "action": "post",
+                "access_token": access_token,
+                "author": author,
+                "title": title,
+                "commentary": commentary,
+            },
+            "refs_from": {"document_urn": upload_name},
+        },
+    ]
+
+
+def prune_linkedin_document_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a LinkedIn Document retry may safely resume from."""
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_LI_DOCUMENT_POST_PREFIX,
+        reuse_window=_LINKEDIN_IMAGE_REUSE_WINDOW,
+    )
+
+
+async def _discard_linkedin_document_upload(db: AsyncSession, campaign_id: UUID) -> None:
+    """Drop recorded upload and readiness steps so a retry uploads the PDF again.
+
+    Used when LinkedIn failed to process the document or the stored PDF no
+    longer matches the plan: that upload can never be posted. A recorded post
+    is never dropped. Best effort: a failure here only costs a re-check.
+    """
+    try:
+        leg = await get_campaign_post(db, campaign_id, Platform.linkedin.value, PostFormat.document.value)
+        if not isinstance(leg, CampaignPost):
+            return
+        progress = list((leg.meta or {}).get("publish_progress", []))
+        kept = [
+            record for record in progress
+            if not str(record.get("step", "")).startswith((_LI_DOCUMENT_UPLOAD_PREFIX, _LI_DOCUMENT_READY_PREFIX))
+        ]
+        if kept != progress:
+            dropped = [record.get("ref") for record in progress if record not in kept]
+            logger.warning(
+                "LinkedIn document: discarding unusable upload campaign=%s refs=%s", campaign_id, dropped
+            )
+            await set_publish_progress(
+                db, campaign_id=campaign_id, platform=Platform.linkedin.value,
+                post_format=PostFormat.document.value, progress=kept,
+            )
+    except Exception:
+        logger.warning("LinkedIn document: could not discard the recorded upload campaign=%s", campaign_id, exc_info=True)
+
+
+async def _resolve_linkedin_document_pdf(db: AsyncSession, campaign, leg) -> Optional[dict]:
+    """Return ``{storage_path, url, sha256}`` for the leg's rendered PDF, or None.
+
+    The PDF is the ``media_items`` row (``media_type="document"``) named by
+    ``media_refs[0]`` (``document_publish_blocker`` has already checked it is
+    the rendered one). Its ``meta.sha256`` (else the render state's) pins the
+    exact bytes the upload must send.
+    """
+    try:
+        item_id = UUID(str((leg.media_refs or [None])[0]))
+    except (TypeError, ValueError):
+        return None
+    items = await get_media_items_by_ids(db, campaign.id, [item_id])
+    item = items[0] if items else None
+    if item is None or (item.media_type or "") != DOCUMENT_MEDIA_TYPE:
+        return None
+    item_meta = item.meta if isinstance(item.meta, dict) else {}
+    state = render_state(leg)
+    sha256 = item_meta.get("sha256") or state.get("sha256")
+    storage_path = item_meta.get("storage_path")
+    url = (item.url or "").strip() or None
+    if not sha256 or not (storage_path or url):
+        return None
+    return {"storage_path": storage_path, "url": url, "sha256": str(sha256)}
+
+
+async def _publish_linkedin_document(db: AsyncSession, campaign, creds: dict, document_leg) -> str:
+    """Publish an active LinkedIn Document leg through the resumable engine (Story 28.10).
+
+    Lock-first shape (28.6 to 28.8): a published snapshot returns
+    ``already_published``; the row is locked and the LOCKED row is checked and
+    published. A post recorded under any plan stamps the leg published before
+    any LinkedIn call (the author lookup included), so a 201 is never posted
+    twice. Then the leg is validated, the PDF must be ready, referenced, and
+    current (``document_publish_blocker``: else a plain "create the PDF again"
+    failure), an organization target without a page fails plainly, the author
+    is resolved (page or member), stale or out-of-plan progress is pruned, and
+    the engine runs upload, bounded readiness wait, and post. The engine stamps
+    the raw post URN, the feed permalink, and ``published`` on
+    ``campaign_posts``. When LinkedIn fails to process the document, the
+    recorded upload is dropped so a retry uploads again; a processing timeout
+    keeps it so a retry checks it again.
+
+    Returns ``"success"``, ``"already_published"``, or a plain failure reason
+    after marking the leg ``failed``. Writes no ``PublishedPost`` row. Tokens
+    are never logged or recorded.
+    """
+    platform = Platform.linkedin.value
+    fmt = PostFormat.document.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(document_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("LinkedIn document blocked campaign=%s: row changed", campaign.id)
+        return _LI_DOCUMENT_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else document_leg
+    if _is_published(source):
+        return "already_published"
+    content = source.content or {}
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
+        return reason
+
+    async def _permalink_resolver(urn: str) -> Optional[str]:
+        return linkedin_permalink(urn)
+
+    # A recorded post step means LinkedIn answered 201 (even with an empty URN):
+    # stamp it before validation or any LinkedIn call, never post again.
+    progress = list((source.meta or {}).get("publish_progress", []))
+    posted = [
+        record for record in progress
+        if str(record.get("step", "")).startswith(_LI_DOCUMENT_POST_PREFIX)
+    ]
+    if posted:
+        post_urn = posted[-1].get("ref") or ""
+        logger.warning("LinkedIn document already posted campaign=%s urn=%s", campaign.id, post_urn)
+        await _stamp_published_from_earlier_plan(
+            db, campaign, platform=platform, fmt=fmt, content=content,
+            post_id=post_urn, permalink_resolver=_permalink_resolver,
+        )
+        return "already_published"
+
+    guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform)
+    if guard is not None:
+        return guard
+
+    blocker = document_publish_blocker(source)
+    if blocker is not None:
+        logger.warning("LinkedIn document blocked campaign=%s: PDF not publishable", campaign.id)
+        return await _fail(blocker)
+
+    is_org, org_id = linkedin_publish_target(creds)
+    if is_org and not org_id:
+        logger.warning("LinkedIn document blocked campaign=%s: organization target without org_id", campaign.id)
+        return await _fail(LINKEDIN_ORG_MISSING)
+
+    try:
+        pdf = await _resolve_linkedin_document_pdf(db, campaign, source)
+        if pdf is None:
+            logger.warning("LinkedIn document blocked campaign=%s: PDF media item missing", campaign.id)
+            return await _fail(DOCUMENT_PDF_MISSING_MESSAGE)
+        parsed = content_schemas.parse_content(PostFormat.document, content)
+
+        access_token = creds["access_token"]
+        author = await resolve_linkedin_author(access_token, creds)
+        step_calls = build_linkedin_document_step_calls(
+            access_token=access_token,
+            author=author.urn,
+            storage_path=pdf["storage_path"],
+            pdf_url=pdf["url"],
+            sha256=pdf["sha256"],
+            title=parsed.title,
+            commentary=parsed.text,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        pruned = prune_linkedin_document_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.document,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except PlatformError as pe:
+        if isinstance(pe, LinkedInDocumentError) and pe.discard_upload:
+            await _discard_linkedin_document_upload(db, campaign.id)
+        reason = linkedin_failure_reason(pe, is_org=is_org)
+        logger.error(
+            "LinkedIn document publish failed campaign=%s: status=%s %s",
+            campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "LinkedIn document publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_LI_DOCUMENT_UNEXPECTED)
+
+
 async def _capture_meta_post(
     db: AsyncSession,
     campaign,
@@ -2961,6 +3247,11 @@ async def dispatch_publish_for_platform(
             poll_leg = await _active_linkedin_poll_leg(db, campaign_id)
             if poll_leg is not None:
                 return {platform: await _publish_linkedin_poll(db, campaign, creds, poll_leg)}
+            # An active Document leg (Story 28.10): the PDF and commentary live
+            # on the leg, not linkedin_post.
+            document_leg = await _active_linkedin_document_leg(db, campaign_id)
+            if document_leg is not None:
+                return {platform: await _publish_linkedin_document(db, campaign, creds, document_leg)}
             if not campaign.linkedin_post:
                 logger.debug("dispatch_publish_for_platform: skipping linkedin (null linkedin_post) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -3232,6 +3523,15 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                     if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
                         await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
                     results[platform] = await _publish_linkedin_poll(db, campaign, creds, poll_leg)
+                    last_linkedin_publish_time = asyncio.get_running_loop().time()
+                    continue
+                # An active Document leg (Story 28.10): same engine route and stagger.
+                document_leg = await _active_linkedin_document_leg(db, campaign_id)
+                if document_leg is not None:
+                    now = asyncio.get_running_loop().time()
+                    if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
+                        await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
+                    results[platform] = await _publish_linkedin_document(db, campaign, creds, document_leg)
                     last_linkedin_publish_time = asyncio.get_running_loop().time()
                     continue
                 if not campaign.linkedin_post:

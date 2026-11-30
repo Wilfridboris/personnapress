@@ -40,7 +40,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
+from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign, pick_active_campaign_post
 from app.db.repositories.models import PostFormat
 from app.schemas.content_schemas import (
     CarouselContent,
@@ -50,6 +50,7 @@ from app.schemas.content_schemas import (
     parse_content,
 )
 from app.db.repositories.media_items import get_media_items_by_ids
+from app.services.document_render import document_post_recorded, document_publish_blocker
 from app.services.platform_limits import (
     DOCUMENT_MAX_SLIDE_BODY_CHARS,
     DOCUMENT_MAX_SLIDE_TITLE_CHARS,
@@ -495,6 +496,21 @@ async def validate_campaign_for_publish(
                 db, campaign_id, post.platform, post_format, media_refs, status
             )
         )
+        # A LinkedIn Document publishes the rendered PDF only when it is
+        # ready, referenced, and matches the slides (Story 28.10).
+        # Only the platform's ONE active leg is checked (a stray row never
+        # blocks), and a leg whose post LinkedIn already accepted is left to
+        # the publisher, which stamps it published instead of posting again.
+        if (
+            status != "published"
+            and post.platform == "linkedin"
+            and post_format == PostFormat.document.value
+            and pick_active_campaign_post([p for p in posts if p.platform == post.platform]) is post
+            and not document_post_recorded(post)
+        ):
+            blocker = document_publish_blocker(post)
+            if blocker:
+                messages.append(blocker)
         if messages:
             violations.append(
                 {

@@ -1406,3 +1406,17 @@ Open items:
 - Campaign deletion through `delete_client` and `_delete_user_data` can fail on the `campaign_posts`, `media_items`, and `published_posts` foreign keys (no ON DELETE CASCADE, rows never deleted) [backend/app/db/repositories/clients.py, backend/app/workers/cleanup.py]. Reason: pre-existing since Story 27.1; the 28.9 PDF cleanup runs only after a successful commit and inherits it. Needs a focused fix with the AD-15 contract migration.
 - `POST /campaigns/{id}/post-formats/{platform}/document/regenerate` has no rate limit or debounce; each Create new slides click starts an LLM drafting job [backend/app/routers/campaigns.py]. Reason: belongs with a shared generation rate-limit policy.
 - PDF cleanup on client deletion runs on the request path before the 204 [backend/app/routers/clients.py delete_client_detail]. Reason: bounded and best effort; moving it to BackgroundTasks changes a route signature existing tests call.
+
+## Deferred from: Story 28.10 upload and publish a LinkedIn Document post (2026-11-30)
+
+- Two concurrent publishes of one Document leg could both post: the engine commits (and releases the row lock) after the upload step, before the readiness wait [backend/app/services/publishing.py run_resumable_publish]. Reason: the same engine-wide gap as the carousel and Story waits; belongs with the run-level publish lock already deferred in 28.3 and 28.4. Severity medium.
+- A Document post call that times out after LinkedIn created the post records nothing, so a retry can post again [backend/app/services/publish_dispatch.py linkedin_document_step]. Reason: shared lost-response gap across every engine publisher (28.3, 28.4); needs an idempotency or read-back design. Severity medium.
+- The readiness wait (up to `LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS`, 300 s) runs inline and delays the Campaign's other platforms [backend/app/services/publish_dispatch.py _await_linkedin_document_ready]. Reason: same inline pattern as the Instagram container wait; moving waits to a follow-up job is an engine change. Severity low.
+- LinkedIn Document posts are not in Epic 25 analytics (analytics read `PublishedPost` only). Reason: `campaign_posts` only by design, as for the other non-feed LinkedIn formats. Severity low.
+
+### Needs live account verification (Story 28.10)
+
+- That `POST /rest/documents?action=initializeUpload`, the PUT to `uploadUrl` (sent with the bearer token, as the docs sample does), `GET /rest/documents/{urn}` with the URL-encoded URN, and `POST /rest/posts` with `content.media {title, id}` work on LinkedIn-Version 202602 for a member (`w_member_social`) and an organization page (`w_organization_social`, Development tier), and what a refused page upload returns (docs: 403 DOCUMENT_FORBIDDEN).
+- That `uploadUrl` is always an https `*.linkedin.com` host (the sample shows `www.linkedin.com/dms-uploads`); any other host is refused before the token is sent.
+- Typical processing time for a PersonnaPress PDF (at most 20 pages), to tune `LINKEDIN_DOCUMENT_POLL_INTERVAL_SECONDS` (5) and `LINKEDIN_DOCUMENT_POLL_MAX_WAIT_SECONDS` (300).
+- How the document `title` shows on the post, and whether an empty commentary is accepted.

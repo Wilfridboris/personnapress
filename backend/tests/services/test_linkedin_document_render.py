@@ -220,18 +220,22 @@ def test_validate_post_document_rules():
 # Selectable, not publishable (28.10 adds the publisher)
 # ---------------------------------------------------------------------------
 
-def test_document_selectable_for_linkedin_but_not_publishable():
+def test_document_selectable_and_publishable_for_linkedin():
+    # Story 28.9 shipped Document selectable only; Story 28.10 made it publishable.
     from app.services.post_formats import (
         available_formats,
         format_not_publishable_message,
         is_format_publishable,
         is_format_valid,
+        unpublishable_formats,
     )
 
     assert PostFormat.document in available_formats("linkedin")
     assert is_format_valid("linkedin", "document")
     assert not is_format_valid("x", "document")
-    assert is_format_publishable("linkedin", "document") is False
+    assert is_format_publishable("linkedin", "document") is True
+    assert unpublishable_formats("linkedin") == []
+    # The message helper still words the gate for any future unpublished format.
     assert format_not_publishable_message("linkedin", "document") == (
         "LinkedIn Document publishing is not available yet."
     )
@@ -517,8 +521,8 @@ def test_state_ready_links_the_pdf_and_flags_stale_slides():
     assert state.document.status == "ready"
     assert state.document.url == "https://cdn/x.pdf"
     assert state.document.stale is False
-    assert state.publish_ready is False
-    assert "document" not in state.publishable_formats
+    assert state.publish_ready is True  # Story 28.10
+    assert "document" in state.publishable_formats
 
     edited = _doc_leg(content={**FIXTURE, "slides": FIXTURE["slides"][:1]}, meta=meta)
     state = _state_for(edited, job_active=False)

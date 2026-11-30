@@ -41,17 +41,17 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 # Formats the dispatcher can actually publish today, per platform. Feed
 # everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image
 # (Story 28.4), LinkedIn multi_image (Story 28.5), Instagram story
-# (Story 28.6), Facebook Page story (Story 28.7), and LinkedIn poll (Story 28.8).
-# LinkedIn document is selectable since Story 28.9 (the PDF is drafted and
-# rendered) but NOT publishable until Story 28.10 adds the upload and post
-# steps; until then the gate says "LinkedIn Document publishing is not
-# available yet." A new selectable format
-# joins this map together with its registry step and dispatcher branch.
+# (Story 28.6), Facebook Page story (Story 28.7), LinkedIn poll (Story 28.8),
+# and LinkedIn document (Story 28.10, which uploads and posts the PDF Story
+# 28.9 renders). A new selectable format joins this map together with its
+# registry step and dispatcher branch.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.x.value: frozenset(
         {PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image}
     ),
-    Platform.linkedin.value: frozenset({PostFormat.feed, PostFormat.multi_image, PostFormat.poll}),
+    Platform.linkedin.value: frozenset(
+        {PostFormat.feed, PostFormat.multi_image, PostFormat.poll, PostFormat.document}
+    ),
     Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.story}),
     Platform.facebook_page.value: frozenset({PostFormat.feed, PostFormat.story}),
     Platform.threads.value: frozenset({PostFormat.feed}),

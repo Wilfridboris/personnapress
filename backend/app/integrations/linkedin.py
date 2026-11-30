@@ -1,3 +1,5 @@
+from urllib.parse import quote, urlparse
+
 import httpx
 
 from app.core.config import settings
@@ -248,6 +250,119 @@ async def create_poll_post(
     # The commentary is little text; the poll question and options are plain.
     return await _create_rest_post(
         access_token, author, escape_little_text(commentary), {"poll": poll}, "poll post creation failed"
+    )
+
+
+_REST_DOCUMENTS_URL = "https://api.linkedin.com/rest/documents"
+# The PUT carries the whole PDF; give it more time than a JSON call.
+_DOCUMENT_UPLOAD_TIMEOUT = httpx.Timeout(30.0, write=180.0, read=60.0)
+
+
+async def upload_document(access_token: str, owner: str, pdf_bytes: bytes) -> str:
+    """Upload a PDF to LinkedIn's Documents API (Story 28.10). Returns the document URN.
+
+    Shape verified 2026-11-30 against the Documents API page (li-lms-2026-01 to
+    2026-11): ``POST /rest/documents?action=initializeUpload`` with
+    ``{"initializeUploadRequest": {"owner": <person or organization URN>}}``
+    answers ``{value: {uploadUrl, document}}``; the file then goes to
+    ``uploadUrl`` with a PUT (the docs' sample sends the bearer token; no
+    SYNCHRONOUS_UPLOAD). Like ``upload_image``, the two calls are one unit:
+    an initialized upload that never receives bytes is never posted, so a
+    retry simply initializes again. A 401 raises the plain reconnect message;
+    other failures carry LinkedIn's ``message`` (403 DOCUMENT_FORBIDDEN for a
+    page the member cannot post documents to).
+    """
+    try:
+        async with httpx.AsyncClient(timeout=_DOCUMENT_UPLOAD_TIMEOUT) as client:
+            init_resp = await client.post(
+                f"{_REST_DOCUMENTS_URL}?action=initializeUpload",
+                headers=_rest_post_headers(access_token),
+                json={"initializeUploadRequest": {"owner": owner}},
+            )
+            if init_resp.status_code == 401:
+                raise PlatformError("LinkedIn", 401, _EXPIRED_MESSAGE)
+            if init_resp.status_code not in (200, 201):
+                raise PlatformError(
+                    "LinkedIn", init_resp.status_code, _error_message(init_resp, "document initializeUpload failed")
+                )
+            try:
+                body = init_resp.json()
+            except ValueError:
+                body = None
+            value = body.get("value") if isinstance(body, dict) else None
+            upload_url = value.get("uploadUrl") if isinstance(value, dict) else None
+            document_urn = value.get("document") if isinstance(value, dict) else None
+            if not isinstance(upload_url, str) or not upload_url or not isinstance(document_urn, str) or not document_urn:
+                raise PlatformError("LinkedIn", 502, "initializeUpload response missing uploadUrl or document URN")
+            # The bearer token goes only to a LinkedIn https host.
+            if not _is_linkedin_upload_url(upload_url):
+                raise PlatformError("LinkedIn", 502, "initializeUpload returned an upload URL outside LinkedIn")
+
+            put_resp = await client.put(
+                upload_url,
+                content=pdf_bytes,
+                headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/pdf"},
+            )
+            if put_resp.status_code == 401:
+                raise PlatformError("LinkedIn", 401, _EXPIRED_MESSAGE)
+            if put_resp.status_code not in (200, 201):
+                raise PlatformError("LinkedIn", put_resp.status_code, _error_message(put_resp, "document upload failed"))
+    except httpx.HTTPError as exc:
+        raise PlatformError("LinkedIn", 503, "LinkedIn could not be reached to upload the document") from exc
+    return document_urn
+
+
+def _is_linkedin_upload_url(url: str) -> bool:
+    """True for an https URL on linkedin.com or one of its subdomains."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and (host == "linkedin.com" or host.endswith(".linkedin.com"))
+
+
+async def get_document_status(access_token: str, document_urn: str) -> str:
+    """Read one document's processing ``status`` (Story 28.10). ONE call.
+
+    ``GET /rest/documents/{urn}`` (the URN URL-encoded, as Rest.li 2.0 asks for
+    URNs in a path) answers ``status``: PROCESSING, PROCESSING_FAILED,
+    AVAILABLE, or WAITING_UPLOAD. Returns the status string ("" when absent).
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"{_REST_DOCUMENTS_URL}/{quote(document_urn, safe='')}",
+                headers=_rest_post_headers(access_token),
+            )
+    except httpx.HTTPError as exc:
+        # Reported as a transient 503 so the bounded wait checks again.
+        raise PlatformError("LinkedIn", 503, "LinkedIn could not be reached to check the document") from exc
+    if resp.status_code == 401:
+        raise PlatformError("LinkedIn", 401, _EXPIRED_MESSAGE)
+    if resp.status_code != 200:
+        raise PlatformError("LinkedIn", resp.status_code, _error_message(resp, "document status check failed"))
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    status = body.get("status") if isinstance(body, dict) else None
+    return status if isinstance(status, str) else ""
+
+
+async def create_document_post(
+    access_token: str, author: str, title: str, document_urn: str, commentary: str
+) -> str:
+    """Create ONE non-sponsored LinkedIn Document post (Story 28.10). Returns the post URN.
+
+    Shape verified 2026-11-30 against the Documents API and Posts API pages:
+    ``POST /rest/posts`` with ``content.media {title, id: urn:li:document:...}``,
+    201 with the post id in ``x-restli-id``. ``commentary`` is little text and
+    is escaped here; the media title is plain.
+    """
+    return await _create_rest_post(
+        access_token,
+        author,
+        escape_little_text(commentary),
+        {"media": {"title": title, "id": document_urn}},
+        "document post creation failed",
     )
 
 

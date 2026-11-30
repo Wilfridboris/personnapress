@@ -131,4 +131,42 @@ describe("DocumentRenderPanel", () => {
     });
     expect(container.textContent).not.toMatch(/—|--/);
   });
+  // Story 28.10: publish outcome on the panel.
+  it("shows the published state with a link to the LinkedIn post and hides regenerate", () => {
+    renderPanel({
+      formatState: state({
+        status: "published",
+        document: {
+          status: "ready",
+          url: "u",
+          page_count: 3,
+          published: true,
+          permalink: "https://www.linkedin.com/feed/update/urn:li:share:1",
+        },
+      }),
+    });
+    expect(screen.getByText("Published on LinkedIn")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /View the post on LinkedIn/ });
+    expect(link).toHaveAttribute("href", "https://www.linkedin.com/feed/update/urn:li:share:1");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(screen.queryByRole("button", { name: /Create new slides/ })).not.toBeInTheDocument();
+  });
+
+  it("shows the plain publish failure reason as an alert", () => {
+    renderPanel({
+      formatState: state({
+        status: "failed",
+        document: {
+          status: "ready",
+          url: "u",
+          page_count: 3,
+          publish_error: "LinkedIn did not finish processing the Document PDF in time. Try publishing again.",
+        },
+      }),
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Publishing to LinkedIn failed");
+    expect(alert).toHaveTextContent(/did not finish processing/);
+    expect(screen.getByRole("button", { name: /Create new slides/ })).toBeInTheDocument();
+  });
 });

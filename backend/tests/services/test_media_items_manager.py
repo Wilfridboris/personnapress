@@ -89,7 +89,7 @@ def test_publish_readiness_and_messages():
     assert unpublishable_formats("x") == []
     assert is_format_publishable("wordpress", "feed") is True
     assert unpublishable_formats("instagram") == []
-    assert unpublishable_formats("linkedin") == [PostFormat.document]  # LinkedIn Document is selectable but gated until Story 28.10
+    assert unpublishable_formats("linkedin") == []  # Story 28.10 made LinkedIn Document publishable
     with _gate_linkedin_multi_image():
         assert is_format_publishable("linkedin", "multi_image") is False
         assert unpublishable_formats("linkedin") == [PostFormat.multi_image, PostFormat.document]
@@ -1263,7 +1263,7 @@ async def test_format_switch_commits_once_and_includes_validation():
     assert resp.validation is not None
     assert resp.validation.messages == ["A LinkedIn Multi-image post needs between 2 and 20 images."]
     # Story 28.5: LinkedIn Multi-image is publishable.
-    assert resp.publishable_formats == ["feed", "multi_image", "poll"]  # Story 28.8 adds poll
+    assert resp.publishable_formats == ["feed", "multi_image", "poll", "document"]  # 28.8 poll, 28.10 document
     assert resp.publish_ready is True
 
 

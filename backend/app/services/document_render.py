@@ -91,6 +91,52 @@ def with_render_state(meta: Optional[dict], state: Optional[dict]) -> dict:
     return new_meta
 
 
+# Story 28.10: the PDF must be ready, referenced, and current before publishing.
+DOCUMENT_PDF_NOT_READY_MESSAGE = (
+    "The LinkedIn Document PDF is not ready to publish. Wait for it to finish, or if it "
+    "stopped, create the PDF again, then publish."
+)
+# Step-name prefix of a recorded LinkedIn Document post (Story 28.10 publisher).
+DOCUMENT_POST_STEP_PREFIX = "li_document_post_"
+
+
+def document_post_recorded(leg) -> bool:
+    """True when the leg's progress already holds a LinkedIn Document post step."""
+    meta = leg.meta if isinstance(getattr(leg, "meta", None), dict) else {}
+    return any(
+        str(record.get("step", "")).startswith(DOCUMENT_POST_STEP_PREFIX)
+        for record in meta.get("publish_progress") or []
+        if isinstance(record, dict)
+    )
+DOCUMENT_PDF_MISSING_MESSAGE = (
+    "The LinkedIn Document PDF is no longer attached to this post. Create the PDF again, then publish."
+)
+DOCUMENT_PDF_STALE_MESSAGE = (
+    "The slides changed after the PDF was made. Create the PDF again before publishing."
+)
+
+
+def document_publish_blocker(leg) -> Optional[str]:
+    """Return why a document leg cannot publish its PDF, or None (Story 28.10).
+
+    All three must hold: ``meta.document_render.status == "ready"``;
+    ``media_refs == [meta.document_render.media_item_id]``; and
+    ``meta.document_render.content_hash == content_fingerprint(leg.content)``.
+    Shared by the publish and schedule gate, the inline review state, and the
+    publisher, so a stale or missing PDF is refused the same way everywhere.
+    """
+    state = render_state(leg)
+    if state.get("status") != RENDER_READY or not state.get("media_item_id"):
+        return DOCUMENT_PDF_NOT_READY_MESSAGE
+    refs = leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else []
+    if [str(ref) for ref in refs] != [str(state.get("media_item_id"))]:
+        return DOCUMENT_PDF_MISSING_MESSAGE
+    content = leg.content if isinstance(getattr(leg, "content", None), dict) else {}
+    if state.get("content_hash") != content_fingerprint(content):
+        return DOCUMENT_PDF_STALE_MESSAGE
+    return None
+
+
 def mark_render_pending(leg) -> None:
     """Flag a document leg for (re)rendering by the next format_generation job."""
     previous = render_state(leg)

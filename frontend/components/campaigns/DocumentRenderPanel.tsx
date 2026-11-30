@@ -1,6 +1,6 @@
 "use client";
 
-import { ExternalLink, FileText, RefreshCw } from "lucide-react";
+import { CircleCheck, ExternalLink, FileText, RefreshCw } from "lucide-react";
 import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
 import { useRegenerateDocument } from "@/hooks/useCampaignPostFormats";
 import { APIError } from "@/lib/api";
@@ -121,7 +121,35 @@ export function DocumentRenderPanel({
         </a>
       )}
 
-      {render?.status === "ready" && render.stale && (
+      {render?.published && (
+        <div className="space-y-2" data-document-published="">
+          <p className="inline-flex items-center gap-2 text-sm font-medium text-ink">
+            <CircleCheck className="size-4 shrink-0" aria-hidden="true" />
+            Published on LinkedIn
+          </p>
+          {render.permalink && (
+            <a
+              href={render.permalink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonClass}
+            >
+              <ExternalLink className="size-4" aria-hidden="true" />
+              View the post on LinkedIn
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
+          )}
+        </div>
+      )}
+
+      {!render?.published && render?.publish_error && (
+        <div role="alert" className="border-l-4 border-danger pl-3">
+          <p className="text-sm font-medium text-danger">Publishing to LinkedIn failed</p>
+          <p className="text-sm text-ink mt-1">{render.publish_error}</p>
+        </div>
+      )}
+
+      {!render?.published && render?.status === "ready" && render.stale && (
         <p className="text-sm text-danger">
           The slides changed after the PDF was made. Create the PDF again before publishing.
         </p>
@@ -153,7 +181,7 @@ export function DocumentRenderPanel({
         </ul>
       )}
 
-      {!readOnly && (
+      {!readOnly && !render?.published && (
         <div className="flex flex-wrap gap-2">
           {(render?.status === "failed" || render?.stale) && (
             <button

@@ -144,6 +144,10 @@ class DocumentRenderInfo(BaseModel):
     user can try again). ``stale`` is True when the slides changed after the
     PDF was made. ``replaced_characters`` counts characters the slide font
     cannot draw, which appear as a question mark.
+
+    Story 28.10: ``published`` is True once the Document post is live on
+    LinkedIn, with ``permalink`` its LinkedIn link; ``publish_error`` is the
+    plain reason the last publish failed (None otherwise).
     """
     status: str
     url: Optional[str] = None
@@ -154,6 +158,9 @@ class DocumentRenderInfo(BaseModel):
     error: Optional[str] = None
     stale: bool = False
     replaced_characters: int = 0
+    published: bool = False
+    permalink: Optional[str] = None
+    publish_error: Optional[str] = None
 
 
 class RegenerateDocumentRequest(BaseModel):

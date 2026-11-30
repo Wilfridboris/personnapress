@@ -1,5 +1,6 @@
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 
 import nh3
@@ -52,6 +53,8 @@ from app.services.document_render import (
     RENDER_INTERRUPTED_MESSAGE,
     RENDER_PENDING,
     RENDER_READY,
+    DOCUMENT_PDF_STALE_MESSAGE,
+    document_publish_blocker,
     drop_document_items,
     lock_document_leg,
     mark_render_pending,
@@ -662,6 +665,21 @@ async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, pl
         return []
 
 
+def _is_after(first: Optional[str], second: Optional[str]) -> bool:
+    """True when ISO time ``first`` is later than ``second`` (naive values read as UTC)."""
+    def _parse(value):
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            stamp = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+    a, b = _parse(first), _parse(second)
+    return a is not None and b is not None and a > b
+
+
 def document_render_info(row, *, job_active: bool) -> Optional[DocumentRenderInfo]:
     """Derive the review-surface PDF state for a document leg (Story 28.9).
 
@@ -675,8 +693,30 @@ def document_render_info(row, *, job_active: bool) -> Optional[DocumentRenderInf
         return None
     state = render_state(row)
     status = state.get("status")
-    if status == RENDER_READY:
-        stale = bool(row.content) and state.get("content_hash") != content_fingerprint(row.content)
+    leg_status = row.status.value if hasattr(row.status, "value") else row.status
+    # Story 28.10: publish outcome for the panel (published link or the plain
+    # failure reason recorded by the publisher).
+    published = leg_status == "published"
+    permalink = getattr(row, "permalink", None) if published else None
+    publish_error = None
+    if leg_status == "failed":
+        failure = (row.meta or {}).get("publish_failure") if isinstance(row.meta, dict) else None
+        if isinstance(failure, dict) and isinstance(failure.get("reason"), str):
+            publish_error = failure["reason"] or None
+        # A PDF made (or being made) after the failure supersedes it: the old
+        # reason would only point at a problem the user already acted on.
+        if publish_error and (
+            status != RENDER_READY or _is_after(state.get("rendered_at"), failure.get("failed_at"))
+        ):
+            publish_error = None
+    outcome = {"published": published, "permalink": permalink, "publish_error": publish_error}
+    if status == RENDER_READY or published:
+        # A published Document is never stale: the PDF on LinkedIn is final.
+        stale = (
+            not published
+            and bool(row.content)
+            and state.get("content_hash") != content_fingerprint(row.content)
+        )
         return DocumentRenderInfo(
             status="ready",
             url=state.get("url"),
@@ -686,26 +726,38 @@ def document_render_info(row, *, job_active: bool) -> Optional[DocumentRenderInf
             rendered_at=state.get("rendered_at"),
             stale=stale,
             replaced_characters=int(state.get("replaced_characters") or 0),
+            **outcome,
         )
     if status == RENDER_FAILED:
-        return DocumentRenderInfo(status="failed", error=state.get("error") or RENDER_FAILED_MESSAGE)
+        return DocumentRenderInfo(
+            status="failed", error=state.get("error") or RENDER_FAILED_MESSAGE, **outcome
+        )
     if job_active:
-        return DocumentRenderInfo(status="rendering")
+        return DocumentRenderInfo(status="rendering", **outcome)
     # Pending with no live job (the worker died or the job went stale), or no
     # render recorded at all: say so plainly and offer a retry.
-    return DocumentRenderInfo(status="failed", error=RENDER_INTERRUPTED_MESSAGE)
+    return DocumentRenderInfo(status="failed", error=RENDER_INTERRUPTED_MESSAGE, **outcome)
 
 
-def _document_messages(info: Optional[DocumentRenderInfo]) -> list[str]:
-    """Inline review messages for a document leg's PDF (Story 28.9)."""
-    if info is None:
+def _document_messages(info: Optional[DocumentRenderInfo], row=None) -> list[str]:
+    """Inline review messages for a document leg's PDF (Stories 28.9 and 28.10).
+
+    A ready, current PDF that the leg no longer references (or any other rule
+    the publish gate applies through ``document_publish_blocker``) is reported
+    too, so the review surface and the gate agree before publish.
+    """
+    if info is None or info.published:
         return []
     if info.status == "ready" and info.stale:
-        return ["The slides changed after the PDF was made. Create the PDF again before publishing."]
+        return [DOCUMENT_PDF_STALE_MESSAGE]
     if info.status == "failed":
         return [info.error or RENDER_FAILED_MESSAGE]
     if info.status == "rendering":
         return ["The PDF is still being created."]
+    if row is not None:
+        blocker = document_publish_blocker(row)
+        if blocker:
+            return [blocker]
     return []
 
 
@@ -746,7 +798,7 @@ def build_post_format_state(
         messages = (
             validate_post(platform, active, content, media_refs)
             + list(extra_messages or [])
-            + _document_messages(document)
+            + _document_messages(document, row)
         )
         validation = PostValidation(valid=not messages, messages=messages)
     return CampaignPostFormatState(

@@ -44,6 +44,12 @@ export interface DocumentRenderInfo {
   stale?: boolean;
   /** Characters the slide font cannot draw (shown as a question mark). */
   replaced_characters?: number;
+  /** Story 28.10: the Document post is live on LinkedIn. */
+  published?: boolean;
+  /** Story 28.10: the LinkedIn post link once published. */
+  permalink?: string | null;
+  /** Story 28.10: the plain reason the last publish failed. */
+  publish_error?: string | null;
 }
 
 /** Formats whose post holds an ordered media selection (Stories 28.2 and 28.6). */
