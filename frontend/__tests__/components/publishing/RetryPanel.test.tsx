@@ -250,4 +250,44 @@ describe("RetryPanel", () => {
 
     expect(container.firstChild).toBeNull();
   });
+
+  it("offers Post again anyway after an unknown outcome and sends the confirmation", async () => {
+    mockRetryPublish.mockResolvedValueOnce({ job_id: "job-1" });
+    mockJobGet.mockResolvedValue({ status: "complete" });
+    render(
+      <RetryPanel
+        campaign={makeCampaign()}
+        jobId="job-1"
+        jobErrorDetails={{ x: "outcome_unknown" }}
+        attemptCount={1}
+        onRetrySuccess={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/may already be live/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Retry publishing to X/ })).not.toBeInTheDocument();
+    const button = screen.getByTestId("post-again-anyway-x");
+    expect(button).toHaveTextContent("Post again anyway");
+    expect(button.className).toContain("min-h-[44px]");
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mockRetryPublish).toHaveBeenCalledWith("campaign-123", "x", { postAgainAnyway: true })
+    );
+  });
+
+  it("explains a publish that is already running and keeps the plain Retry", () => {
+    render(
+      <RetryPanel
+        campaign={makeCampaign()}
+        jobId="job-1"
+        jobErrorDetails={{ linkedin: "already_publishing" }}
+        attemptCount={1}
+        onRetrySuccess={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/already being published to LinkedIn/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry publishing to LinkedIn/ })).toBeInTheDocument();
+    expect(screen.queryByTestId("post-again-anyway-linkedin")).not.toBeInTheDocument();
+  });
 });

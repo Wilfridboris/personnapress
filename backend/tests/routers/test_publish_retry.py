@@ -26,7 +26,7 @@ def _make_job(job_id=None, campaign_id=None, attempt_count=0, error_details=None
     j.id = job_id or uuid.uuid4()
     j.campaign_id = campaign_id
     j.attempt_count = attempt_count
-    j.error_details = error_details or json.dumps({"wordpress": "WordPress returned 401 — check your Application Password"})
+    j.error_details = error_details or json.dumps({"wordpress": "WordPress returned 401 â€” check your Application Password"})
     j.status = status
     return j
 
@@ -173,3 +173,46 @@ async def test_retry_already_published_platform():
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail["error"]["code"] == "PLATFORM_ALREADY_PUBLISHED"
+
+
+async def _retry(body, clear):
+    from app.routers.publishing import retry_platform_publish
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign()
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id, error_details=json.dumps({"x": "outcome_unknown"}))
+    db = AsyncMock()
+    db.add = MagicMock()
+    with (
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=job)),
+        patch("app.routers.publishing.clear_publish_attempt", clear),
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
+    ):
+        await retry_platform_publish(
+            campaign_id=campaign.id,
+            body=body,
+            background_tasks=MagicMock(),
+            current_user={"user_id": str(user_id)},
+            db=db,
+        )
+    return campaign
+
+
+async def test_retry_post_again_anyway_clears_the_attempt_marker():
+    from app.routers.publishing import RetryRequest
+
+    clear = AsyncMock(return_value=1)
+    campaign = await _retry(RetryRequest(platform="x", post_again_anyway=True), clear)
+    clear.assert_awaited_once()
+    assert clear.await_args.kwargs == {"campaign_id": campaign.id, "platform": "x"}
+
+
+async def test_plain_retry_keeps_the_attempt_marker():
+    from app.routers.publishing import RetryRequest
+
+    clear = AsyncMock()
+    await _retry(RetryRequest(platform="x"), clear)
+    clear.assert_not_awaited()

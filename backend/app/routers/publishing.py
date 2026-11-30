@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.triggers.date import DateTrigger
+from app.db.repositories.campaign_posts import clear_publish_attempt
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -1708,6 +1709,10 @@ async def reschedule_campaign_publish(
 
 class RetryRequest(BaseModel):
     platform: str  # "wordpress" | "webflow" | "x" | "linkedin"
+    # Explicit confirmation after an unknown outcome ("outcome_unknown"): the
+    # user checked the platform and wants the post sent again. Clears the
+    # engine's attempt marker so the final post step may run once more.
+    post_again_anyway: bool = False
 
 
 @router.post("/campaigns/{campaign_id}/publish/retry", status_code=202)
@@ -1780,6 +1785,15 @@ async def retry_platform_publish(
                     "detail": {},
                 }
             },
+        )
+
+    if body.post_again_anyway:
+        # The only way past an unknown outcome without a reconcile: drop the
+        # attempt marker on every leg of this platform (commits on its own).
+        cleared = await clear_publish_attempt(db, campaign_id=campaign_id, platform=body.platform)
+        logger.warning(
+            "publish retry confirmed post again anyway campaign=%s platform=%s markers_cleared=%s",
+            campaign_id, body.platform, cleared,
         )
 
     # Increment attempt count and mark platform as retrying

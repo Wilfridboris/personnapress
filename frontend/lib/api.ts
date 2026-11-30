@@ -178,10 +178,14 @@ export const campaignsApi = {
       method: "PUT",
       body: JSON.stringify({ scheduled_at: scheduledAt, ...(platforms !== undefined ? { platforms } : {}) }),
     }),
-  retryPublish: (id: string, platform: string) =>
+  // postAgainAnyway confirms a retry after an unknown outcome: the backend
+  // then clears its "post may already be live" marker for this platform.
+  retryPublish: (id: string, platform: string, options?: { postAgainAnyway?: boolean }) =>
     apiFetch<{ job_id: string }>(`/campaigns/${id}/publish/retry`, {
       method: "POST",
-      body: JSON.stringify({ platform }),
+      body: JSON.stringify(
+        options?.postAgainAnyway ? { platform, post_again_anyway: true } : { platform },
+      ),
     }),
   publishHeadless: (id: string, scheduledAt?: string) =>
     apiFetch<PublishHeadlessResponse>(`/campaigns/${id}/publish-headless`, {

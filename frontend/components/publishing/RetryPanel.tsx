@@ -30,10 +30,21 @@ const PLATFORM_LABELS: Record<string, string> = {
   threads: "Threads",
 };
 
+// Engine result tokens (backend publish_dispatch): the post may already be
+// live, or another publish of the same post is still running.
+const OUTCOME_UNKNOWN = "outcome_unknown";
+const ALREADY_PUBLISHING = "already_publishing";
+
 function getErrorCopy(platform: string, error: string): string {
+  const label = PLATFORM_LABELS[platform] ?? platform;
+  if (error === OUTCOME_UNKNOWN) {
+    return `PersonnaPress sent this post to ${label} but did not get an answer, so it may already be live. Check your ${label} account first. If the post is not there, choose Post again anyway.`;
+  }
+  if (error === ALREADY_PUBLISHING) {
+    return `This post is already being published to ${label}. Wait a few minutes, then refresh to see the result.`;
+  }
   if (error === "over_limit") {
     const limit = HARD_LIMITS[platform];
-    const label = PLATFORM_LABELS[platform] ?? platform;
     if (limit !== undefined) {
       return `Your ${label} post is over the ${limit} character limit. Shorten it and retry.`;
     }
@@ -67,10 +78,12 @@ export function RetryPanel({
     realPlatforms.some((p) => p.isSuccess) && realPlatforms.some((p) => !p.isSuccess);
   const headerLabel = isPartialPublish ? "Partially published" : "Publishing failed";
 
-  async function handleRetry(platform: string) {
+  async function handleRetry(platform: string, postAgainAnyway = false) {
     setIsRetrying((prev) => ({ ...prev, [platform]: true }));
     try {
-      const { job_id } = await campaignsApi.retryPublish(campaign.id, platform);
+      const { job_id } = postAgainAnyway
+        ? await campaignsApi.retryPublish(campaign.id, platform, { postAgainAnyway: true })
+        : await campaignsApi.retryPublish(campaign.id, platform);
       // Poll until terminal state
       await new Promise<void>((resolve, reject) => {
         const interval = setInterval(async () => {
@@ -128,6 +141,24 @@ export function RetryPanel({
                 <span className="text-xs text-graphite">
                   Maximum retries reached. Reconnect {platform} and try again.
                 </span>
+              ) : error === OUTCOME_UNKNOWN ? (
+                <button
+                  type="button"
+                  onClick={() => handleRetry(platform, true)}
+                  disabled={isRetrying[platform]}
+                  data-testid={`post-again-anyway-${platform}`}
+                  aria-label={`I checked ${PLATFORM_LABELS[platform] ?? platform} and the post is not there. Post again anyway.`}
+                  className="inline-flex items-center justify-center min-h-[44px] px-3 py-1.5 border border-[#8B0000] text-[#8B0000] text-xs font-medium hover:bg-[#8B0000] hover:text-white transition-colors rounded-none disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+                >
+                  {isRetrying[platform] ? (
+                    <span
+                      className="inline-block size-3 border-2 border-[#8B0000] border-t-transparent rounded-full animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    "Post again anyway"
+                  )}
+                </button>
               ) : (
                 <button
                   type="button"
