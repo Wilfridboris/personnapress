@@ -1,0 +1,359 @@
+# PersonnaPress Video Clipping Studio - Epic Breakdown
+
+Planned 2026-11-30. Extends `epics-rich-media-publishing.md` (Epics 27 to 30). Depends on Epic 29 Stories 29.1 (video constraint-map), 29.2 (Video Asset upload, hosting, retention) and 29.3 (durable video publish job).
+
+## Overview
+
+Turn one long recording (podcast, webinar, tutorial, call recording) into several short vertical clips that are captioned, reframed, and ready to publish through the existing Approval Gate, with the post text written in the Client's voice. This is the core loop of long-to-short clipping tools, joined to what PersonnaPress already does: voice-matched copy, approval, scheduling, and multi-platform publishing.
+
+## Decisions (owner-confirmed 2026-11-30: optimise for cost efficiency and performance; new accounts are acceptable)
+
+- D-1. **Rendering happens in the user's browser, never on the server.** The API host is small. The rich-media invariant "no server-side video assembly, rendering, or audio mixing" stays fully intact. Cutting, cropping, caption drawing, and encoding use WebCodecs with a maintained MP4 muxing library, on the user's hardware encoder.
+- D-2. **The long recording is never uploaded.** The browser reads the local file, extracts only the audio track for transcription, and uploads only finished short clips. This removes long-video storage and upload time.
+- D-3. **Transcription sits behind one provider interface.** Primary provider: Groq `whisper-large-v3-turbo` (about one ninth of the OpenAI whisper-1 hourly price at planning time, and faster). Fallback: OpenAI `whisper-1` using the existing key, so the feature works before the Groq account exists. The provider is chosen by configuration, with automatic fallback when the primary key is absent.
+- D-4. A finished clip is stored as an ordinary Video Asset (Story 29.2) and published by the unchanged Epic 29 steps.
+- D-5. Clipping is a desktop feature at launch (Chromium-based browsers first). Unsupported browsers and phones get a clear capability message, never a broken editor.
+- D-6. No import from a YouTube URL (conflicts with YouTube terms of service). Local file only.
+
+## Architecture rules for this epic
+
+- CA-1. All media processing code lives in `frontend/lib/clipping/` behind small typed modules (probe, audio extraction, timeline mapping, reframe, captions, export). UI components never call WebCodecs directly.
+- CA-2. Heavy work runs in Web Workers; the main thread stays responsive and every long step is cancellable.
+- CA-3. One shared timeline-mapping function converts source time to clip time (trim plus pause cuts). Captions, preview, and export all use it.
+- CA-4. Server responsibilities are limited to: receiving the extracted audio, transcription, clip suggestion, persisting clip metadata, usage metering, and the Epic 29 Video Asset path. Each long server step is a durable `jobs` record.
+- CA-5. All output limits (duration, size, aspect, codec) come from the Story 29.1 constraint-map; the export validates against it before upload.
+- CA-6. Third-party model or WASM files are self-hosted with the app and loaded lazily only inside the Clips area; nothing is fetched from a third-party CDN at runtime.
+- CA-7. Tenant isolation on every table, route, and storage path.
+
+## Out of scope for this epic
+
+- Multi-track timeline editor, B-roll library, overlays, music.
+- AI image, voice, and video generation, faceless video.
+- Public API, SDK, CLI, MCP server.
+- Background rendering with the tab closed, and export on phones.
+- Publishing to TikTok and YouTube Shorts (each needs a new developer app and review; see Deferred, needs accounts).
+
+## Functional Requirements
+
+- CFR-1. A user can open a long local recording for a Client without uploading it.
+- CFR-2. The system transcribes the recording's audio with word-level timestamps.
+- CFR-3. The system proposes ranked short clip candidates with start, end, title, hook, and a reason.
+- CFR-4. A user can review candidates, play each range, accept or discard, and adjust start and end.
+- CFR-5. A user can remove pauses from a clip automatically.
+- CFR-6. A clip can be reframed to 9:16 (also 1:1 and 16:9) with an automatic subject-aware crop and a manual override.
+- CFR-7. A clip can carry burned-in captions with editable words and a chosen style.
+- CFR-8. A clip exports in the browser to a publish-ready MP4 that can be downloaded and is uploaded as a Video Asset.
+- CFR-9. An exported clip becomes a Campaign in one action, with platform post text drafted in the Client voice from the clip transcript, and the video pre-attached in the right format.
+- CFR-10. Transcription usage is metered per plan and blocked with a clear message at the limit.
+- CFR-11. A user can browse recordings and clips per Client and reopen a recording by re-selecting the same file.
+
+## Non-Functional Requirements
+
+- CNFR-1. A failed or cancelled step never leaves a record stuck in a processing state.
+- CNFR-2. UI follows Paper Style, WCAG AA, 44px touch targets, no emoji, no em-dash or double-dash in copy, bounded non-spinner status lines with `aria-live="polite"`, and respects `prefers-reduced-motion`.
+- CNFR-3. LLM features keep Anthropic and Gemini parity.
+- CNFR-4. Memory stays bounded on long files: frames are decoded and encoded as a stream, never held as a whole clip in memory.
+- CNFR-5. A 60-second clip exports in under 60 seconds on a typical desktop with hardware encoding (target, measured in the export story).
+
+## Epic 31: Video Clipping Studio
+
+Stories 31.1 to 31.3 are an ordered foundation. 31.4 to 31.9 build the clip pipeline. 31.10 to 31.12 connect it to the product.
+
+### Story 31.1: Browser media engine foundation
+
+As a platform engineer,
+I want a typed in-browser media engine with capability detection,
+So that every clipping feature builds on one tested base and unsupported browsers fail clearly.
+
+**Acceptance Criteria:**
+
+**Given** decisions D-1 to D-6 and rules CA-1 to CA-7
+**When** the foundation lands
+**Then** they are recorded as an addendum to the rich-media architecture spine, stating that the no-server-rendering invariant is unchanged
+
+**Given** `frontend/lib/clipping/`
+**When** built
+**Then** it exposes: capability detection (WebCodecs video and audio encode and decode, required codecs), a probe that returns duration, dimensions, frame rate, and has-audio for a local file, and a demux and decode stream abstraction, using one maintained, permissively licensed media library pinned in `package.json`
+
+**Given** a browser or device that lacks a required capability
+**When** the Clips area opens
+**Then** a clear message names what is needed and no editor is rendered
+
+**Given** unit tests
+**When** run in the existing test runner (no WebCodecs available)
+**Then** engine modules are tested through injected fakes, and pure logic (timeline mapping, capability decisions) is tested directly
+
+### Story 31.2: Open a local recording and extract its audio
+
+As a user,
+I want to pick a long recording and have its audio prepared,
+So that it can be transcribed without uploading the whole video.
+
+**Acceptance Criteria:**
+
+**Given** the Clips area for a Client
+**When** a user selects a local video file
+**Then** it is probed, a `source_recordings` row is created (client, owner, file name, size, duration, dimensions, a content fingerprint computed from sampled bytes, status), and nothing but metadata leaves the browser yet
+
+**Given** a selected file
+**When** it has no audio track, cannot be decoded, or exceeds the plan's duration limit
+**Then** it is rejected with a clear non-technical message
+
+**Given** a valid file
+**When** audio extraction runs in a worker
+**Then** the audio track is converted to a compact mono speech format, split into parts under the transcription provider's size limit, and uploaded resumably to private Supabase Storage with progress shown and cancel available
+
+**Given** a previously opened recording
+**When** the user returns and selects a file
+**Then** the fingerprint is matched and the existing recording and its clips are reopened; a mismatch is explained
+
+**Given** uploaded audio
+**When** transcription completes or the retention window passes
+**Then** the audio parts are deleted by the existing cleanup scheduler
+
+### Story 31.3: Word-level transcription behind a provider interface
+
+As a user,
+I want my recording transcribed with word timing quickly and cheaply,
+So that clips, captions, and pause removal can be computed.
+
+**Acceptance Criteria:**
+
+**Given** `services/transcription/`
+**When** built
+**Then** a `TranscriptionProvider` protocol returns ordered words with start and end times, with a Groq implementation (`whisper-large-v3-turbo`) and an OpenAI implementation (`whisper-1`), selected by `TRANSCRIPTION_PROVIDER` with automatic fallback to OpenAI when `GROQ_API_KEY` is absent
+
+**Given** the Groq implementation
+**When** written
+**Then** word-level timestamp support, request shape, and file size limit are verified against Groq's current official API reference and recorded in the story; if word timestamps are not available on that model, the story switches the primary to the cheapest verified provider that has them and records why
+
+**Given** uploaded audio parts
+**When** the transcription job runs
+**Then** parts are sent in bounded parallel, part offsets are merged into one ordered word list stored in `source_transcripts`, and completed parts are not re-sent on retry
+
+**Given** the existing voice brain-dump transcription
+**When** this story lands
+**Then** its behaviour and model are unchanged
+
+**Given** provider keys
+**When** logged or returned
+**Then** no key or token appears in any log line or response
+
+### Story 31.4: AI clip suggestions
+
+As a user,
+I want the system to find the best short moments,
+So that I do not scrub through the whole recording.
+
+**Acceptance Criteria:**
+
+**Given** a completed transcript
+**When** the suggestion job runs
+**Then** the LLM returns ranked candidates, each with start and end snapped to word boundaries, a duration within configured bounds (default 15 to 90 seconds), a title, a hook line, a score, and a one-sentence reason, validated by a Pydantic schema, with Anthropic and Gemini parity
+
+**Given** a long transcript
+**When** it exceeds one context window
+**Then** it is processed in overlapping windows and candidates are de-duplicated by time overlap
+
+**Given** candidates
+**When** stored
+**Then** each becomes a `clips` row in `suggested` status linked to the recording
+
+**Given** invalid or overlapping LLM output
+**When** validated
+**Then** bad candidates are dropped and the job succeeds if at least one valid candidate remains; otherwise it fails with a clear reason
+
+### Story 31.5: Clip review and trim
+
+As a user,
+I want to review, play, and trim suggested clips,
+So that I keep only the good ones and fix their edges.
+
+**Acceptance Criteria:**
+
+**Given** a recording with suggestions and the local file open
+**When** the user opens it
+**Then** candidates are listed by score with title, hook, duration, and reason, and each plays its exact range from the local file
+
+**Given** a candidate
+**When** the user accepts, discards, or adjusts start and end (range handles or transcript word selection)
+**Then** the change persists, edges snap to word boundaries, and bounds are validated server-side
+
+**Given** the transcript
+**When** the user selects a word range and chooses create clip
+**Then** a manual clip is created
+
+**Given** keyboard-only use
+**When** adjusting a range
+**Then** handles are operable with arrow keys and announce their value
+
+**Given** the recording metadata is loaded but the local file is not selected in this session
+**When** the page opens
+**Then** clips and transcript are visible and the user is prompted to select the file to preview or export
+
+### Story 31.6: Pause cleanup
+
+As a user,
+I want long pauses removed from a clip,
+So that it feels tight.
+
+**Acceptance Criteria:**
+
+**Given** a clip and its word timings
+**When** pause cleanup is enabled with a threshold (default 0.6 seconds)
+**Then** a keep-segment list is computed from inter-word gaps with a small padding, stored on the clip, and reflected in the clip's effective duration
+
+**Given** the keep-segment list
+**When** preview plays, captions are built, or the clip exports
+**Then** all three use the shared timeline-mapping function (CA-3)
+
+**Given** cleanup is toggled off
+**When** saved
+**Then** the clip returns to its continuous range
+
+### Story 31.7: Vertical reframe
+
+As a user,
+I want a horizontal recording reframed to vertical,
+So that the speaker stays in frame on short-form platforms.
+
+**Acceptance Criteria:**
+
+**Given** a clip and a target aspect (9:16 default, 1:1, 16:9)
+**When** reframe analysis runs in a worker
+**Then** sampled frames are analysed for the primary face with a self-hosted in-browser detector, a smoothed horizontal crop path is produced and stored on the clip, and it falls back to a centre crop when no face is found
+
+**Given** the computed crop
+**When** the user disagrees
+**Then** they can set a fixed crop position with a preview overlay, and the override wins at export
+
+**Given** a source already at the target aspect
+**When** analysed
+**Then** no crop is applied
+
+**Given** the detector
+**When** loaded
+**Then** it loads lazily only when reframe is used, from the app's own origin (CA-6), and its absence degrades to centre crop with a notice
+
+### Story 31.8: Captions with editable words and styles
+
+As a user,
+I want burned-in captions I can correct and style,
+So that clips are watchable without sound.
+
+**Acceptance Criteria:**
+
+**Given** a clip
+**When** captions are enabled
+**Then** caption lines are built from word timings (short lines, max characters per line by aspect) on the mapped timeline
+
+**Given** the caption editor
+**When** the user corrects a word
+**Then** the correction is stored on the clip without changing timing, and the source transcript is untouched
+
+**Given** caption styles
+**When** the user picks one of the built-in presets (at least six, including a word-highlight style)
+**Then** the choice is stored, and one caption renderer draws both the live preview and the export frames so they match
+
+**Given** fonts
+**When** captions render
+**Then** fonts are bundled with the app under a licence that permits embedding, and loaded before the first frame is drawn
+
+### Story 31.9: In-browser export and upload
+
+As a user,
+I want each clip exported to a finished file,
+So that I can download it or publish it.
+
+**Acceptance Criteria:**
+
+**Given** an accepted clip and the local file
+**When** the user chooses export
+**Then** a worker decodes the keep-segments, applies the crop path, draws captions, and encodes H.264 video and AAC audio at 1080 by 1920 (or the target aspect equivalent) into a fast-start MP4, streaming frames with bounded memory, preferring hardware encoding
+
+**Given** the exported file
+**When** export completes
+**Then** it is validated against the Story 29.1 constraint-map, offered for download, uploaded through the Story 29.2 Video Asset path, and linked to the clip
+
+**Given** export fails, is cancelled, or the tab loses the encoder
+**When** it ends
+**Then** the clip shows a clear state with a retry action and is never left processing
+
+**Given** an edit after export
+**When** trim, cleanup, crop, or captions change
+**Then** the clip is marked stale and offers re-export
+
+**Given** export in progress
+**When** shown
+**Then** a bounded monospace status line with percent progress is displayed, `aria-live="polite"`, with a warning to keep the tab open, and the measured export time for a 60-second clip is recorded in the story
+
+### Story 31.10: Clip to Campaign with voice-matched copy
+
+As a user,
+I want an exported clip to become a Campaign in one action,
+So that it flows through approval, scheduling, and publishing like everything else.
+
+**Acceptance Criteria:**
+
+**Given** an exported clip
+**When** the user chooses create Campaign
+**Then** a Campaign is created for the Client with the clip's Video Asset attached and, for each connected video-capable platform, the matching video Post Format pre-selected (Instagram Reel, Facebook Reel, X Video, LinkedIn Native Video, Threads video) subject to constraint-map validation
+
+**Given** the clip transcript
+**When** the Campaign is created
+**Then** platform post text is drafted in the Client voice from the clip transcript using the existing generation pipeline and character limits, with Anthropic and Gemini parity
+
+**Given** the created Campaign
+**When** opened
+**Then** it is in the normal pending state at the Approval Gate, and no publish happens without approval
+
+**Given** a clip already linked to a Campaign
+**When** viewed
+**Then** it links to that Campaign instead of creating a duplicate
+
+### Story 31.11: Clipping usage limits by plan
+
+As the business,
+I want transcription metered by plan,
+So that cost is bounded.
+
+**Acceptance Criteria:**
+
+**Given** the subscription tiers
+**When** limits are defined
+**Then** each tier has monthly transcription minutes and a maximum recording duration in one config, enforced in `subscription_service`
+
+**Given** a user at the limit
+**When** they start a transcription
+**Then** it is blocked server-side with a clear message and an upgrade path, and usage is shown in the Clips area
+
+**Given** a failed transcription
+**When** usage is counted
+**Then** failed minutes are not charged
+
+### Story 31.12: Clips library, navigation, and feature page
+
+As a user,
+I want one place to see recordings and clips,
+So that I can find and reuse them.
+
+**Acceptance Criteria:**
+
+**Given** the app navigation
+**When** a Client is selected
+**Then** a Clips entry lists recordings with status and, per recording, its clips with status (suggested, accepted, exported, in Campaign), with empty, loading, and error states
+
+**Given** mobile width
+**When** the Clips area is opened
+**Then** the library is readable using the Epic 22 mobile patterns and the editor shows the desktop-only capability message
+
+**Given** the marketing site
+**When** the feature page is added
+**Then** its H1 and title follow the Feature plus Action plus Platform naming rule, with metadata and JSON-LD, and no claim the product does not deliver
+
+## Deferred, needs accounts or external approval
+
+- Groq account and `GROQ_API_KEY` (until set, transcription runs on the existing OpenAI key).
+- TikTok publishing: needs a TikTok for Developers app and content posting audit.
+- YouTube Shorts publishing: needs a Google Cloud project, OAuth consent screen verification, and YouTube Data API quota.
+- Live end-to-end check of exported clips against real platform accounts.

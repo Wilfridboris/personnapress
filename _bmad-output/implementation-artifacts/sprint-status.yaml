@@ -457,6 +457,21 @@ development_status:
   30-2-remap-post_metrics-foreign-key-to-campaign_posts-preserving: backlog
   30-3-align-meta-graph-api-to-v26-and-handle-the-fb-reach-metric-r: backlog
   30-4-contract-migration-to-drop-publishedpost-and-remove-dual-wri: backlog
+
+  # Epic 31: Video Clipping Studio (browser-rendered long-to-short clips). Per epics-video-clipping.md
+  epic-31: backlog
+  31-1-browser-media-engine-foundation: backlog
+  31-2-open-a-local-recording-and-extract-its-audio: backlog
+  31-3-word-level-transcription-behind-a-provider-interface: backlog
+  31-4-ai-clip-suggestions: backlog
+  31-5-clip-review-and-trim: backlog
+  31-6-pause-cleanup: backlog
+  31-7-vertical-reframe: backlog
+  31-8-captions-with-editable-words-and-styles: backlog
+  31-9-in-browser-export-and-upload: backlog
+  31-10-clip-to-campaign-with-voice-matched-copy: backlog
+  31-11-clipping-usage-limits-by-plan: backlog
+  31-12-clips-library-navigation-and-feature-page: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27
