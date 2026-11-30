@@ -170,14 +170,22 @@ export function MediaItemsManager({
   const formatName = FORMAT_NAMES[formatState.post_format] ?? "post";
   const formatTitle = `${platformLabel} ${formatName}`;
 
-  // The same platform text limit the backend applies to the caption and to
-  // each slide caption.
+  // The same platform text limit the backend applies to the caption. Per-image
+  // text uses the limit the API reports for this format (Instagram Carousel
+  // alt text, Story 28.3), falling back to the platform text limit.
   const captionLimit = HARD_LIMITS[platform];
   const isOver = (text: string) => captionLimit !== undefined && overLimit(platform, text) > 0;
+  const slideLimit = limits?.slide_caption_max_chars ?? captionLimit;
+  const slideHint = limits?.slide_caption_hint ?? null;
+  const isSlideOver = (text: string) =>
+    slideLimit !== undefined && countChars(platform, text) > slideLimit;
+  // Same 95 percent warning point as the caption counter.
+  const isSlideDanger = (text: string) =>
+    slideLimit !== undefined && countChars(platform, text) >= Math.floor(slideLimit * 0.95);
   const captionCount = countChars(platform, captionDraft);
   const captionOver = isOver(captionDraft);
   const captionDanger = captionLimit !== undefined && captionCount >= dangerThreshold(platform);
-  const anySlideOver = selected.some((entry) => isOver(entry.caption));
+  const anySlideOver = selected.some((entry) => isSlideOver(entry.caption));
   const anyOver = captionOver || anySlideOver;
   const captionsDirty =
     captionDraft !== content.caption || refs.some((id) => (slideDrafts[id] ?? "") !== serverSlides[id]);
@@ -189,7 +197,11 @@ export function MediaItemsManager({
    */
   function save(next: SelectedEntry[], message: string, focus: FocusTarget = null) {
     const items: MediaSelectionItem[] = next.map((entry) => {
-      const caption = isOver(entry.caption) ? (serverSlides[entry.id] ?? "") : entry.caption;
+      // A saved value can itself be over a newer, stricter limit (Instagram alt
+      // text since Story 28.3); never re-send it, send no caption instead.
+      const saved = serverSlides[entry.id] ?? "";
+      const fallback = isSlideOver(saved) ? "" : saved;
+      const caption = isSlideOver(entry.caption) ? fallback : entry.caption;
       return { media_item_id: entry.id, ...(caption.trim() ? { caption } : {}) };
     });
     focusTargetRef.current = focus;
@@ -394,6 +406,16 @@ export function MediaItemsManager({
             {countStatus ? ` ${countStatus}` : ""}
           </p>
         </div>
+        {slideHint && (
+          <p
+            id={`${uid}-slide-hint`}
+            className="flex items-start gap-1.5 text-sm text-graphite mb-3"
+            data-testid="media-slide-hint"
+          >
+            <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            {slideHint}
+          </p>
+        )}
 
         {selected.length === 0 ? (
           <p className="text-sm text-graphite py-2">
@@ -447,22 +469,31 @@ export function MediaItemsManager({
                               setSlideDrafts((prev) => ({ ...prev, [entry.id]: value }));
                             }}
                             onBlur={handleCaptionBlur}
-                            aria-invalid={isOver(entry.caption) || undefined}
+                            aria-invalid={isSlideOver(entry.caption) || undefined}
                             aria-describedby={
-                              captionLimit !== undefined ? `${uid}-slide-${entry.id}-counter` : undefined
+                              [
+                                slideLimit !== undefined ? `${uid}-slide-${entry.id}-counter` : null,
+                                slideHint ? `${uid}-slide-hint` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" ") || undefined
                             }
                             className="w-full min-h-[44px] bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink"
                           />
-                          {captionLimit !== undefined && (
+                          {slideLimit !== undefined && (
                             <span
                               id={`${uid}-slide-${entry.id}-counter`}
                               className={cn(
                                 "text-xs font-mono mt-1 block",
-                                isOver(entry.caption) ? "text-[#8B0000]" : "text-graphite",
+                                isSlideOver(entry.caption)
+                                  ? "text-[#8B0000]"
+                                  : isSlideDanger(entry.caption)
+                                    ? "text-danger"
+                                    : "text-graphite",
                               )}
                             >
-                              {countChars(platform, entry.caption)} / {captionLimit}
-                              {isOver(entry.caption) ? " (over the limit)" : ""}
+                              {countChars(platform, entry.caption)} / {slideLimit}
+                              {isSlideOver(entry.caption) ? " (over the limit)" : ""}
                             </span>
                           )}
                         </>

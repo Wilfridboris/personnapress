@@ -192,6 +192,95 @@ async def publish_instagram_feed_post(
     return media_id
 
 
+# Instagram Carousel (Story 28.3). Verified 2026-11-30 against
+# https://developers.facebook.com/docs/instagram-platform/content-publishing and
+# https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media :
+# children are image containers with is_carousel_item=true (no caption; alt_text
+# up to 1,000 characters is supported on carousel images); the parent takes
+# media_type=CAROUSEL, children (comma-separated ids, up to 20) and the caption;
+# the parent is published with media_publish(creation_id). Each function below is
+# a thin step: ONE external call, no polling, no retries, no state.
+
+async def create_instagram_carousel_item(
+    instagram_user_id: str,
+    page_access_token: str,
+    image_url: str,
+    alt_text: Optional[str] = None,
+) -> str:
+    """Create one carousel child image container. Returns the container id."""
+    data = {
+        "image_url": image_url,
+        "is_carousel_item": "true",
+        "access_token": page_access_token,
+    }
+    if alt_text and alt_text.strip():
+        data["alt_text"] = alt_text
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(f"{META_GRAPH_BASE}/{instagram_user_id}/media", data=data)
+    if resp.status_code != 200:
+        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+    container_id = resp.json().get("id", "")
+    if not container_id:
+        raise PlatformError("instagram", 200, "carousel item container creation returned no id")
+    return container_id
+
+
+async def create_instagram_carousel_container(
+    instagram_user_id: str,
+    page_access_token: str,
+    children: list[str],
+    caption: str,
+) -> str:
+    """Create the parent CAROUSEL container from ordered child ids. Returns its id."""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{instagram_user_id}/media",
+            data={
+                "media_type": "CAROUSEL",
+                "children": ",".join(children),
+                "caption": caption or "",
+                "access_token": page_access_token,
+            },
+        )
+    if resp.status_code != 200:
+        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+    container_id = resp.json().get("id", "")
+    if not container_id:
+        raise PlatformError("instagram", 200, "carousel container creation returned no id")
+    return container_id
+
+
+async def get_instagram_container_status(container_id: str, page_access_token: str) -> str:
+    """Return a container's ``status_code`` (FINISHED, IN_PROGRESS, ERROR, EXPIRED, PUBLISHED)."""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            f"{META_GRAPH_BASE}/{container_id}",
+            params={"fields": "status_code", "access_token": page_access_token},
+        )
+    if resp.status_code != 200:
+        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+    return resp.json().get("status_code", "") or ""
+
+
+async def publish_instagram_container(
+    instagram_user_id: str,
+    page_access_token: str,
+    creation_id: str,
+) -> str:
+    """Publish a finished container. Returns the published Instagram media id."""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{instagram_user_id}/media_publish",
+            data={"creation_id": creation_id, "access_token": page_access_token},
+        )
+    if resp.status_code != 200:
+        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+    media_id = resp.json().get("id", "")
+    if not media_id:
+        raise PlatformError("instagram", 200, "media_publish returned no id")
+    return media_id
+
+
 async def publish_facebook_page_post(
     page_id: str,
     page_access_token: str,

@@ -42,7 +42,11 @@ from app.schemas.campaign import (
     SetPostFormatRequest,
 )
 from app.services import image as image_service
-from app.services.platform_limits import media_count_range
+from app.services.platform_limits import (
+    media_count_range,
+    slide_caption_hint,
+    slide_caption_limit,
+)
 from app.services.post_formats import (
     available_formats,
     format_display_name,
@@ -600,7 +604,12 @@ def _media_limits_for(platform: str, post_format: str) -> Optional[MediaLimits]:
     count_range = media_count_range(platform, post_format)
     if count_range is None:
         return None
-    return MediaLimits(min_items=count_range.min_items, max_items=count_range.max_items)
+    return MediaLimits(
+        min_items=count_range.min_items,
+        max_items=count_range.max_items,
+        slide_caption_max_chars=slide_caption_limit(platform, post_format),
+        slide_caption_hint=slide_caption_hint(platform, post_format),
+    )
 
 
 def build_post_format_state(

@@ -11,7 +11,8 @@ Post Format at all and return an empty list.
 
 A selectable format is not necessarily publishable yet: ``carousel`` and
 ``multi_image`` are selectable from Story 28.2 so a user can build the ordered
-media selection, but their publishers arrive in Stories 28.3 to 28.5. Until a
+media selection; carousel publishes from Story 28.3 and multi_image's
+publishers arrive in Stories 28.4 and 28.5. Until a
 format is listed in ``PUBLISHABLE_FORMATS_BY_PLATFORM`` the publish and
 schedule gate rejects it and the dispatcher marks the leg failed, so it is
 never silently published as a feed post.
@@ -35,12 +36,12 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 )
 
 # Formats the dispatcher can actually publish today, per platform. Feed
-# everywhere plus X poll and thread. Stories 28.3 to 28.5 add carousel and
-# multi_image here together with their registry steps.
+# everywhere, X poll and thread, and Instagram carousel (Story 28.3). Stories
+# 28.4 and 28.5 add multi_image here together with their registry steps.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.x.value: frozenset({PostFormat.feed, PostFormat.poll, PostFormat.thread}),
     Platform.linkedin.value: frozenset({PostFormat.feed}),
-    Platform.instagram.value: frozenset({PostFormat.feed}),
+    Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel}),
     Platform.facebook_page.value: frozenset({PostFormat.feed}),
     Platform.threads.value: frozenset({PostFormat.feed}),
 }

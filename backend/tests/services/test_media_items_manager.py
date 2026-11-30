@@ -65,11 +65,13 @@ def test_publish_readiness_and_messages():
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True
     assert is_format_publishable("instagram", "feed") is True
-    assert is_format_publishable("instagram", "carousel") is False
+    # Story 28.3: Instagram Carousel is publishable; multi_image waits for 28.4/28.5.
+    assert is_format_publishable("instagram", "carousel") is True
     assert is_format_publishable("linkedin", "multi_image") is False
     assert is_format_publishable("x", "multi_image") is False
     assert is_format_publishable("wordpress", "feed") is True
-    assert unpublishable_formats("instagram") == [PostFormat.carousel]
+    assert unpublishable_formats("instagram") == []
+    assert unpublishable_formats("linkedin") == [PostFormat.multi_image]
     assert unpublishable_formats("facebook_page") == []
     assert (
         format_not_publishable_message("instagram", "carousel")
@@ -143,7 +145,8 @@ async def test_publish_gate_reports_not_publishable_and_range():
 
     posts = [
         _leg("instagram", "carousel", {"caption": "c"}, ["a"]),
-        _leg("linkedin", "feed", {"text": "fine"}),
+        _leg("linkedin", "multi_image", {"caption": "c"}, ["a"]),
+        _leg("x", "feed", {"text": "fine"}),
     ]
     with patch(
         "app.services.pre_publish_validation.list_campaign_posts_for_campaign",
@@ -151,15 +154,22 @@ async def test_publish_gate_reports_not_publishable_and_range():
     ):
         violations = await validate_campaign_for_publish(AsyncMock(), uuid.uuid4())
 
+    # Story 28.3: Instagram Carousel is publishable, so only its range applies;
+    # LinkedIn Multi-image is still gated until Story 28.5.
     assert violations == [
         {
             "platform": "instagram",
             "post_format": "carousel",
+            "messages": ["An Instagram Carousel needs between 2 and 20 images."],
+        },
+        {
+            "platform": "linkedin",
+            "post_format": "multi_image",
             "messages": [
-                "Instagram Carousel publishing is not available yet.",
-                "An Instagram Carousel needs between 2 and 20 images.",
+                "LinkedIn Multi-image publishing is not available yet.",
+                "A LinkedIn Multi-image post needs between 2 and 20 images.",
             ],
-        }
+        },
     ]
 
 
@@ -433,7 +443,8 @@ async def test_put_selection_orders_refs_and_aligns_slides_keeping_caption():
     db.commit.assert_awaited_once()
     assert resp.media_refs == [str(b), str(a)]
     assert resp.media_limits.min_items == 2 and resp.media_limits.max_items == 20
-    assert resp.publish_ready is False
+    # Story 28.3: Instagram Carousel publishes.
+    assert resp.publish_ready is True
     assert resp.validation.valid is True
 
 
@@ -797,32 +808,35 @@ def _conn(platform, creds):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_publish_fails_carousel_leg_and_posts_nothing():
+async def test_dispatch_publish_fails_multi_image_leg_and_posts_nothing():
+    # Story 28.3 made Instagram Carousel publishable; X Multi-image stays gated
+    # until Story 28.4, so it proves the dispatcher guard on dispatch_publish.
     from app.services.publishing import dispatch_publish
 
     campaign = _dispatch_campaign()
-    leg = _cp("instagram", "carousel", ["a", "b"], {"caption": "c"})
+    campaign.x_post = "X text"
+    leg = _cp("x", "multi_image", ["a", "b"], {"caption": "c"})
 
     async def _get_leg(db, campaign_id, platform, post_format, for_update=False):
-        return leg if (platform, post_format) == ("instagram", "carousel") else None
+        return leg if (platform, post_format) == ("x", "multi_image") else None
 
     with (
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch(
             "app.services.publishing.get_connections_for_client",
-            AsyncMock(return_value=[_conn("instagram", {"instagram_user_id": "1", "page_access_token": "t"})]),
+            AsyncMock(return_value=[_conn("x", {"access_token": "t"})]),
         ),
         patch("app.services.publishing.get_campaign_post", AsyncMock(side_effect=_get_leg)),
         patch("app.services.publishing.set_publish_failure", AsyncMock()) as fail,
-        patch("app.services.publishing.meta_integration.publish_instagram_feed_post", AsyncMock()) as ig,
+        patch("app.services.publishing.twitter_integration.create_tweet", AsyncMock()) as tweet,
     ):
         results = await dispatch_publish(AsyncMock(), campaign.id, uuid.uuid4())
 
-    assert results == {"instagram": "Instagram Carousel publishing is not available yet."}
-    ig.assert_not_awaited()
+    assert results == {"x": "X Multi-image publishing is not available yet."}
+    tweet.assert_not_awaited()
     fail.assert_awaited_once()
-    assert fail.await_args.kwargs["post_format"] == "carousel"
-    assert fail.await_args.kwargs["reason"] == "Instagram Carousel publishing is not available yet."
+    assert fail.await_args.kwargs["post_format"] == "multi_image"
+    assert fail.await_args.kwargs["reason"] == "X Multi-image publishing is not available yet."
 
 
 @pytest.mark.asyncio
@@ -1129,8 +1143,11 @@ async def test_get_post_formats_exposes_media_fields():
     state = resp.posts[0]
     assert state.media_refs == ["m1"]
     assert (state.media_limits.min_items, state.media_limits.max_items) == (2, 20)
-    assert state.publish_ready is False
-    assert state.publishable_formats == ["feed"]
+    assert state.publish_ready is True
+    assert state.publishable_formats == ["feed", "carousel"]
+    # Story 28.3: per-image text is Instagram alt text, capped at 1,000.
+    assert state.media_limits.slide_caption_max_chars == 1000
+    assert "alt text" in state.media_limits.slide_caption_hint
     assert state.validation.messages == ["An Instagram Carousel needs between 2 and 20 images."]
 
 
@@ -1177,14 +1194,14 @@ def _publish_campaign(status="approved"):
 
 
 @pytest.mark.asyncio
-async def test_publish_now_rejects_carousel_leg_422():
+async def test_publish_now_rejects_out_of_range_carousel_leg_422():
     from app.routers.publishing import publish_campaign_now
 
     user_id = uuid.uuid4()
     campaign = _publish_campaign()
     background_tasks = MagicMock()
     create_job = AsyncMock()
-    legs = [_leg("instagram", "carousel", {"caption": "c"}, ["a", "b"])]
+    legs = [_leg("instagram", "carousel", {"caption": "c"}, ["a"])]
     with (
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
@@ -1205,7 +1222,9 @@ async def test_publish_now_rejects_carousel_leg_422():
                 current_user={"user_id": str(user_id)}, db=AsyncMock(),
             )
     assert exc.value.status_code == 422
-    assert "Instagram Carousel publishing is not available yet." in exc.value.detail["error"]["message"]
+    message = exc.value.detail["error"]["message"]
+    assert "An Instagram Carousel needs between 2 and 20 images." in message
+    assert "not available yet" not in message
     create_job.assert_not_awaited()
     background_tasks.add_task.assert_not_called()
 

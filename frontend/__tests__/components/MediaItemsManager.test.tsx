@@ -49,7 +49,8 @@ function igState(refs: string[], overrides: Partial<CampaignPostFormatState> = {
     validation: { valid: true, messages: [] },
     media_refs: refs,
     media_limits: { min_items: 2, max_items: 20 },
-    publish_ready: false,
+    // Story 28.3: Instagram Carousel publishes.
+    publish_ready: true,
     ...overrides,
   };
 }
@@ -122,7 +123,15 @@ describe("MediaItemsManager", () => {
     expect(screen.getByTestId("media-count")).toHaveTextContent(
       "2 images selected. Instagram Carousel takes 2 to 20 images.",
     );
-    expect(screen.getByText(/Instagram Carousel publishing is not available yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/publishing is not available yet/)).not.toBeInTheDocument();
+  });
+
+  it("notes when the API reports the format is not publishable yet", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockImplementation(async () => ({
+      posts: [igState(serverRefs, { publish_ready: false })],
+    }));
+    renderHarness();
+    expect(await screen.findByText(/Instagram Carousel publishing is not available yet/)).toBeInTheDocument();
   });
 
   it("moves an image down with the keyboard and saves the new order", async () => {
@@ -269,6 +278,65 @@ describe("MediaItemsManager", () => {
     });
     // The edited draft survives the server update for the image still in the post.
     expect(screen.getByLabelText("Caption for image 2 (optional)")).toHaveValue(tooLong);
+  });
+
+  it("never sends a draft or saved image text over the API per-image limit on reorder", async () => {
+    const limits = { min_items: 2, max_items: 20, slide_caption_max_chars: 1000 };
+    const legacy = "y".repeat(1200); // saved before the 1,000 limit existed
+    serverSlideCaptions = [null, legacy];
+    vi.mocked(campaignsApi.getPostFormats).mockImplementation(async () => ({
+      posts: [
+        igState(serverRefs, {
+          media_limits: limits,
+          content: { caption: serverCaption, slides: serverSlideCaptions.map((caption) => ({ caption })) },
+        }),
+      ],
+    }));
+    vi.mocked(campaignMediaApi.setSelection).mockImplementation(async (_id, _platform, body) => {
+      serverRefs = body.items.map((i) => i.media_item_id);
+      return igState(serverRefs, { media_limits: limits });
+    });
+    renderHarness();
+    const first = await screen.findByLabelText("Caption for image 1 (optional)");
+    fireEvent.change(first, { target: { value: "x".repeat(1001) } });
+    expect(screen.getByText("1001 / 1000 (over the limit)")).toBeInTheDocument();
+    expect(screen.getByText("1200 / 1000 (over the limit)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Move image 1 down" }));
+    await waitFor(() => expect(campaignMediaApi.setSelection).toHaveBeenCalled());
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "b" }, { media_item_id: "a" }],
+      caption: "Post caption",
+    });
+  });
+
+  it("uses the API per-image limit and explains that image text is published as alt text", async () => {
+    const hint =
+      "Instagram does not show a caption on each image. The text you add to an image is published as its alt text, the description screen readers announce.";
+    vi.mocked(campaignsApi.getPostFormats).mockImplementation(async () => ({
+      posts: [
+        igState(serverRefs, {
+          publish_ready: true,
+          media_limits: { min_items: 2, max_items: 20, slide_caption_max_chars: 1000, slide_caption_hint: hint },
+        }),
+      ],
+    }));
+    renderHarness();
+    const slide = await screen.findByLabelText("Caption for image 1 (optional)");
+    expect(screen.getByTestId("media-slide-hint")).toHaveTextContent(hint);
+    expect(slide.getAttribute("aria-describedby")).toContain("slide-hint");
+    expect(screen.queryByText(/publishing is not available yet/)).not.toBeInTheDocument();
+
+    fireEvent.change(slide, { target: { value: "x".repeat(950) } });
+    expect(screen.getByText("950 / 1000")).toHaveClass("text-danger");
+    fireEvent.change(slide, { target: { value: "x".repeat(1000) } });
+    expect(screen.getByText("1000 / 1000")).toBeInTheDocument();
+    expect(slide).not.toHaveAttribute("aria-invalid");
+
+    fireEvent.change(slide, { target: { value: "x".repeat(1001) } });
+    expect(screen.getByText("1001 / 1000 (over the limit)")).toBeInTheDocument();
+    expect(slide).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Save captions" })).toBeDisabled();
   });
 
   it("moves focus to the next image's Remove button after removing, then to the heading", async () => {

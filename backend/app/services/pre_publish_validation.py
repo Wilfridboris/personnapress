@@ -8,8 +8,10 @@ human-facing rules a format must satisfy before it can reach a platform:
   POLL   -- between 2 and 4 options, and a present, positive duration.
   CAROUSEL / MULTI_IMAGE (Story 28.2) -- the ordered media selection
            (``media_refs``) is within the platform range from
-           ``platform_limits.media_count_range``, and the caption and each
-           per-slide caption are within the platform character limit.
+           ``platform_limits.media_count_range``, the caption is within the
+           platform character limit, and each per-slide caption is within
+           ``platform_limits.slide_caption_limit`` (Instagram Carousel alt
+           text is capped at 1,000 characters, Story 28.3).
 
 The publish gate additionally rejects a selectable format that has no
 publisher yet (``post_formats.is_format_publishable``), so it is never
@@ -38,7 +40,13 @@ from app.schemas.content_schemas import (
     ThreadContent,
     parse_content,
 )
-from app.services.platform_limits import HARD_LIMITS, media_count_range, over_limit
+from app.services.platform_limits import (
+    HARD_LIMITS,
+    count_chars,
+    media_count_range,
+    over_limit,
+    slide_caption_limit,
+)
 from app.services.post_formats import (
     format_not_publishable_message,
     is_format_publishable,
@@ -161,10 +169,14 @@ def _validate_media_post(
     if isinstance(parsed, CarouselContent) and limit is not None:
         if over_limit(platform, parsed.caption or "") > 0:
             messages.append(f"The caption is over the {limit} character limit.")
+    # Per-image text has its own cap where the platform publishes it elsewhere
+    # (Instagram Carousel alt text, Story 28.3); otherwise the platform limit.
+    slide_limit = slide_caption_limit(platform, fmt)
+    if isinstance(parsed, CarouselContent) and slide_limit is not None:
         for index, slide in enumerate(parsed.slides or [], start=1):
-            if slide.caption and over_limit(platform, slide.caption) > 0:
+            if slide.caption and count_chars(platform, slide.caption) > slide_limit:
                 messages.append(
-                    f"The caption for image {index} is over the {limit} character limit."
+                    f"The caption for image {index} is over the {slide_limit} character limit."
                 )
     return messages
 
@@ -248,8 +260,8 @@ async def validate_campaign_for_publish(
         )
         status = post.status.value if hasattr(post.status, "value") else post.status
         messages: list[str] = []
-        # A selectable format with no publisher yet (carousel, multi_image until
-        # Stories 28.3 to 28.5) must never be published as a feed post. An
+        # A selectable format with no publisher yet (multi_image until
+        # Stories 28.4 and 28.5) must never be published as a feed post. An
         # already-published leg is never re-dispatched, so it is not gated.
         if status != "published" and not is_format_publishable(post.platform, post_format):
             messages.append(format_not_publishable_message(post.platform, post_format))

@@ -107,6 +107,41 @@ def media_count_range(platform: str, post_format) -> MediaCountRange | None:
     return MEDIA_COUNT_RANGES.get((platform, fmt))
 
 
+# Instagram Carousel per-image text (Story 28.3). Instagram has no visible
+# caption per carousel image: child containers take no caption. They do take
+# ``alt_text`` ("up to 1000 character, for an image"; IG User Media reference,
+# checked 2026-11-30), so ``content.slides[i].caption`` is published as the alt
+# text of image i and is capped here, below the 2,200 post caption limit.
+INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS = 1000
+
+# Per-image text limit for media formats whose per-image text has its own cap.
+# Pairs absent here fall back to the platform text hard limit.
+SLIDE_CAPTION_LIMITS: dict[tuple[str, str], int] = {
+    ("instagram", "carousel"): INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS,
+}
+
+# Plain-language note shown next to the per-image text fields when the platform
+# publishes that text somewhere other than a visible caption.
+SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
+    ("instagram", "carousel"): (
+        "Instagram does not show a caption on each image. The text you add to an "
+        "image is published as its alt text, the description screen readers announce."
+    ),
+}
+
+
+def slide_caption_limit(platform: str, post_format) -> int | None:
+    """Return the per-image text limit for a media format, or the platform hard limit."""
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    return SLIDE_CAPTION_LIMITS.get((platform, fmt), HARD_LIMITS.get(platform))
+
+
+def slide_caption_hint(platform: str, post_format) -> str | None:
+    """Return the per-image text note for a media format, or None."""
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    return SLIDE_CAPTION_HINTS.get((platform, fmt))
+
+
 # Regex for URL detection matching X's t.co wrapping behavior.
 # Same pattern used by the onboarding link detector.
 _URL_PATTERN = re.compile(r"https?://[^\s]+")

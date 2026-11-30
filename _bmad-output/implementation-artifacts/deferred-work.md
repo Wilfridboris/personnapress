@@ -1076,3 +1076,49 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/28-2-media-items-manager-for-ordered-multi-image-posts.md`
   summary: The real Instagram carousel cap accepted by the live API (10 versus 20) is still unverified; if the live API rejects more than 10, change only `INSTAGRAM_CAROUSEL_RANGE`. Dependent story: 28.3.
   evidence: listed under "Needs live account verification (Story 28.1)".
+
+## Deferred from: 28-3-publish-instagram-carousel (2026-11-30)
+
+Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.3)"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: RESOLVED. Instagram carousel upper bound is 20 (Meta content publishing doc and IG User Media reference, checked 2026-11-30), enforced only through `INSTAGRAM_CAROUSEL_RANGE`. The 28.1 "10 versus 20" drift item is settled in favor of the platform docs; the live cap is still listed under live verification below.
+  evidence: `app/services/platform_limits.py`; https://developers.facebook.com/docs/instagram-platform/content-publishing ("Carousels are limited to 20 images, videos, or a mix").
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: RESOLVED. `content.slides[i].caption` is published as the carousel child's `alt_text` (Meta: alt text supported on images in a carousel, up to 1,000 characters; children take no caption). Capped by `INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS`; the UI shows the 1,000 counter and a note that the text is published as alt text.
+  evidence: https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media (checked 2026-11-30).
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: Instagram publishing accepts only JPEG images (Meta docs), but the pool accepts PNG and WEBP and generated images are PNG. No conversion or pre-publish check was added. The single-image feed path has always sent PNG, so this is pre-existing; decide after live verification whether to convert to JPEG at upload or publish time, or warn before publish.
+  evidence: `read_validated_image` in `app/routers/images.py` (png, jpg, webp); `app/services/image.py` stores `.png`; Meta: "JPEG is the only image format supported."
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: Instagram image rules beyond count (aspect ratio 4:5 to 1.91:1, 8 MB, carousel cropped to the first image's ratio) and the account's `content_publishing_limit` quota are not checked before containers are created; Meta rejects these mid-publish and the leg fails with Meta's message.
+  evidence: IG User Media reference image specifications; `_resolve_carousel_images` checks only presence and `media_type`. Needs image dimension metadata in the pool (none stored today).
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: No run-level lock across a whole resumable publish. Two overlapping runs of the same leg (scheduled fire plus manual retry) can both create containers. Pre-existing engine design shared with X poll and thread; 28.3 narrows it by re-reading progress under `for_update` before pruning.
+  evidence: `run_resumable_publish` commits after every step (releasing the row lock); the publish routes create one job per request.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: A crash or lost response between a successful `media_publish` and its progress record leaves the carousel live but unrecorded. The retry then sees the parent container as PUBLISHED and fails the leg with a plain "already published, check your profile" message (no duplicate post, but the media id and permalink are not captured). Recovering the media id needs live verification of what the container or `/{ig-user-id}/media` returns.
+  evidence: `_await_instagram_container_ready` maps PUBLISHED to a plain error; `publish_instagram_container` is one call with no pre-check.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: The readiness wait (up to 4 minutes) runs inline in the publish job, so platforms dispatched after Instagram in the same job wait for it. No DB row lock is held during the wait. A deferred re-check job would remove the wait.
+  evidence: `dispatch_publish` loops platforms sequentially; `INSTAGRAM_CONTAINER_POLL_*` in `app/services/publish_dispatch.py`.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-3-publish-instagram-carousel.md`
+  summary: Child containers are not polled before the parent is created; only the parent is polled. Fine for images per Meta's flow; video children (out of scope) would need per-child readiness.
+  evidence: `build_instagram_carousel_step_calls`.
+  severity: low
+
+### Needs live account verification (Story 28.3)
+
+- Whether PNG and WEBP carousel children are rejected live (docs say JPEG only), and the exact error text, so a plain message or conversion can be chosen.
+- That `alt_text` on carousel children is accepted on API v25.0 with the Facebook Login permissions in use, and the live alt text length limit (docs: 1,000).
+- The live carousel cap (docs: 20) and the publishing quota (`content_publishing_limit`, docs say 100 and 50 in different sections); a carousel counts as one post.
+- What `GET /{container-id}` returns after publish (whether the published media id can be recovered), for the lost-response case above.
+- Typical parent container processing time for a 10 to 20 image carousel, to tune `INSTAGRAM_CONTAINER_POLL_INTERVAL_SECONDS` and `INSTAGRAM_CONTAINER_POLL_MAX_CHECKS`.

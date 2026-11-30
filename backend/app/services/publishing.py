@@ -4,6 +4,7 @@ Dispatches publish tasks to each connected platform integration.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -27,6 +28,7 @@ from app.db.repositories.models import (
     utcnow,
 )
 from app.db.repositories.jobs import get_published_platforms_for_campaign
+from app.db.repositories.media_items import get_media_items_by_ids
 from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
@@ -40,7 +42,7 @@ from app.db.repositories.campaign_posts import (
     upsert_campaign_post,
 )
 from app.schemas import content_schemas
-from app.services.publish_dispatch import resolve_step
+from app.services.publish_dispatch import InstagramCarouselError, resolve_step
 from app.services.pre_publish_validation import validate_post
 from app.services.post_formats import (
     available_formats,
@@ -332,6 +334,16 @@ async def run_resumable_publish(
     canonical ``platform_post_id``/permalink. The default ``-1`` keeps the
     terminal-ref behavior for single-step feed/poll; a thread passes ``0`` so the
     ROOT tweet (the shareable permalink X shows the whole thread from) is stamped.
+
+    Ref injection (Story 28.3): a ``step_call`` may carry ``refs_from``, a map of
+    ``{kwarg_name: step_name | [step_name, ...]}``. Before the step runs, the
+    engine sets that kwarg to the recorded ref of the named earlier step (or the
+    list of refs, in the listed order), on a fresh run and on a resume alike. A
+    named step must appear EARLIER in ``step_calls`` and an injected kwarg must
+    not also be a static kwarg (or the chained reply id); both are checked before
+    any DB write. The Instagram carousel uses it to pass its child container ids to
+    the parent container and the parent id to the readiness and publish steps;
+    multi-image publishers can pass uploaded media ids to the final post.
     """
     platform_value = platform.value if isinstance(platform, Platform) else platform
     post_format_value = (
@@ -346,6 +358,22 @@ async def run_resumable_publish(
     names = [step_call["name"] for step_call in step_calls]
     if len(names) != len(set(names)):
         raise ValueError("run_resumable_publish step_calls names must be unique")
+    for position, step_call in enumerate(step_calls):
+        earlier = set(names[:position])
+        refs_from = step_call.get("refs_from") or {}
+        static_kwargs = set(step_call.get("kwargs", {}))
+        if step_call.get("chain_from_prior"):
+            static_kwargs.add("in_reply_to_tweet_id")
+        if static_kwargs & set(refs_from):
+            raise ValueError(
+                "run_resumable_publish refs_from must not overwrite a step kwarg"
+            )
+        for source in refs_from.values():
+            sources = [source] if isinstance(source, str) else list(source)
+            if not sources or any(name not in earlier for name in sources):
+                raise ValueError(
+                    "run_resumable_publish refs_from must name earlier steps only"
+                )
 
     # 1. Validate content shape before writing any leg.
     validated_content = content_schemas.validate_content(post_format, content)
@@ -399,6 +427,17 @@ async def run_resumable_publish(
             # tweet). On a resume, terminal_ref is the last recorded tweet, so the
             # chain reconnects correctly after skipping already-posted tweets.
             kwargs = {**kwargs, "in_reply_to_tweet_id": terminal_ref}
+        refs_from = step_call.get("refs_from") or {}
+        if refs_from:
+            # Every named source ran earlier in this plan (checked up front), so
+            # its record is present whether it ran now or on a prior attempt.
+            injected = {}
+            for kwarg_name, source in refs_from.items():
+                if isinstance(source, str):
+                    injected[kwarg_name] = done_by_name[source]["ref"]
+                else:
+                    injected[kwarg_name] = [done_by_name[name]["ref"] for name in source]
+            kwargs = {**kwargs, **injected}
         result = await step(**kwargs)
         terminal_ref = result.ref
         record = {"step": name, "ref": result.ref, "done_at": utcnow().isoformat()}
@@ -513,25 +552,37 @@ async def _reject_unpublishable_format(db: AsyncSession, campaign, platform: str
     return reason
 
 
-async def _reject_if_invalid(db: AsyncSession, campaign, post_format: str, content: dict) -> Optional[str]:
-    """Phase 1 business-rule gate on the X publish / retry / resume path.
+async def _reject_if_invalid(
+    db: AsyncSession,
+    campaign,
+    post_format: str,
+    content: dict,
+    *,
+    platform: str,
+    media_refs: Optional[list] = None,
+) -> Optional[str]:
+    """Phase 1 business-rule gate on the engine publish / retry / resume path.
 
     The HTTP publish and schedule endpoints gate the first attempt, but the
     scheduled-fire worker and the retry/resume paths reach the publishers
     directly without that gate. Re-validating here (the narrowest point every
     X publish path passes through) keeps an invalid poll or thread from being
-    dispatched to X only to be rejected mid-publish. Returns a plain failure
+    dispatched to the platform only to be rejected mid-publish. Returns a plain failure
     reason (and marks the leg ``failed``) when invalid, else ``None``. The
     content-schema registry still owns shape; this adds only the business rules.
+
+    ``platform`` is required (X for polls and threads); the Instagram carousel
+    (Story 28.3) passes ``instagram`` and its ``media_refs`` so the count and
+    per-image text rules are re-checked on every path.
     """
-    violations = validate_post(Platform.x.value, post_format, content)
+    violations = validate_post(platform, post_format, content, media_refs)
     if not violations:
         return None
     reason = " ".join(violations)
     await set_publish_failure(
         db,
         campaign_id=campaign.id,
-        platform=Platform.x.value,
+        platform=platform,
         post_format=post_format,
         reason=reason,
     )
@@ -560,7 +611,9 @@ async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> 
     access_token = creds["access_token"]
     content = poll_leg.content or {}
 
-    guard = await _reject_if_invalid(db, campaign, PostFormat.poll.value, content)
+    guard = await _reject_if_invalid(
+        db, campaign, PostFormat.poll.value, content, platform=Platform.x.value
+    )
     if guard is not None:
         return guard
 
@@ -657,7 +710,9 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
     access_token = creds["access_token"]
     content = thread_leg.content or {}
 
-    guard = await _reject_if_invalid(db, campaign, PostFormat.thread.value, content)
+    guard = await _reject_if_invalid(
+        db, campaign, PostFormat.thread.value, content, platform=Platform.x.value
+    )
     if guard is not None:
         return guard
 
@@ -729,6 +784,304 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
             reason=reason,
         )
         return reason
+
+
+# Instagram containers expire 24 hours after creation (Meta content publishing
+# docs, checked 2026-11-30). Unpublished carousel progress older than this window
+# is rebuilt on a retry rather than reused, leaving an hour of margin.
+_INSTAGRAM_CONTAINER_REUSE_WINDOW = timedelta(hours=23)
+_IG_CAROUSEL_STEP_PREFIX = "ig_carousel_"
+_IG_CAROUSEL_PUBLISH_PREFIX = "ig_carousel_publish_"
+
+# Plain reasons for a carousel whose images cannot be resolved.
+_IG_CAROUSEL_IMAGE_MISSING = "An image in this Instagram Carousel is no longer available."
+_IG_CAROUSEL_NOT_IMAGE = "An Instagram Carousel can only include images."
+_IG_CAROUSEL_UNEXPECTED = "Instagram Carousel publishing failed unexpectedly. Try publishing again."
+
+
+def _carousel_fingerprint(
+    images: list[tuple[str, str, Optional[str]]], caption: str, instagram_user_id: str
+) -> str:
+    """Short stable hash of the account, ordered images, alt text, and caption.
+
+    Embedded in every carousel step name, so an edited selection (new order,
+    image, alt text, or caption) or a reconnected Instagram account never
+    resumes onto containers built for the old one: the old records simply stop
+    matching the plan.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"{instagram_user_id}\x1d".encode("utf-8"))
+    for media_id, url, alt in images:
+        hasher.update(f"{media_id}\x1f{url}\x1f{alt or ''}\x1e".encode("utf-8"))
+    hasher.update((caption or "").encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_instagram_carousel_step_calls(
+    *,
+    access_token: str,
+    instagram_user_id: str,
+    images: list[tuple[str, str, Optional[str]]],
+    caption: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for an Instagram Carousel (Story 28.3).
+
+    ``images`` is ``[(media_item_id, image_url, alt_text), ...]`` in
+    ``media_refs`` order. One ``item`` step per image, then the parent
+    ``container`` (children injected from the item refs in order), the bounded
+    ``await_ready`` poll, and ``publish`` (both fed the parent id). Tokens live
+    only in kwargs, never in step names or recorded progress.
+    """
+    fingerprint = _carousel_fingerprint(images, caption, instagram_user_id)
+    base = {"access_token": access_token, "instagram_user_id": instagram_user_id}
+    item_names: list[str] = []
+    step_calls: list[dict] = []
+    for index, (_media_id, url, alt) in enumerate(images):
+        name = f"{_IG_CAROUSEL_STEP_PREFIX}item_{index}_{fingerprint}"
+        item_names.append(name)
+        step_calls.append(
+            {"name": name, "kwargs": {**base, "action": "item", "image_url": url, "alt_text": alt}}
+        )
+    container = f"{_IG_CAROUSEL_STEP_PREFIX}container_{fingerprint}"
+    step_calls.append(
+        {
+            "name": container,
+            "kwargs": {**base, "action": "container", "caption": caption},
+            "refs_from": {"children": item_names},
+        }
+    )
+    step_calls.append(
+        {
+            "name": f"{_IG_CAROUSEL_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "await_ready"},
+            "refs_from": {"creation_id": container},
+        }
+    )
+    step_calls.append(
+        {
+            "name": f"{_IG_CAROUSEL_PUBLISH_PREFIX}{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"creation_id": container},
+        }
+    )
+    return step_calls
+
+
+def _record_time(record: dict) -> Optional[datetime]:
+    """Parse a progress record's ``done_at`` as naive UTC, or None if unreadable."""
+    try:
+        stamp = datetime.fromisoformat(str(record.get("done_at")))
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+    return stamp
+
+
+def prune_instagram_carousel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a carousel retry may safely resume from.
+
+    Records outside the current plan (an edited selection) are dropped. When the
+    carousel has not been published, the whole plan is rebuilt if any of its
+    records is older than the container reuse window or has no readable time,
+    because Instagram expires containers after 24 hours and a partly rebuilt
+    plan could publish a container that was never checked. A recorded publish
+    step is never dropped by age.
+    """
+    kept = [record for record in progress if record.get("step") in plan_names]
+    if any(record["step"].startswith(_IG_CAROUSEL_PUBLISH_PREFIX) for record in kept):
+        return kept
+    cutoff = now - _INSTAGRAM_CONTAINER_REUSE_WINDOW
+    for record in kept:
+        stamp = _record_time(record)
+        if stamp is None or stamp < cutoff:
+            return []
+    return kept
+
+
+async def _resolve_carousel_images(
+    db: AsyncSession, campaign, media_refs: list, slides: list
+) -> tuple[Optional[list[tuple[str, str, Optional[str]]]], Optional[str]]:
+    """Resolve ``media_refs`` to ``(id, url, alt_text)`` in order, or a plain reason.
+
+    ``slides[i].caption`` becomes image i's alt text: Instagram has no visible
+    per-image caption, but carousel images accept ``alt_text``.
+    """
+    ids: list[UUID] = []
+    for ref in media_refs:
+        try:
+            ids.append(UUID(str(ref)))
+        except (TypeError, ValueError):
+            return None, _IG_CAROUSEL_IMAGE_MISSING
+    items = await get_media_items_by_ids(db, campaign.id, ids)
+    by_id = {item.id: item for item in items}
+    images: list[tuple[str, str, Optional[str]]] = []
+    for index, (ref, item_id) in enumerate(zip(media_refs, ids)):
+        item = by_id.get(item_id)
+        if item is None or not (item.url or "").strip():
+            return None, _IG_CAROUSEL_IMAGE_MISSING
+        if (item.media_type or "image") != "image":
+            return None, _IG_CAROUSEL_NOT_IMAGE
+        slide = slides[index] if index < len(slides) else None
+        alt = ((slide.caption if slide is not None else None) or "").strip() or None
+        images.append((str(ref), item.url, alt))
+    return images, None
+
+
+async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, carousel_leg) -> str:
+    """Publish an active Instagram Carousel leg through the resumable engine (Story 28.3).
+
+    Re-validates the leg (count range and per-image text), resolves the ordered
+    images from the media pool, prunes stale or out-of-plan progress, then runs
+    ``run_resumable_publish`` with the plan from
+    ``build_instagram_carousel_step_calls``. The engine records each step,
+    stamps the published media id (the terminal publish step) and the permalink
+    on ``campaign_posts``, and a retry resumes without recreating recorded
+    containers or publishing twice.
+
+    Returns ``"success"``; ``"already_published"`` when the leg is already
+    published (never re-validated or re-posted) or a publish was recorded for
+    an earlier plan (the leg is then stamped published with that media id); or
+    a plain failure reason after marking the leg ``failed``. Writes no
+    ``PublishedPost`` row (non-feed format). Tokens are never logged or recorded.
+    """
+    platform = Platform.instagram.value
+    fmt = PostFormat.carousel.value
+    content = carousel_leg.content or {}
+    media_refs = list(carousel_leg.media_refs or [])
+
+    leg_status = (
+        carousel_leg.status.value if hasattr(carousel_leg.status, "value") else carousel_leg.status
+    )
+    if leg_status == CampaignPostStatus.published.value:
+        # A live carousel is never re-validated (its images may have changed
+        # since) and never posted again.
+        return "already_published"
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    try:
+        access_token = creds["page_access_token"]
+        instagram_user_id = creds["instagram_user_id"]
+        parsed = content_schemas.parse_content(PostFormat.carousel, content)
+        images, missing = await _resolve_carousel_images(
+            db, campaign, media_refs, list(parsed.slides or [])
+        )
+        if missing is not None:
+            logger.warning("Instagram carousel blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_instagram_carousel_step_calls(
+            access_token=access_token,
+            instagram_user_id=instagram_user_id,
+            images=images,
+            caption=parsed.caption,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        # Re-read the leg under a row lock so pruning works from the latest
+        # recorded progress, not the snapshot the dispatcher loaded.
+        fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+        source = fresh if isinstance(fresh, CampaignPost) else carousel_leg
+        progress = list((source.meta or {}).get("publish_progress", []))
+        published_elsewhere = [
+            record for record in progress
+            if str(record.get("step", "")).startswith(_IG_CAROUSEL_PUBLISH_PREFIX)
+            and record.get("step") not in plan_names
+        ]
+        if published_elsewhere:
+            # A carousel was already posted for an earlier version of this leg;
+            # never post a second one. Stamp the leg with that live post so it
+            # does not stay pending or failed.
+            media_id = published_elsewhere[-1].get("ref")
+            logger.warning(
+                "Instagram carousel already published for an earlier plan campaign=%s media_id=%s",
+                campaign.id, media_id,
+            )
+            permalink = None
+            try:
+                permalink = await meta_integration.fetch_instagram_permalink(media_id, access_token)
+            except Exception:
+                permalink = None
+            await upsert_campaign_post(
+                db,
+                campaign_id=campaign.id,
+                client_id=campaign.client_id,
+                platform=platform,
+                post_format=fmt,
+                content=content,
+                status=CampaignPostStatus.published.value,
+                platform_post_id=media_id,
+                permalink=permalink,
+                published_at=utcnow(),
+            )
+            await clear_publish_failure(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt
+            )
+            return "already_published"
+        pruned = prune_instagram_carousel_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        async def _permalink_resolver(media_id: str) -> Optional[str]:
+            return await meta_integration.fetch_instagram_permalink(media_id, access_token)
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.carousel,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except InstagramCarouselError as ce:
+        # Container states PersonnaPress interprets itself: already plain.
+        logger.error("Instagram carousel publish failed campaign=%s: %s", campaign.id, ce.message)
+        return await _fail(ce.message)
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error("Instagram carousel publish failed campaign=%s: %s", campaign.id, reason)
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "Instagram carousel publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_IG_CAROUSEL_UNEXPECTED)
+
+
+async def _active_instagram_carousel_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Instagram leg when its ONE active format is carousel, else None.
+
+    Uses ``pick_active_campaign_post`` over the platform's rows (the rule the
+    media selection route and the 28.2 guard use), so a stray carousel row next
+    to an active feed row never hijacks a feed publish. Only real
+    ``CampaignPost`` rows count.
+    """
+    rows: list[CampaignPost] = []
+    for fmt in available_formats(Platform.instagram.value):
+        leg = await get_campaign_post(db, campaign_id, Platform.instagram.value, fmt.value)
+        if isinstance(leg, CampaignPost):
+            rows.append(leg)
+    active = pick_active_campaign_post(rows)
+    if active is None:
+        return None
+    fmt_value = active.post_format.value if hasattr(active.post_format, "value") else active.post_format
+    return active if fmt_value == PostFormat.carousel.value else None
 
 
 async def _capture_meta_post(
@@ -1364,6 +1717,12 @@ async def dispatch_publish_for_platform(
             # Fire-and-forget capture (AD-A4 / AD-A10): never raises, never rolls back publish.
             await _capture_linkedin_post(db, campaign, li_post_urn)
         elif platform == "instagram":
+            # An active carousel leg (Story 28.3) routes through the resumable
+            # engine before the legacy feed logic, so it never also posts a feed
+            # image.
+            carousel_leg = await _active_instagram_carousel_leg(db, campaign_id)
+            if carousel_leg is not None:
+                return {platform: await _publish_instagram_carousel(db, campaign, creds, carousel_leg)}
             if not campaign.image_url:
                 logger.debug("dispatch_publish_for_platform: skipping instagram (no image_url) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -1600,6 +1959,13 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 last_linkedin_publish_time = asyncio.get_running_loop().time()
 
             elif platform == "instagram":
+                # An active carousel leg (Story 28.3) routes through the
+                # resumable engine before the legacy feed logic, so it never
+                # also posts a feed image.
+                carousel_leg = await _active_instagram_carousel_leg(db, campaign_id)
+                if carousel_leg is not None:
+                    results[platform] = await _publish_instagram_carousel(db, campaign, creds, carousel_leg)
+                    continue
                 if not campaign.image_url:
                     logger.debug("dispatch_publish: skipping instagram (no image_url) campaign=%s", campaign_id)
                     results[platform] = "skipped"

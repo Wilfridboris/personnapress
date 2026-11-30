@@ -124,6 +124,11 @@ class MediaLimits(BaseModel):
     """
     min_items: int
     max_items: int
+    # Per-image text limit and note (Story 28.3). Instagram Carousel publishes
+    # per-image text as alt text capped at 1,000 characters; other formats use
+    # the platform text limit and carry no note.
+    slide_caption_max_chars: Optional[int] = None
+    slide_caption_hint: Optional[str] = None
 
 
 class CampaignPostFormatState(BaseModel):

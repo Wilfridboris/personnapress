@@ -45,6 +45,14 @@ export interface CarouselContent {
 export interface MediaLimits {
   min_items: number;
   max_items: number;
+  /**
+   * Per-image text limit (Story 28.3). Instagram Carousel publishes per-image
+   * text as alt text capped at 1,000 characters; absent means the platform
+   * text limit applies.
+   */
+  slide_caption_max_chars?: number | null;
+  /** Plain-language note about where per-image text is published, if anywhere special. */
+  slide_caption_hint?: string | null;
 }
 
 /** One image in the Campaign media pool (Story 28.2). */
