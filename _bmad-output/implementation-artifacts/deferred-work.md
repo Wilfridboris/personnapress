@@ -1493,3 +1493,24 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - Bitrate, audio sample rate and channels, closed GOP, and moov placement are recorded but not enforced. Reason: the probe that reads them arrives in Story 29.2, which decides which to check (adding them to the map, never to the validator).
 - The ffprobe family name `mov,mp4,m4a,3gp,3g2,mj2` is read as MP4. Reason: only Story 29.2's probe can pass the major brand that tells MOV from MP4.
 - The hardcoded-limit guard test is a heuristic (names with "video" plus a limit word, distinctive byte and length literals); small values such as 3, 60 or 1920 in unrelated wording can slip by. Reason: a stricter scan would flag ordinary timeouts and sizes; code review keeps the AD-9 rule.
+
+## Story 29.2: Upload, validate, host, and retain a user-provided Video Asset (2026-11-30)
+
+### Needs live account verification (Story 29.2)
+
+- Supabase resumable uploads with a signed upload token: the docs say to send the `createSignedUploadUrl` token in `x-signature`. Whether the TUS endpoint also needs an `apikey` or `authorization` header (we send `apikey` only when `SUPABASE_ANON_KEY` is set), and whether the token is checked on every PATCH or only at create (the token lives about 2 hours, the TUS upload URL up to 24 hours), was not tested live.
+- The docs recommend the direct storage host (`{project}.storage.supabase.co`) for resumable uploads; we use `{SUPABASE_URL}/storage/v1/upload/resumable`. Check large-file behaviour and switch if needed. CORS must expose `Location` and `Upload-Offset` to the app origin.
+- The project's global per-file upload limit depends on the Supabase plan (Free is 50 MB; paid plans are configurable much higher). A bucket `file_size_limit` cannot exceed it: set the project limit to at least `VIDEO_UPLOAD_MAX_BYTES` (default 1 GB) or lower that setting.
+- `POST /storage/v1/bucket` then `PUT /storage/v1/bucket/{id}` with `file_size_limit` and `allowed_mime_types`: confirm the update path and the "already exists" response (409 or 400) on the live project.
+- Range requests on `GET /storage/v1/object/{bucket}/{path}` with the service key: confirm 206 with `Content-Range` (the probe refuses an ignored Range past offset 0) and the ETag header.
+- Unfinished TUS uploads leave no object; confirm Supabase expires their partial chunks on its side.
+
+### Other deferred items (Story 29.2)
+
+- No rate limit on `POST /campaigns/{id}/videos/uploads`. Reason: no other upload route is rate limited (Story 28.2 noted the same); add limits to all upload routes together.
+- Per-plan video size or count gating. Reason: `subscription_service` has no natural hook for media limits; the configurable cap and `VIDEO_ASSETS_MAX_PER_CAMPAIGN` apply to every plan.
+- WEBM and MPEG-TS uploads (allowed by X only). Reason: the server verifies only the MP4 and MOV box structure in this story; parsing Matroska or TS is out of scope.
+- Not enforced from the probe: moov placement (`moov_at_end` is recorded for Instagram's "moov first" guidance), edit lists, bitrate, audio sample rate and channels, closed GOP. Reason: no constraint-map rule exists for them; add a rule to the map (never to the validator) if a live publish shows a platform refusing such files.
+- Fragmented MP4 (`moof` without sample tables in `moov`) reads with no duration or frame rate, so `validate_video` reports it as unreadable for every format. Reason: rare for exported files; parsing `mvex` and fragments needs more ranged reads.
+- `video_limits` on image Story legs (Story 29.1 deferral) is still not gated by media type. Reason: no leg can select a video until the 29.5 and 29.7 format stories widen the selection PUT; they gate it then.
+- Replace uploads the new video before removing the old one, so a campaign already holding 5 videos must remove one first. Reason: the old video is kept until the new one is verified.

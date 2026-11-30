@@ -12,6 +12,7 @@ import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
 import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
+import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
 import { isMediaPostFormat } from "@/lib/types";
 import type { CampaignPostFormatState, PostFormat, PollContent, ThreadContent } from "@/lib/types";
@@ -380,6 +381,10 @@ export const SocialPostEditors = forwardRef<
           />
         </div>
       )}
+      {/* Story 29.2: the Campaign video, shared by every platform (not a per-platform section). */}
+      <div data-campaign-video>
+        <CampaignVideoPanel campaignId={campaignId} readOnly={readOnly} />
+      </div>
       {showXSectionEffective && (
         <div data-social-section="x">
           <div className="flex items-center justify-between mb-2">

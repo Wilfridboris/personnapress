@@ -221,7 +221,8 @@ async def delete_campaign_media_item(
     item = await get_media_item(db, campaign.id, media_item_id)
     # A rendered LinkedIn Document PDF (Story 28.9) is not a pool image; it is
     # replaced by regenerating the document, never deleted here.
-    if item is None or item.media_type == "document":
+    # Videos (Story 29.2) have their own route and also 404 here.
+    if item is None or item.media_type in ("document", "video"):
         raise HTTPException(status_code=404, detail=_MEDIA_NOT_FOUND)
     if campaign.image_url and item.url == campaign.image_url:
         raise HTTPException(

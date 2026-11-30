@@ -1,0 +1,143 @@
+"""Campaign Video Assets (Story 29.2).
+
+GET    /campaigns/{campaign_id}/videos                     list videos, upload rules, connected video formats
+POST   /campaigns/{campaign_id}/videos/uploads             sign one direct, resumable upload (server-chosen path)
+POST   /campaigns/{campaign_id}/videos/{item_id}/confirm   verify the stored object and register it
+DELETE /campaigns/{campaign_id}/videos/{item_id}           cancel a pending upload or remove a video
+
+Video bytes never pass through the API. Ownership is checked on every route
+(404 for another tenant's campaign or a video of another campaign). Writes use
+the media pool's editable statuses. Not rate limited, like the other upload
+routes (deferred consistently; see deferred-work.md, Story 29.2).
+"""
+
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import status as http_status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_current_user
+from app.db.connection import get_session
+from app.db.repositories.campaign_posts import MediaInPublishedPostError
+from app.db.repositories.models import Campaign
+from app.routers.campaign_media import _EDITABLE_STATUSES, _get_owned_campaign, _status_value
+from app.schemas.video_assets import (
+    VideoAsset,
+    VideoAssetListResponse,
+    VideoUploadRequest,
+    VideoUploadResponse,
+)
+from app.services import video_assets
+from app.services.video_assets import VideoUploadRefused
+
+router = APIRouter(prefix="/campaigns", tags=["campaign-videos"])
+
+_VIDEO_NOT_FOUND = {"error": {"code": "VIDEO_NOT_FOUND", "message": "Video not found.", "detail": {}}}
+
+
+def _error(code: str, message: str) -> dict:
+    return {"error": {"code": code, "message": message, "detail": {}}}
+
+
+def _refused(exc: VideoUploadRefused) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=_error(exc.code, exc.message))
+
+
+def _require_editable(campaign: Campaign) -> None:
+    if _status_value(campaign.status) not in _EDITABLE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=_error("CAMPAIGN_NOT_EDITABLE", "Videos cannot change for this campaign in its current state."),
+        )
+
+
+@router.get("/{campaign_id}/videos", response_model=VideoAssetListResponse)
+async def list_campaign_videos(
+    campaign_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> VideoAssetListResponse:
+    """The Campaign's videos with per-format fit, the upload rules, and the connected video formats."""
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    keys = await video_assets.connected_video_formats(db, campaign)
+    items = await video_assets.list_video_items(db, campaign.id)
+    return VideoAssetListResponse(
+        items=[VideoAsset(**video_assets.video_asset_payload(i, keys)) for i in items],
+        upload_limits=video_assets.upload_limits_payload(),
+        formats=video_assets.target_formats_payload(keys),
+    )
+
+
+@router.post(
+    "/{campaign_id}/videos/uploads",
+    response_model=VideoUploadResponse,
+    status_code=http_status.HTTP_201_CREATED,
+)
+async def start_campaign_video_upload(
+    campaign_id: uuid.UUID,
+    body: VideoUploadRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> VideoUploadResponse:
+    """Check type and size, create a pending video, and sign one upload to its server-chosen path."""
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    _require_editable(campaign)
+    try:
+        item, ticket = await video_assets.sign_video_upload(
+            db, campaign, filename=body.filename, content_type=body.content_type, byte_size=body.byte_size
+        )
+    except VideoUploadRefused as exc:
+        await db.rollback()
+        raise _refused(exc)
+    keys = await video_assets.connected_video_formats(db, campaign)
+    return VideoUploadResponse(item=VideoAsset(**video_assets.video_asset_payload(item, keys)), upload=ticket)
+
+
+@router.post("/{campaign_id}/videos/{item_id}/confirm", response_model=VideoAsset)
+async def confirm_campaign_video_upload(
+    campaign_id: uuid.UUID,
+    item_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> VideoAsset:
+    """Verify the uploaded object (exists, real size, MP4 or MOV boxes) and register it as ready.
+
+    A refused file is deleted with its row (422). A storage hiccup keeps the
+    pending upload so the confirm can be retried (503).
+    """
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    _require_editable(campaign)
+    item = await video_assets.get_video_item(db, campaign.id, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=_VIDEO_NOT_FOUND)
+    try:
+        item = await video_assets.confirm_video_upload(db, campaign, item)
+    except VideoUploadRefused as exc:
+        raise _refused(exc)
+    keys = await video_assets.connected_video_formats(db, campaign)
+    return VideoAsset(**video_assets.video_asset_payload(item, keys))
+
+
+@router.delete("/{campaign_id}/videos/{item_id}", status_code=http_status.HTTP_204_NO_CONTENT)
+async def delete_campaign_video(
+    campaign_id: uuid.UUID,
+    item_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    """Cancel a pending upload or remove a video, its stored file, and its use in unpublished posts."""
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+    _require_editable(campaign)
+    item = await video_assets.get_video_item(db, campaign.id, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=_VIDEO_NOT_FOUND)
+    try:
+        await video_assets.delete_video_asset(db, campaign, item)
+    except MediaInPublishedPostError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=_error("VIDEO_PUBLISHED", "This video is part of a published post and cannot be removed."),
+        )
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)

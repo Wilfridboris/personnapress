@@ -1204,3 +1204,72 @@ def video_limits_payload(platform, post_format) -> Optional[dict]:
         "complete": entry.complete,
         "summary": requirements_summary(entry),
     }
+
+
+# ---------------------------------------------------------------------------
+# Upload rules for a user-provided Video Asset (Story 29.2)
+# ---------------------------------------------------------------------------
+#
+# The upload accepts what the server can verify from byte ranges without
+# processing: MP4 and MOV (ISO BMFF / QuickTime). WEBM and MPEG-TS are allowed
+# by X only and are not accepted for upload in this story. A format's own
+# rules (containers, codecs, size, length) are still checked per format by
+# ``validate_video``; these are only the gate for storing a file at all.
+
+VIDEO_UPLOAD_CONTAINERS = frozenset({"mp4", "mov"})
+# MIME type the browser reports -> the container it names.
+VIDEO_UPLOAD_MIME_TYPES: Mapping[str, str] = MappingProxyType(
+    {"video/mp4": "mp4", "video/quicktime": "mov"}
+)
+VIDEO_UPLOAD_EXTENSIONS: Mapping[str, str] = MappingProxyType(
+    {".mp4": "mp4", ".mov": "mov"}
+)
+# Conservative default cap for one stored video when no setting overrides it.
+# It covers Instagram Reels (300 MB), LinkedIn (500 MB) and Threads (1 GB);
+# X allows 8 GB, which is far beyond what a small host should accept by default.
+VIDEO_UPLOAD_DEFAULT_MAX_BYTES = 1 * _GB
+# Videos (pending plus ready) one Campaign may hold at a time.
+VIDEO_ASSETS_MAX_PER_CAMPAIGN = 5
+
+
+def largest_complete_max_bytes() -> Optional[int]:
+    """The largest ``max_bytes`` among complete registered entries, or None."""
+    sizes = [c.max_bytes for c in VIDEO_CONSTRAINTS.values() if c.complete and c.max_bytes]
+    return max(sizes) if sizes else None
+
+
+def video_upload_max_bytes(configured: Optional[int] = None) -> int:
+    """The server-side cap on one uploaded video.
+
+    Derived from the largest complete constraint, bounded by the configured
+    setting (``VIDEO_UPLOAD_MAX_BYTES``) or ``VIDEO_UPLOAD_DEFAULT_MAX_BYTES``.
+    """
+    bound = configured if configured and configured > 0 else VIDEO_UPLOAD_DEFAULT_MAX_BYTES
+    largest = largest_complete_max_bytes()
+    return min(bound, largest) if largest else bound
+
+
+def upload_container_summary() -> str:
+    """Plain wording for the accepted upload file types ("MP4 or MOV file")."""
+    return _container_labels(VIDEO_UPLOAD_CONTAINERS)
+
+
+def video_metadata_from_meta(meta: Optional[dict]) -> Optional[VideoMetadata]:
+    """Rebuild ``VideoMetadata`` from a ready video ``media_items.meta`` (Story 29.2), else None.
+
+    Stories 29.3 to 29.11 call this, then ``validate_video``, at approval and
+    publish time, so the stored facts are the ones that were verified.
+    """
+    if not isinstance(meta, dict) or meta.get("status") != "ready":
+        return None
+    return VideoMetadata(
+        duration_seconds=meta.get("duration_seconds"),
+        width=meta.get("width"),
+        height=meta.get("height"),
+        container=meta.get("container"),
+        video_codec=meta.get("video_codec"),
+        audio_codec=meta.get("audio_codec"),
+        frame_rate=meta.get("frame_rate"),
+        byte_size=meta.get("byte_size"),
+        has_audio=bool(meta.get("has_audio", True)),
+    )

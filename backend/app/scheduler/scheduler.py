@@ -5,7 +5,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.core.config import settings
 from app.workers.analytics import metrics_poll
-from app.workers.cleanup import subscription_cleanup
+from app.workers.cleanup import subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
 from app.workers.reengagement import trial_reengagement_check
 
@@ -26,6 +26,17 @@ def create_scheduler() -> AsyncIOScheduler:
         id="subscription_cleanup",
         replace_existing=True,
         misfire_grace_time=3600,
+    )
+
+    # Orphaned video uploads (Story 29.2): pending uploads never confirmed are
+    # removed (object and row) once past their expiry. Hourly.
+    scheduler.add_job(
+        video_upload_cleanup,
+        trigger="interval",
+        hours=1,
+        id="video_upload_cleanup",
+        replace_existing=True,
+        misfire_grace_time=1800,
     )
 
     # Daily re-engagement job — runs at 09:00 UTC every day.

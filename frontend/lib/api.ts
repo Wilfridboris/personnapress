@@ -1,4 +1,4 @@
-import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
+import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const API_BASE = `${API_URL}/api/v1`;
@@ -255,6 +255,23 @@ export const campaignMediaApi = {
       `/campaigns/${campaignId}/post-formats/${encodeURIComponent(platform)}/media`,
       { method: "PUT", body: JSON.stringify(body) }
     ),
+};
+
+/** Campaign Video Assets (Story 29.2). Video bytes go straight to Storage, never through the API. */
+export const campaignVideosApi = {
+  list: (campaignId: string) =>
+    apiFetch<VideoAssetListResponse>(`/campaigns/${campaignId}/videos`),
+  startUpload: (campaignId: string, body: { filename: string; content_type: string; byte_size: number }) =>
+    apiFetch<VideoUploadResponse>(`/campaigns/${campaignId}/videos/uploads`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  confirm: (campaignId: string, itemId: string) =>
+    apiFetch<VideoAsset>(`/campaigns/${campaignId}/videos/${encodeURIComponent(itemId)}/confirm`, {
+      method: "POST",
+    }),
+  remove: (campaignId: string, itemId: string) =>
+    apiFetch<void>(`/campaigns/${campaignId}/videos/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
 };
 
 export const dashboardApi = {

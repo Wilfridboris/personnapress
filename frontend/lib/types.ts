@@ -133,6 +133,81 @@ export interface VideoLimits {
   summary: string[];
 }
 
+/** Facts the server verified from the stored video's byte ranges (Story 29.2). */
+export interface VideoAssetMetadata {
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  rotation: number;
+  container: string | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  frame_rate: number | null;
+  byte_size: number | null;
+  has_audio: boolean;
+}
+
+/** Whether one Video Asset fits one connected video format (Story 29.2). */
+export interface VideoFormatFit {
+  platform: string;
+  post_format: string;
+  label: string;
+  fits: boolean;
+  messages: string[];
+  blocker: string | null;
+}
+
+/** A user-provided video attached to a Campaign (Story 29.2). */
+export interface VideoAsset {
+  id: string;
+  status: "pending" | "ready";
+  url: string;
+  filename: string | null;
+  created_at: string;
+  expires_at: string | null;
+  metadata: VideoAssetMetadata | null;
+  fits: VideoFormatFit[];
+}
+
+export interface VideoUploadLimits {
+  max_bytes: number;
+  containers: string[];
+  container_summary: string;
+  mime_types: string[];
+  extensions: string[];
+  max_items: number;
+}
+
+export interface VideoTargetFormat {
+  platform: string;
+  post_format: string;
+  limits: VideoLimits;
+  blocker: string | null;
+}
+
+export interface VideoAssetListResponse {
+  items: VideoAsset[];
+  upload_limits: VideoUploadLimits;
+  formats: VideoTargetFormat[];
+}
+
+/** One signed, resumable upload to a server-chosen Storage path. */
+export interface VideoUploadTicket {
+  endpoint: string;
+  bucket: string;
+  object_name: string;
+  token: string;
+  content_type: string;
+  chunk_size: number;
+  expires_at: string;
+  api_key: string | null;
+}
+
+export interface VideoUploadResponse {
+  item: VideoAsset;
+  upload: VideoUploadTicket;
+}
+
 /** One image in the Campaign media pool (Story 28.2). */
 export interface MediaItem {
   id: string;

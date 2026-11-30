@@ -167,14 +167,19 @@ async def get_media_items_by_ids(
 # but they are generated files, not pool images: the image pool list and the
 # pool size cap never include them.
 DOCUMENT_MEDIA_TYPE = "document"
+# User-provided Video Assets (Story 29.2) live in media_items too, with their
+# own list, cap and routes (``services/video_assets``); like documents they are
+# never part of the image pool list or its size cap.
+VIDEO_MEDIA_TYPE = "video"
+_NOT_POOL_IMAGES = (DOCUMENT_MEDIA_TYPE, VIDEO_MEDIA_TYPE)
 
 
 async def count_media_items(session: AsyncSession, campaign_id: uuid.UUID) -> int:
-    """Return the number of images in a Campaign's media pool (documents excluded)."""
+    """Return the number of images in a Campaign's media pool (documents and videos excluded)."""
     result = await session.execute(
         sa.select(sa.func.count()).select_from(MediaItem).where(
             MediaItem.campaign_id == campaign_id,
-            MediaItem.media_type != DOCUMENT_MEDIA_TYPE,
+            MediaItem.media_type.notin_(_NOT_POOL_IMAGES),
         )
     )
     return int(result.scalar_one_or_none() or 0)
@@ -192,13 +197,13 @@ async def list_media_items_for_campaign(
 ) -> list[MediaItem]:
     """Return a campaign's pool images ordered by position then created_at.
 
-    Rendered document PDFs (Story 28.9) are excluded: they are not pool images.
+    Rendered document PDFs (Story 28.9) and videos (Story 29.2) are excluded: they are not pool images.
     """
     result = await session.execute(
         sa.select(MediaItem)
         .where(
             MediaItem.campaign_id == campaign_id,
-            MediaItem.media_type != DOCUMENT_MEDIA_TYPE,
+            MediaItem.media_type.notin_(_NOT_POOL_IMAGES),
         )
         .order_by(MediaItem.position, MediaItem.created_at)
     )

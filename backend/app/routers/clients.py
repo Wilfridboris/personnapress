@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.document_render import delete_campaign_documents
+from app.services.video_assets import delete_campaign_videos
 
 logger = logging.getLogger(__name__)
 
@@ -316,6 +317,8 @@ async def delete_client_detail(
     # Rendered LinkedIn Document PDFs go with their Campaigns (Story 28.9),
     # best effort and only after the rows are gone.
     await delete_campaign_documents(campaign_ids)
+    # Uploaded videos (Story 29.2) go with their Campaigns the same way.
+    await delete_campaign_videos(campaign_ids)
 
     return Response(status_code=204)
 
