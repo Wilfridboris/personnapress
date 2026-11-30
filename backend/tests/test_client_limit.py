@@ -15,16 +15,16 @@ def _make_sub(plan_tier: str = "starter"):
 
 
 def _db_scalar(value):
+    """Result of the locked subscription lookup (read via scalars().first())."""
     r = MagicMock()
-    r.scalar_one_or_none.return_value = value
+    r.scalars.return_value.first.return_value = value
     return r
 
 
 def _db_scalars(rows: list):
-    scalars_mock = MagicMock()
-    scalars_mock.all.return_value = rows
+    """Result of the client COUNT(*) query (read via scalar())."""
     r = MagicMock()
-    r.scalars.return_value = scalars_mock
+    r.scalar.return_value = len(rows)
     return r
 
 
@@ -32,7 +32,7 @@ async def test_within_limit_does_not_raise():
     db = AsyncMock()
     db.execute.side_effect = [
         _db_scalar(_make_sub("starter")),
-        _db_scalars([MagicMock()]),  # 1 client, limit is 3
+        _db_scalars([MagicMock()]),  # 1 client, starter limit is 2
     ]
     await check_client_limit(uuid.uuid4(), db)  # must not raise
 
@@ -42,7 +42,7 @@ async def test_at_limit_raises_400():
     sub = _make_sub("starter")
     db.execute.side_effect = [
         _db_scalar(sub),
-        _db_scalars([MagicMock(), MagicMock(), MagicMock()]),  # 3 clients, limit is 3
+        _db_scalars([MagicMock(), MagicMock()]),  # 2 clients, starter limit is 2
     ]
     with pytest.raises(HTTPException) as exc_info:
         await check_client_limit(uuid.uuid4(), db)
@@ -50,7 +50,7 @@ async def test_at_limit_raises_400():
     assert exc_info.value.status_code == 400
     err = exc_info.value.detail["error"]
     assert err["code"] == "CLIENT_LIMIT_REACHED"
-    assert err["detail"]["limit"] == 3
+    assert err["detail"]["limit"] == 2  # PLAN_LIMITS (pricing revision 104bc34)
     assert err["detail"]["plan"] == "starter"
     assert err["detail"]["next_tier"] == "growth"
 
@@ -67,19 +67,20 @@ async def test_growth_limit_reached_suggests_agency():
     err = exc_info.value.detail["error"]
     assert err["code"] == "CLIENT_LIMIT_REACHED"
     assert err["detail"]["next_tier"] == "agency"
-    assert err["detail"]["next_limit"] == 15
+    assert err["detail"]["next_limit"] == 20  # agency client limit since 104bc34
 
 
 async def test_no_subscription_defaults_to_starter():
     db = AsyncMock()
     db.execute.side_effect = [
         _db_scalar(None),  # no subscription
-        _db_scalars([MagicMock() for _ in range(3)]),  # 3 clients → hits starter limit
+        MagicMock(),  # no subscription row: the user row is locked instead
+        _db_scalars([MagicMock() for _ in range(2)]),  # 2 clients: hits starter limit
     ]
     with pytest.raises(HTTPException) as exc_info:
         await check_client_limit(uuid.uuid4(), db)
 
-    assert exc_info.value.detail["error"]["detail"]["limit"] == 3
+    assert exc_info.value.detail["error"]["detail"]["limit"] == 2
 
 
 async def test_client_create_schema_rejects_empty_name():

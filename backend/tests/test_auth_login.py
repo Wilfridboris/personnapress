@@ -15,6 +15,7 @@ class _User:
         self.hashed_password = hashed_password
         self.verified = verified
         self.onboarding_completed = False
+        self.onboarding_step = None
         self.google_sub = None
 
 
@@ -30,9 +31,9 @@ def _db_result(value):
 
 
 # ── Task 1.4: unknown email → 401 INVALID_CREDENTIALS ─────────────────────────
-@patch("app.services.auth_service._pwd_ctx")
+@patch("app.services.auth_service._verify_password")
 async def test_login_unknown_email_returns_401(mock_ctx):
-    mock_ctx.verify.return_value = False
+    mock_ctx.return_value = False
     db = AsyncMock()
     db.execute.return_value = _db_result(None)
 
@@ -45,9 +46,9 @@ async def test_login_unknown_email_returns_401(mock_ctx):
 
 
 # ── Task 1.4: wrong password → 401 INVALID_CREDENTIALS ────────────────────────
-@patch("app.services.auth_service._pwd_ctx")
+@patch("app.services.auth_service._verify_password")
 async def test_login_wrong_password_returns_401(mock_ctx):
-    mock_ctx.verify.return_value = False
+    mock_ctx.return_value = False
     user = _User("a@b.com", "hashed_value", verified=True)
     db = AsyncMock()
     db.execute.return_value = _db_result(user)
@@ -60,9 +61,9 @@ async def test_login_wrong_password_returns_401(mock_ctx):
 
 
 # ── Task 1.4: google-only user (no hashed_password) → 401 ────────────────────
-@patch("app.services.auth_service._pwd_ctx")
+@patch("app.services.auth_service._verify_password")
 async def test_login_google_only_user_returns_401(mock_ctx):
-    mock_ctx.verify.return_value = False
+    mock_ctx.return_value = False
     user = _User("g@b.com", None, verified=True)
     db = AsyncMock()
     db.execute.return_value = _db_result(user)
@@ -75,9 +76,9 @@ async def test_login_google_only_user_returns_401(mock_ctx):
 
 
 # ── Task 1.5: unverified user → 403 EMAIL_NOT_VERIFIED ───────────────────────
-@patch("app.services.auth_service._pwd_ctx")
+@patch("app.services.auth_service._verify_password")
 async def test_login_unverified_user_returns_403(mock_ctx):
-    mock_ctx.verify.return_value = True
+    mock_ctx.return_value = True
     user = _User("u@b.com", "hashed_value", verified=False)
     db = AsyncMock()
     db.execute.return_value = _db_result(user)
@@ -91,9 +92,9 @@ async def test_login_unverified_user_returns_403(mock_ctx):
 
 
 # ── Task 1.6: valid verified user → 200 {"success": true} + httpOnly cookie ──
-@patch("app.services.auth_service._pwd_ctx")
+@patch("app.services.auth_service._verify_password")
 async def test_login_success_returns_200_with_cookie(mock_ctx):
-    mock_ctx.verify.return_value = True
+    mock_ctx.return_value = True
     user = _User("ok@b.com", "hashed_value", verified=True)
     sub = _Sub("growth")
     db = AsyncMock()
@@ -110,9 +111,9 @@ async def test_login_success_returns_200_with_cookie(mock_ctx):
 
 
 # ── Task 1.6: success with no subscription falls back to "growth" ─────────────
-@patch("app.services.auth_service._pwd_ctx")
+@patch("app.services.auth_service._verify_password")
 async def test_login_success_no_subscription_defaults_growth(mock_ctx):
-    mock_ctx.verify.return_value = True
+    mock_ctx.return_value = True
     user = _User("ok@b.com", "hashed_value", verified=True)
     db = AsyncMock()
     db.execute.side_effect = [_db_result(user), _db_result(None)]
