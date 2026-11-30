@@ -164,38 +164,68 @@ INSTAGRAM_CONTAINER_POLL_INTERVAL_SECONDS = 60
 INSTAGRAM_CONTAINER_POLL_MAX_CHECKS = 5
 
 
-class InstagramCarouselError(PlatformError):
-    """A carousel failure whose ``message`` is already plain language.
+class InstagramPublishError(PlatformError):
+    """An Instagram media failure whose ``message`` is already plain language.
 
     Raised for container states PersonnaPress interprets itself (ERROR,
     EXPIRED, PUBLISHED, timeout), so the publisher shows the message alone
-    instead of an internal status code.
+    instead of an internal status code. Shared by the Carousel (28.3) and the
+    image Story (28.6); ``InstagramCarouselError`` is the original name.
     """
 
     def __init__(self, message: str):
         super().__init__("instagram", 422, message)
 
+
+# The 28.3 name, kept so existing imports and handlers keep working.
+InstagramCarouselError = InstagramPublishError
+
 _INSTAGRAM_CONTAINER_READY = frozenset({"FINISHED"})
-_INSTAGRAM_CONTAINER_FAILED = {
-    "ERROR": "Instagram could not process the carousel images.",
-    "EXPIRED": "The Instagram carousel expired before it was published.",
-    # A parent container that is already PUBLISHED cannot be published again.
-    "PUBLISHED": (
-        "This Instagram carousel was already published. Check your Instagram "
-        "profile before publishing again."
-    ),
+# Plain messages per Graph container ``status_code``, per kind of Instagram media.
+_INSTAGRAM_CONTAINER_FAILED_BY_KIND: dict[str, dict[str, str]] = {
+    "carousel": {
+        "ERROR": "Instagram could not process the carousel images.",
+        "EXPIRED": "The Instagram carousel expired before it was published.",
+        # A parent container that is already PUBLISHED cannot be published again.
+        "PUBLISHED": (
+            "This Instagram carousel was already published. Check your Instagram "
+            "profile before publishing again."
+        ),
+    },
+    "story": {
+        "ERROR": "Instagram could not process the Story image.",
+        "EXPIRED": "The Instagram Story expired before it was published.",
+        "PUBLISHED": (
+            "This Instagram Story was already published. Check your Instagram "
+            "profile before publishing again."
+        ),
+    },
 }
+# Plain message when the bounded wait runs out, per kind.
+_INSTAGRAM_CONTAINER_TIMEOUT_BY_KIND: dict[str, str] = {
+    "carousel": "The Instagram carousel did not finish processing in time. Try publishing again.",
+    "story": "The Instagram Story did not finish processing in time. Try publishing again.",
+}
+# The 28.3 carousel map, kept for existing references.
+_INSTAGRAM_CONTAINER_FAILED = _INSTAGRAM_CONTAINER_FAILED_BY_KIND["carousel"]
 
 
-async def _await_instagram_container_ready(container_id: str, access_token: str) -> str:
+async def _await_instagram_container_ready(
+    container_id: str, access_token: str, kind: str = "carousel"
+) -> str:
     """Poll a container's status until FINISHED, within a fixed bound.
 
     Each check is ONE call to the thin ``get_instagram_container_status``; this
-    loop is the only polling in the carousel flow. Raises
-    ``InstagramCarouselError`` with a plain message on ERROR, EXPIRED,
-    PUBLISHED, or when the bound runs out. No database lock is held while it
-    waits: the engine commits after every recorded step.
+    loop is the only polling in the carousel and Story flows. Raises
+    ``InstagramPublishError`` with a plain message (worded for ``kind``:
+    ``carousel`` or ``story``) on ERROR, EXPIRED, PUBLISHED, or when the bound
+    runs out. An unknown ``kind`` is a programming error (ValueError, before
+    any call). No database lock is held while it waits: the engine commits
+    after every recorded step.
     """
+    if kind not in _INSTAGRAM_CONTAINER_FAILED_BY_KIND:
+        raise ValueError(f"unknown instagram container kind: {kind}")
+    failed = _INSTAGRAM_CONTAINER_FAILED_BY_KIND[kind]
     last_status = ""
     for attempt in range(INSTAGRAM_CONTAINER_POLL_MAX_CHECKS):
         if attempt > 0:
@@ -203,11 +233,9 @@ async def _await_instagram_container_ready(container_id: str, access_token: str)
         last_status = await meta_integration.get_instagram_container_status(container_id, access_token)
         if last_status in _INSTAGRAM_CONTAINER_READY:
             return last_status
-        if last_status in _INSTAGRAM_CONTAINER_FAILED:
-            raise InstagramCarouselError(_INSTAGRAM_CONTAINER_FAILED[last_status])
-    raise InstagramCarouselError(
-        "The Instagram carousel did not finish processing in time. Try publishing again."
-    )
+        if last_status in failed:
+            raise InstagramPublishError(failed[last_status])
+    raise InstagramPublishError(_INSTAGRAM_CONTAINER_TIMEOUT_BY_KIND[kind])
 
 
 @register_step(Platform.instagram.value, PostFormat.carousel)
@@ -260,6 +288,48 @@ async def instagram_carousel_step(
         )
         return PublishStepResult(ref=ref)
     raise ValueError(f"unknown instagram carousel step action: {action}")
+
+
+@register_step(Platform.instagram.value, PostFormat.story)
+async def instagram_story_step(
+    action: str,
+    access_token: str,
+    instagram_user_id: str,
+    image_url: Optional[str] = None,
+    creation_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of an Instagram image Story publish (Story 28.6).
+
+    One registered step per ``(instagram, story)`` dispatching on ``action``,
+    each action ONE thin integration call:
+
+    - ``container``: create the ``media_type=STORIES`` container from ``image_url``.
+    - ``await_ready``: bounded status poll of ``creation_id`` until FINISHED.
+    - ``publish``: publish ``creation_id``; the ref is the Instagram media id.
+
+    No caption and no alt text are sent (Stories take neither). Holds no
+    orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "container":
+        if not image_url:
+            raise ValueError("instagram story container step needs an image_url")
+        ref = await meta_integration.create_instagram_story_container(
+            instagram_user_id, access_token, image_url
+        )
+        return PublishStepResult(ref=ref)
+    if action == "await_ready":
+        if not creation_id:
+            raise ValueError("instagram story await_ready step needs a creation_id")
+        status = await _await_instagram_container_ready(creation_id, access_token, kind="story")
+        return PublishStepResult(ref=creation_id, extra={"status_code": status})
+    if action == "publish":
+        if not creation_id:
+            raise ValueError("instagram story publish step needs a creation_id")
+        ref = await meta_integration.publish_instagram_container(
+            instagram_user_id, access_token, creation_id
+        )
+        return PublishStepResult(ref=ref)
+    raise ValueError(f"unknown instagram story step action: {action}")
 
 
 class XMultiImageError(PlatformError):

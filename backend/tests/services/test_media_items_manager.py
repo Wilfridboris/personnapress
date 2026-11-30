@@ -73,13 +73,16 @@ def test_publish_readiness_and_messages():
         unpublishable_formats,
     )
 
-    assert MEDIA_SELECTION_FORMATS == frozenset({PostFormat.carousel, PostFormat.multi_image})
+    assert MEDIA_SELECTION_FORMATS == frozenset(
+        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story}
+    )
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True
     assert is_format_publishable("instagram", "feed") is True
     # Stories 28.3, 28.4, 28.5: Instagram Carousel, X Multi-image, and
     # LinkedIn Multi-image are publishable, so no selectable format is gated.
     assert is_format_publishable("instagram", "carousel") is True
+    assert is_format_publishable("instagram", "story") is True  # Story 28.6
     assert is_format_publishable("linkedin", "multi_image") is True
     assert is_format_publishable("x", "multi_image") is True
     assert unpublishable_formats("x") == []
@@ -513,6 +516,27 @@ async def test_put_selection_over_max_message():
 
 
 @pytest.mark.asyncio
+async def test_put_selection_story_second_image_message():
+    """Story 28.6: a Story takes exactly one image."""
+    ids = [uuid.uuid4() for _ in range(2)]
+    leg = _cp("instagram", "story", [], {"caption": ""})
+    with pytest.raises(HTTPException) as exc:
+        await _put(_campaign(), uuid.uuid4(), [leg], _pool(*ids), _body(ids))
+    assert exc.value.status_code == 422
+    assert exc.value.detail["error"]["message"] == "An Instagram Story needs exactly one image."
+
+
+@pytest.mark.asyncio
+async def test_put_selection_story_one_image_saves():
+    ids = [uuid.uuid4()]
+    leg = _cp("instagram", "story", [], {"caption": ""})
+    state, _ = await _put(_campaign(), uuid.uuid4(), [leg], _pool(*ids), _body(ids))
+    assert state.media_refs == [str(ids[0])]
+    assert state.post_format == "story"
+    assert state.validation.valid is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fmt", ["feed", "poll"])
 async def test_put_selection_wrong_format_422(fmt):
     platform = "x"
@@ -521,7 +545,7 @@ async def test_put_selection_wrong_format_422(fmt):
     with pytest.raises(HTTPException) as exc:
         await _put(_campaign(), uuid.uuid4(), [leg], _pool(), _body([]), platform=platform)
     assert exc.value.status_code == 422
-    assert "Carousel or Multi-image" in exc.value.detail["error"]["message"]
+    assert "Carousel, Multi-image, or Story" in exc.value.detail["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -798,6 +822,40 @@ async def test_switch_feed_to_carousel_seeds_caption_and_keeps_refs():
     assert resp.media_refs == ["m2", "m1"]
     assert resp.media_limits.max_items == 20
     cj.assert_not_awaited()  # no LLM drafting for media formats
+
+
+@pytest.mark.asyncio
+async def test_switch_feed_to_story_seeds_no_caption_and_keeps_refs():
+    """Story 28.6: an image-only Story is seeded without the platform text."""
+    from app.routers.campaigns import set_campaign_post_format
+    from app.schemas.campaign import SetPostFormatRequest
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    row = _cp("instagram", "story", ["m1"], {})
+    db = AsyncMock()
+    db.add = MagicMock()
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_owner(user_id))),
+        patch(
+            "app.routers.campaigns.get_connections_for_client",
+            AsyncMock(return_value=[SimpleNamespace(platform="instagram")]),
+        ),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.campaigns.set_post_format", AsyncMock(return_value=row)),
+        patch("app.routers.campaigns.create_job", AsyncMock()) as cj,
+    ):
+        resp = await set_campaign_post_format(
+            campaign_id=campaign.id, platform="instagram",
+            body=SetPostFormatRequest(post_format="story"),
+            background_tasks=MagicMock(), current_user={"user_id": str(user_id)}, db=db,
+        )
+    assert row.content == {"caption": "", "slides": [{"caption": None}]}
+    assert resp.media_limits.max_items == 1
+    assert resp.media_limits.text_supported is False
+    assert resp.validation.valid is True
+    cj.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -1166,7 +1224,7 @@ async def test_get_post_formats_exposes_media_fields():
     assert state.media_refs == ["m1"]
     assert (state.media_limits.min_items, state.media_limits.max_items) == (2, 20)
     assert state.publish_ready is True
-    assert state.publishable_formats == ["feed", "carousel"]
+    assert state.publishable_formats == ["feed", "carousel", "story"]
     # Story 28.3: per-image text is Instagram alt text, capped at 1,000.
     assert state.media_limits.slide_caption_max_chars == 1000
     assert "alt text" in state.media_limits.slide_caption_hint

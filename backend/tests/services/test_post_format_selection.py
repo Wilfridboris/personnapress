@@ -35,7 +35,7 @@ def test_available_formats_media_platforms():
     """Story 28.2: Instagram offers Carousel, LinkedIn offers Multi-image."""
     from app.services.post_formats import available_formats
 
-    assert [f.value for f in available_formats("instagram")] == ["feed", "carousel"]
+    assert [f.value for f in available_formats("instagram")] == ["feed", "carousel", "story"]
     assert [f.value for f in available_formats("linkedin")] == ["feed", "multi_image"]
 
 
@@ -292,7 +292,7 @@ async def test_get_post_formats_defaults_feed_and_omits_non_social():
     assert by_platform["x"].post_format == "feed"
     assert by_platform["x"].available_formats == ["feed", "poll", "thread", "multi_image"]
     assert by_platform["x"].locked is False
-    assert by_platform["instagram"].available_formats == ["feed", "carousel"]
+    assert by_platform["instagram"].available_formats == ["feed", "carousel", "story"]
 
 
 @pytest.mark.asyncio

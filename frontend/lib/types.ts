@@ -17,12 +17,12 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
-export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image";
+export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story";
 
-/** Formats whose post holds an ordered media selection (Story 28.2). */
-export type MediaPostFormat = Extract<PostFormat, "carousel" | "multi_image">;
+/** Formats whose post holds an ordered media selection (Stories 28.2 and 28.6). */
+export type MediaPostFormat = Extract<PostFormat, "carousel" | "multi_image" | "story">;
 
-export const MEDIA_POST_FORMATS: readonly MediaPostFormat[] = ["carousel", "multi_image"];
+export const MEDIA_POST_FORMATS: readonly MediaPostFormat[] = ["carousel", "multi_image", "story"];
 
 export function isMediaPostFormat(format: string | null | undefined): format is MediaPostFormat {
   return (MEDIA_POST_FORMATS as readonly string[]).includes(format ?? "");
@@ -53,6 +53,12 @@ export interface MediaLimits {
   slide_caption_max_chars?: number | null;
   /** Plain-language note about where per-image text is published, if anywhere special. */
   slide_caption_hint?: string | null;
+  /**
+   * False for image-only formats (Stories, Story 28.6): the platform shows no
+   * caption and no per-image text, so the editor shows `text_note` instead.
+   */
+  text_supported?: boolean;
+  text_note?: string | null;
 }
 
 /** One image in the Campaign media pool (Story 28.2). */

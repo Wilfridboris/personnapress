@@ -222,4 +222,20 @@ describe("FormatSelector", () => {
     expect(screen.queryByText("Publishing soon")).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
   });
+
+  it("labels the Instagram Story format (Story 28.6)", () => {
+    render(
+      <FormatSelector
+        platform="instagram"
+        value="story"
+        availableFormats={["feed", "carousel", "story"]}
+        publishableFormats={["feed", "carousel", "story"]}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    const story = screen.getByRole("radio", { name: "Story" });
+    expect(story).toBeChecked();
+    expect(screen.queryByText("Publishing soon")).not.toBeInTheDocument();
+  });
 });

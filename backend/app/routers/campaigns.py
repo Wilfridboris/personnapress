@@ -45,6 +45,8 @@ from app.schemas.campaign import (
 from app.services import image as image_service
 from app.services.platform_limits import (
     media_count_range,
+    media_text_note,
+    media_text_supported,
     slide_caption_hint,
     slide_caption_limit,
 )
@@ -612,6 +614,8 @@ def _media_limits_for(platform: str, post_format: str) -> Optional[MediaLimits]:
         max_items=count_range.max_items,
         slide_caption_max_chars=slide_caption_limit(platform, post_format),
         slide_caption_hint=slide_caption_hint(platform, post_format),
+        text_supported=media_text_supported(platform, post_format),
+        text_note=media_text_note(platform, post_format),
     )
 
 
@@ -829,12 +833,19 @@ async def set_campaign_post_format(
         # would have used for this platform so the caption is not lost.
         # media_refs is preserved by set_post_format; seed one empty slide per
         # ref so the two stay index-aligned.
+        # An image-only Story (Story 28.6) shows no caption, so it is seeded
+        # empty; the platform text stays on the campaign for the feed format.
         if is_media_selection_format(active) and not row.content:
             refs = row.media_refs if isinstance(row.media_refs, list) else []
+            seed_caption = (
+                resolve_platform_text(campaign, platform) or ""
+                if media_text_supported(platform, active)
+                else ""
+            )
             row.content = validate_content(
                 PostFormat(active),
                 {
-                    "caption": resolve_platform_text(campaign, platform) or "",
+                    "caption": seed_caption,
                     "slides": [{} for _ in refs],
                 },
             )

@@ -424,4 +424,61 @@ describe("MediaItemsManager", () => {
     expect(heading.tagName).toBe("H5");
     expect(screen.getByText("Post caption")).toHaveAttribute("aria-labelledby", heading.id);
   });
+
+  describe("Instagram Story (Story 28.6)", () => {
+    const STORY_NOTE =
+      "Instagram Stories do not show a caption or text on the image. The Story publishes the image only.";
+
+    function storyState(caption = "", slideCaption: string | null = null): CampaignPostFormatState {
+      return igState(["a"], {
+        post_format: "story",
+        available_formats: ["feed", "carousel", "story"],
+        content: { caption, slides: [{ caption: slideCaption }] },
+        media_limits: { min_items: 1, max_items: 1, text_supported: false, text_note: STORY_NOTE },
+      });
+    }
+
+    it("shows the note instead of caption fields and states the exact count", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [storyState()] });
+      renderHarness();
+      await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo a"]));
+      expect(screen.getByTestId("media-text-note")).toHaveTextContent(STORY_NOTE);
+      expect(screen.getByTestId("media-count")).toHaveTextContent(
+        "1 image selected. Instagram Story takes exactly 1 image. Maximum reached.",
+      );
+      expect(screen.queryByLabelText("Caption")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/Caption for image 1/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Save captions" })).not.toBeInTheDocument();
+      // Copy rules: no em-dash, double-dash, or exclamation marker.
+      expect(screen.getByTestId("media-text-note").textContent).not.toMatch(/—|--|!/);
+    });
+
+    it("keeps leftover text visible so it can be cleared, never dropped silently", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+        posts: [storyState("Old caption", "Old alt")],
+      });
+      const user = userEvent.setup();
+      renderHarness();
+      const caption = await screen.findByLabelText("Caption");
+      expect(caption).toHaveValue("Old caption");
+      expect(caption.getAttribute("aria-describedby")).toContain("-text-note");
+      expect(screen.getByLabelText(/Caption for image 1/)).toHaveValue("Old alt");
+
+      await user.clear(caption);
+      await user.clear(screen.getByLabelText(/Caption for image 1/));
+      await user.click(screen.getByRole("button", { name: "Save captions" }));
+      await waitFor(() => expect(campaignMediaApi.setSelection).toHaveBeenCalled());
+      const body = vi.mocked(campaignMediaApi.setSelection).mock.calls.at(-1)![2];
+      expect(body.caption).toBe("");
+      expect(body.items).toEqual([{ media_item_id: "a" }]);
+    });
+
+    it("shows only the note in read-only mode", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [storyState()] });
+      renderHarness(<Harness readOnly />);
+      expect(await screen.findByTestId("media-text-note")).toHaveTextContent(STORY_NOTE);
+      expect(screen.queryByText("No caption.")).not.toBeInTheDocument();
+      expect(screen.queryByText("No caption for this image.")).not.toBeInTheDocument();
+    });
+  });
 });

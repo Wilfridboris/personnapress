@@ -1258,3 +1258,38 @@ Open items:
 - The exact `x-restli-id` form for a MultiImage post (`urn:li:share` or `urn:li:ugcPost`) and whether a 201 ever arrives without it.
 - How long an uploaded but unused image stays usable, to confirm the 23 hour reuse window.
 - The live errors for an image at or above 36,152,320 pixels and for a GIF over 250 frames (both are refused locally first), and for a reserved character in the commentary.
+
+## Deferred from: 28-6-publish-instagram-image-story (2026-11-30)
+
+Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.6)"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
+  summary: RESOLVED. Stories use the existing `post_format` value `story` (no migration) with `StoryContent` (CONTENT_SCHEMA_VERSION 3), shared by 28.7 and Epic 29 video Stories. Exactly one image (`INSTAGRAM_STORY_RANGE`). Stories take no caption and no alt text, so any text blocks publish with a plain message and the editor shows a note instead of text fields.
+  evidence: https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media and https://developers.facebook.com/docs/instagram-platform/content-publishing (checked 2026-11-30).
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
+  summary: Story images are not checked for JPEG or the 8 MB limit before publish. A PNG or WEBP Story passes validation and fails at Meta with Meta's message. Same pre-existing gap as the Instagram feed and carousel paths; decide together with the 28.3 JPEG item (convert, or warn before publish) after live verification.
+  evidence: `INSTAGRAM_STORY_IMAGE_FORMATS` and `INSTAGRAM_STORY_MAX_IMAGE_BYTES` in `app/services/platform_limits.py` are recorded only; the pool accepts PNG and WEBP up to 5 MB.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
+  summary: A publish recorded on another format row of the same platform (for example a carousel that went live but whose stamp failed) does not stop a later Story publish after a format switch, because progress is per (platform, format) row and the format lock checks only `status = published`.
+  evidence: `get_campaign_post` keys by format; `set_campaign_post_format` 409 checks `_format_is_locked(status)`. Shared by every media format.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
+  summary: A Story expires after 24 hours, but the stored permalink stays on the leg and is shown as a live link. The 28.11 preview (or a later story) should label Story links as expiring or hide them after 24 hours.
+  evidence: `campaign_posts.permalink` has no expiry; analytics read `PublishedPost` only, so no metrics sync polls expired Stories today.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-6-publish-instagram-image-story.md`
+  summary: `media_product_type` is requested on read-back and a non-STORY value is logged, but it is not persisted on the leg.
+  evidence: `_instagram_story_permalink_resolver` in `app/services/publishing.py`. Store it in `campaign_posts.meta` if analytics or the preview ever need it.
+  severity: low
+
+### Needs live account verification (Story 28.6)
+
+- That `POST /{ig-user-id}/media` with `media_type=STORIES` and only `image_url` is accepted on API v25.0 with the Facebook Login permissions in use, for a Business account (and whether Creator accounts are refused).
+- Whether PNG Story images are rejected live (docs say JPEG only) and the exact error text.
+- What `GET /{media-id}?fields=permalink,media_product_type` returns for a published Story (permalink form, and `STORY` as the product type).
+- Whether Stories count toward `content_publishing_limit` (docs give 100 and 50 per 24 hours in different sections).
+- Typical STORIES container processing time, to confirm the shared `INSTAGRAM_CONTAINER_POLL_*` bounds.

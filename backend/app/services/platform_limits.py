@@ -88,6 +88,20 @@ INSTAGRAM_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=20)
 # X Multi-image (Story 28.2). X API v2 ``media.media_ids`` accepts 1 to 4 ids.
 X_MULTI_IMAGE_RANGE = MediaCountRange(min_items=1, max_items=4)
 
+# Instagram image Story (Story 28.6). Verified 2026-11-30 against the IG User
+# Media reference (https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media)
+# and the content publishing guide: a Story container is ``media_type=STORIES``
+# with one ``image_url``; the Story request takes no ``caption`` and no
+# ``alt_text`` ("Reels and stories are not supported"). Exactly one image.
+INSTAGRAM_STORY_RANGE = MediaCountRange(min_items=1, max_items=1)
+# Story image specifications from the same reference. Recorded as named
+# constants; only the count is enforced before publish (the pool already caps
+# uploads at 5 MB, and JPEG-only is pre-existing for every Instagram path, see
+# deferred-work). The 9:16 ratio is Meta's recommendation, not a rule.
+INSTAGRAM_STORY_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+INSTAGRAM_STORY_IMAGE_FORMATS: frozenset[str] = frozenset({"jpg", "jpeg"})
+INSTAGRAM_STORY_RECOMMENDED_ASPECT_RATIO = (9, 16)
+
 # Media count range per (platform, post_format) for formats that take an ordered
 # media selection. Keys are plain strings so this module stays import-free of
 # the ORM models. Read through ``media_count_range``; never hardcode a range.
@@ -95,7 +109,34 @@ MEDIA_COUNT_RANGES: dict[tuple[str, str], MediaCountRange] = {
     ("instagram", "carousel"): INSTAGRAM_CAROUSEL_RANGE,
     ("x", "multi_image"): X_MULTI_IMAGE_RANGE,
     ("linkedin", "multi_image"): LINKEDIN_MULTI_IMAGE_RANGE,
+    ("instagram", "story"): INSTAGRAM_STORY_RANGE,
 }
+
+# Media formats that publish the image only: the platform shows no caption and
+# no per-image text, so any text is reported as a plain validation message
+# rather than silently dropped (Story 28.6). Each entry carries the plain note
+# shown in place of the caption fields; a key here IS the image-only rule, so
+# the rule and its note cannot drift apart. The ``story`` key is shared by
+# every Story publisher; 28.7 adds ``("facebook_page", "story")`` here.
+MEDIA_TEXT_NOTES: dict[tuple[str, str], str] = {
+    ("instagram", "story"): (
+        "Instagram Stories do not show a caption or text on the image. "
+        "The Story publishes the image only."
+    ),
+}
+MEDIA_FORMATS_WITHOUT_TEXT: frozenset[tuple[str, str]] = frozenset(MEDIA_TEXT_NOTES)
+
+
+def media_text_supported(platform: str, post_format) -> bool:
+    """False when the media format publishes the image only (no caption, no per-image text)."""
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    return (platform, fmt) not in MEDIA_FORMATS_WITHOUT_TEXT
+
+
+def media_text_note(platform: str, post_format) -> str | None:
+    """Return the plain note for an image-only media format, or None."""
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    return MEDIA_TEXT_NOTES.get((platform, fmt))
 
 
 def media_count_range(platform: str, post_format) -> MediaCountRange | None:

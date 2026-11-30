@@ -250,6 +250,35 @@ async def create_instagram_carousel_container(
     return container_id
 
 
+async def create_instagram_story_container(
+    instagram_user_id: str,
+    page_access_token: str,
+    image_url: str,
+) -> str:
+    """Create an image Story container (``media_type=STORIES``). Returns its id.
+
+    Story 28.6. Per the IG User Media reference (checked 2026-11-30) an image
+    Story takes ``image_url`` and ``media_type`` only: no ``caption`` and no
+    ``alt_text``, so neither is sent. Publish it with
+    ``publish_instagram_container`` once its status is FINISHED.
+    """
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{instagram_user_id}/media",
+            data={
+                "media_type": "STORIES",
+                "image_url": image_url,
+                "access_token": page_access_token,
+            },
+        )
+    if resp.status_code != 200:
+        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+    container_id = resp.json().get("id", "")
+    if not container_id:
+        raise PlatformError("instagram", 200, "story container creation returned no id")
+    return container_id
+
+
 async def get_instagram_container_status(container_id: str, page_access_token: str) -> str:
     """Return a container's ``status_code`` (FINISHED, IN_PROGRESS, ERROR, EXPIRED, PUBLISHED)."""
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -427,6 +456,34 @@ async def fetch_instagram_permalink(media_id: str, page_access_token: str) -> Op
     except Exception:
         logger.warning("fetch_instagram_permalink failed for media_id=%s", media_id, exc_info=True)
     return None
+
+
+async def fetch_instagram_media_details(media_id: str, page_access_token: str) -> dict:
+    """Best-effort read of a published media's ``permalink`` and ``media_product_type``.
+
+    Story 28.6. A published Story reads back with ``media_type`` IMAGE or
+    VIDEO, so Meta's guide says to request ``media_product_type`` (STORY) to
+    tell it apart. Returns ``{"permalink": str | None, "media_product_type":
+    str | None}``; both are None on any failure.
+    """
+    details: dict = {"permalink": None, "media_product_type": None}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{META_GRAPH_BASE}/{media_id}",
+                params={"fields": "permalink,media_product_type", "access_token": page_access_token},
+            )
+        if resp.status_code == 200:
+            body = resp.json()
+            details["permalink"] = body.get("permalink") or None
+            details["media_product_type"] = body.get("media_product_type") or None
+        else:
+            logger.warning(
+                "fetch_instagram_media_details non-200 status=%s media_id=%s", resp.status_code, media_id
+            )
+    except Exception:
+        logger.warning("fetch_instagram_media_details failed for media_id=%s", media_id, exc_info=True)
+    return details
 
 
 async def fetch_threads_permalink(post_id: str, user_access_token: str) -> Optional[str]:

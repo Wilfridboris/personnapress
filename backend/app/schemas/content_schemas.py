@@ -24,8 +24,9 @@ from app.db.repositories.models import PostFormat
 # Bump this when a field is added to any content schema below. A field addition
 # is a version bump plus a model edit, never an ad-hoc key on ``content``.
 # Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
-# multi_image share ``CarouselContent`` (Story 28.2).
-CONTENT_SCHEMA_VERSION: int = 2
+# multi_image share ``CarouselContent`` (Story 28.2); 3 = story uses
+# ``StoryContent`` (Story 28.6).
+CONTENT_SCHEMA_VERSION: int = 3
 
 
 class UnsupportedFormatError(Exception):
@@ -136,6 +137,21 @@ class CarouselContent(BaseModel):
     slides: Optional[list[CarouselSlide]] = None
 
 
+class StoryContent(CarouselContent):
+    """Story content (Story 28.6), shared by every Story publisher.
+
+    One key, ``story``, serves the Instagram image Story (28.6), the Facebook
+    image Story (28.7), and later video Stories (Epic 29): the media itself
+    lives in ``media_refs`` (exactly one item), never in ``content``.
+
+    Stories publish the media only, so ``caption`` and ``slides[i].caption``
+    must be empty to publish. They stay in the shape (inherited from
+    ``CarouselContent``, so the media selection route and editor work
+    unchanged) so any text a user wrote is reported by pre-publish validation
+    ("Stories do not show a caption") instead of being silently dropped.
+    """
+
+
 # The registry: canonical PostFormat -> its content model.
 CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
     PostFormat.feed: FeedContent,
@@ -143,6 +159,7 @@ CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
     PostFormat.poll: PollContent,
     PostFormat.carousel: CarouselContent,
     PostFormat.multi_image: CarouselContent,
+    PostFormat.story: StoryContent,
 }
 
 

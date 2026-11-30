@@ -129,6 +129,11 @@ class MediaLimits(BaseModel):
     # the platform text limit and carry no note.
     slide_caption_max_chars: Optional[int] = None
     slide_caption_hint: Optional[str] = None
+    # Image-only formats (Stories, Story 28.6): the platform shows no caption
+    # and no per-image text. The editor shows ``text_note`` instead of the text
+    # fields and validation reports any stored text rather than dropping it.
+    text_supported: bool = True
+    text_note: Optional[str] = None
 
 
 class CampaignPostFormatState(BaseModel):

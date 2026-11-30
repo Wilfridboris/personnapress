@@ -12,6 +12,8 @@ human-facing rules a format must satisfy before it can reach a platform:
            platform character limit, and each per-slide caption is within
            ``platform_limits.slide_caption_limit`` (Instagram Carousel alt
            text is capped at 1,000 characters, Story 28.3).
+  STORY (Story 28.6) -- exactly one image, and no caption or per-image text:
+           Stories publish the image only, so text is reported, never dropped.
 
 The publish gate additionally rejects a selectable format that has no
 publisher yet (``post_formats.is_format_publishable``), so it is never
@@ -47,14 +49,17 @@ from app.services.platform_limits import (
     image_url_extension,
     linkedin_multi_image_url_supported,
     media_count_range,
+    media_text_supported,
     over_limit,
     slide_caption_limit,
 )
 from app.services.post_formats import (
+    format_display_name,
     format_not_publishable_message,
     is_format_publishable,
     is_media_selection_format,
     media_post_subject,
+    platform_display_name,
 )
 
 # Minimum and maximum poll options enforced as a Phase 1 business rule. The
@@ -151,7 +156,10 @@ def _validate_media_post(
     count_range = media_count_range(platform, fmt)
     if count_range is not None and not count_range.contains(count):
         subject = media_post_subject(platform, fmt)
-        if count > count_range.max_items:
+        if count_range.min_items == count_range.max_items:
+            # A fixed count (a Story takes exactly one image).
+            messages.append(f"{subject} needs exactly {_images(count_range.min_items)}.")
+        elif count > count_range.max_items:
             messages.append(
                 f"{subject} can have at most {count_range.max_items} images."
             )
@@ -168,6 +176,19 @@ def _validate_media_post(
         except Exception:
             # The registry owns shape; a malformed caption is not a business rule.
             parsed = None
+    if not media_text_supported(platform, fmt):
+        # Image-only formats (Stories, Story 28.6): any text would be dropped by
+        # the platform, so say so plainly instead of publishing without it.
+        if isinstance(parsed, CarouselContent):
+            single = count_range is not None and count_range.max_items == 1
+            messages.extend(_text_not_shown_messages(platform, parsed, single_image=single))
+        elif content:
+            # Unreadable stored text must not pass silently and then be dropped.
+            messages.append(
+                f"This {platform_display_name(platform)} {format_display_name(fmt.value)} "
+                "could not be read. Select the image again to publish it."
+            )
+        return messages
     limit = HARD_LIMITS.get(platform)
     if isinstance(parsed, CarouselContent) and limit is not None:
         if over_limit(platform, parsed.caption or "") > 0:
@@ -181,6 +202,39 @@ def _validate_media_post(
                 messages.append(
                     f"The caption for image {index} is over the {slide_limit} character limit."
                 )
+    return messages
+
+
+_NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four"}
+
+
+def _images(count: int) -> str:
+    """Spell an image count for a message: "one image", "two images", "12 images"."""
+    word = _NUMBER_WORDS.get(count, str(count))
+    return f"{word} image" if count == 1 else f"{word} images"
+
+
+def _text_not_shown_messages(
+    platform: str, parsed: CarouselContent, *, single_image: bool = False
+) -> list[str]:
+    """Plain messages for text an image-only Story would never show (Story 28.6).
+
+    ``single_image`` drops the image number from the message when the format
+    holds exactly one image.
+    """
+    name = platform_display_name(platform)
+    messages: list[str] = []
+    if (parsed.caption or "").strip():
+        messages.append(
+            f"{name} Stories do not show a caption. Remove the caption to publish this Story."
+        )
+    for index, slide in enumerate(parsed.slides or [], start=1):
+        if (slide.caption or "").strip():
+            which = "the text on the image" if single_image and index == 1 else f"the text for image {index}"
+            messages.append(
+                f"{name} Stories do not show text on the image. Remove {which} "
+                "to publish this Story."
+            )
     return messages
 
 
@@ -258,6 +312,8 @@ def media_count_violation(platform: str, post_format, count: int) -> str | None:
     if count_range is None or count <= count_range.max_items:
         return None
     subject = media_post_subject(platform, post_format)
+    if count_range.min_items == count_range.max_items:
+        return f"{subject} needs exactly {_images(count_range.max_items)}."
     return f"{subject} can have at most {count_range.max_items} images."
 
 

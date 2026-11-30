@@ -5,14 +5,14 @@ The selector endpoint and PATCH route both read from here; the frontend never
 hardcodes its own list but fetches it via ``GET /campaigns/{id}/post-formats``.
 
 Scope: X offers Feed, Poll, Thread, and Multi-image; LinkedIn offers Feed and
-Multi-image; Instagram offers Feed and Carousel; every other social platform is
+Multi-image; Instagram offers Feed, Carousel, and Story (Story 28.6); every other social platform is
 Feed-only; non-social platforms (blog/site destinations) have no selectable
 Post Format at all and return an empty list.
 
 A selectable format is not necessarily publishable yet: ``carousel`` and
 ``multi_image`` are selectable from Story 28.2 so a user can build the ordered
 media selection; carousel publishes from Story 28.3, X multi_image from 28.4,
-and LinkedIn multi_image from 28.5. Until a future format is listed in
+LinkedIn multi_image from 28.5, and Instagram story from 28.6. Until a future format is listed in
 ``PUBLISHABLE_FORMATS_BY_PLATFORM``, the publish and schedule gate rejects it
 and the dispatcher marks the leg failed, so it is never silently published as
 a feed post.
@@ -24,27 +24,30 @@ from app.db.repositories.models import PostFormat, Platform
 VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
     Platform.x.value: [PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image],
     Platform.linkedin.value: [PostFormat.feed, PostFormat.multi_image],
-    Platform.instagram.value: [PostFormat.feed, PostFormat.carousel],
+    Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story],
     Platform.facebook_page.value: [PostFormat.feed],
     Platform.threads.value: [PostFormat.feed],
 }
 
 # Formats whose post holds an ordered media selection (``campaign_posts.media_refs``)
-# edited through ``PUT /campaigns/{id}/post-formats/{platform}/media``.
+# edited through ``PUT /campaigns/{id}/post-formats/{platform}/media``. A Story
+# (Story 28.6) is a one-image selection; the same ``story`` key serves the
+# Instagram and Facebook image Stories and later video Stories.
 MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
-    {PostFormat.carousel, PostFormat.multi_image}
+    {PostFormat.carousel, PostFormat.multi_image, PostFormat.story}
 )
 
 # Formats the dispatcher can actually publish today, per platform. Feed
 # everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image
-# (Story 28.4), and LinkedIn multi_image (Story 28.5). A new selectable format
+# (Story 28.4), LinkedIn multi_image (Story 28.5), and Instagram story
+# (Story 28.6). A new selectable format
 # joins this map together with its registry step and dispatcher branch.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.x.value: frozenset(
         {PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image}
     ),
     Platform.linkedin.value: frozenset({PostFormat.feed, PostFormat.multi_image}),
-    Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel}),
+    Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.story}),
     Platform.facebook_page.value: frozenset({PostFormat.feed}),
     Platform.threads.value: frozenset({PostFormat.feed}),
 }
@@ -66,6 +69,7 @@ FORMAT_DISPLAY_NAMES: dict[str, str] = {
     PostFormat.thread.value: "Thread",
     PostFormat.carousel.value: "Carousel",
     PostFormat.multi_image.value: "Multi-image",
+    PostFormat.story.value: "Story",
 }
 
 # Subject phrases for media-count messages, with the right article for how the
@@ -74,6 +78,7 @@ _MEDIA_POST_SUBJECTS: dict[tuple[str, str], str] = {
     (Platform.instagram.value, PostFormat.carousel.value): "An Instagram Carousel",
     (Platform.x.value, PostFormat.multi_image.value): "An X Multi-image post",
     (Platform.linkedin.value, PostFormat.multi_image.value): "A LinkedIn Multi-image post",
+    (Platform.instagram.value, PostFormat.story.value): "An Instagram Story",
 }
 
 

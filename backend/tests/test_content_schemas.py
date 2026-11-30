@@ -32,6 +32,7 @@ def test_registry_defines_exactly_phase1_formats():
         PostFormat.poll,
         PostFormat.carousel,
         PostFormat.multi_image,
+        PostFormat.story,
     }
     assert CONTENT_SCHEMAS[PostFormat.feed] is FeedContent
     assert CONTENT_SCHEMAS[PostFormat.thread] is ThreadContent
@@ -191,13 +192,12 @@ def test_parse_unregistered_format_raises():
     "fmt",
     [
         PostFormat.reel,
-        PostFormat.story,
         PostFormat.video,
         PostFormat.document,
     ],
 )
 def test_all_phase1_excluded_formats_are_unregistered(fmt):
-    # Locks the boundary: feed/thread/poll plus carousel/multi_image (28.2).
+    # Locks the boundary: feed/thread/poll, carousel/multi_image (28.2), story (28.6).
     assert fmt not in CONTENT_SCHEMAS
     with pytest.raises(UnsupportedFormatError):
         validate_content(fmt, {"text": "hi"})
@@ -206,8 +206,9 @@ def test_all_phase1_excluded_formats_are_unregistered(fmt):
 # ---------------------------------------------------------------------------
 # Carousel / multi-image shape (Story 28.2, schema version 2)
 # ---------------------------------------------------------------------------
-def test_schema_version_is_two():
-    assert CONTENT_SCHEMA_VERSION == 2
+def test_schema_version_is_three():
+    # 2 = carousel/multi_image (28.2); 3 = story (28.6).
+    assert CONTENT_SCHEMA_VERSION == 3
 
 
 @pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])

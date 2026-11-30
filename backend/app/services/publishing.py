@@ -44,6 +44,7 @@ from app.db.repositories.campaign_posts import (
 from app.schemas import content_schemas
 from app.services.publish_dispatch import (
     InstagramCarouselError,
+    InstagramPublishError,
     LinkedInMultiImageError,
     XMultiImageError,
     resolve_step,
@@ -1137,6 +1138,236 @@ async def _active_instagram_carousel_leg(db: AsyncSession, campaign_id: UUID) ->
     ``CampaignPost`` rows count.
     """
     return await _active_leg_with_format(db, campaign_id, Platform.instagram.value, PostFormat.carousel)
+
+
+async def _active_instagram_story_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Instagram leg when its ONE active format is story, else None (Story 28.6)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.instagram.value, PostFormat.story)
+
+
+# Instagram image Story (Story 28.6). Same 24-hour container expiry as the
+# carousel, so unpublished Story progress older than 23 hours is rebuilt.
+_IG_STORY_STEP_PREFIX = "ig_story_"
+_IG_STORY_PUBLISH_PREFIX = "ig_story_publish_"
+
+_IG_STORY_IMAGE_MISSING = "The image in this Instagram Story is no longer available."
+_IG_STORY_NOT_IMAGE = "An Instagram Story can only include an image."
+_IG_STORY_UNEXPECTED = "Instagram Story publishing failed unexpectedly. Try publishing again."
+_IG_STORY_FORMAT_CHANGED = "This Instagram post is no longer a Story. Review it and publish again."
+# The Graph API value that marks a published media object as a Story.
+_IG_STORY_PRODUCT_TYPE = "STORY"
+
+
+def _story_fingerprint(media_id: str, image_url: str, instagram_user_id: str) -> str:
+    """Short stable hash of the account and the one image.
+
+    Embedded in every Story step name, so a replaced image or a reconnected
+    Instagram account never resumes onto a container built for the old one.
+    A Story sends no text, so no text is hashed.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"{instagram_user_id}\x1d{media_id}\x1f{image_url}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_instagram_story_step_calls(
+    *,
+    access_token: str,
+    instagram_user_id: str,
+    image: tuple[str, str, Optional[str]],
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for an Instagram image Story (Story 28.6).
+
+    ``image`` is ``(media_item_id, image_url, _)``. One ``container`` step
+    (``media_type=STORIES``), the bounded ``await_ready`` poll, and ``publish``
+    (both fed the container id through ``refs_from``). Tokens live only in
+    kwargs, never in step names or recorded progress.
+    """
+    media_id, url, _text = image
+    fingerprint = _story_fingerprint(media_id, url, instagram_user_id)
+    base = {"access_token": access_token, "instagram_user_id": instagram_user_id}
+    container = f"{_IG_STORY_STEP_PREFIX}container_{fingerprint}"
+    return [
+        {"name": container, "kwargs": {**base, "action": "container", "image_url": url}},
+        {
+            "name": f"{_IG_STORY_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "await_ready"},
+            "refs_from": {"creation_id": container},
+        },
+        {
+            "name": f"{_IG_STORY_PUBLISH_PREFIX}{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"creation_id": container},
+        },
+    ]
+
+
+def prune_instagram_story_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a Story retry may safely resume from.
+
+    Instagram expires containers after 24 hours; see ``_prune_media_progress``.
+    """
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_IG_STORY_PUBLISH_PREFIX,
+        reuse_window=_INSTAGRAM_CONTAINER_REUSE_WINDOW,
+    )
+
+
+def _instagram_story_permalink_resolver(access_token: str, campaign_id):
+    """Permalink resolver that also reads ``media_product_type`` (Story 28.6).
+
+    A published Story reads back as IMAGE, so Meta's guide says to request
+    ``media_product_type`` to tell it apart. A value other than STORY is
+    logged (never fatal: the media id is already live and must be captured).
+    """
+
+    async def _resolve(media_id: str) -> Optional[str]:
+        details = await meta_integration.fetch_instagram_media_details(media_id, access_token)
+        product_type = details.get("media_product_type")
+        if product_type and product_type != _IG_STORY_PRODUCT_TYPE:
+            logger.warning(
+                "Instagram Story read back with media_product_type=%s campaign=%s media_id=%s",
+                product_type, campaign_id, media_id,
+            )
+        return details.get("permalink")
+
+    return _resolve
+
+
+async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, story_leg) -> str:
+    """Publish an active Instagram image Story leg through the resumable engine (Story 28.6).
+
+    Re-validates the leg (exactly one image, no caption or image text),
+    resolves the image from the media pool, re-checks ``published`` under the
+    row lock, stamps a publish recorded for an earlier plan instead of posting
+    again, prunes stale or out-of-plan progress, then runs
+    ``run_resumable_publish`` with ``build_instagram_story_step_calls``. The
+    engine stamps the Instagram media id, the permalink (read together with
+    ``media_product_type``), and ``published`` on ``campaign_posts``.
+
+    Returns ``"success"``, ``"already_published"``, or a plain failure reason
+    after marking the leg ``failed``. Writes no ``PublishedPost`` row (non-feed
+    format). Tokens are never logged or recorded.
+    """
+    platform = Platform.instagram.value
+    fmt = PostFormat.story.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(story_leg):
+        # A live Story is never re-validated or posted again.
+        return "already_published"
+
+    # Re-read the leg under a row lock BEFORE validating, so an image swap or
+    # a caption added after the dispatcher's snapshot is what gets checked and
+    # published, and so the published re-check and pruning see the latest state.
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        # The Story row disappeared (the format changed since dispatch).
+        reason = _IG_STORY_FORMAT_CHANGED
+        logger.warning("Instagram Story blocked campaign=%s: row changed", campaign.id)
+        return reason
+    source = fresh if isinstance(fresh, CampaignPost) else story_leg
+    if _is_published(source):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    try:
+        access_token = creds["page_access_token"]
+        instagram_user_id = creds["instagram_user_id"]
+        parsed = content_schemas.parse_content(PostFormat.story, content)
+        images, missing = await _resolve_media_images(
+            db,
+            campaign,
+            media_refs,
+            list(parsed.slides or []),
+            missing_reason=_IG_STORY_IMAGE_MISSING,
+            not_image_reason=_IG_STORY_NOT_IMAGE,
+        )
+        if missing is not None:
+            logger.warning("Instagram Story blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+        if len(images) != 1:
+            # Validation guarantees one image; never publish only the first.
+            return await _fail("An Instagram Story needs exactly one image.")
+
+        step_calls = build_instagram_story_step_calls(
+            access_token=access_token,
+            instagram_user_id=instagram_user_id,
+            image=images[0],
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        resolver = _instagram_story_permalink_resolver(access_token, campaign.id)
+        published_elsewhere = [
+            record for record in progress
+            if str(record.get("step", "")).startswith(_IG_STORY_PUBLISH_PREFIX)
+            and record.get("step") not in plan_names
+            and record.get("ref")
+        ]
+        if published_elsewhere:
+            # A Story already went live for an earlier version of this leg
+            # (the image was replaced after a lost publish record or a failed
+            # capture): never post a second one.
+            media_id = published_elsewhere[-1].get("ref")
+            logger.warning(
+                "Instagram Story already published for an earlier plan campaign=%s media_id=%s",
+                campaign.id, media_id,
+            )
+            await _stamp_published_from_earlier_plan(
+                db, campaign, platform=platform, fmt=fmt, content=content,
+                post_id=media_id, permalink_resolver=resolver,
+            )
+            return "already_published"
+        pruned = prune_instagram_story_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.story,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except InstagramPublishError as ie:
+        # Container states PersonnaPress interprets itself: already plain.
+        logger.error("Instagram Story publish failed campaign=%s: %s", campaign.id, ie.message)
+        return await _fail(ie.message)
+    except PlatformError as pe:
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error("Instagram Story publish failed campaign=%s: %s", campaign.id, reason)
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "Instagram Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_IG_STORY_UNEXPECTED)
 
 
 async def _active_leg_with_format(
@@ -2296,6 +2527,11 @@ async def dispatch_publish_for_platform(
             carousel_leg = await _active_instagram_carousel_leg(db, campaign_id)
             if carousel_leg is not None:
                 return {platform: await _publish_instagram_carousel(db, campaign, creds, carousel_leg)}
+            # An active image Story leg (Story 28.6) likewise never falls
+            # through to the feed post.
+            story_leg = await _active_instagram_story_leg(db, campaign_id)
+            if story_leg is not None:
+                return {platform: await _publish_instagram_story(db, campaign, creds, story_leg)}
             if not campaign.image_url:
                 logger.debug("dispatch_publish_for_platform: skipping instagram (no image_url) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -2556,6 +2792,12 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 carousel_leg = await _active_instagram_carousel_leg(db, campaign_id)
                 if carousel_leg is not None:
                     results[platform] = await _publish_instagram_carousel(db, campaign, creds, carousel_leg)
+                    continue
+                # An active image Story leg (Story 28.6) likewise never falls
+                # through to the feed post.
+                story_leg = await _active_instagram_story_leg(db, campaign_id)
+                if story_leg is not None:
+                    results[platform] = await _publish_instagram_story(db, campaign, creds, story_leg)
                     continue
                 if not campaign.image_url:
                     logger.debug("dispatch_publish: skipping instagram (no image_url) campaign=%s", campaign_id)

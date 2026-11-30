@@ -25,6 +25,7 @@ import type {
 const FORMAT_NAMES: Record<string, string> = {
   carousel: "Carousel",
   multi_image: "Multi-image",
+  story: "Story",
 };
 
 const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/webp", ...MEDIA_UPLOAD_EXTENSIONS].join(",");
@@ -190,6 +191,17 @@ export function MediaItemsManager({
   const captionsDirty =
     captionDraft !== content.caption || refs.some((id) => (slideDrafts[id] ?? "") !== serverSlides[id]);
 
+  // Image-only formats (Stories, Story 28.6) show no caption and no per-image
+  // text. Their text fields are replaced by a plain note; a field stays visible
+  // only while it still holds text, so the user can clear what the backend
+  // reports rather than having it dropped silently.
+  const textSupported = limits?.text_supported !== false;
+  const textNote = limits?.text_note ?? null;
+  const showCaptionField = textSupported || captionDraft.trim() !== "" || content.caption.trim() !== "";
+  const showSlideField = (entry: SelectedEntry) =>
+    textSupported || entry.caption.trim() !== "" || (serverSlides[entry.id] ?? "").trim() !== "";
+  const showSaveCaptions = textSupported || showCaptionField || selected.some(showSlideField);
+
   /**
    * Persist an ordered selection. Captions travel with it only when within
    * limits; an over-limit draft is replaced by its saved value so an order
@@ -306,8 +318,13 @@ export function MediaItemsManager({
     });
   }
 
+  const takes = limits
+    ? limits.min_items === limits.max_items
+      ? `exactly ${plural(limits.max_items, "image")}`
+      : `${limits.min_items} to ${limits.max_items} images`
+    : "";
   const countText = limits
-    ? `${plural(count, "image")} selected. ${formatTitle} takes ${limits.min_items} to ${limits.max_items} images.`
+    ? `${plural(count, "image")} selected. ${formatTitle} takes ${takes}.`
     : `${plural(count, "image")} selected.`;
   let countStatus = "";
   if (limits && count < limits.min_items) {
@@ -340,7 +357,17 @@ export function MediaItemsManager({
 
       {/* Post caption */}
       <div>
-        {isReadOnly ? (
+        {textNote && (
+          <p
+            id={`${uid}-text-note`}
+            className="flex items-start gap-1.5 text-sm text-graphite mb-3"
+            data-testid="media-text-note"
+          >
+            <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            {textNote}
+          </p>
+        )}
+        {!showCaptionField ? null : isReadOnly ? (
           <>
             <h5
               id={`${uid}-caption-label`}
@@ -369,7 +396,14 @@ export function MediaItemsManager({
               onChange={(e) => setCaptionDraft(e.target.value)}
               onBlur={handleCaptionBlur}
               aria-invalid={captionOver || undefined}
-              aria-describedby={captionLimit !== undefined ? `${uid}-caption-counter` : undefined}
+              aria-describedby={
+                [
+                  captionLimit !== undefined ? `${uid}-caption-counter` : null,
+                  textNote ? `${uid}-text-note` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
               className="w-full resize-none bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink [field-sizing:content] min-h-[4rem] max-h-[24rem] overflow-y-auto"
             />
             {captionLimit !== undefined && (
@@ -448,7 +482,7 @@ export function MediaItemsManager({
                       </span>
                     )}
                     <div className="flex-1 min-w-0">
-                      {isReadOnly ? (
+                      {!showSlideField(entry) ? null : isReadOnly ? (
                         <p className="text-sm text-ink whitespace-pre-wrap">
                           {entry.caption || <span className="text-graphite">No caption for this image.</span>}
                         </p>
@@ -474,6 +508,7 @@ export function MediaItemsManager({
                               [
                                 slideLimit !== undefined ? `${uid}-slide-${entry.id}-counter` : null,
                                 slideHint ? `${uid}-slide-hint` : null,
+                                textNote ? `${uid}-text-note` : null,
                               ]
                                 .filter(Boolean)
                                 .join(" ") || undefined
@@ -560,7 +595,7 @@ export function MediaItemsManager({
           </ul>
         )}
 
-        {!isReadOnly && (
+        {!isReadOnly && showSaveCaptions && (
           <button
             type="button"
             onClick={saveCaptions}

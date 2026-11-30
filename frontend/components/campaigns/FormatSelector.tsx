@@ -10,6 +10,7 @@ const FORMAT_LABELS: Record<PostFormat, string> = {
   thread: "Thread",
   carousel: "Carousel",
   multi_image: "Multi-image",
+  story: "Story",
 };
 
 interface FormatSelectorProps {
