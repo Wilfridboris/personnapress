@@ -336,7 +336,7 @@ development_status:
   12-9-write-token-update-delete-published-article: done
 
   # Epic 12 Write-API content fidelity -- shared headless write pipeline (POST 12.7 + PUT 12.9) preserves tables (with alignment via style->align mapping), h5/h6, hr, strikethrough; enable markdown-it-py table+strikethrough rules (narrow, not gfm-like); widen _sanitize_html allowlist + mirror _DOMPURIFY_CONFIG; no migration/model/dep change; in-app editor authoring + data-loss guard deferred
-  12-10-write-api-content-fidelity-tables-headings: review
+  12-10-write-api-content-fidelity-tables-headings: done
 
   # Sidebar client nav UX: "New client" in switcher, direct nav, back-link cleanup
   fix-sidebar-client-nav-ux: done

@@ -1200,7 +1200,7 @@ export default function HeadlessBlogApiDocsPage() {
                       (all six levels round-trip intact)
                     </li>
                     <li>
-                      <strong>Tables</strong>{" "} — GFM pipe tables in Markdown, or{" "}
+                      <strong>Tables:</strong> GFM pipe tables in Markdown, or{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">{"<table>"}</code>{" "}
                       in HTML. Column alignment (left, center, right) is preserved via the{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">align</code>{" "}

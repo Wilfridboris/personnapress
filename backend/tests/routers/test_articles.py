@@ -225,6 +225,24 @@ def test_sanitize_html_table_style_to_align_case_insensitive():
     assert "style=" not in result
 
 
+def test_sanitize_html_table_cell_enum_attrs_restricted():
+    """align/scope sent directly by an html author keep only valid literals."""
+    from app.routers.articles import _sanitize_html
+
+    html = (
+        '<table><thead><tr><th scope="COL" align="Center">a</th>'
+        '<th scope="javascript:x" align="justify">b</th></tr></thead>'
+        '<tbody><tr><td align="right" colspan="2">c</td></tr></tbody></table>'
+    )
+    result = _sanitize_html(html)
+    assert 'scope="col"' in result
+    assert 'align="center"' in result
+    assert 'align="right"' in result
+    assert 'colspan="2"' in result
+    assert "javascript" not in result
+    assert "justify" not in result
+
+
 def test_sanitize_html_table_cell_security_style_event_stripped():
     """style and on* event attrs on td/th are stripped; script inside td decomposed (AC 5)."""
     from app.routers.articles import _sanitize_html
