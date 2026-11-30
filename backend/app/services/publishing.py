@@ -42,8 +42,13 @@ from app.db.repositories.campaign_posts import (
     upsert_campaign_post,
 )
 from app.schemas import content_schemas
-from app.services.publish_dispatch import InstagramCarouselError, XMultiImageError, resolve_step
-from app.services.pre_publish_validation import validate_post
+from app.services.publish_dispatch import (
+    InstagramCarouselError,
+    LinkedInMultiImageError,
+    XMultiImageError,
+    resolve_step,
+)
+from app.services.pre_publish_validation import linkedin_image_format_violations, validate_post
 from app.services.post_formats import (
     available_formats,
     format_not_publishable_message,
@@ -1363,6 +1368,282 @@ async def _publish_x_multi_image(db: AsyncSession, campaign, creds: dict, multi_
         return await _fail(_X_MULTI_IMAGE_UNEXPECTED)
 
 
+# LinkedIn Multi-image (Story 28.5). Uploaded images that no post uses yet are
+# rebuilt after 23 hours rather than reused, like X media ids and Instagram
+# containers (LinkedIn's retention for unused uploads is not documented).
+_LINKEDIN_IMAGE_REUSE_WINDOW = timedelta(hours=23)
+_LI_MULTI_IMAGE_STEP_PREFIX = "li_multi_image_"
+_LI_MULTI_IMAGE_POST_PREFIX = "li_multi_image_post_"
+
+_LI_MULTI_IMAGE_IMAGE_MISSING = "An image in this LinkedIn Multi-image post is no longer available."
+_LI_MULTI_IMAGE_NOT_IMAGE = "A LinkedIn Multi-image post can only include images."
+_LI_MULTI_IMAGE_UNEXPECTED = "LinkedIn Multi-image publishing failed unexpectedly. Try publishing again."
+# LinkedIn refuses an organization post (403) when the app or the member lacks
+# the right to post for that page, for example without Community Management
+# approval. The fallback is the personal profile, chosen in Connections.
+_LI_MULTI_IMAGE_ORG_FORBIDDEN = (
+    "LinkedIn did not allow posting to this organization page. The page may need "
+    "LinkedIn Community Management approval, or your account may not be a page admin. "
+    "To publish on your personal profile instead, choose your profile as the LinkedIn "
+    "destination in Connections, then publish again."
+)
+_LI_MULTI_IMAGE_ORG_MISSING = (
+    "This LinkedIn connection is set to post to an organization page, but no page is "
+    "selected. Choose a page or your personal profile as the LinkedIn destination in "
+    "Connections, then publish again."
+)
+_LI_MULTI_IMAGE_EXPIRED = (
+    "Your LinkedIn connection has expired. Reconnect your LinkedIn account in "
+    "Connections, then publish again."
+)
+
+
+def linkedin_permalink(urn: str) -> Optional[str]:
+    """The LinkedIn feed URL for a post URN (share or ugcPost), or None when empty."""
+    if not urn:
+        return None
+    return f"https://www.linkedin.com/feed/update/{urn}"
+
+
+def _linkedin_upload_fingerprint(images: list[tuple[str, str, Optional[str]]], author: str) -> str:
+    """Hash of the author and the ordered images (ids and URLs), not their alt text.
+
+    Uploads depend only on the author (the image owner) and the image files,
+    so editing alt text or the caption never discards recorded uploads.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"{author}\x1d".encode("utf-8"))
+    for media_id, url, _alt in images:
+        hasher.update(f"{media_id}\x1f{url}\x1e".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def _linkedin_post_fingerprint(images: list[tuple[str, str, Optional[str]]], caption: str, author: str) -> str:
+    """Hash of the author, ordered images, their alt text, and the caption."""
+    hasher = hashlib.sha256()
+    hasher.update(f"{author}\x1d".encode("utf-8"))
+    for media_id, url, alt in images:
+        hasher.update(f"{media_id}\x1f{url}\x1f{alt or ''}\x1e".encode("utf-8"))
+    hasher.update((caption or "").encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_linkedin_multi_image_step_calls(
+    *,
+    access_token: str,
+    author: str,
+    person_id: str,
+    org_id: Optional[str],
+    images: list[tuple[str, str, Optional[str]]],
+    caption: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a LinkedIn Multi-image post (Story 28.5).
+
+    ``images`` is ``[(media_item_id, image_url, alt_text), ...]`` in
+    ``media_refs`` order. One ``upload`` step per image, then ONE ``post``
+    step whose ``image_urns`` the engine injects from the upload refs in that
+    order; ``alt_texts`` travels with the post in the same order. ``author``
+    is the full author URN and feeds both fingerprints, so a reconnected
+    account or a switch between profile and page never reuses old uploads.
+    Tokens live only in kwargs, never in step names or recorded progress.
+    """
+    upload_fp = _linkedin_upload_fingerprint(images, author)
+    post_fp = _linkedin_post_fingerprint(images, caption, author)
+    base = {"access_token": access_token, "person_id": person_id, "org_id": org_id}
+    upload_names: list[str] = []
+    step_calls: list[dict] = []
+    for index, (_media_id, url, _alt) in enumerate(images):
+        name = f"{_LI_MULTI_IMAGE_STEP_PREFIX}upload_{index}_{upload_fp}"
+        upload_names.append(name)
+        step_calls.append(
+            {
+                "name": name,
+                "kwargs": {**base, "action": "upload", "image_url": url, "image_number": index + 1},
+            }
+        )
+    step_calls.append(
+        {
+            "name": f"{_LI_MULTI_IMAGE_POST_PREFIX}{post_fp}",
+            "kwargs": {
+                **base,
+                "action": "post",
+                "author": author,
+                "text": caption,
+                "alt_texts": [alt for _id, _url, alt in images],
+            },
+            "refs_from": {"image_urns": upload_names},
+        }
+    )
+    return step_calls
+
+
+def prune_linkedin_multi_image_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a LinkedIn Multi-image retry may safely resume from."""
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_LI_MULTI_IMAGE_POST_PREFIX,
+        reuse_window=_LINKEDIN_IMAGE_REUSE_WINDOW,
+    )
+
+
+async def _active_linkedin_multi_image_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the LinkedIn leg when its ONE active format is multi_image, else None (Story 28.5)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.linkedin.value, PostFormat.multi_image)
+
+
+async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict, multi_leg) -> str:
+    """Publish an active LinkedIn Multi-image leg through the resumable engine (Story 28.5).
+
+    Re-validates the leg (2 to 20 images from ``LINKEDIN_MULTI_IMAGE_RANGE``,
+    caption and alt text limits), resolves the ordered images from the media
+    pool, refuses a WEBP or other unsupported file by URL before any LinkedIn
+    call, resolves the author (the organization page when the connection
+    targets one, else the member), prunes stale or out-of-plan progress, then
+    runs ``run_resumable_publish`` with the plan from
+    ``build_linkedin_multi_image_step_calls``: N image uploads, then ONE
+    MultiImage post. The engine stamps the post URN, permalink, and
+    ``published`` on ``campaign_posts``; a retry never re-uploads a recorded
+    image or posts twice. ``content.slides[i].caption`` is image i's altText.
+
+    Returns ``"success"``; ``"already_published"`` for a published leg or a
+    post recorded under an earlier plan; or a plain failure reason after
+    marking the leg ``failed``. Writes no ``PublishedPost`` row. Tokens are
+    never logged or recorded.
+    """
+    platform = Platform.linkedin.value
+    fmt = PostFormat.multi_image.value
+    content = multi_leg.content or {}
+    media_refs = list(multi_leg.media_refs or [])
+
+    leg_status = multi_leg.status.value if hasattr(multi_leg.status, "value") else multi_leg.status
+    if leg_status == CampaignPostStatus.published.value:
+        return "already_published"
+
+    guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform, media_refs=media_refs)
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
+        return reason
+
+    target = creds.get("target", "personal")
+    org_id = creds.get("org_id") if target == "organization" else None
+    is_org = target == "organization"
+    if is_org and not org_id:
+        # Never fall back to the member profile silently: the user chose a page.
+        logger.warning("LinkedIn multi-image blocked campaign=%s: organization target without org_id", campaign.id)
+        return await _fail(_LI_MULTI_IMAGE_ORG_MISSING)
+
+    async def _permalink_resolver(urn: str) -> Optional[str]:
+        return linkedin_permalink(urn)
+
+    try:
+        access_token = creds["access_token"]
+        parsed = content_schemas.parse_content(PostFormat.multi_image, content)
+        images, missing = await _resolve_media_images(
+            db,
+            campaign,
+            media_refs,
+            list(parsed.slides or []),
+            missing_reason=_LI_MULTI_IMAGE_IMAGE_MISSING,
+            not_image_reason=_LI_MULTI_IMAGE_NOT_IMAGE,
+        )
+        if missing is not None:
+            logger.warning("LinkedIn multi-image blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+        unsupported = linkedin_image_format_violations([url for _id, url, _alt in images])
+        if unsupported:
+            logger.warning("LinkedIn multi-image blocked campaign=%s: unsupported image format", campaign.id)
+            return await _fail(" ".join(unsupported))
+
+        # Re-read the leg under a row lock BEFORE any LinkedIn call, so a run
+        # that lost a race to another publish never posts again.
+        fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+        source = fresh if isinstance(fresh, CampaignPost) else multi_leg
+        fresh_status = source.status.value if hasattr(source.status, "value") else source.status
+        if fresh_status == CampaignPostStatus.published.value:
+            return "already_published"
+        progress = list((source.meta or {}).get("publish_progress", []))
+
+        if is_org:
+            person_id = ""
+            author = f"urn:li:organization:{org_id}"
+        else:
+            async with httpx.AsyncClient(timeout=15.0) as li_client:
+                person_id = await linkedin_integration._get_linkedin_author_urn(access_token, li_client)
+            author = f"urn:li:person:{person_id}"
+
+        step_calls = build_linkedin_multi_image_step_calls(
+            access_token=access_token,
+            author=author,
+            person_id=person_id,
+            org_id=org_id,
+            images=images,
+            caption=parsed.caption,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        # A recorded post step means LinkedIn answered 201, even when the
+        # response carried no post URN (empty ref), so it is never posted again.
+        posted_elsewhere = [
+            record for record in progress
+            if str(record.get("step", "")).startswith(_LI_MULTI_IMAGE_POST_PREFIX)
+            and record.get("step") not in plan_names
+        ]
+        if posted_elsewhere:
+            post_urn = posted_elsewhere[-1].get("ref") or ""
+            logger.warning(
+                "LinkedIn multi-image already posted for an earlier plan campaign=%s urn=%s",
+                campaign.id, post_urn,
+            )
+            await _stamp_published_from_earlier_plan(
+                db, campaign, platform=platform, fmt=fmt, content=content,
+                post_id=post_urn, permalink_resolver=_permalink_resolver,
+            )
+            return "already_published"
+        pruned = prune_linkedin_multi_image_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.multi_image,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except LinkedInMultiImageError as le:
+        logger.error("LinkedIn multi-image publish failed campaign=%s: %s", campaign.id, le.message)
+        return await _fail(le.message)
+    except PlatformError as pe:
+        if pe.status_code == 403 and is_org:
+            logger.error(
+                "LinkedIn multi-image publish forbidden for organization campaign=%s: %s",
+                campaign.id, pe.message,
+            )
+            return await _fail(_LI_MULTI_IMAGE_ORG_FORBIDDEN)
+        if pe.status_code == 401:
+            logger.error("LinkedIn multi-image publish unauthorized campaign=%s", campaign.id)
+            return await _fail(_LI_MULTI_IMAGE_EXPIRED)
+        reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
+        logger.error("LinkedIn multi-image publish failed campaign=%s: %s", campaign.id, reason)
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "LinkedIn multi-image publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_LI_MULTI_IMAGE_UNEXPECTED)
+
+
 async def _capture_meta_post(
     db: AsyncSession,
     campaign,
@@ -1960,6 +2241,12 @@ async def dispatch_publish_for_platform(
             else:
                 await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
         elif platform == "linkedin":
+            # An active Multi-image leg (Story 28.5) routes through the
+            # resumable engine before the legacy feed logic (its caption lives
+            # on the leg, not linkedin_post). The lookup is stray-safe.
+            multi_leg = await _active_linkedin_multi_image_leg(db, campaign_id)
+            if multi_leg is not None:
+                return {platform: await _publish_linkedin_multi_image(db, campaign, creds, multi_leg)}
             if not campaign.linkedin_post:
                 logger.debug("dispatch_publish_for_platform: skipping linkedin (null linkedin_post) campaign=%s", campaign_id)
                 return {platform: "skipped"}
@@ -2202,6 +2489,17 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 last_x_publish_time = asyncio.get_running_loop().time()
 
             elif platform == "linkedin":
+                # An active Multi-image leg (Story 28.5) routes through the
+                # resumable engine before the legacy feed logic, with the same
+                # 5 second LinkedIn stagger. The lookup is stray-safe.
+                multi_leg = await _active_linkedin_multi_image_leg(db, campaign_id)
+                if multi_leg is not None:
+                    now = asyncio.get_running_loop().time()
+                    if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
+                        await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
+                    results[platform] = await _publish_linkedin_multi_image(db, campaign, creds, multi_leg)
+                    last_linkedin_publish_time = asyncio.get_running_loop().time()
+                    continue
                 if not campaign.linkedin_post:
                     logger.debug("dispatch_publish: skipping linkedin (null linkedin_post) campaign=%s", campaign_id)
                     results[platform] = "skipped"

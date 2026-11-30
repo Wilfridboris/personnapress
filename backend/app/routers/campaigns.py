@@ -1,3 +1,4 @@
+import logging
 import uuid
 from typing import Optional
 
@@ -55,7 +56,9 @@ from app.services.post_formats import (
     is_media_selection_format,
     platform_display_name,
 )
-from app.services.pre_publish_validation import validate_post
+from app.services.pre_publish_validation import media_file_violations, validate_post
+
+_logger = logging.getLogger(__name__)
 from app.services.publishing import resolve_platform_text
 from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
 from app.workers.generate import run_format_generation, run_generation
@@ -612,6 +615,25 @@ def _media_limits_for(platform: str, post_format: str) -> Optional[MediaLimits]:
     )
 
 
+async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, platform: str, row) -> list[str]:
+    """Inline file-type messages for a media leg (Story 28.5), best effort.
+
+    Surfaces a WEBP (or other unsupported file) in a LinkedIn Multi-image
+    selection on the review surface before publish. The publish gate is the
+    hard check, so a lookup failure here only drops the inline message.
+    """
+    if row is None:
+        return []
+    try:
+        return await media_file_violations(
+            db, campaign_id, platform, row.post_format,
+            row.media_refs if isinstance(row.media_refs, list) else [], row.status,
+        )
+    except Exception:
+        _logger.warning("post-format file check failed campaign=%s platform=%s", campaign_id, platform, exc_info=True)
+        return []
+
+
 def build_post_format_state(
     platform: str,
     options: list,
@@ -619,6 +641,7 @@ def build_post_format_state(
     *,
     job_id: Optional[uuid.UUID] = None,
     include_validation: bool = True,
+    extra_messages: Optional[list[str]] = None,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
 
@@ -644,7 +667,7 @@ def build_post_format_state(
         # Pre-publish format validation (Stories 27.8 and 28.2): surface
         # violations inline on the review surface. Additive and non-destructive;
         # publish is the hard gate. feed and not-yet-draftable legs read as valid.
-        messages = validate_post(platform, active, content, media_refs)
+        messages = validate_post(platform, active, content, media_refs) + list(extra_messages or [])
         validation = PostValidation(valid=not messages, messages=messages)
     return CampaignPostFormatState(
         platform=platform,
@@ -711,7 +734,12 @@ async def get_campaign_post_formats(
             # Report the in-flight draft job only for a non-feed leg still empty.
             if active in ("thread", "poll") and not row.content:
                 job_id = active_format_job_id
-        states.append(build_post_format_state(platform, options, row, job_id=job_id))
+        states.append(
+            build_post_format_state(
+                platform, options, row, job_id=job_id,
+                extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
+            )
+        )
 
     return CampaignPostFormatsResponse(posts=states)
 
@@ -841,5 +869,6 @@ async def set_campaign_post_format(
             background_tasks.add_task(run_format_generation, new_job.id)
 
     return build_post_format_state(
-        platform, options, row, job_id=job_id
+        platform, options, row, job_id=job_id,
+        extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
     )

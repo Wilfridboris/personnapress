@@ -10,6 +10,7 @@ Full twitter-text weighting is out of scope.
 
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 # Hard limits enforced at generation, approval, and publish time.
 # These are the actual platform API limits.
@@ -124,6 +125,8 @@ X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS = 280
 SLIDE_CAPTION_LIMITS: dict[tuple[str, str], int] = {
     ("instagram", "carousel"): INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS,
     ("x", "multi_image"): X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS,
+    # LinkedIn Multi-image (Story 28.5): per-image text is the image altText.
+    ("linkedin", "multi_image"): LINKEDIN_MULTI_IMAGE_MAX_ALT_TEXT_CHARS,
 }
 
 # Plain-language note shown next to the per-image text fields when the platform
@@ -137,7 +140,46 @@ SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
         "X does not show a caption on each image. Only the post caption is published "
         "on X; the text you add to an image stays in PersonnaPress as a note."
     ),
+    ("linkedin", "multi_image"): (
+        "LinkedIn does not show a caption on each image. The text you add to an "
+        "image is published as its alt text, the description screen readers announce. "
+        "Images must be JPG, PNG, or GIF files."
+    ),
 }
+
+
+def image_url_extension(url: str) -> str:
+    """Return the lowercase file extension of an image URL, or "" when it has none.
+
+    Query strings and fragments are ignored. Used to tell an image's format from
+    its storage URL before anything is downloaded.
+    """
+    try:
+        path = urlsplit(url or "").path
+    except ValueError:
+        return ""
+    last = path.rsplit("/", 1)[-1]
+    if "." not in last:
+        return ""
+    return last.rsplit(".", 1)[-1].lower()
+
+
+# Other extensions JPEG files are stored under; LinkedIn accepts them as JPG.
+_JPEG_EXTENSION_ALIASES = frozenset({"jpe", "jfif"})
+
+
+def linkedin_multi_image_url_supported(url: str) -> bool:
+    """True unless the URL's extension names a format LinkedIn Multi-image refuses.
+
+    A URL without an extension passes here; the publisher still checks the
+    image bytes before uploading.
+    """
+    extension = image_url_extension(url)
+    return (
+        not extension
+        or extension in LINKEDIN_MULTI_IMAGE_FORMATS
+        or extension in _JPEG_EXTENSION_ALIASES
+    )
 
 
 def slide_caption_limit(platform: str, post_format) -> int | None:

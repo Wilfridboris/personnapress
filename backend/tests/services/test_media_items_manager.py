@@ -32,6 +32,18 @@ from sqlalchemy.dialects import postgresql
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, MediaItem, PostFormat
 
 
+def _gate_linkedin_multi_image():
+    """Synthetic not-yet-publishable pair (Story 28.5 made every real one publishable).
+
+    Removes LinkedIn multi_image from ``PUBLISHABLE_FORMATS_BY_PLATFORM`` for the
+    duration of a test so the 28.2 gate mechanism stays covered.
+    """
+    return patch.dict(
+        "app.services.post_formats.PUBLISHABLE_FORMATS_BY_PLATFORM",
+        {"linkedin": frozenset({PostFormat.feed})},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Limits and format registry
 # ---------------------------------------------------------------------------
@@ -65,15 +77,18 @@ def test_publish_readiness_and_messages():
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True
     assert is_format_publishable("instagram", "feed") is True
-    # Story 28.3: Instagram Carousel is publishable; Story 28.4: X Multi-image
-    # too. LinkedIn Multi-image waits for 28.5.
+    # Stories 28.3, 28.4, 28.5: Instagram Carousel, X Multi-image, and
+    # LinkedIn Multi-image are publishable, so no selectable format is gated.
     assert is_format_publishable("instagram", "carousel") is True
-    assert is_format_publishable("linkedin", "multi_image") is False
+    assert is_format_publishable("linkedin", "multi_image") is True
     assert is_format_publishable("x", "multi_image") is True
     assert unpublishable_formats("x") == []
     assert is_format_publishable("wordpress", "feed") is True
     assert unpublishable_formats("instagram") == []
-    assert unpublishable_formats("linkedin") == [PostFormat.multi_image]
+    assert unpublishable_formats("linkedin") == []
+    with _gate_linkedin_multi_image():
+        assert is_format_publishable("linkedin", "multi_image") is False
+        assert unpublishable_formats("linkedin") == [PostFormat.multi_image]
     assert unpublishable_formats("facebook_page") == []
     assert (
         format_not_publishable_message("instagram", "carousel")
@@ -150,14 +165,14 @@ async def test_publish_gate_reports_not_publishable_and_range():
         _leg("linkedin", "multi_image", {"caption": "c"}, ["a"]),
         _leg("x", "feed", {"text": "fine"}),
     ]
-    with patch(
+    with _gate_linkedin_multi_image(), patch(
         "app.services.pre_publish_validation.list_campaign_posts_for_campaign",
         AsyncMock(return_value=posts),
     ):
         violations = await validate_campaign_for_publish(AsyncMock(), uuid.uuid4())
 
     # Story 28.3: Instagram Carousel is publishable, so only its range applies;
-    # LinkedIn Multi-image is still gated until Story 28.5.
+    # LinkedIn Multi-image is gated here only by the synthetic gate.
     assert violations == [
         {
             "platform": "instagram",
@@ -811,9 +826,8 @@ def _conn(platform, creds):
 
 @pytest.mark.asyncio
 async def test_dispatch_publish_fails_multi_image_leg_and_posts_nothing():
-    # Stories 28.3 and 28.4 made Instagram Carousel and X Multi-image
-    # publishable; LinkedIn Multi-image stays gated until Story 28.5, so it
-    # proves the dispatcher guard on dispatch_publish.
+    # Every real media format is publishable after Story 28.5, so a synthetic
+    # gate on LinkedIn Multi-image proves the dispatcher guard.
     from app.services.publishing import dispatch_publish
 
     campaign = _dispatch_campaign()
@@ -824,6 +838,7 @@ async def test_dispatch_publish_fails_multi_image_leg_and_posts_nothing():
         return leg if (platform, post_format) == ("linkedin", "multi_image") else None
 
     with (
+        _gate_linkedin_multi_image(),
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch(
             "app.services.publishing.get_connections_for_client",
@@ -853,6 +868,7 @@ async def test_retry_dispatch_fails_multi_image_leg():
         return leg if (platform, post_format) == ("linkedin", "multi_image") else None
 
     with (
+        _gate_linkedin_multi_image(),
         patch("app.services.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch(
             "app.services.publishing.get_connection_for_platform",
@@ -1187,7 +1203,9 @@ async def test_format_switch_commits_once_and_includes_validation():
     assert row.content["caption"] == "LI text"
     assert resp.validation is not None
     assert resp.validation.messages == ["A LinkedIn Multi-image post needs between 2 and 20 images."]
-    assert resp.publishable_formats == ["feed"]
+    # Story 28.5: LinkedIn Multi-image is publishable.
+    assert resp.publishable_formats == ["feed", "multi_image"]
+    assert resp.publish_ready is True
 
 
 def _publish_campaign(status="approved"):
@@ -1246,6 +1264,7 @@ async def test_schedule_rejects_multi_image_leg_422():
     create_job = AsyncMock()
     legs = [_leg("linkedin", "multi_image", {"caption": "c"}, ["a", "b"])]
     with (
+        _gate_linkedin_multi_image(),
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=_owner(user_id))),

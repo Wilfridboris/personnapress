@@ -812,7 +812,9 @@ def test_slide_caption_limits_and_hints():
     assert INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS == 1000
     assert slide_caption_limit("instagram", PostFormat.carousel) == 1000
     assert slide_caption_limit("x", "multi_image") == 280
-    assert slide_caption_limit("linkedin", "multi_image") == 3000
+    # Story 28.5: LinkedIn per-image text is the image altText (4,086).
+    assert slide_caption_limit("linkedin", "multi_image") == 4086
+    assert slide_caption_limit("linkedin", "feed") == 3000
     hint = slide_caption_hint("instagram", "carousel")
     assert "alt text" in hint
     assert "—" not in hint and "--" not in hint and "!" not in hint

@@ -11,6 +11,7 @@ external API, hold no orchestration/retry/state, and never write
 ``campaign_posts`` (the orchestrator owns capture).
 """
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
@@ -18,8 +19,17 @@ import httpx
 
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import PostFormat, Platform
+from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
 from app.integrations import twitter as twitter_integration
+from app.services.platform_limits import (
+    LINKEDIN_MULTI_IMAGE_FORMATS,
+    LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES,
+    LINKEDIN_MULTI_IMAGE_MAX_PIXELS,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -350,3 +360,234 @@ async def x_multi_image_step(
         )
         return PublishStepResult(ref=tweet_id, extra={"media_ids": list(media_ids)})
     raise ValueError(f"unknown x multi_image step action: {action}")
+
+
+class LinkedInMultiImageError(PlatformError):
+    """A LinkedIn Multi-image failure whose ``message`` is already plain language.
+
+    Raised for problems PersonnaPress detects itself (an image that cannot be
+    loaded, a format or size LinkedIn refuses) and for an organization page
+    LinkedIn will not let this connection post to, so the publisher shows the
+    message alone instead of an internal status code.
+    """
+
+    def __init__(self, message: str):
+        super().__init__("LinkedIn", 422, message)
+
+
+# Plain refusals for one image. ``{image}`` is "Image N" when the position is
+# known (the upload step passes it), else "An image".
+_LI_IMAGE_MESSAGES = {
+    "load": (
+        "{image} in this LinkedIn Multi-image post could not be loaded. If it was removed, "
+        "replace it, then publish again."
+    ),
+    "unsupported": (
+        "{image} in this LinkedIn Multi-image post is not a JPG, PNG, or GIF file. "
+        "Replace it to publish on LinkedIn."
+    ),
+    "too_large": (
+        "{image} in this LinkedIn Multi-image post is too large. LinkedIn accepts images "
+        f"with fewer than {LINKEDIN_MULTI_IMAGE_MAX_PIXELS:,} pixels."
+    ),
+    "too_many_frames": (
+        "{image} in this LinkedIn Multi-image post has more than "
+        f"{LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES} animation frames, the LinkedIn limit for a GIF."
+    ),
+}
+
+
+def linkedin_image_message(kind: str, image_number: Optional[int] = None) -> str:
+    """Return the plain refusal for one image, naming its position when known."""
+    image = f"Image {image_number}" if image_number else "An image"
+    return _LI_IMAGE_MESSAGES[kind].format(image=image)
+
+
+LINKEDIN_MULTI_IMAGE_LOAD_FAILED = linkedin_image_message("load")
+LINKEDIN_MULTI_IMAGE_UNSUPPORTED = linkedin_image_message("unsupported")
+LINKEDIN_MULTI_IMAGE_TOO_LARGE = linkedin_image_message("too_large")
+LINKEDIN_MULTI_IMAGE_TOO_MANY_FRAMES = linkedin_image_message("too_many_frames")
+
+# Magic-byte format detection, so a WEBP (or an HTML error page) is refused
+# before any LinkedIn call. Values are lowercase extensions as used by
+# LINKEDIN_MULTI_IMAGE_FORMATS.
+_LINKEDIN_MIME_BY_FORMAT = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif"}
+
+
+def _sniff_image_format(data: bytes) -> str:
+    """Return ``png``, ``jpg``, ``gif``, ``webp``, or "" from an image's first bytes."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Read width and height from the first JPEG start-of-frame marker, or None."""
+    index = 2
+    length = len(data)
+    while index + 9 < length:
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        marker = data[index + 1]
+        if marker == 0xFF:
+            index += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            index += 2
+            continue
+        segment = int.from_bytes(data[index + 2:index + 4], "big")
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            height = int.from_bytes(data[index + 5:index + 7], "big")
+            width = int.from_bytes(data[index + 7:index + 9], "big")
+            return width, height
+        if segment < 2:
+            return None
+        index += 2 + segment
+    return None
+
+
+def _gif_frame_count(data: bytes) -> Optional[int]:
+    """Count the image frames in a GIF by walking its blocks, or None when malformed."""
+    if len(data) < 13:
+        return None
+    index = 13
+    flags = data[10]
+    if flags & 0x80:
+        index += 3 * (2 ** ((flags & 0x07) + 1))
+    frames = 0
+    length = len(data)
+
+    def _skip_sub_blocks(position: int) -> Optional[int]:
+        while position < length:
+            size = data[position]
+            position += 1
+            if size == 0:
+                return position
+            position += size
+        return None
+
+    while index < length:
+        block = data[index]
+        if block == 0x3B:  # trailer
+            return frames
+        if block == 0x21:  # extension: label, then sub-blocks
+            next_index = _skip_sub_blocks(index + 2)
+        elif block == 0x2C:  # image descriptor
+            frames += 1
+            if index + 10 > length:
+                return None
+            local = data[index + 9]
+            position = index + 10
+            if local & 0x80:
+                position += 3 * (2 ** ((local & 0x07) + 1))
+            next_index = _skip_sub_blocks(position + 1)  # skip the LZW minimum code size byte
+        else:
+            return None
+        if next_index is None:
+            return None
+        index = next_index
+    return frames
+
+
+def _image_dimensions(data: bytes, image_format: str) -> tuple[int, int] | None:
+    """Return ``(width, height)`` from the image header, or None when unreadable."""
+    if image_format == "png" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if image_format == "gif" and len(data) >= 10:
+        return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    if image_format == "jpg":
+        return _jpeg_dimensions(data)
+    return None
+
+
+async def _load_linkedin_image(image_url: str, image_number: Optional[int] = None) -> tuple[bytes, str]:
+    """Read one image from PersonnaPress storage for a LinkedIn upload (Story 28.5).
+
+    A storage read, not a LinkedIn call. The format comes from the bytes, not
+    the URL or header: only JPG, PNG, and GIF pass (``LINKEDIN_MULTI_IMAGE_FORMATS``),
+    an image whose header shows ``LINKEDIN_MULTI_IMAGE_MAX_PIXELS`` or more
+    pixels is refused (strict bound), and so is a GIF with more than
+    ``LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES`` frames. Every failure is a plain
+    ``LinkedInMultiImageError`` naming ``image_number`` when given. An image
+    whose header cannot be read is passed on (LinkedIn has the final say)
+    and logged. Returns ``(bytes, mime_type)``.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(image_url)
+        resp.raise_for_status()
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise LinkedInMultiImageError(linkedin_image_message("load", image_number)) from exc
+    data = resp.content
+    if not data:
+        raise LinkedInMultiImageError(linkedin_image_message("load", image_number))
+    image_format = _sniff_image_format(data)
+    if image_format not in LINKEDIN_MULTI_IMAGE_FORMATS:
+        raise LinkedInMultiImageError(linkedin_image_message("unsupported", image_number))
+    dimensions = _image_dimensions(data, image_format)
+    if dimensions is None:
+        logger.warning("LinkedIn multi-image: could not read %s dimensions; size not checked", image_format)
+    elif dimensions[0] * dimensions[1] >= LINKEDIN_MULTI_IMAGE_MAX_PIXELS:
+        raise LinkedInMultiImageError(linkedin_image_message("too_large", image_number))
+    if image_format == "gif":
+        frames = _gif_frame_count(data)
+        if frames is not None and frames > LINKEDIN_MULTI_IMAGE_MAX_GIF_FRAMES:
+            raise LinkedInMultiImageError(linkedin_image_message("too_many_frames", image_number))
+    return data, _LINKEDIN_MIME_BY_FORMAT[image_format]
+
+
+@register_step(Platform.linkedin.value, PostFormat.multi_image)
+async def linkedin_multi_image_step(
+    action: str,
+    access_token: str,
+    person_id: str = "",
+    org_id: Optional[str] = None,
+    image_url: Optional[str] = None,
+    image_number: Optional[int] = None,
+    author: Optional[str] = None,
+    text: str = "",
+    alt_texts: Optional[list[Optional[str]]] = None,
+    image_urns: Optional[list[str]] = None,
+) -> PublishStepResult:
+    """Run one step of a LinkedIn Multi-image publish (Story 28.5).
+
+    The engine resolves one step per ``(platform, format)``, so this step
+    dispatches on ``action``:
+
+    - ``upload``: read ``image_url`` from storage (format and pixel checks),
+      then upload it to LinkedIn with the existing ``upload_image``
+      (initializeUpload, then the binary PUT), owned by the organization when
+      ``org_id`` is set, else by the member ``person_id``. The ref is the
+      ``urn:li:image`` URN.
+    - ``post``: create ONE MultiImage post as ``author`` with ``text`` and the
+      ordered ``image_urns``, each paired with ``alt_texts[i]``. The ref is the
+      post URN.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "upload":
+        if not image_url:
+            raise ValueError("linkedin multi_image upload step needs an image_url")
+        image_bytes, mime_type = await _load_linkedin_image(image_url, image_number)
+        image_urn = await linkedin_integration.upload_image(
+            access_token, person_id, image_bytes, org_id=org_id, content_type=mime_type
+        )
+        return PublishStepResult(ref=image_urn, extra={"media_type": mime_type})
+    if action == "post":
+        if not image_urns or not author:
+            raise ValueError("linkedin multi_image post step needs an author and image_urns")
+        texts = list(alt_texts or [])
+        if len(texts) != len(image_urns):
+            raise ValueError("linkedin multi_image post step needs one alt text entry per image")
+        post_urn = await linkedin_integration.create_multi_image_post(
+            access_token, author, text, list(zip(image_urns, texts))
+        )
+        return PublishStepResult(ref=post_urn, extra={"image_urns": list(image_urns)})
+    raise ValueError(f"unknown linkedin multi_image step action: {action}")

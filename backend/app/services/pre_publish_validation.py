@@ -40,9 +40,12 @@ from app.schemas.content_schemas import (
     ThreadContent,
     parse_content,
 )
+from app.db.repositories.media_items import get_media_items_by_ids
 from app.services.platform_limits import (
     HARD_LIMITS,
     count_chars,
+    image_url_extension,
+    linkedin_multi_image_url_supported,
     media_count_range,
     over_limit,
     slide_caption_limit,
@@ -181,6 +184,70 @@ def _validate_media_post(
     return messages
 
 
+def linkedin_image_format_violations(image_urls: list[str]) -> list[str]:
+    """Plain messages for images LinkedIn Multi-image refuses, by position (Story 28.5).
+
+    LinkedIn takes JPG, PNG, and GIF only, while the media pool also accepts
+    WEBP. PersonnaPress does not convert images, so an unsupported image blocks
+    the LinkedIn publish with a message naming the image and the fix.
+    """
+    messages: list[str] = []
+    for index, url in enumerate(image_urls, start=1):
+        if linkedin_multi_image_url_supported(url):
+            continue
+        extension = image_url_extension(url)
+        kind = "a WEBP file" if extension == "webp" else "not a JPG, PNG, or GIF file"
+        messages.append(
+            f"Image {index} is {kind}. LinkedIn Multi-image posts accept JPG, PNG, "
+            "or GIF images, so replace it to publish on LinkedIn."
+        )
+    return messages
+
+
+async def _linkedin_media_file_violations(db: AsyncSession, campaign_id, media_refs) -> list[str]:
+    """Look up a LinkedIn Multi-image selection and report unsupported image files.
+
+    Positions follow ``media_refs``. A malformed ref, a missing item, or a
+    non-image item is skipped here (the publisher reports those with its own
+    plain reason); only known image files are checked.
+    """
+    ids: list[uuid.UUID | None] = []
+    for ref in media_refs or []:
+        try:
+            ids.append(uuid.UUID(str(ref)))
+        except (TypeError, ValueError):
+            ids.append(None)
+    known = [item_id for item_id in ids if item_id is not None]
+    if not known:
+        return []
+    items = await get_media_items_by_ids(db, campaign_id, known)
+    by_id = {item.id: item for item in items}
+    urls: list[str] = []
+    for item_id in ids:
+        item = by_id.get(item_id) if item_id is not None else None
+        if item is None or (item.media_type or "image") != "image":
+            urls.append("")
+        else:
+            urls.append(item.url or "")
+    return linkedin_image_format_violations(urls)
+
+
+async def media_file_violations(
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, status=None
+) -> list[str]:
+    """File-type violations for a leg's media selection (Story 28.5).
+
+    Only LinkedIn Multi-image has a file rule today (JPG, PNG, or GIF). Used by
+    the publish gate and by the composer's post-format state so an unsupported
+    image shows inline before publish. A published leg is never checked.
+    """
+    status_value = status.value if hasattr(status, "value") else status
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    if status_value == "published" or platform != "linkedin" or fmt != PostFormat.multi_image.value:
+        return []
+    return await _linkedin_media_file_violations(db, campaign_id, media_refs)
+
+
 def media_count_violation(platform: str, post_format, count: int) -> str | None:
     """Return the over-maximum message for a selection write, else None.
 
@@ -268,6 +335,13 @@ async def validate_campaign_for_publish(
         media_refs = getattr(post, "media_refs", None)
         messages.extend(
             validate_post(post.platform, post.post_format, post.content, media_refs)
+        )
+        # LinkedIn Multi-image takes JPG, PNG, and GIF only (Story 28.5); a WEBP
+        # from the pool blocks the publish here with a plain message.
+        messages.extend(
+            await media_file_violations(
+                db, campaign_id, post.platform, post_format, media_refs, status
+            )
         )
         if messages:
             violations.append(

@@ -1205,3 +1205,56 @@ Open items:
 - Whether image FINALIZE ever returns `processing_info` for `tweet_image` (docs say poll STATUS only when it does; the code does not poll).
 - The real `expires_after_secs` for uploaded images, to confirm the 23 hour reuse window.
 - The live error for a reused or expired media id, and for duplicate content after a lost response.
+## Deferred from: 28-5-publish-linkedin-multi-image (2026-11-30)
+
+Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.5)"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: RESOLVED. WEBP in a LinkedIn Multi-image selection is blocked, not converted (no image library is installed). The block shows at the publish and schedule gate, inline on the review surface, in the publisher before any LinkedIn call, and in the upload step by magic bytes. Settles the 28.2 WEBP item.
+  evidence: `pre_publish_validation.media_file_violations`, `publish_dispatch._load_linkedin_image`.
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: RESOLVED. Per-image text is LinkedIn altText capped at 4,086 (`SLIDE_CAPTION_LIMITS[("linkedin", "multi_image")]`), settling the 28.2 altText cap item.
+  evidence: `app/services/platform_limits.py`.
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: DECIDED. Community Management approval for an organization page cannot be detected before publishing without a live call. A 403 on an organization upload or post shows a plain message with the personal-profile fallback (switch the LinkedIn destination in Connections). The first LinkedIn call is an upload, so nothing is posted before the refusal.
+  evidence: `publishing._LI_MULTI_IMAGE_ORG_FORBIDDEN`.
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: LinkedIn analytics (Epic 25, `linkedin_metrics`) read `PublishedPost` only, so multi-image posts (stored on `campaign_posts` only, by the non-feed dual-write rule) get no metrics. The stored URN has the same form as the feed path, so the metrics code can accept it once it reads `campaign_posts`.
+  evidence: `app/integrations/linkedin_metrics.py` takes `list[PublishedPost]`; same gap applies to Instagram carousel and X multi-image. Medium.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: Post commentary is sent unescaped. The `/rest/posts` commentary uses LinkedIn "little text", where characters such as parentheses, brackets, braces, angle brackets, @, #, *, _, ~ and | are reserved; a caption using them may be cut or misrendered. Pre-existing in `create_post_with_image` (feed).
+  evidence: `integrations/linkedin.py` create_post_with_image and create_multi_image_post. A shared escape helper should cover both. Medium.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: A lost response after LinkedIn created the post (timeout after the 201) leaves it unrecorded; a retry posts again. Same engine design as X multi-image, poll and thread.
+  evidence: `run_resumable_publish` records only after the step returns. Medium.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: No run-level lock across a whole publish, and the leg row lock is taken before up to 20 uploads plus the post. Same pattern as 28.3 and 28.4.
+  evidence: `_publish_linkedin_multi_image` re-read with `for_update=True`. Medium.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: Uploads are fingerprinted as one ordered set, so swapping or removing one image re-uploads every image. A per-image fingerprint would let a retry keep unchanged uploads.
+  evidence: `_linkedin_upload_fingerprint`. Enhancement. Low.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: The 5 second LinkedIn stagger is now written out in two branches of `dispatch_publish`; a shared helper would keep them in step. No test covers the multi-image stagger.
+  evidence: `services/publishing.py` dispatch_publish LinkedIn branch. Low.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-5-publish-linkedin-multi-image.md`
+  summary: The gate checks files by URL extension; an image stored without an extension is only checked at publish time (byte sniffing), which for a scheduled publish fails at fire time. Pool uploads and generated images always carry an extension today.
+  evidence: `linkedin_multi_image_url_supported`. Low.
+  severity: low
+
+### Needs live account verification (Story 28.5)
+
+- A real member account and a real organization page accept a 2 to 20 image MultiImage post through `create_multi_image_post` with the scopes existing connections hold (`w_member_social`, `w_organization_social`), and the order on LinkedIn matches `media_refs`.
+- Organization pages on the current Development tier: whether posting works without Community Management Standard approval, and that the refusal is a 403 (the code maps 403 on an organization target to the approval and fallback message).
+- Whether images must reach `AVAILABLE` status (`GET /rest/images/{urn}`) before the post is created; the single-image feed path posts immediately and the code does the same.
+- The exact `x-restli-id` form for a MultiImage post (`urn:li:share` or `urn:li:ugcPost`) and whether a 201 ever arrives without it.
+- How long an uploaded but unused image stays usable, to confirm the 23 hour reuse window.
+- The live errors for an image at or above 36,152,320 pixels and for a GIF over 250 frames (both are refused locally first), and for a reserved character in the commentary.

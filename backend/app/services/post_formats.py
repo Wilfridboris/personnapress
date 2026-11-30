@@ -11,11 +11,11 @@ Post Format at all and return an empty list.
 
 A selectable format is not necessarily publishable yet: ``carousel`` and
 ``multi_image`` are selectable from Story 28.2 so a user can build the ordered
-media selection; carousel publishes from Story 28.3 and multi_image's
-publishers arrive in Stories 28.4 and 28.5. Until a
-format is listed in ``PUBLISHABLE_FORMATS_BY_PLATFORM`` the publish and
-schedule gate rejects it and the dispatcher marks the leg failed, so it is
-never silently published as a feed post.
+media selection; carousel publishes from Story 28.3, X multi_image from 28.4,
+and LinkedIn multi_image from 28.5. Until a future format is listed in
+``PUBLISHABLE_FORMATS_BY_PLATFORM``, the publish and schedule gate rejects it
+and the dispatcher marks the leg failed, so it is never silently published as
+a feed post.
 """
 from app.db.repositories.models import PostFormat, Platform
 
@@ -36,14 +36,14 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 )
 
 # Formats the dispatcher can actually publish today, per platform. Feed
-# everywhere, X poll and thread, Instagram carousel (Story 28.3), and X
-# multi_image (Story 28.4). Story 28.5 adds LinkedIn multi_image here together
-# with its registry step.
+# everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image
+# (Story 28.4), and LinkedIn multi_image (Story 28.5). A new selectable format
+# joins this map together with its registry step and dispatcher branch.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.x.value: frozenset(
         {PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image}
     ),
-    Platform.linkedin.value: frozenset({PostFormat.feed}),
+    Platform.linkedin.value: frozenset({PostFormat.feed, PostFormat.multi_image}),
     Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel}),
     Platform.facebook_page.value: frozenset({PostFormat.feed}),
     Platform.threads.value: frozenset({PostFormat.feed}),

@@ -45,8 +45,19 @@ async def _get_linkedin_author_urn(access_token: str, client: httpx.AsyncClient)
     return person_id
 
 
-async def upload_image(access_token: str, author_urn: str, image_bytes: bytes, org_id: str | None = None) -> str:
-    """Upload an image to LinkedIn via initializeUpload + PUT. Returns image URN."""
+async def upload_image(
+    access_token: str,
+    author_urn: str,
+    image_bytes: bytes,
+    org_id: str | None = None,
+    content_type: str = "image/png",
+) -> str:
+    """Upload an image to LinkedIn via initializeUpload + PUT. Returns image URN.
+
+    ``content_type`` is the binary PUT's Content-Type; it defaults to the PNG
+    the feed path has always sent. Multi-image (Story 28.5) passes the type it
+    detected from the image bytes.
+    """
     owner = f"urn:li:organization:{org_id}" if org_id is not None else f"urn:li:person:{author_urn}"
     async with httpx.AsyncClient(timeout=30.0) as client:
         # Initialize upload
@@ -76,7 +87,7 @@ async def upload_image(access_token: str, author_urn: str, image_bytes: bytes, o
         put_resp = await client.put(
             upload_url,
             content=image_bytes,
-            headers={"Content-Type": "image/png"},
+            headers={"Content-Type": content_type},
         )
         if put_resp.status_code not in (200, 201):
             raise PlatformError("LinkedIn", put_resp.status_code, f"image binary PUT failed: {put_resp.text[:200]}")
@@ -115,6 +126,70 @@ async def create_post_with_image(access_token: str, author_urn: str, text: str, 
         if resp.status_code != 201:
             raise PlatformError("LinkedIn", resp.status_code, resp.json().get("message", "image post creation failed"))
         return resp.headers.get("x-restli-id", "")
+
+
+def _error_message(resp: httpx.Response, fallback: str) -> str:
+    """Read LinkedIn's ``message`` from an error body, else ``fallback``. Never raises."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return fallback
+    if isinstance(body, dict):
+        message = body.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()[:300]
+    return fallback
+
+
+async def create_multi_image_post(
+    access_token: str,
+    author: str,
+    text: str,
+    images: list[tuple[str, str | None]],
+) -> str:
+    """Create ONE non-sponsored LinkedIn MultiImage post (Story 28.5). Returns the post URN.
+
+    ``author`` is the full author URN (``urn:li:person:{id}`` or
+    ``urn:li:organization:{id}``). ``images`` is ``[(image_urn, alt_text), ...]``
+    in display order; an empty alt text is omitted. Shape verified 2026-11-30
+    against the MultiImage API docs: ``POST /rest/posts`` with
+    ``content.multiImage.images[{id, altText}]``, 201 with the post id in the
+    ``x-restli-id`` header.
+    """
+    entries = []
+    for image_urn, alt_text in images:
+        entry = {"id": image_urn}
+        if alt_text and alt_text.strip():
+            entry["altText"] = alt_text.strip()
+        entries.append(entry)
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            "https://api.linkedin.com/rest/posts",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "LinkedIn-Version": "202602",
+                "X-Restli-Protocol-Version": "2.0.0",
+                "Content-Type": "application/json",
+            },
+            json={
+                "author": author,
+                "commentary": text or "",
+                "visibility": "PUBLIC",
+                "distribution": {
+                    "feedDistribution": "MAIN_FEED",
+                    "targetEntities": [],
+                    "thirdPartyDistributionChannels": [],
+                },
+                "lifecycleState": "PUBLISHED",
+                "isReshareDisabledByAuthor": False,
+                "content": {"multiImage": {"images": entries}},
+            },
+        )
+    if resp.status_code == 401:
+        raise PlatformError("LinkedIn", 401, "LinkedIn connection expired. Reconnect your LinkedIn account in Connections.")
+    if resp.status_code != 201:
+        raise PlatformError("LinkedIn", resp.status_code, _error_message(resp, "multi-image post creation failed"))
+    return resp.headers.get("x-restli-id", "")
 
 
 async def create_ugc_post(access_token: str, blog_html: str, linkedin_text: str, org_id: str | None = None) -> str:
