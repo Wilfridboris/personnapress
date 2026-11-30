@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
+import { useUIStore } from "@/lib/stores/useUIStore";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // Mock next/navigation
 const mockPush = vi.fn();
+let mockSearch = "";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mockSearch),
 }));
 
 // Mock zustand store
@@ -72,6 +74,7 @@ function wrapper({ children }: { children: React.ReactNode }) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockSearch = "";
   vi.mocked(usePlatformConnections).mockReturnValue(noConnections as unknown as ReturnType<typeof usePlatformConnections>);
 });
 
@@ -107,7 +110,8 @@ describe("CampaignList", () => {
 
     expect(screen.getByText("No campaigns yet.")).toBeInTheDocument();
     expect(screen.getByText(/Start with a Brain Dump/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /New Campaign/i })).toBeInTheDocument();
+    // Inline CTA plus the mobile-only FAB (jsdom ignores md:hidden).
+    expect(screen.getAllByRole("link", { name: /New Campaign/i }).length).toBeGreaterThanOrEqual(1);
   });
 
   it("shows Retry link for failed campaigns", () => {
@@ -240,5 +244,146 @@ describe("CampaignList", () => {
     render(<CampaignList />, { wrapper });
 
     expect(screen.queryByText("No image")).not.toBeInTheDocument();
+  });
+});
+
+describe("CampaignList mobile UX (Story 22.2)", () => {
+  function mockList(items: ReturnType<typeof makeCampaign>[], total = items.length) {
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items, total },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+  }
+
+  it("renders each campaign as a mobile card with a bottom strip and a 44px Open link", () => {
+    mockList([makeCampaign({ id: "camp-a" })]);
+    const { container } = render(<CampaignList />, { wrapper });
+
+    const strip = screen.getByTestId("campaign-card-strip");
+    for (const cls of [
+      "max-md:border-t",
+      "max-md:border-[#E5E5E5]",
+      "max-md:pt-2",
+      "max-md:mt-2",
+      "max-md:justify-between",
+      "items-center",
+    ]) {
+      expect(strip).toHaveClass(cls);
+    }
+
+    const open = screen.getByRole("link", { name: /^Open/ });
+    expect(open).toHaveAttribute("href", "/campaigns/camp-a");
+    expect(open).toHaveClass("md:hidden", "min-h-[44px]", "bg-ink", "rounded-none");
+    expect(open).toHaveAccessibleName(/My Campaign Title/);
+    expect(strip).toContainElement(open);
+
+    // Status badge sits in the same strip as the primary action
+    expect(strip).toContainElement(screen.getByText("PENDING APPROVAL"));
+
+    // Card stack on mobile; desktop list classes kept
+    const list = strip.closest(".divide-y");
+    expect(list).toHaveClass(
+      "border",
+      "border-border",
+      "divide-border",
+      "max-md:flex",
+      "max-md:flex-col",
+      "max-md:gap-3",
+      "max-md:border-0",
+    );
+    const card = strip.parentElement!;
+    expect(card).toHaveClass("max-md:border", "max-md:w-full", "md:flex-row", "md:items-center", "md:justify-between");
+    expect(card.className).not.toMatch(/(^|\s)sm:/);
+
+    // Hover-only arrow is desktop only
+    const hoverArrow = container.querySelector("svg.group-hover\\:opacity-100");
+    expect(hoverArrow).toHaveClass("hidden", "md:inline-block");
+  });
+
+  it("uses Retry as the strip primary action for failed campaigns without a duplicate Open link", () => {
+    mockList([makeCampaign({ id: "camp-fail", status: "failed" })]);
+    render(<CampaignList />, { wrapper });
+
+    const retry = screen.getByRole("link", { name: /Retry/i });
+    expect(retry).toHaveAttribute("href", "/campaigns/camp-fail");
+    expect(retry).toHaveClass("max-md:min-h-[44px]");
+    expect(screen.getByTestId("campaign-card-strip")).toContainElement(retry);
+    expect(screen.queryByRole("link", { name: /^Open/ })).not.toBeInTheDocument();
+  });
+
+  it("navigates via the Open link without triggering the row click handler", () => {
+    mockList([makeCampaign({ id: "camp-a" })]);
+    render(<CampaignList />, { wrapper });
+    fireEvent.click(screen.getByRole("link", { name: /^Open/ }));
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("renders the empty state with mobile padding and a mobile-only FAB", () => {
+    mockList([]);
+    render(<CampaignList />, { wrapper });
+
+    const empty = screen.getByText("No campaigns yet.").parentElement!;
+    expect(empty).toHaveClass("p-8", "md:p-16", "text-center");
+    expect(empty).not.toHaveClass("p-16");
+
+    const fab = screen
+      .getAllByRole("link", { name: "New Campaign" })
+      .find((el) => el.classList.contains("fixed"));
+    expect(fab).toBeDefined();
+    expect(fab).toHaveAttribute("href", "/campaigns/new");
+    expect(fab).toHaveClass(
+      "md:hidden",
+      "fixed",
+      "bottom-[calc(1.5rem+env(safe-area-inset-bottom))]",
+      "right-4",
+      "z-40",
+      "h-11",
+      "w-11",
+      "min-h-[44px]",
+      "min-w-[44px]",
+      "bg-ink",
+      "rounded-none",
+    );
+    expect(fab!.querySelector(".sr-only")).toHaveTextContent("New Campaign");
+    expect(fab!.querySelector("svg.lucide-plus")).not.toBeNull();
+  });
+
+  it("hides the FAB for a filtered empty result and while the mobile drawer is open", () => {
+    mockList([]);
+    mockSearch = "status=failed";
+    const view = render(<CampaignList />, { wrapper });
+    expect(screen.getAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
+    view.unmount();
+    mockSearch = "";
+
+    act(() => useUIStore.setState({ isMobileDrawerOpen: true }));
+    render(<CampaignList />, { wrapper });
+    expect(screen.getAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
+    act(() => useUIStore.setState({ isMobileDrawerOpen: false }));
+  });
+
+  it("opens the campaign when empty strip space is tapped", () => {
+    mockList([makeCampaign({ id: "camp-a" })]);
+    render(<CampaignList />, { wrapper });
+    fireEvent.click(screen.getByTestId("campaign-card-strip"));
+    expect(mockPush).toHaveBeenCalledWith("/campaigns/camp-a");
+  });
+
+  it("does not render the FAB when campaigns exist", () => {
+    mockList([makeCampaign()]);
+    render(<CampaignList />, { wrapper });
+    expect(screen.queryByRole("link", { name: "New Campaign" })).not.toBeInTheDocument();
+  });
+
+  it("gives filter tabs and pagination buttons a 44px mobile floor", () => {
+    const campaigns = Array.from({ length: 20 }, (_, i) => makeCampaign({ id: `camp-${i}` }));
+    mockList(campaigns, 45);
+    render(<CampaignList />, { wrapper });
+
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab).toHaveClass("max-md:min-h-[44px]");
+    }
+    expect(screen.getByRole("button", { name: /Previous/ })).toHaveClass("max-md:min-h-[44px]");
+    expect(screen.getByRole("button", { name: /Next/ })).toHaveClass("max-md:min-h-[44px]");
   });
 });

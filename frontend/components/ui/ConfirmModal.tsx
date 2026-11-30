@@ -55,7 +55,7 @@ export function ConfirmModal({
           {error}
         </p>
       )}
-      <div className="flex gap-3 justify-end">
+      <div data-modal-actions className="flex gap-3 justify-end">
         <Button
           ref={confirmBtnRef}
           variant={confirmVariant}

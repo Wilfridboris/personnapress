@@ -213,7 +213,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
       <div
         className={`bg-white border ${connection.connected ? "border-[#111111]" : "border-[#E5E5E5]"} rounded-none p-5`}
       >
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
           <div className="flex items-center gap-3">
             <PlatformIcon platform={connection.platform} className="size-5 shrink-0" color={connection.connected ? "brand" : "mono"} />
             <div>
@@ -239,7 +239,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                           {" "}
                           <button
                             onClick={handleOpenTargetPicker}
-                            className="underline underline-offset-2 hover:text-[#111111] transition-colors"
+                            className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-[#111111] transition-colors"
                           >
                             Change
                           </button>
@@ -251,7 +251,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                               New: publish to a Company Page you manage.{" "}
                               <a
                                 href={`/api/auth/linkedin?client_id=${clientId}`}
-                                className="inline-flex items-center gap-1 text-[#111111] underline underline-offset-2 hover:text-[#111111] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+                                className="inline-flex items-center gap-1 max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-[#111111] underline underline-offset-2 hover:text-[#111111] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                               >
                                 Reconnect to enable.
                                 <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
@@ -271,12 +271,12 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 max-md:w-full">
             {connection.connected ? (
               <button
                 ref={disconnectTriggerRef}
                 onClick={() => setShowDisconnect(true)}
-                className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
                 aria-label={`Disconnect ${label}`}
               >
                 Disconnect
@@ -285,7 +285,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
               <a
                 href={`/api/auth/${connection.platform}?client_id=${clientId}`}
                 onClick={() => setLoading(true)}
-                className="inline-block px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+                className="inline-block max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:w-full max-md:justify-center px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                 aria-label={`Connect ${label}`}
               >
                 {loading ? "Connecting..." : `Connect ${label}`}
@@ -296,7 +296,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                 variant="secondary"
                 onClick={() => { setShowForm(true); setError(null); }}
                 aria-label={`Connect ${label}`}
-                className="text-xs px-4 py-2"
+                className="text-xs px-4 py-2 max-md:w-full max-md:justify-center"
               >
                 Connect
               </Button>
@@ -310,7 +310,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
               <p className="text-xs font-medium text-[#111111]">Posting destination</p>
               <button
                 onClick={handleCancelPicker}
-                className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
               >
                 Cancel
               </button>
@@ -388,7 +388,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                     Please{" "}
                     <a
                       href={`/api/auth/linkedin?client_id=${clientId}`}
-                      className="underline underline-offset-2 hover:text-[#111111] transition-colors"
+                      className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-[#111111] transition-colors"
                     >
                       reconnect LinkedIn
                     </a>{" "}
@@ -466,7 +466,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                     Where is your WordPress site hosted?
                   </legend>
                   <button type="button" onClick={handleCancel}
-                    className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
                     Cancel
                   </button>
                 </div>
@@ -501,12 +501,12 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button type="button" onClick={() => setWpType(null)}
-                    className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
                     aria-label="Back to WordPress hosting type selection">
                     Back
                   </button>
                   <button type="button" onClick={handleCancel}
-                    className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
                     Cancel
                   </button>
                 </div>
@@ -520,7 +520,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                     value={wpSiteUrl}
                     onChange={(e) => setWpSiteUrl(e.target.value)}
                     placeholder="https://mysite.com"
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm text-[#111111] placeholder:text-[#999]"
+                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111] placeholder:text-[#999]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -533,7 +533,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                     value={wpUsername}
                     onChange={(e) => setWpUsername(e.target.value)}
                     placeholder="admin"
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm text-[#111111] placeholder:text-[#999]"
+                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111] placeholder:text-[#999]"
                   />
                 </div>
                 <div className="space-y-1">
@@ -546,7 +546,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                     value={wpPassword}
                     onChange={(e) => setWpPassword(e.target.value)}
                     placeholder="xxxx xxxx xxxx xxxx xxxx xxxx"
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm text-[#111111] placeholder:text-[#999]"
+                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111] placeholder:text-[#999]"
                   />
                 </div>
                 {error && (
@@ -577,12 +577,12 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button type="button" onClick={() => setWpType(null)}
-                    className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
                     aria-label="Back to WordPress hosting type selection">
                     Back
                   </button>
                   <button type="button" onClick={handleCancel}
-                    className="text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
                     Cancel
                   </button>
                 </div>
@@ -592,7 +592,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                 <a
                   href={`/api/auth/wordpress-com?client_id=${clientId}`}
                   onClick={() => setLoading(true)}
-                  className="inline-block px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+                  className="inline-block max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:w-full max-md:justify-center px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                   aria-label="Connect with WordPress.com via OAuth"
                 >
                   {loading ? "Connecting…" : "Connect with WordPress.com"}
@@ -611,7 +611,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                     type="text"
                     value={wfToken}
                     onChange={(e) => { setWfToken(e.target.value); setWfCollections(null); setWfCollectionFetchFailed(false); }}
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm text-[#111111]"
+                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111]"
                   />
                 </div>
                 <Button
@@ -632,7 +632,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                       id="wf-collection"
                       value={wfCollectionId}
                       onChange={(e) => setWfCollectionId(e.target.value)}
-                      className="w-full border-b border-[#111111] outline-none bg-transparent py-2 text-sm text-[#111111]"
+                      className="w-full border-b border-[#111111] outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111]"
                     >
                       {wfCollections.map((c) => (
                         <option key={c.id} value={c.id}>{c.name}</option>
@@ -651,7 +651,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                       type="text"
                       value={wfCollectionId}
                       onChange={(e) => setWfCollectionId(e.target.value)}
-                      className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm text-[#111111]"
+                      className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111]"
                     />
                     <p className="text-xs text-[#555555]">
                       Find your Collection ID in Webflow &rarr; CMS &rarr; [Collection] &rarr; Settings
@@ -700,7 +700,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
         <p className="text-sm text-[#555555] mb-6">
           Future campaigns will not publish to this platform.
         </p>
-        <div className="flex gap-3">
+        <div data-modal-actions className="flex gap-3">
           <Button
             variant="danger"
             onClick={handleDisconnect}

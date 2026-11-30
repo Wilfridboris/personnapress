@@ -20,3 +20,10 @@ export const ACCOUNT_NAV_ITEM: NavItemConfig = {
   label: "Account",
   icon: Settings,
 };
+
+/** DOM ids shared by MobileTopBar (trigger) and MobileDrawer (dialog). */
+export const MOBILE_NAV_TRIGGER_ID = "mobile-nav-trigger";
+export const MOBILE_NAV_DRAWER_ID = "mobile-nav-drawer";
+
+/** Matches the client switcher's mobile bottom sheet while it is open. */
+export const OPEN_CLIENT_SHEET_SELECTOR = '[data-client-sheet="open"]';

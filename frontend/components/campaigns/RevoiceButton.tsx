@@ -1,12 +1,16 @@
 "use client";
 
-import { useRef, useEffect, useId, useState } from "react";
-import { RefreshCw, Loader2 } from "lucide-react";
+import { useRef, useEffect, useId, useState, type CSSProperties } from "react";
+import { RefreshCw, Loader2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { clsx } from "clsx";
 import { Button } from "@/components/ui/Button";
-
-const FOCUSABLE =
-  'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
+import {
+  MODAL_CLOSE_BUTTON_CLASSES,
+  MODAL_MOBILE_PANEL_CLASSES_P8,
+} from "@/components/ui/Modal";
+import { trapTabKey } from "@/lib/focus";
+import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
 
 interface RevoiceConfirmModalProps {
   campaignTitle: string;
@@ -20,9 +24,19 @@ function RevoiceConfirmModal({ campaignTitle, onConfirm, onCancel, loading, erro
   const cancelRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const headingId = useId();
+  const keyboardOffset = useKeyboardOffset();
 
   useEffect(() => {
     cancelRef.current?.focus();
+  }, []);
+
+  // Lock page scroll behind the dialog while it is mounted.
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
   }, []);
 
   useEffect(() => {
@@ -31,25 +45,8 @@ function RevoiceConfirmModal({ campaignTitle, onConfirm, onCancel, loading, erro
         onCancel();
         return;
       }
-      if (e.key === "Tab") {
-        const el = panelRef.current;
-        if (!el) return;
-        const focusable = el.querySelectorAll<HTMLElement>(FOCUSABLE);
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (!first) return;
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault();
-            last?.focus();
-          }
-        } else {
-          if (document.activeElement === last) {
-            e.preventDefault();
-            first?.focus();
-          }
-        }
-      }
+      // Shared filter skips the mobile-only close button on desktop.
+      if (panelRef.current) trapTabKey(e, panelRef.current);
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
@@ -65,11 +62,24 @@ function RevoiceConfirmModal({ campaignTitle, onConfirm, onCancel, loading, erro
         role="dialog"
         aria-modal="true"
         aria-labelledby={headingId}
-        className="w-full max-w-md rounded-none bg-[#F9F9F6] border border-[#111111] p-8"
+        className={clsx(
+          "w-full max-w-md rounded-none bg-[#F9F9F6] border border-[#111111] p-8",
+          MODAL_MOBILE_PANEL_CLASSES_P8
+        )}
+        style={{ "--kb-offset": `${keyboardOffset}px` } as CSSProperties}
       >
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={loading}
+          aria-label="Close dialog"
+          className={clsx(MODAL_CLOSE_BUTTON_CLASSES, "md:hidden absolute top-4 right-4 disabled:opacity-40")}
+        >
+          <X className="size-5" aria-hidden="true" />
+        </button>
         <p
           id={headingId}
-          className="font-['Playfair_Display'] text-xl font-bold text-[#111111] mb-1"
+          className="font-['Playfair_Display'] text-xl font-bold text-[#111111] mb-1 max-md:pr-12"
         >
           Create a re-voiced draft?
         </p>
@@ -78,7 +88,7 @@ function RevoiceConfirmModal({ campaignTitle, onConfirm, onCancel, loading, erro
           This creates a new draft using your current voice profile. Your original post is not
           changed. The new draft goes through the approval gate before publishing.
         </p>
-        <div className="flex gap-3">
+        <div data-modal-actions className="flex gap-3">
           <Button variant="primary" onClick={onConfirm} disabled={loading} className="min-h-[44px]">
             {loading ? (
               <>

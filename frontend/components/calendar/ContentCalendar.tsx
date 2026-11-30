@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useId, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, Clock } from "lucide-react";
 import clsx from "clsx";
 import { useCalendarCampaigns } from "@/hooks/useCalendarCampaigns";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { extractTitle } from "@/lib/utils";
@@ -130,6 +131,78 @@ function CalendarEntry({
   );
 }
 
+function entryTitle(campaign: Campaign): string {
+  const fromBlog = campaign.blog_html ? extractTitle(campaign.blog_html).trim() : "";
+  return (
+    fromBlog ||
+    campaign.x_post?.trim() ||
+    campaign.linkedin_post?.trim() ||
+    campaign.facebook_post?.trim() ||
+    campaign.instagram_caption?.trim() ||
+    campaign.threads_post?.trim() ||
+    "Untitled post"
+  );
+}
+
+/** Caps social post text used as a title so screen readers do not read a whole post. */
+function shortLabel(title: string): string {
+  return title.length > 80 ? `${title.slice(0, 80)}…` : title;
+}
+
+/** Mobile day panel row: full-width 44px target, same data as CalendarEntry. */
+function MobileDayEntry({
+  campaign,
+  onNavigate,
+}: {
+  campaign: Campaign;
+  onNavigate: (id: string) => void;
+}) {
+  const publishedPlatforms = campaign.published_platforms ?? [];
+  const title = entryTitle(campaign);
+  const isPublished = campaign.status === "published";
+  const timeLabel =
+    campaign.status === "approved" && campaign.scheduled_at
+      ? new Intl.DateTimeFormat("en-US", {
+          hour: "numeric",
+          minute: "2-digit",
+        }).format(asUtcDate(campaign.scheduled_at))
+      : null;
+
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onNavigate(campaign.id)}
+        aria-label={`${shortLabel(title)}: ${isPublished ? "Published" : `Scheduled ${timeLabel ?? ""}`.trim()}`}
+        className={clsx(
+          "w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 text-left",
+          "border-b border-[#E5E5E5] font-body text-sm text-ink",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset"
+        )}
+      >
+        <span className="min-w-0 truncate">{title}</span>
+        <span className="shrink-0 flex items-center gap-1.5 text-xs font-mono text-graphite">
+          {isPublished ? (
+            <>
+              {publishedPlatforms.map((p) => (
+                <PlatformIcon key={p} platform={p} className="size-3.5 shrink-0" />
+              ))}
+              <span className="uppercase tracking-wider text-success">Published</span>
+            </>
+          ) : (
+            timeLabel && (
+              <>
+                <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{timeLabel}</span>
+              </>
+            )
+          )}
+        </span>
+      </button>
+    </li>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // ContentCalendar main component
 // ---------------------------------------------------------------------------
@@ -150,6 +223,11 @@ export function ContentCalendar() {
   const [viewMonth, setViewMonth] = useState(initialMonth);
 
   const { data: campaigns, isLoading, isError } = useCalendarCampaigns(activeClientId);
+  const isMobile = useIsMobile();
+  const baseId = useId();
+  const dayPanelId = `${baseId}-day-panel`;
+  const dayPanelTitleId = `${baseId}-day-title`;
+  const stripRef = useRef<HTMLDivElement>(null);
 
   function prevMonth() {
     if (viewMonth === 0) {
@@ -178,6 +256,38 @@ export function ContentCalendar() {
   const todayKey = toDateKey(now);
   const weeks = chunkArray(grid, 7);
 
+  // Mobile day strip selection. Defaults to today when it is in the viewed
+  // month, else day 1; a month change resets it during render.
+  const viewKey = `${viewYear}-${viewMonth}`;
+  const defaultSelectedKey = todayKey.startsWith(
+    `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-`
+  )
+    ? todayKey
+    : toDateKey(new Date(viewYear, viewMonth, 1));
+  const [selection, setSelection] = useState({ viewKey, key: defaultSelectedKey });
+  if (selection.viewKey !== viewKey) {
+    setSelection({ viewKey, key: defaultSelectedKey });
+  }
+  const selectedKey = selection.viewKey === viewKey ? selection.key : defaultSelectedKey;
+  const [selY, selM, selD] = selectedKey.split("-").map(Number);
+  const selectedLabel = new Date(selY, selM - 1, selD).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+
+  const showStrip = isMobile && !isLoading && !isError;
+
+  // Keep the selected day visible inside the horizontal strip.
+  useEffect(() => {
+    if (!showStrip) return;
+    const strip = stripRef.current;
+    const btn = strip?.querySelector<HTMLElement>(`[data-day-key="${selectedKey}"]`);
+    if (!strip || !btn) return;
+    // Align to the button's start edge so it agrees with `snap-start`.
+    strip.scrollLeft += btn.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+  }, [showStrip, selectedKey]);
+
   const campaignsByDate = useMemo(() => {
     const map = new Map<string, Campaign[]>();
     for (const c of campaigns ?? []) {
@@ -202,6 +312,8 @@ export function ContentCalendar() {
     router.push(`/campaigns/${id}`);
   }
 
+  const selectedCampaigns = campaignsByDate.get(selectedKey) ?? [];
+
   return (
     <div className="select-none">
       {/* Header */}
@@ -213,14 +325,14 @@ export function ContentCalendar() {
           <button
             onClick={prevMonth}
             aria-label="Previous month"
-            className="p-2 border border-border hover:border-ink hover:bg-ink hover:text-paper transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+            className="p-2 border border-border hover:border-ink hover:bg-ink hover:text-paper transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px] max-md:min-w-[44px]"
           >
             <ChevronLeft className="size-4" aria-hidden="true" />
           </button>
           <button
             onClick={nextMonth}
             aria-label="Next month"
-            className="p-2 border border-border hover:border-ink hover:bg-ink hover:text-paper transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+            className="p-2 border border-border hover:border-ink hover:bg-ink hover:text-paper transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px] max-md:min-w-[44px]"
           >
             <ChevronRight className="size-4" aria-hidden="true" />
           </button>
@@ -236,6 +348,97 @@ export function ContentCalendar() {
         <p className="mt-6 text-sm text-graphite font-body text-center">
           Failed to load campaigns. Please refresh to try again.
         </p>
+      ) : isMobile ? (
+        <div>
+          <div
+            ref={stripRef}
+            role="group"
+            aria-label={`Days in ${monthLabel}`}
+            className="flex overflow-x-auto snap-x snap-mandatory overscroll-x-contain border-t border-l border-border"
+          >
+            {grid.map((date) => {
+              if (!date) return null;
+              const key = toDateKey(date);
+              const count = campaignsByDate.get(key)?.length ?? 0;
+              const isSelected = key === selectedKey;
+              const isToday = key === todayKey;
+              const fullDate = date.toLocaleDateString("en-US", {
+                weekday: "long",
+                month: "long",
+                day: "numeric",
+                year: "numeric",
+              });
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-day-key={key}
+                  onClick={() => setSelection({ viewKey, key })}
+                  aria-pressed={isSelected}
+                  aria-controls={dayPanelId}
+                  aria-label={`${fullDate}, ${count === 0 ? "no campaigns" : `${count} campaign${count > 1 ? "s" : ""}`}`}
+                  className={clsx(
+                    "shrink-0 min-w-[56px] min-h-[64px] snap-start flex flex-col items-center justify-center gap-0.5 px-1 py-2",
+                    "border-b border-r border-border transition-colors motion-reduce:transition-none",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset",
+                    isSelected
+                      ? "bg-ink text-paper"
+                      : isToday
+                        ? "bg-highlighter/30 text-ink"
+                        : "bg-paper text-ink"
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={clsx(
+                      "text-[10px] font-mono uppercase tracking-wider",
+                      isSelected ? "text-paper" : "text-graphite"
+                    )}
+                  >
+                    {date.toLocaleDateString("en-US", { weekday: "short" })}
+                  </span>
+                  <span aria-hidden="true" className="text-base font-mono font-bold leading-none">
+                    {date.getDate()}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={clsx(
+                      "text-[10px] font-mono",
+                      isSelected ? "text-paper" : count > 0 ? "text-ink" : "text-graphite"
+                    )}
+                  >
+                    {count > 0 ? count : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <section
+            id={dayPanelId}
+            aria-labelledby={dayPanelTitleId}
+            className="mt-4 border-t border-[#111111]"
+          >
+            <h3
+              id={dayPanelTitleId}
+              aria-live="polite"
+              className="font-mono text-xs uppercase tracking-wider text-graphite py-3"
+            >
+              {selectedLabel}
+            </h3>
+            {selectedCampaigns.length === 0 ? (
+              <p className="text-sm text-graphite font-body pb-2">
+                Nothing scheduled on this day.
+              </p>
+            ) : (
+              <ul className="border-t border-[#E5E5E5]">
+                {selectedCampaigns.map((c) => (
+                  <MobileDayEntry key={c.id} campaign={c} onNavigate={navigate} />
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
       ) : (
         /*
          * Single role="grid" container owns both the header row and all week

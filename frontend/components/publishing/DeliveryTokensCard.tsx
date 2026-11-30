@@ -230,7 +230,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
               </label>
             </div>
           </fieldset>
-          <div className="flex justify-end gap-2">
+          <div data-modal-actions className="flex justify-end gap-2">
             <Button
               variant="secondary"
               type="button"
@@ -262,7 +262,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
           <div className="bg-[#f5f5f5] border border-[#e0e0e0] p-3 font-mono text-xs break-all select-all">
             {revealedToken?.token}
           </div>
-          <div className="flex justify-end gap-2">
+          <div data-modal-actions className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setShowRevealModal(false)}>
               Done
             </Button>
@@ -284,7 +284,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
             Revoke <strong>{revokeTarget?.name}</strong>? Any application using this token will
             immediately lose access. This cannot be undone.
           </p>
-          <div className="flex justify-end gap-2">
+          <div data-modal-actions className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setRevokeTarget(null)} disabled={revokeMutation.isPending}>
               Cancel
             </Button>

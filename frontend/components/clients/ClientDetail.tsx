@@ -39,7 +39,7 @@ function SampleRow({ sample, onDelete }: { sample: VoiceSample; onDelete: () => 
         <span className="inline-block text-xs font-mono uppercase tracking-widest text-graphite border border-border px-2 py-0.5 mb-2">
           {SOURCE_LABELS[sample.source] ?? sample.source}
         </span>
-        <p className={`text-sm text-ink leading-relaxed whitespace-pre-line ${expanded ? "" : "line-clamp-3"}`}>
+        <p className={`text-sm text-ink leading-relaxed whitespace-pre-line break-words ${expanded ? "" : "line-clamp-3"}`}>
           {sample.text}
         </p>
         <button type="button" onClick={() => setExpanded(v => !v)} aria-expanded={expanded}

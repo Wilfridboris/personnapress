@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "@/components/publishing/PlatformConnectionCard";
@@ -396,5 +396,50 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
     await waitFor(() => {
       expect(publishingApi.deleteConnection).toHaveBeenCalledWith("client-123", "wordpress-com");
     });
+  });
+});
+
+describe("PlatformConnectionCard mobile layout (Story 22.4)", () => {
+  it("stacks the header below md and keeps the desktop row classes", () => {
+    renderCard(notConnected);
+    const action = screen.getByRole("button", { name: "Connect WordPress" });
+    const actionWrapper = action.parentElement as HTMLElement;
+    const header = actionWrapper.parentElement as HTMLElement;
+    expect(header).toHaveClass("flex", "items-start", "justify-between", "gap-4");
+    expect(header).toHaveClass("max-md:flex-col", "max-md:items-stretch");
+    expect(actionWrapper).toHaveClass("shrink-0", "max-md:w-full");
+    expect(action).toHaveClass("max-md:w-full", "max-md:justify-center", "max-md:min-h-[44px]");
+  });
+
+  it("makes OAuth connect anchors full width with a 44px floor on mobile", () => {
+    renderCard({ platform: "linkedin", connected: false });
+    const anchor = screen.getByRole("link", { name: "Connect LinkedIn" });
+    expect(anchor).toHaveClass("inline-block", "max-md:w-full", "max-md:justify-center", "max-md:min-h-[44px]");
+  });
+
+  it("gives Disconnect a 44px mobile target", () => {
+    renderCard(connected);
+    expect(screen.getByRole("button", { name: "Disconnect WordPress" })).toHaveClass("max-md:min-h-[44px]");
+  });
+
+  it("marks the disconnect confirm buttons as the modal action bar", () => {
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    const dialog = screen.getByRole("dialog");
+    const confirm = Array.from(dialog.querySelectorAll("button")).find(
+      (b) => b.textContent === "Disconnect"
+    ) as HTMLElement;
+    expect(confirm.parentElement).toHaveAttribute("data-modal-actions");
+  });
+
+  it("uses 16px label-above-input credential fields on mobile", () => {
+    renderCard(notConnected);
+    fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
+    fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
+    const input = screen.getByLabelText("WordPress site URL");
+    expect(input).toHaveClass("text-sm", "max-md:text-base", "w-full");
+    const label = document.querySelector(`label[for="${input.id}"]`) as HTMLElement;
+    expect(label).toHaveClass("block");
+    expect(label.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

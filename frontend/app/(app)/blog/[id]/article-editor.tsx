@@ -787,7 +787,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
               dangerouslySetInnerHTML={{ __html: previewData.html }}
             />
             {previewRevNum !== null && previewRevNum !== maxRevNum && (
-              <div className="flex justify-end pt-2">
+              <div data-modal-actions className="flex justify-end pt-2">
                 <button
                   type="button"
                   onClick={() => {

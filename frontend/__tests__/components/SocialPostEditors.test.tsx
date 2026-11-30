@@ -72,6 +72,19 @@ describe("SocialPostEditors", () => {
     });
   });
 
+  it("tags each platform section with data-social-section for the mobile tabs (Story 22.3)", () => {
+    const { container } = renderEditors({
+      metaContext: { threads: true, instagram: true, facebook_page: true },
+    });
+    const sections = Array.from(container.querySelectorAll("[data-social-section]")).map(
+      (el) => el.getAttribute("data-social-section"),
+    );
+    expect(sections).toEqual(["x", "linkedin", "instagram", "facebook", "threads"]);
+    expect(
+      container.querySelector('[data-social-section="x"] textarea#x-post'),
+    ).not.toBeNull();
+  });
+
   it("renders X counter as '0 / 280' on init with empty post", () => {
     renderEditors({ initialXPost: "" });
     expect(screen.getByText("0 / 280")).toBeInTheDocument();

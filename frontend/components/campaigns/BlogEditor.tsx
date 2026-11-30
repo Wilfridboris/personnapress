@@ -133,7 +133,8 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             "prose-a:text-ink prose-a:underline",
             "prose-strong:text-ink prose-blockquote:border-l-ink prose-blockquote:text-graphite",
             "prose-img:border prose-img:border-border prose-img:my-4",
-            "focus:outline-none min-h-[300px] px-6 py-6",
+            "max-md:prose-table:block max-md:prose-table:overflow-x-auto max-md:break-words",
+            "focus:outline-none min-h-[300px] max-md:min-h-[200px] max-md:text-base px-6 py-6",
           ),
         },
         handlePaste(_, event) {
@@ -326,7 +327,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
 
         {!readOnly && editor && (
           <div
-            className="flex items-center gap-1 px-4 py-2 border-b border-border"
+            className="flex items-center gap-1 px-4 py-2 border-b border-border max-md:overflow-x-auto max-md:[&>*]:shrink-0 max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-paper"
             role="toolbar"
             aria-label="Text formatting"
           >
@@ -523,7 +524,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div data-modal-actions className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={closeDialog}
@@ -619,7 +620,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               </p>
             </div>
 
-            <div className="flex items-center justify-between pt-2">
+            <div data-modal-actions className="flex items-center justify-between pt-2">
               {editorState?.isLink && (
                 <button
                   type="button"
@@ -634,7 +635,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               )}
               <div
                 className={cn(
-                  "flex items-center gap-3",
+                  "flex items-center gap-3 max-md:[&>button]:flex-1 max-md:[&>button]:justify-center",
                   !editorState?.isLink && "ml-auto",
                 )}
               >

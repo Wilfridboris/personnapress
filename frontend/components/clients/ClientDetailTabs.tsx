@@ -35,7 +35,7 @@ export function ClientDetailTabs({
             id={`tab-${tabSlug(tab)}`}
             onClick={() => setActive(tab)}
             className={cn(
-              "font-mono text-xs uppercase tracking-widest px-6 py-3 border-b-2 -mb-px transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset",
+              "font-mono text-xs uppercase tracking-widest px-6 py-3 max-md:min-h-[44px] border-b-2 -mb-px transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset",
               active === tab
                 ? "border-ink text-ink"
                 : "border-transparent text-graphite hover:text-ink hover:border-border"

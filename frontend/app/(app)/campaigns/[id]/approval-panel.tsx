@@ -147,7 +147,7 @@ function DestinationChip({
       title={disabled && disabledReason ? disabledReason : undefined}
       aria-label={disabled && disabledReason ? `${label}: ${disabledReason}` : undefined}
       className={cn(
-        "inline-flex items-center gap-1.5 px-3 py-1.5 text-sm border transition-colors duration-150",
+        "inline-flex items-center gap-1.5 px-3 py-1.5 max-md:min-h-[44px] text-sm border transition-colors duration-150",
         "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none",
         "disabled:opacity-50 disabled:cursor-not-allowed",
         selected
@@ -866,7 +866,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
 
     if (isScheduled) {
       return (
-        <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border">
+        <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
           <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
             <p className="text-sm text-graphite">
               <span className="font-medium text-ink">Scheduled</span>
@@ -942,7 +942,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     const prDisplayUrl = githubResult?.type === "pr" ? githubResult.prUrl : campaign.github_pr_url ?? "";
 
     return (
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border">
+      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
         {/* Main action row */}
         <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3">
@@ -1314,7 +1314,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     );
 
     return (
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border">
+      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
         <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
           <p className="text-sm text-graphite">
             <span className="font-medium text-ink">{publishedLine}</span>
@@ -1602,7 +1602,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   // Post-rejected state
   if (effectiveStatus === "rejected") {
     return (
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
+      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex items-center justify-between gap-3 flex-wrap">
         <p className="font-mono text-xs text-danger uppercase tracking-wider">
           Campaign rejected{campaign.rejection_reason ? `. ${campaign.rejection_reason}` : ""}
         </p>
@@ -1632,7 +1632,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   // Pending approval state
   return (
     <>
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 flex items-center justify-end gap-3">
+      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 flex items-center justify-end gap-3 max-md:p-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:gap-3 max-md:z-40 max-md:border-[#111111] max-md:bg-[#FFFFFF]">
         <button
           ref={rejectBtnRef}
           type="button"
@@ -1640,7 +1640,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
           disabled={isApproving || isRejecting || jobIsActive}
           aria-label="Reject campaign"
           className={cn(
-            "inline-flex items-center gap-2 rounded-none px-5 py-2.5 border border-ink text-ink text-sm font-medium",
+            "inline-flex items-center gap-2 rounded-none px-5 py-2.5 border border-ink text-ink text-sm font-medium max-md:flex-1 max-md:min-h-[44px] max-md:justify-center",
             "hover:bg-ink hover:text-white transition-colors",
             "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",
             "disabled:opacity-40 disabled:cursor-not-allowed"
@@ -1655,7 +1655,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
           disabled={isApproving || isRejecting || jobIsActive}
           aria-label="Approve campaign"
           className={cn(
-            "inline-flex items-center gap-2 rounded-none px-5 py-2.5 bg-ink text-white text-sm font-medium border border-transparent",
+            "inline-flex items-center gap-2 rounded-none px-5 py-2.5 bg-ink text-white text-sm font-medium border border-transparent max-md:flex-1 max-md:min-h-[44px] max-md:justify-center",
             "shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink transition-all",
             "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",
             "disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
@@ -1685,7 +1685,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
           value={rejectionReason}
           onChange={(e) => setRejectionReason(e.target.value)}
         />
-        <div className="flex items-center justify-end gap-3 mt-6">
+        <div data-modal-actions className="flex items-center justify-end gap-3 mt-6">
           <button
             type="button"
             onClick={() => {

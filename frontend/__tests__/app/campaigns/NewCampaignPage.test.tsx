@@ -11,8 +11,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => (
-    <a href={href}>{children}</a>
+  default: ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) => (
+    <a href={href} className={className}>{children}</a>
   ),
 }));
 
@@ -101,5 +101,55 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
     fireEvent.click(screen.getByRole("radio", { name: /social post only/i }));
     const hiddenBlock = container.querySelector('.overflow-hidden[aria-hidden="true"]');
     expect(hiddenBlock).not.toBeNull();
+  });
+});
+
+describe("NewCampaignPage mobile UX (Story 22.2)", () => {
+  it("lays the page out as a dvh flex column on mobile", () => {
+    render(<NewCampaignPage />, { wrapper });
+    expect(screen.getByTestId("brain-dump-page")).toHaveClass(
+      "max-w-2xl",
+      "mx-auto",
+      "max-md:min-h-[calc(100dvh-7.5rem)]",
+      "max-md:flex",
+      "max-md:flex-col",
+    );
+  });
+
+  it("uses 16px text on mobile for the textarea and text inputs", () => {
+    const { container } = render(<NewCampaignPage />, { wrapper });
+    const textarea = screen.getByRole("textbox", { name: "Brain dump" });
+    expect(textarea).toHaveClass("text-sm", "max-md:text-base");
+    const inputs = container.querySelectorAll('input[type="text"], input:not([type]), input[type="search"], input[type="url"]');
+    expect(inputs.length).toBeGreaterThan(0);
+    inputs.forEach((input) => expect(input).toHaveClass("text-sm", "max-md:text-base"));
+  });
+
+  it("pins the submit area to the bottom on mobile with a paper background", () => {
+    render(<NewCampaignPage />, { wrapper });
+    const area = screen.getByTestId("brain-dump-submit-area");
+    expect(area).toHaveClass("max-md:sticky", "max-md:bottom-[var(--kb-offset,0px)]", "max-md:mt-auto", "max-md:bg-paper");
+    expect(area.style.getPropertyValue("--kb-offset")).toBe("0px");
+    expect(screen.getByRole("button", { name: /generate campaign/i })).toHaveClass("w-full", "md:w-auto");
+    expect(area).toContainElement(screen.getByRole("button", { name: /generate campaign/i }));
+    expect(screen.getByTestId("brain-dump-page").lastElementChild).toBe(area);
+  });
+
+  it("keeps the character counter rendered directly under the textarea", () => {
+    render(<NewCampaignPage />, { wrapper });
+    const textarea = screen.getByRole("textbox", { name: "Brain dump" });
+    fireEvent.change(textarea, { target: { value: "Hello world" } });
+    const counter = screen.getByText(/characters$/);
+    expect(textarea.nextElementSibling).toBe(counter);
+    expect(counter).toHaveTextContent("11 /");
+    expect(screen.getByTestId("brain-dump-submit-area")).not.toContainElement(counter);
+  });
+
+  it("gives the back link a 44px mobile floor", () => {
+    render(<NewCampaignPage />, { wrapper });
+    expect(screen.getByRole("link", { name: /back to campaigns/i })).toHaveClass(
+      "max-md:min-h-[44px]",
+      "max-md:self-start",
+    );
   });
 });

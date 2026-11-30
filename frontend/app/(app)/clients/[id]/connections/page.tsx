@@ -12,7 +12,7 @@ export default async function PlatformConnectionsPage({ params }: Props) {
   if (!session) redirect("/login");
 
   return (
-    <div className="max-w-[720px] mx-auto px-8 py-10">
+    <div className="max-w-[720px] mx-auto px-8 py-10 max-md:px-0">
       <PlatformConnectionsClient clientId={id} />
     </div>
   );

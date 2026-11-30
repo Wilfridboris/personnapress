@@ -55,7 +55,7 @@ export default async function ClientDetailPage({ params }: Props) {
   return (
     <>
       <header className="mb-10">
-        <h1 className="font-serif text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
+        <h1 className="font-serif text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1 break-words">
           {client.name}
         </h1>
         {client.website_url && (
@@ -63,7 +63,7 @@ export default async function ClientDetailPage({ params }: Props) {
             href={client.website_url}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-sm text-[#555555] hover:text-[#111111] underline underline-offset-2"
+            className="text-sm text-[#555555] hover:text-[#111111] underline underline-offset-2 break-all"
           >
             {client.website_url}
           </a>

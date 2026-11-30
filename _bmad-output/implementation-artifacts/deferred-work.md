@@ -1122,3 +1122,41 @@ Open items:
 - The live carousel cap (docs: 20) and the publishing quota (`content_publishing_limit`, docs say 100 and 50 in different sections); a carousel counts as one post.
 - What `GET /{container-id}` returns after publish (whether the published media id can be recovered), for the lost-response case above.
 - Typical parent container processing time for a 10 to 20 image carousel, to tune `INSTAGRAM_CONTAINER_POLL_INTERVAL_SECONDS` and `INSTAGRAM_CONTAINER_POLL_MAX_CHECKS`.
+## Deferred from: code review of 22-1-mobile-navigation-global-touch-targets (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-1-mobile-navigation-global-touch-targets.md`
+  summary: Fixed mobile chrome (top bar, pt-14 main, full-height drawer) ignores env(safe-area-inset-*) on notched iPhones in standalone/PWA mode.
+  evidence: MobileTopBar is fixed top-0 h-14 and the drawer is fixed inset-0; neither pads for safe-area insets and the root layout sets no viewport-fit=cover. Pre-existing shell behaviour; out of Epic 22 scope (no new CSS, no viewport meta changes requested). Low severity.
+
+## Deferred from: code review of 22-2-campaign-dashboard-brain-dump-mobile-ux (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-2-campaign-dashboard-brain-dump-mobile-ux.md`
+  summary: Campaign list rows are clickable divs with no focus or role, so desktop keyboard and screen-reader users have no link to open a campaign.
+  evidence: CampaignList rows use div onClick router.push; pre-existing. Story 22.2 added a real Open link on mobile only (md:hidden) per its scope. Fix by making the title a Link or the row a focusable link on desktop. Medium a11y.
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-2-campaign-dashboard-brain-dump-mobile-ux.md`
+  summary: Mobile FAB (bottom-6) and the sticky Brain Dump submit area (bottom-0) do not offset for env(safe-area-inset-bottom) on iOS.
+  evidence: Same root cause as the 22.1 safe-area item (no viewport-fit=cover); handle both together. Low.
+
+## Deferred from: code review of 22-3-approval-gate-mobile-layout (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-3-approval-gate-mobile-layout.md`
+  summary: Fixed Approval Gate footers do not pad for env(safe-area-inset-bottom), so Approve and Reject sit near the iOS home indicator.
+  evidence: Same root cause as the 22.1 and 22.2 safe-area items (no viewport-fit=cover); fix all fixed-bottom mobile bars together. Low.
+
+## Deferred from: code review of 22-4-connections-client-switcher-modals-mobile (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-4-connections-client-switcher-modals-mobile.md`
+  summary: Client switcher `role="listbox"` (desktop dropdown and mobile sheet) has no listbox keyboard model: no Arrow Up/Down, Home/End or typeahead, no roving tabindex or aria-activedescendant; options are plain buttons reached with Tab.
+  evidence: Pre-existing in ClientSwitcher.tsx before Epic 22; Story 22.4 only moved the list into a mobile bottom sheet. Either implement the WAI-ARIA listbox pattern or drop the listbox/option roles in favour of a plain list of buttons. Medium a11y.
+
+## Deferred from: code review of 22-5-calendar-roadmap-mobile-reflow (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
+  summary: Safe-area items from 22.1, 22.2 and 22.3 are partly resolved. Every fixed mobile bottom bar (Approval Gate footers, Brain Dump submit bar, CampaignList FAB, roadmap approve footer, PostEditPanel bar, Modal action bar, client switcher sheet) now pads by env(safe-area-inset-bottom). Still open: enabling viewport-fit=cover, without which those insets resolve to 0.
+  evidence: No viewport export sets viewportFit. Turning on cover also needs left/right inset handling for the shell and the top bar in landscape, which is shell-wide work and was not small enough for 22.5. Low.
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
+  summary: Body scroll locks are copied into each overlay (overflow:hidden save and restore in MobileDrawer, Modal, RevoiceButton, UpgradePromptModal, WeekGrid). Nested overlays can clobber each other, and the lock does not stop iOS rubber-band scrolling.
+  evidence: Replace them with one shared, counted lock helper. Low.
+- source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
+  summary: The 375px zero-overflow check was measured in a browser on the 18 public routes only. Authenticated routes (calendar, roadmap, Approval Gate, clients, account, settings) were covered by a static audit and component tests.
+  evidence: App routes redirect to login without the FastAPI backend. Run the scrollWidth check with a seeded backend, or add a Playwright check. Medium.

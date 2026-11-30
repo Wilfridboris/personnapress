@@ -323,7 +323,7 @@ export const SocialPostEditors = forwardRef<
         </div>
       )}
       {showXSectionEffective && (
-        <div>
+        <div data-social-section="x">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={xIsNonFeed ? undefined : "x-post"}
@@ -442,7 +442,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showLinkedInSection !== false && (
-        <div>
+        <div data-social-section="linkedin">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={linkedinIsMedia ? undefined : "linkedin-post"}
@@ -502,7 +502,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showInstagram && (
-        <div>
+        <div data-social-section="instagram">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={instagramIsMedia ? undefined : "instagram-caption"}
@@ -569,7 +569,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showFacebook && (
-        <div>
+        <div data-social-section="facebook">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor="facebook-post"
@@ -607,7 +607,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showThreads && (
-        <div>
+        <div data-social-section="threads">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor="threads-post"
