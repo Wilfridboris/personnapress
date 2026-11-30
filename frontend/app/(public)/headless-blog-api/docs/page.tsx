@@ -1327,11 +1327,11 @@ export default function HeadlessBlogApiDocsPage() {
                       <p>
                         <strong>Path parameter:</strong>{" "}
                         <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">id</code>{" "}
-                        (UUID, required) — the article&apos;s{" "}
+                        (UUID, required): the article&apos;s{" "}
                         <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">id</code>{" "}
                         from the create response. Returns{" "}
                         <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">404</code>{" "}
-                        for unknown ids and for ids that belong to another client — both cases are
+                        for unknown ids and for ids that belong to another client; both cases are
                         indistinguishable by design.
                       </p>
                     </div>
@@ -1339,7 +1339,7 @@ export default function HeadlessBlogApiDocsPage() {
                 </div>
                 <div className="mt-8">
                   <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-3">
-                    Create then read back — cURL example
+                    Create then read back: cURL example
                   </p>
                   <TerminalBlock
                     content={READ_BACK_CURL_SAMPLE}

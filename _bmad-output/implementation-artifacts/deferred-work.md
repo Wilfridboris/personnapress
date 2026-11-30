@@ -1160,3 +1160,12 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/spec-22-5-calendar-roadmap-mobile-reflow.md`
   summary: The 375px zero-overflow check was measured in a browser on the 18 public routes only. Authenticated routes (calendar, roadmap, Approval Gate, clients, account, settings) were covered by a static audit and component tests.
   evidence: App routes redirect to login without the FastAPI backend. Run the scrollWidth check with a seeded backend, or add a Playwright check. Medium.
+
+## Deferred from: closeout review of 12-9-write-token-update-delete-published-article (2026-11-30)
+
+- source_spec: `_bmad-output/implementation-artifacts/12-9-write-token-update-delete-published-article.md`
+  summary: Delivery token prefix is only 8 characters (`ppw_`/`ppd_` plus 4 random), and the public limiter keys on that prefix, so two tokens whose prefixes collide (across tenants too) share one 60/min write bucket and one 120/min read bucket.
+  evidence: The auth lookup no longer 500s on a collision (closeout patch resolves by hash), but widening `token_prefix` changes stored rows and the prefix shown in DeliveryTokensCard; key the limiter on the token id after auth, or widen the prefix with a migration. Low.
+- source_spec: `_bmad-output/implementation-artifacts/12-9-write-token-update-delete-published-article.md`
+  summary: No HTTP-level (TestClient) test drives PUT/DELETE through the real limiter, middleware and dependency chain; 429 and non-UUID 422 are asserted structurally (decorator, route param type) rather than end to end.
+  evidence: The public router test modules stub slowapi at import time in collection order, so a real-limiter TestClient test would be order-dependent. Needs a shared conftest fixture that builds public_app with the real slowapi. Low.

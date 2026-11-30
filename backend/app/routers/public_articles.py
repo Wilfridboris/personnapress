@@ -172,7 +172,7 @@ async def get_delivery_client(
         raise _token_401()
 
     prefix = raw[:8]
-    token = await get_active_token_by_prefix(db, prefix)
+    token = await get_active_token_by_prefix(db, prefix, raw)
     if token is None:
         raise _token_401()
 
@@ -229,7 +229,7 @@ async def get_delivery_client_write(
         raise _token_401()
 
     prefix = raw[:8]
-    token = await get_active_token_by_prefix(db, prefix)
+    token = await get_active_token_by_prefix(db, prefix, raw)
     if token is None:
         raise _token_401()
 

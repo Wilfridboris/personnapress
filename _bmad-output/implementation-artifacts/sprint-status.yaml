@@ -333,7 +333,7 @@ development_status:
   12-8-write-token-authored-article-readback: done
 
   # Epic 12 Write-token update/unpublish of published articles -- PUT /public/v1/authored/articles/{id} (full-content update in place, published edits live immediately, slug immutable, auto-revision source=edit + reading_time recompute) + DELETE /{id} (soft unpublish -> hidden, reversible, never hard-deletes); reuses update_article_content/set_article_status/get_article + 12.7 pipeline/response/limiter; POST 409 guardrail + public read routes untouched; PUT/DELETE not CORS-allowed; no migration/model/dep/frontend-app change; depends on 12-8
-  12-9-write-token-update-delete-published-article: review
+  12-9-write-token-update-delete-published-article: done
 
   # Epic 12 Write-API content fidelity -- shared headless write pipeline (POST 12.7 + PUT 12.9) preserves tables (with alignment via style->align mapping), h5/h6, hr, strikethrough; enable markdown-it-py table+strikethrough rules (narrow, not gfm-like); widen _sanitize_html allowlist + mirror _DOMPURIFY_CONFIG; no migration/model/dep change; in-app editor authoring + data-loss guard deferred
   12-10-write-api-content-fidelity-tables-headings: review
