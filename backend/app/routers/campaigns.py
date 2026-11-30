@@ -623,8 +623,9 @@ async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, pl
     """Inline file-type messages for a media leg (Story 28.5), best effort.
 
     Surfaces a WEBP (or other unsupported file) in a LinkedIn Multi-image
-    selection on the review surface before publish. The publish gate is the
-    hard check, so a lookup failure here only drops the inline message.
+    selection or a Facebook Story (Story 28.7) on the review surface before
+    publish. The publish gate is the hard check, so a lookup failure here only
+    drops the inline message.
     """
     if row is None:
         return []

@@ -1325,3 +1325,33 @@ Open items:
 - source_spec: `_bmad-output/implementation-artifacts/26-5-onboarding-friction-reduction-early-voice-proof.md`
   summary: Resuming at Step 2 while the website scrape is still running shows the questionnaire instead of the in-progress state, because `ClientListItem` carries `brand_voice_profile_status` but no active job id to poll.
   evidence: Closeout fixed the ready-profile case (resumes at review). For "analyzing", expose the active ingestion job id on the list item (the repository already computes `has_active_ingestion`) and resume into the polling view. Low.
+
+## Deferred from: 28-7-publish-facebook-image-story (2026-11-30)
+
+Decisions recorded for traceability (see epic-28-context "Decisions and API Surface (Story 28.7)"):
+
+- source_spec: `_bmad-output/implementation-artifacts/28-7-publish-facebook-image-story.md`
+  summary: RESOLVED. Facebook Page image Stories reuse the `story` key and `StoryContent`; exactly one image (`FACEBOOK_STORY_RANGE`); no caption or image text. Flow: unpublished `POST /{page-id}/photos` (`published=false`), then `POST /{page-id}/photo_stories` with `photo_id`; link read back from `GET /{page-id}/stories` (`url`, matched on `post_id`). No new permission: `pages_manage_posts`, `pages_read_engagement`, `pages_show_list` are already in the Facebook Login config; the user also needs the CREATE_CONTENT task on the Page, which cannot be checked without a live call, so a refusal maps to a plain message. WEBP (not in Meta's jpeg, bmp, png, gif, tiff list) is blocked before publish, never converted.
+  evidence: https://developers.facebook.com/docs/page-stories-api (checked 2026-11-30).
+
+Open items:
+
+- source_spec: `_bmad-output/implementation-artifacts/28-7-publish-facebook-image-story.md`
+  summary: A timeout after Meta accepted `photo_stories` (response lost) records no publish step, so a retry can post a second Story. Reconcile on retry by listing `GET /{page-id}/stories` for the recorded photo (`media_id`) before posting again.
+  evidence: The resumable engine records a step only after a response; the same lost-response window exists for every Instagram, X, and LinkedIn terminal step (pre-existing engine-wide pattern), so fix it in the engine for all publishers.
+  severity: medium
+- source_spec: `_bmad-output/implementation-artifacts/28-7-publish-facebook-image-story.md`
+  summary: Unpublished Page photos are left behind when a Story post fails and is never retried, or when an unposted photo older than 23 hours is uploaded again.
+  evidence: `_FB_STORY_PHOTO_REUSE_WINDOW` in `app/services/publishing.py`; Meta documents no lifetime for unpublished photos. Clean up with `DELETE /{photo-id}` best effort, or drop the window once live behavior is known.
+  severity: low
+- source_spec: `_bmad-output/implementation-artifacts/28-7-publish-facebook-image-story.md`
+  summary: The Facebook feed path (`publish_facebook_page_post`) still maps errors by HTTP status only; the Story path now normalizes Graph error codes (190, 10, 200, 368, 4, 17, 32, 613). Move the feed path onto `_facebook_page_error` so both read the same way.
+  evidence: Changing feed error wording is outside this story; `_facebook_page_error` in `app/integrations/meta.py`.
+  severity: low
+
+### Needs live account verification (Story 28.7)
+
+- That the unpublished `/{page-id}/photos` upload plus `/{page-id}/photo_stories` works on API v25.0 with the current Page token and Facebook Login for Business config, and what the refusal looks like when the user lacks the CREATE_CONTENT task (status and `error.code`).
+- What `GET /{page-id}/stories?fields=post_id,url` returns right after publishing (is the new Story on the first page, is `url` a usable public link).
+- Whether an unpublished photo expires and whether one can be reused after a failed `photo_stories` call (docs say a photo cannot have been used in a previously published post).
+- Whether an animated GIF publishes animated or as a still frame, and whether PNG over 1 MB is visibly degraded.

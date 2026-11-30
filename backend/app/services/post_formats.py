@@ -12,7 +12,8 @@ Post Format at all and return an empty list.
 A selectable format is not necessarily publishable yet: ``carousel`` and
 ``multi_image`` are selectable from Story 28.2 so a user can build the ordered
 media selection; carousel publishes from Story 28.3, X multi_image from 28.4,
-LinkedIn multi_image from 28.5, and Instagram story from 28.6. Until a future format is listed in
+LinkedIn multi_image from 28.5, Instagram story from 28.6, and Facebook Page
+story from 28.7. Until a future format is listed in
 ``PUBLISHABLE_FORMATS_BY_PLATFORM``, the publish and schedule gate rejects it
 and the dispatcher marks the leg failed, so it is never silently published as
 a feed post.
@@ -25,7 +26,7 @@ VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
     Platform.x.value: [PostFormat.feed, PostFormat.poll, PostFormat.thread, PostFormat.multi_image],
     Platform.linkedin.value: [PostFormat.feed, PostFormat.multi_image],
     Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story],
-    Platform.facebook_page.value: [PostFormat.feed],
+    Platform.facebook_page.value: [PostFormat.feed, PostFormat.story],
     Platform.threads.value: [PostFormat.feed],
 }
 
@@ -39,8 +40,8 @@ MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
 
 # Formats the dispatcher can actually publish today, per platform. Feed
 # everywhere, X poll and thread, Instagram carousel (Story 28.3), X multi_image
-# (Story 28.4), LinkedIn multi_image (Story 28.5), and Instagram story
-# (Story 28.6). A new selectable format
+# (Story 28.4), LinkedIn multi_image (Story 28.5), Instagram story
+# (Story 28.6), and Facebook Page story (Story 28.7). A new selectable format
 # joins this map together with its registry step and dispatcher branch.
 PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     Platform.x.value: frozenset(
@@ -48,7 +49,7 @@ PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     ),
     Platform.linkedin.value: frozenset({PostFormat.feed, PostFormat.multi_image}),
     Platform.instagram.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.story}),
-    Platform.facebook_page.value: frozenset({PostFormat.feed}),
+    Platform.facebook_page.value: frozenset({PostFormat.feed, PostFormat.story}),
     Platform.threads.value: frozenset({PostFormat.feed}),
 }
 
@@ -79,6 +80,7 @@ _MEDIA_POST_SUBJECTS: dict[tuple[str, str], str] = {
     (Platform.x.value, PostFormat.multi_image.value): "An X Multi-image post",
     (Platform.linkedin.value, PostFormat.multi_image.value): "A LinkedIn Multi-image post",
     (Platform.instagram.value, PostFormat.story.value): "An Instagram Story",
+    (Platform.facebook_page.value, PostFormat.story.value): "A Facebook Story",
 }
 
 

@@ -332,6 +332,39 @@ async def instagram_story_step(
     raise ValueError(f"unknown instagram story step action: {action}")
 
 
+@register_step(Platform.facebook_page.value, PostFormat.story)
+async def facebook_story_step(
+    action: str,
+    access_token: str,
+    page_id: str,
+    image_url: Optional[str] = None,
+    photo_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of a Facebook Page photo Story publish (Story 28.7).
+
+    One registered step per ``(facebook_page, story)`` dispatching on
+    ``action``, each action ONE thin integration call:
+
+    - ``photo``: upload ``image_url`` to the Page unpublished; the ref is the photo id.
+    - ``publish``: post ``photo_id`` to ``/{page-id}/photo_stories``; the ref
+      is the Story post id.
+
+    No caption is sent (Page Stories take none). Holds no orchestration or
+    state and writes nothing to ``campaign_posts``.
+    """
+    if action == "photo":
+        if not image_url:
+            raise ValueError("facebook story photo step needs an image_url")
+        ref = await meta_integration.upload_facebook_unpublished_photo(page_id, access_token, image_url)
+        return PublishStepResult(ref=ref)
+    if action == "publish":
+        if not photo_id:
+            raise ValueError("facebook story publish step needs a photo_id")
+        ref = await meta_integration.publish_facebook_photo_story(page_id, access_token, photo_id)
+        return PublishStepResult(ref=ref, extra={"photo_id": photo_id})
+    raise ValueError(f"unknown facebook story step action: {action}")
+
+
 class XMultiImageError(PlatformError):
     """An X Multi-image failure whose ``message`` is already plain language.
 

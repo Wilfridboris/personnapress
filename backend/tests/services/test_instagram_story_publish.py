@@ -604,7 +604,7 @@ async def test_stray_story_row_next_to_active_feed_row_keeps_feed_path():
 # Formats, limits, validation, state
 # ---------------------------------------------------------------------------
 
-def test_story_is_selectable_media_and_publishable_on_instagram_only():
+def test_story_is_selectable_media_and_publishable_on_instagram():
     from app.services.platform_limits import INSTAGRAM_STORY_RANGE, media_count_range
     from app.services.post_formats import (
         available_formats,
@@ -616,7 +616,7 @@ def test_story_is_selectable_media_and_publishable_on_instagram_only():
 
     assert PostFormat.story in available_formats("instagram")
     assert is_format_valid("instagram", "story")
-    assert not is_format_valid("facebook_page", "story")  # Story 28.7
+    assert not is_format_valid("threads", "story")  # Facebook Page joined in Story 28.7
     assert is_media_selection_format("story")
     assert is_format_publishable("instagram", "story")
     assert media_count_range("instagram", "story") is INSTAGRAM_STORY_RANGE

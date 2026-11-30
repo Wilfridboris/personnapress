@@ -742,5 +742,52 @@ describe("SocialPostEditors", () => {
       );
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
     });
+
+    // Story 28.7: the Facebook Page image Story.
+    function facebookStates(postFormat = "feed") {
+      return {
+        posts: [
+          {
+            platform: "facebook_page",
+            post_format: postFormat,
+            available_formats: ["feed", "story"],
+            publishable_formats: ["feed", "story"],
+            locked: false,
+            media_refs: [],
+          },
+        ],
+      };
+    }
+
+    it("offers Story for Facebook and selecting it calls the format endpoint", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(facebookStates() as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ metaContext: { facebook_page: true } });
+
+      const fb = await screen.findByRole("radiogroup", { name: "Post format for Facebook" });
+      fireEvent.click(within(fb).getByRole("radio", { name: "Story" }));
+      await waitFor(() =>
+        expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "facebook_page", "story")
+      );
+      expect(screen.getByLabelText("Facebook post content")).toBeInTheDocument();
+    });
+
+    it("replaces the Facebook post textarea with the manager for a Story", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(facebookStates("story") as never);
+      renderEditors({ metaContext: { facebook_page: true } });
+
+      expect(await screen.findByTestId("media-manager-facebook_page")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Facebook post content")).not.toBeInTheDocument();
+      const section = document.querySelector('[data-social-section="facebook"]');
+      expect(section).not.toBeNull();
+    });
+
+    it("renders the Facebook Story manager read-only for a reviewer", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(facebookStates("story") as never);
+      renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
+
+      expect(await screen.findByTestId("media-manager-facebook_page")).toHaveTextContent("read-only");
+      expect(screen.queryByRole("radiogroup", { name: "Post format for Facebook" })).not.toBeInTheDocument();
+    });
   });
 });

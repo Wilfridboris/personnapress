@@ -14,6 +14,8 @@ human-facing rules a format must satisfy before it can reach a platform:
            text is capped at 1,000 characters, Story 28.3).
   STORY (Story 28.6) -- exactly one image, and no caption or per-image text:
            Stories publish the image only, so text is reported, never dropped.
+           A Facebook Story image must also be a file type Meta accepts
+           (Story 28.7: a WEBP from the pool is blocked, never converted).
 
 The publish gate additionally rejects a selectable format that has no
 publisher yet (``post_formats.is_format_publishable``), so it is never
@@ -46,6 +48,7 @@ from app.db.repositories.media_items import get_media_items_by_ids
 from app.services.platform_limits import (
     HARD_LIMITS,
     count_chars,
+    facebook_story_url_supported,
     image_url_extension,
     linkedin_multi_image_url_supported,
     media_count_range,
@@ -258,12 +261,31 @@ def linkedin_image_format_violations(image_urls: list[str]) -> list[str]:
     return messages
 
 
-async def _linkedin_media_file_violations(db: AsyncSession, campaign_id, media_refs) -> list[str]:
-    """Look up a LinkedIn Multi-image selection and report unsupported image files.
+def facebook_story_image_format_violations(image_urls: list[str]) -> list[str]:
+    """Plain message when a Facebook Story image is a file type Meta refuses (Story 28.7).
 
-    Positions follow ``media_refs``. A malformed ref, a missing item, or a
-    non-image item is skipped here (the publisher reports those with its own
-    plain reason); only known image files are checked.
+    Facebook Page photo Stories take JPG, PNG, GIF, BMP, or TIFF photos, while
+    the media pool also accepts WEBP. PersonnaPress does not convert images.
+    """
+    messages: list[str] = []
+    for url in image_urls:
+        if facebook_story_url_supported(url):
+            continue
+        extension = image_url_extension(url)
+        kind = "a WEBP file" if extension == "webp" else "not a JPG, PNG, GIF, BMP, or TIFF file"
+        messages.append(
+            f"The Story image is {kind}. Facebook Stories accept JPG, PNG, GIF, BMP, "
+            "or TIFF images, so replace it to publish on Facebook."
+        )
+    return messages
+
+
+async def _selection_image_urls(db: AsyncSession, campaign_id, media_refs) -> list[str]:
+    """Resolve a selection to image URLs in ``media_refs`` order.
+
+    A malformed ref, a missing item, or a non-image item yields "" (the
+    publisher reports those with its own plain reason), so only known image
+    files are checked by the file rules.
     """
     ids: list[uuid.UUID | None] = []
     for ref in media_refs or []:
@@ -283,6 +305,12 @@ async def _linkedin_media_file_violations(db: AsyncSession, campaign_id, media_r
             urls.append("")
         else:
             urls.append(item.url or "")
+    return urls
+
+
+async def _linkedin_media_file_violations(db: AsyncSession, campaign_id, media_refs) -> list[str]:
+    """Look up a LinkedIn Multi-image selection and report unsupported image files."""
+    urls = await _selection_image_urls(db, campaign_id, media_refs)
     return linkedin_image_format_violations(urls)
 
 
@@ -291,15 +319,21 @@ async def media_file_violations(
 ) -> list[str]:
     """File-type violations for a leg's media selection (Story 28.5).
 
-    Only LinkedIn Multi-image has a file rule today (JPG, PNG, or GIF). Used by
-    the publish gate and by the composer's post-format state so an unsupported
-    image shows inline before publish. A published leg is never checked.
+    File rules: LinkedIn Multi-image (JPG, PNG, or GIF) and the Facebook Story
+    (JPG, PNG, GIF, BMP, or TIFF, Story 28.7). Used by the publish gate and by
+    the composer's post-format state so an unsupported image shows inline
+    before publish. A published leg is never checked.
     """
     status_value = status.value if hasattr(status, "value") else status
     fmt = post_format.value if hasattr(post_format, "value") else post_format
-    if status_value == "published" or platform != "linkedin" or fmt != PostFormat.multi_image.value:
+    if status_value == "published":
         return []
-    return await _linkedin_media_file_violations(db, campaign_id, media_refs)
+    if platform == "linkedin" and fmt == PostFormat.multi_image.value:
+        return await _linkedin_media_file_violations(db, campaign_id, media_refs)
+    if platform == "facebook_page" and fmt == PostFormat.story.value:
+        urls = await _selection_image_urls(db, campaign_id, media_refs)
+        return facebook_story_image_format_violations(urls)
+    return []
 
 
 def media_count_violation(platform: str, post_format, count: int) -> str | None:
@@ -392,8 +426,9 @@ async def validate_campaign_for_publish(
         messages.extend(
             validate_post(post.platform, post.post_format, post.content, media_refs)
         )
-        # LinkedIn Multi-image takes JPG, PNG, and GIF only (Story 28.5); a WEBP
-        # from the pool blocks the publish here with a plain message.
+        # LinkedIn Multi-image takes JPG, PNG, and GIF only (Story 28.5) and a
+        # Facebook Story JPG, PNG, GIF, BMP, or TIFF (Story 28.7); any other
+        # file from the pool (such as WEBP) blocks the publish here plainly.
         messages.extend(
             await media_file_violations(
                 db, campaign_id, post.platform, post_format, media_refs, status

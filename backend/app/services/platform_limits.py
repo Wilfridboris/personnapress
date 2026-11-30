@@ -102,6 +102,22 @@ INSTAGRAM_STORY_MAX_IMAGE_BYTES = 8 * 1024 * 1024
 INSTAGRAM_STORY_IMAGE_FORMATS: frozenset[str] = frozenset({"jpg", "jpeg"})
 INSTAGRAM_STORY_RECOMMENDED_ASPECT_RATIO = (9, 16)
 
+# Facebook Page photo Story (Story 28.7). Verified 2026-11-30 against Meta's
+# Page Stories API guide (https://developers.facebook.com/docs/page-stories-api):
+# upload the photo to ``/{page-id}/photos`` with ``published=false``, then
+# ``POST /{page-id}/photo_stories`` with ``photo_id``. One photo per Story and
+# no caption parameter. Photo files: .jpeg, .bmp, .png, .gif, .tiff, at most
+# 10 MB (Meta suggests keeping a PNG under 1 MB to avoid pixelation). The
+# 9:16 ratio in that guide applies to video Stories only.
+FACEBOOK_STORY_RANGE = MediaCountRange(min_items=1, max_items=1)
+FACEBOOK_STORY_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+FACEBOOK_STORY_RECOMMENDED_MAX_PNG_BYTES = 1 * 1024 * 1024
+# By URL extension. The media pool also accepts WEBP, which this list does not
+# include, so a WEBP Story image is blocked before publish (never converted).
+FACEBOOK_STORY_IMAGE_FORMATS: frozenset[str] = frozenset(
+    {"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff"}
+)
+
 # Media count range per (platform, post_format) for formats that take an ordered
 # media selection. Keys are plain strings so this module stays import-free of
 # the ORM models. Read through ``media_count_range``; never hardcode a range.
@@ -110,6 +126,7 @@ MEDIA_COUNT_RANGES: dict[tuple[str, str], MediaCountRange] = {
     ("x", "multi_image"): X_MULTI_IMAGE_RANGE,
     ("linkedin", "multi_image"): LINKEDIN_MULTI_IMAGE_RANGE,
     ("instagram", "story"): INSTAGRAM_STORY_RANGE,
+    ("facebook_page", "story"): FACEBOOK_STORY_RANGE,
 }
 
 # Media formats that publish the image only: the platform shows no caption and
@@ -117,10 +134,14 @@ MEDIA_COUNT_RANGES: dict[tuple[str, str], MediaCountRange] = {
 # rather than silently dropped (Story 28.6). Each entry carries the plain note
 # shown in place of the caption fields; a key here IS the image-only rule, so
 # the rule and its note cannot drift apart. The ``story`` key is shared by
-# every Story publisher; 28.7 adds ``("facebook_page", "story")`` here.
+# every Story publisher (Instagram 28.6, Facebook Page 28.7).
 MEDIA_TEXT_NOTES: dict[tuple[str, str], str] = {
     ("instagram", "story"): (
         "Instagram Stories do not show a caption or text on the image. "
+        "The Story publishes the image only."
+    ),
+    ("facebook_page", "story"): (
+        "Facebook Stories do not show a caption or text on the image. "
         "The Story publishes the image only."
     ),
 }
@@ -219,6 +240,19 @@ def linkedin_multi_image_url_supported(url: str) -> bool:
     return (
         not extension
         or extension in LINKEDIN_MULTI_IMAGE_FORMATS
+        or extension in _JPEG_EXTENSION_ALIASES
+    )
+
+
+def facebook_story_url_supported(url: str) -> bool:
+    """True unless the URL's extension names a format a Facebook Story refuses (Story 28.7).
+
+    A URL without an extension passes here; Meta reports anything it cannot read.
+    """
+    extension = image_url_extension(url)
+    return (
+        not extension
+        or extension in FACEBOOK_STORY_IMAGE_FORMATS
         or extension in _JPEG_EXTENSION_ALIASES
     )
 

@@ -15,6 +15,8 @@ const FORMAT_LABELS: Record<PostFormat, string> = {
 
 interface FormatSelectorProps {
   platform: string;
+  /** Spoken platform name for the radiogroup label, e.g. "Facebook". Defaults to `platform`. */
+  platformLabel?: string;
   value: PostFormat;
   availableFormats: PostFormat[];
   locked: boolean;
@@ -35,6 +37,7 @@ interface FormatSelectorProps {
  */
 export function FormatSelector({
   platform,
+  platformLabel,
   value,
   availableFormats,
   locked,
@@ -71,7 +74,7 @@ export function FormatSelector({
       </p>
       <div
         role="radiogroup"
-        aria-label={`Post format for ${platform}`}
+        aria-label={`Post format for ${platformLabel ?? platform}`}
         className="flex flex-wrap gap-2"
       >
         {availableFormats.map((format, index) => {

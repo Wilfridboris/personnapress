@@ -49,7 +49,11 @@ from app.services.publish_dispatch import (
     XMultiImageError,
     resolve_step,
 )
-from app.services.pre_publish_validation import linkedin_image_format_violations, validate_post
+from app.services.pre_publish_validation import (
+    facebook_story_image_format_violations,
+    linkedin_image_format_violations,
+    validate_post,
+)
 from app.services.post_formats import (
     available_formats,
     format_not_publishable_message,
@@ -1370,6 +1374,254 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
         return await _fail(_IG_STORY_UNEXPECTED)
 
 
+async def _active_facebook_story_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Facebook Page leg when its ONE active format is story, else None (Story 28.7)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.facebook_page.value, PostFormat.story)
+
+
+# Facebook Page photo Story (Story 28.7). Two steps per Meta's Page Stories API
+# guide: an unpublished photo upload, then ``/{page-id}/photo_stories``. Meta
+# documents no lifetime for an unpublished photo, so an unposted photo older
+# than the same 23-hour window the Instagram containers use is uploaded again
+# rather than trusted (the old one stays unpublished on the Page).
+_FB_STORY_STEP_PREFIX = "fb_story_"
+_FB_STORY_PUBLISH_PREFIX = "fb_story_publish_"
+_FB_STORY_PHOTO_REUSE_WINDOW = timedelta(hours=23)
+
+_FB_STORY_IMAGE_MISSING = "The image in this Facebook Story is no longer available."
+_FB_STORY_NOT_IMAGE = "A Facebook Story can only include an image."
+_FB_STORY_COUNT = "A Facebook Story needs exactly one image."
+_FB_STORY_UNEXPECTED = "Facebook Story publishing failed unexpectedly. Try publishing again."
+_FB_STORY_FORMAT_CHANGED = "This Facebook post is no longer a Story. Review it and publish again."
+_FB_STORY_EXPIRED = "Facebook Page connection expired. Reconnect it in Connections, then publish again."
+_FB_STORY_RATE_LIMITED = (
+    "Facebook is limiting posts to this Page right now. Wait a few minutes, then publish again."
+)
+_FB_STORY_REFUSED = (
+    "Facebook refused this Story. Check that your account can create content on this "
+    "Page and that PersonnaPress still has permission to post to it, then publish again."
+)
+
+
+def _facebook_page_tag(page_id: str) -> str:
+    """Short stable hash of the Page id, embedded in the Story publish step name.
+
+    Lets the publisher tell a Story recorded on THIS Page (never post again)
+    from one recorded on a Page that was disconnected since (post to the new
+    Page). Never the raw id, so step names stay opaque.
+    """
+    return hashlib.sha256(f"fb-page\x1d{page_id}".encode("utf-8")).hexdigest()[:8]
+
+
+def _facebook_story_fingerprint(media_id: str, image_url: str, page_id: str) -> str:
+    """Short stable hash of the Page and the one image (a Story sends no text).
+
+    Embedded in every Facebook Story step name, so a replaced image or a
+    different Page never resumes onto a photo uploaded for the old one.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"{page_id}\x1d{media_id}\x1f{image_url}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_facebook_story_step_calls(
+    *,
+    access_token: str,
+    page_id: str,
+    image: tuple[str, str, Optional[str]],
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a Facebook Page photo Story (Story 28.7).
+
+    ``image`` is ``(media_item_id, image_url, _)``. One ``photo`` step (the
+    unpublished upload) then ``publish`` (fed the photo id through
+    ``refs_from``), named ``fb_story_publish_{page_tag}_{fingerprint}``.
+    Tokens live only in kwargs, never in step names or recorded progress.
+    """
+    media_id, url, _text = image
+    fingerprint = _facebook_story_fingerprint(media_id, url, page_id)
+    base = {"access_token": access_token, "page_id": page_id}
+    photo = f"{_FB_STORY_STEP_PREFIX}photo_{fingerprint}"
+    return [
+        {"name": photo, "kwargs": {**base, "action": "photo", "image_url": url}},
+        {
+            "name": f"{_FB_STORY_PUBLISH_PREFIX}{_facebook_page_tag(page_id)}_{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"photo_id": photo},
+        },
+    ]
+
+
+def prune_facebook_story_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a Facebook Story retry may safely resume from.
+
+    See ``_prune_media_progress``: out-of-plan records are dropped and an
+    unposted photo older than 23 hours is uploaded again; a recorded Story
+    post is never dropped.
+    """
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_FB_STORY_PUBLISH_PREFIX,
+        reuse_window=_FB_STORY_PHOTO_REUSE_WINDOW,
+    )
+
+
+def _facebook_story_permalink_resolver(page_id: str, access_token: str):
+    """Permalink resolver reading the Story's ``url`` from ``/{page-id}/stories`` (Story 28.7)."""
+
+    async def _resolve(post_id: str) -> Optional[str]:
+        return await meta_integration.fetch_facebook_story_url(page_id, access_token, post_id)
+
+    return _resolve
+
+
+def _facebook_story_platform_reason(pe: PlatformError) -> str:
+    """Plain reason for a Meta error on a Facebook Story call."""
+    if pe.status_code == 401:
+        return _FB_STORY_EXPIRED
+    if pe.status_code == 403:
+        return _FB_STORY_REFUSED
+    if pe.status_code == 429:
+        return _FB_STORY_RATE_LIMITED
+    return f"Facebook returned {pe.status_code}: {pe.message}"
+
+
+async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story_leg) -> str:
+    """Publish an active Facebook Page photo Story leg through the resumable engine (Story 28.7).
+
+    Same lock-first shape as the Instagram Story (28.6): returns
+    ``already_published`` for a published snapshot, takes the row lock and
+    validates and publishes the LOCKED row (exactly one image, no caption or
+    image text, a file type Meta accepts), resolves the image from the media
+    pool, stamps a Story post recorded for an earlier plan instead of posting
+    again, prunes stale or out-of-plan progress, then runs
+    ``run_resumable_publish`` with ``build_facebook_story_step_calls``. The
+    engine stamps the Story post id, the Story link from the read-back, and
+    ``published`` on ``campaign_posts``.
+
+    Returns ``"success"``, ``"already_published"``, or a plain failure reason
+    after marking the leg ``failed``. Writes no ``PublishedPost`` row (non-feed
+    format). Tokens are never logged or recorded.
+    """
+    platform = Platform.facebook_page.value
+    fmt = PostFormat.story.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(story_leg):
+        # A live Story is never re-validated or posted again.
+        return "already_published"
+
+    # Lock the row BEFORE validating, so an image swap or text added after the
+    # dispatcher's snapshot is what gets checked and published.
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("Facebook Story blocked campaign=%s: row changed", campaign.id)
+        return _FB_STORY_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else story_leg
+    if _is_published(source):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    try:
+        access_token = creds["page_access_token"]
+        page_id = creds["page_id"]
+        parsed = content_schemas.parse_content(PostFormat.story, content)
+        images, missing = await _resolve_media_images(
+            db,
+            campaign,
+            media_refs,
+            list(parsed.slides or []),
+            missing_reason=_FB_STORY_IMAGE_MISSING,
+            not_image_reason=_FB_STORY_NOT_IMAGE,
+        )
+        if missing is not None:
+            logger.warning("Facebook Story blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+        if len(images) != 1:
+            # Validation guarantees one image; never publish only the first.
+            return await _fail(_FB_STORY_COUNT)
+        file_violations = facebook_story_image_format_violations([images[0][1]])
+        if file_violations:
+            logger.warning("Facebook Story blocked campaign=%s: unsupported file", campaign.id)
+            return await _fail(file_violations[0])
+
+        step_calls = build_facebook_story_step_calls(
+            access_token=access_token, page_id=page_id, image=images[0]
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        resolver = _facebook_story_permalink_resolver(page_id, access_token)
+        # Only a Story recorded on THIS Page counts: after a Page reconnect,
+        # a Story on the old Page must not stop the post to the new one.
+        this_page_prefix = f"{_FB_STORY_PUBLISH_PREFIX}{_facebook_page_tag(page_id)}_"
+        published_elsewhere = [
+            record for record in progress
+            if str(record.get("step", "")).startswith(this_page_prefix)
+            and record.get("step") not in plan_names
+            and record.get("ref")
+        ]
+        if published_elsewhere:
+            # A Story already went live on this Page for an earlier version of
+            # this leg: never post a second one.
+            post_id = published_elsewhere[-1].get("ref")
+            logger.warning(
+                "Facebook Story already published for an earlier plan campaign=%s post_id=%s",
+                campaign.id, post_id,
+            )
+            await _stamp_published_from_earlier_plan(
+                db, campaign, platform=platform, fmt=fmt, content=content,
+                post_id=post_id, permalink_resolver=resolver,
+            )
+            return "already_published"
+        pruned = prune_facebook_story_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.story,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except PlatformError as pe:
+        reason = _facebook_story_platform_reason(pe)
+        logger.error(
+            "Facebook Story publish failed campaign=%s: status=%s %s",
+            campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        return await _fail(reason)
+    except Exception as exc:
+        logger.error(
+            "Facebook Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_FB_STORY_UNEXPECTED)
+
+
 async def _active_leg_with_format(
     db: AsyncSession, campaign_id: UUID, platform: str, post_format: PostFormat
 ) -> Optional[CampaignPost]:
@@ -2551,6 +2803,12 @@ async def dispatch_publish_for_platform(
             )
             await _capture_meta_post(db, campaign, "instagram", media_id, creds["page_access_token"])
         elif platform == "facebook_page":
+            # An active photo Story leg (Story 28.7) routes through the
+            # resumable engine before the legacy feed logic, so it never also
+            # posts to the Page feed.
+            fb_story_leg = await _active_facebook_story_leg(db, campaign_id)
+            if fb_story_leg is not None:
+                return {platform: await _publish_facebook_story(db, campaign, creds, fb_story_leg)}
             resolved_message = campaign.facebook_post or campaign.linkedin_post
             if not (resolved_message or "").strip():
                 logger.debug("dispatch_publish_for_platform: skipping facebook_page (no message) campaign=%s", campaign_id)
@@ -2822,6 +3080,13 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 await _capture_meta_post(db, campaign, "instagram", media_id, creds["page_access_token"])
 
             elif platform == "facebook_page":
+                # An active photo Story leg (Story 28.7) routes through the
+                # resumable engine before the legacy feed logic, so it never
+                # also posts to the Page feed.
+                fb_story_leg = await _active_facebook_story_leg(db, campaign_id)
+                if fb_story_leg is not None:
+                    results[platform] = await _publish_facebook_story(db, campaign, creds, fb_story_leg)
+                    continue
                 resolved_message = campaign.facebook_post or campaign.linkedin_post
                 if not (resolved_message or "").strip():
                     logger.debug("dispatch_publish: skipping facebook_page (no message) campaign=%s", campaign_id)

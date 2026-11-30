@@ -356,6 +356,148 @@ async def publish_facebook_page_post(
     return post_id
 
 
+# Graph API error codes (``error.code``) that Meta usually returns with HTTP 400
+# rather than 401, 403, or 429. Normalized below so callers can map them to
+# plain messages by status: 190 is an expired or invalid token; 10, 200, and
+# 368 are permission or policy refusals; 4, 17, 32, and 613 are rate limits.
+_GRAPH_TOKEN_ERROR_CODES = frozenset({190})
+_GRAPH_PERMISSION_ERROR_CODES = frozenset({10, 200, 368})
+_GRAPH_RATE_LIMIT_ERROR_CODES = frozenset({4, 17, 32, 613})
+
+
+def _graph_error_code(resp: httpx.Response) -> Optional[int]:
+    try:
+        body = resp.json()
+        code = body.get("error", {}).get("code") if isinstance(body, dict) else None
+        return int(code) if code is not None else None
+    except Exception:
+        return None
+
+
+def _facebook_page_error(resp: httpx.Response) -> PlatformError:
+    """Map a failed Facebook Page Story response to a ``PlatformError`` (Story 28.7).
+
+    The status is normalized from the Graph ``error.code`` when present: a
+    token error becomes 401, a permission refusal 403, a rate limit 429, so
+    the publisher can show a plain reason whatever HTTP status Meta used.
+    """
+    code = _graph_error_code(resp)
+    status = resp.status_code
+    if status == 401 or code in _GRAPH_TOKEN_ERROR_CODES:
+        return PlatformError(
+            "facebook_page", 401, "Facebook Page connection expired. Reconnect it in Connections."
+        )
+    if status == 429 or code in _GRAPH_RATE_LIMIT_ERROR_CODES:
+        return PlatformError("facebook_page", 429, "Facebook Page rate limit reached")
+    if status == 403 or code in _GRAPH_PERMISSION_ERROR_CODES:
+        return PlatformError("facebook_page", 403, _extract_error(resp))
+    return PlatformError("facebook_page", status, _extract_error(resp))
+
+
+def _json_dict(resp: httpx.Response) -> dict:
+    """Return a response body as a dict, or {} when it is not a JSON object."""
+    try:
+        body = resp.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+async def upload_facebook_unpublished_photo(
+    page_id: str,
+    page_access_token: str,
+    image_url: str,
+) -> str:
+    """Upload a photo to a Page WITHOUT publishing it. Returns the photo id.
+
+    Story 28.7, step one of a Page photo Story per Meta's Page Stories API
+    guide (checked 2026-11-30): ``POST /{page-id}/photos`` with ``url`` and
+    ``published=false``. No caption is sent (a Story shows none). Needs
+    ``pages_manage_posts``, already granted by the Facebook Login config.
+    """
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{page_id}/photos",
+            data={
+                "url": image_url,
+                "published": "false",
+                "access_token": page_access_token,
+            },
+        )
+    if resp.status_code != 200:
+        raise _facebook_page_error(resp)
+    photo_id = str(_json_dict(resp).get("id", "") or "")
+    if not photo_id:
+        raise PlatformError("facebook_page", 200, "photo upload returned no id")
+    return photo_id
+
+
+async def publish_facebook_photo_story(
+    page_id: str,
+    page_access_token: str,
+    photo_id: str,
+) -> str:
+    """Publish an unpublished Page photo as a Page Story. Returns the Story post id.
+
+    Story 28.7, step two: ``POST /{page-id}/photo_stories`` with ``photo_id``.
+    Meta answers ``{"success": true, "post_id": ...}``.
+    """
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{page_id}/photo_stories",
+            data={"photo_id": photo_id, "access_token": page_access_token},
+        )
+    if resp.status_code != 200:
+        raise _facebook_page_error(resp)
+    body = _json_dict(resp)
+    post_id = body.get("post_id", "") or ""
+    if body.get("success") is False or not post_id:
+        raise PlatformError("facebook_page", 200, "photo_stories returned no post id")
+    return str(post_id)
+
+
+# Pages of ``/{page-id}/stories`` read when looking for a just-published Story.
+_FACEBOOK_STORY_READBACK_MAX_PAGES = 3
+
+
+async def fetch_facebook_story_url(
+    page_id: str, page_access_token: str, post_id: str
+) -> Optional[str]:
+    """Best-effort read of a published Page Story's link. Returns None on any failure.
+
+    Story 28.7. Meta's guide reads Stories back with ``GET /{page-id}/stories``;
+    each entry carries ``post_id`` and ``url`` (there is no ``permalink``
+    field), so the entry whose ``post_id`` matches gives the link. Follows
+    ``paging.next`` for at most ``_FACEBOOK_STORY_READBACK_MAX_PAGES`` pages
+    (a fresh Story is normally on the first one).
+    """
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{META_GRAPH_BASE}/{page_id}/stories",
+                params={"fields": "post_id,url", "access_token": page_access_token},
+            )
+            for page_number in range(_FACEBOOK_STORY_READBACK_MAX_PAGES):
+                if resp.status_code != 200:
+                    logger.warning(
+                        "fetch_facebook_story_url non-200 status=%s post_id=%s", resp.status_code, post_id
+                    )
+                    return None
+                body = _json_dict(resp)
+                for entry in body.get("data", []) or []:
+                    if isinstance(entry, dict) and str(entry.get("post_id", "")) == str(post_id):
+                        return entry.get("url") or None
+                paging = body.get("paging")
+                next_url = paging.get("next") if isinstance(paging, dict) else None
+                if not next_url or page_number == _FACEBOOK_STORY_READBACK_MAX_PAGES - 1:
+                    break
+                resp = await client.get(next_url)
+        logger.warning("fetch_facebook_story_url story not listed post_id=%s", post_id)
+    except Exception:
+        logger.warning("fetch_facebook_story_url failed for post_id=%s", post_id, exc_info=True)
+    return None
+
+
 async def publish_threads_post(
     threads_user_id: str,
     user_access_token: str,

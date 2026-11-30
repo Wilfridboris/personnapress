@@ -166,6 +166,10 @@ export const SocialPostEditors = forwardRef<
   const linkedinIsMedia = isMediaPostFormat(linkedinFormatState?.post_format);
   const instagramFormatState = formatStateFor("instagram");
   const instagramIsMedia = isMediaPostFormat(instagramFormatState?.post_format);
+  // Facebook Page image Story (Story 28.7) is a media format edited in the
+  // Media Items manager, like the Instagram Story.
+  const facebookFormatState = formatStateFor("facebook_page");
+  const facebookIsMedia = isMediaPostFormat(facebookFormatState?.post_format);
 
   // Clear local X feed state when the X format switches away from feed so stale
   // feed text is never re-patched to the legacy `x_post` column on approve
@@ -572,36 +576,60 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="facebook">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor="facebook-post"
+              htmlFor={facebookIsMedia ? undefined : "facebook-post"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="facebook_page" className="size-3" color="mono" aria-hidden="true" />
               Facebook
             </label>
           </div>
-          <textarea
-            id="facebook-post"
-            value={facebookPost}
-            onChange={(e) => {
-              setFacebookPost(e.target.value);
-              setIsDirty(true);
-            }}
-            onInput={(e) => autoResize(e.currentTarget)}
-            disabled={readOnly}
-            aria-label="Facebook post content"
-            aria-describedby={!readOnly ? "facebook-post-counter" : undefined}
-            className={textareaBase}
-            placeholder="Facebook post..."
-          />
-          {!readOnly && (
-            <span
-              id="facebook-post-counter"
-              className={`text-xs font-mono mt-1 block ${fbOverLimit ? "text-[#8B0000]" : fbAtDanger ? "text-danger" : "text-graphite"}`}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {fbCount} / {FACEBOOK_LIMIT}
-            </span>
+          {!readOnly && facebookFormatState && (
+            <FormatSelector
+              platform="facebook_page"
+              platformLabel="Facebook"
+              value={facebookFormatState.post_format}
+              availableFormats={facebookFormatState.available_formats}
+              publishableFormats={facebookFormatState.publishable_formats}
+              locked={facebookFormatState.locked}
+              disabled={setPostFormatMutation.isPending}
+              onSelect={(format) => handleSelectFormat("facebook_page", format)}
+            />
+          )}
+          {facebookIsMedia && facebookFormatState ? (
+            <MediaItemsManager
+              campaignId={campaignId}
+              platform="facebook_page"
+              platformLabel="Facebook"
+              formatState={facebookFormatState}
+              readOnly={readOnly}
+            />
+          ) : (
+            <>
+              <textarea
+                id="facebook-post"
+                value={facebookPost}
+                onChange={(e) => {
+                  setFacebookPost(e.target.value);
+                  setIsDirty(true);
+                }}
+                onInput={(e) => autoResize(e.currentTarget)}
+                disabled={readOnly}
+                aria-label="Facebook post content"
+                aria-describedby={!readOnly ? "facebook-post-counter" : undefined}
+                className={textareaBase}
+                placeholder="Facebook post..."
+              />
+              {!readOnly && (
+                <span
+                  id="facebook-post-counter"
+                  className={`text-xs font-mono mt-1 block ${fbOverLimit ? "text-[#8B0000]" : fbAtDanger ? "text-danger" : "text-graphite"}`}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {fbCount} / {FACEBOOK_LIMIT}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}
