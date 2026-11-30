@@ -57,6 +57,7 @@ from app.services.platform_limits import (
     DOCUMENT_MAX_TITLE_CHARS,
     DOCUMENT_SLIDE_RANGE,
     HARD_LIMITS,
+    INSTAGRAM_STORY_IMAGE_FORMATS,
     count_chars,
     facebook_story_url_supported,
     image_url_extension,
@@ -390,6 +391,49 @@ async def media_file_violations(
         urls = await _selection_image_urls(db, campaign_id, media_refs)
         return facebook_story_image_format_violations(urls)
     return []
+
+
+_EXTENSION_LABELS = {"png": "PNG", "webp": "WEBP", "gif": "GIF", "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}
+
+
+def instagram_jpeg_warnings(image_urls: list[str], *, single_image: bool) -> list[str]:
+    """Non-blocking notes for Instagram Carousel and Story images that are not JPEG (FN-8).
+
+    Instagram documents JPEG only for carousel children and Stories, but
+    generated images are PNG and the feed path has always sent PNG; whether
+    Meta refuses them is an open live-verification question. So these never
+    block publishing: they only warn. A blank URL (missing or non-image item)
+    is reported elsewhere.
+    """
+    warnings: list[str] = []
+    for index, url in enumerate(image_urls, start=1):
+        if not url:
+            continue
+        extension = image_url_extension(url)
+        if extension in INSTAGRAM_STORY_IMAGE_FORMATS:
+            continue
+        label = _EXTENSION_LABELS.get(extension, extension.upper() if extension else "")
+        thing = f"This {label}" if label else "This image"
+        if single_image:
+            warnings.append(f"Instagram asks for JPEG images. {thing} may be refused.")
+        else:
+            kind = f"a {label}" if label else "not a JPEG"
+            warnings.append(f"Instagram asks for JPEG images. Image {index} is {kind} and may be refused.")
+    return warnings
+
+
+async def media_file_warnings(
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, status=None
+) -> list[str]:
+    """Non-blocking file notes for a leg's media selection (FN-8); never part of the gate."""
+    status_value = status.value if hasattr(status, "value") else status
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    if status_value == "published" or platform != "instagram":
+        return []
+    if fmt not in (PostFormat.carousel.value, PostFormat.story.value):
+        return []
+    urls = await _selection_image_urls(db, campaign_id, media_refs)
+    return instagram_jpeg_warnings(urls, single_image=fmt == PostFormat.story.value)
 
 
 def media_count_violation(platform: str, post_format, count: int) -> str | None:

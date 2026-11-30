@@ -1460,3 +1460,37 @@ async def test_image_entry_points_sync_new_url_into_pool(entry):
     assert ensure.await_args.kwargs["url"] == _NEW_URL
     assert ensure.await_args.kwargs["campaign_id"] == campaign.id
     assert ensure.await_args.kwargs["client_id"] == campaign.client_id
+
+
+@pytest.mark.parametrize(
+    "urls,single,expected",
+    [
+        (["https://s/a.jpg", "https://s/b.JPEG"], False, []),
+        (["https://s/a.jpg", "https://s/b.png"], False,
+         ["Instagram asks for JPEG images. Image 2 is a PNG and may be refused."]),
+        (["https://s/a.webp"], False, ["Instagram asks for JPEG images. Image 1 is a WEBP and may be refused."]),
+        (["https://s/a.png"], True, ["Instagram asks for JPEG images. This PNG may be refused."]),
+        ([""], True, []),
+    ],
+)
+def test_instagram_jpeg_warnings_never_block(urls, single, expected):
+    """FN-8: non-JPEG Instagram Carousel and Story images get a warning, not a block."""
+    from app.services.pre_publish_validation import instagram_jpeg_warnings
+
+    assert instagram_jpeg_warnings(urls, single_image=single) == expected
+
+
+@pytest.mark.asyncio
+async def test_post_format_state_carries_instagram_warnings_without_blocking():
+    from app.routers.campaigns import build_post_format_state
+    from app.services.post_formats import available_formats
+
+    ids = [uuid.uuid4(), uuid.uuid4()]
+    leg = _cp("instagram", "carousel", [str(i) for i in ids], {"caption": "c"})
+    state = build_post_format_state(
+        "instagram", available_formats("instagram"), leg,
+        extra_warnings=["Instagram asks for JPEG images. Image 2 is a PNG and may be refused."],
+    )
+    assert state.validation.valid is True
+    assert state.validation.messages == []
+    assert state.validation.warnings == ["Instagram asks for JPEG images. Image 2 is a PNG and may be refused."]

@@ -46,7 +46,11 @@ from app.db.repositories.media_items import (
 )
 from app.db.repositories.models import Campaign, CampaignPostStatus, PostFormat
 from app.db.repositories.platform_connections import get_connections_for_client
-from app.routers.campaigns import build_post_format_state, post_format_file_messages
+from app.routers.campaigns import (
+    build_post_format_state,
+    post_format_file_messages,
+    post_format_file_warnings,
+)
 from app.integrations import supabase_storage
 from app.routers.images import BUCKET as IMAGE_BUCKET, read_validated_image, store_validated_image
 from app.schemas.campaign import (
@@ -361,4 +365,5 @@ async def set_post_media_selection(
     return build_post_format_state(
         platform, options, leg,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, leg),
+        extra_warnings=await post_format_file_warnings(db, campaign_id, platform, leg),
     )

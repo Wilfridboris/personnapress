@@ -81,7 +81,7 @@ from app.services.post_formats import (
     is_media_selection_format,
     platform_display_name,
 )
-from app.services.pre_publish_validation import media_file_violations, validate_post
+from app.services.pre_publish_validation import media_file_violations, media_file_warnings, validate_post
 
 _logger = logging.getLogger(__name__)
 from app.services.publishing import resolve_platform_text
@@ -675,6 +675,20 @@ async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, pl
         return []
 
 
+async def post_format_file_warnings(db: AsyncSession, campaign_id: uuid.UUID, platform: str, row) -> list[str]:
+    """Non-blocking file notes for a media leg (FN-8), best effort."""
+    if row is None:
+        return []
+    try:
+        return await media_file_warnings(
+            db, campaign_id, platform, row.post_format,
+            row.media_refs if isinstance(row.media_refs, list) else [], row.status,
+        )
+    except Exception:
+        _logger.warning("post-format file warning check failed campaign=%s platform=%s", campaign_id, platform, exc_info=True)
+        return []
+
+
 def _is_after(first: Optional[str], second: Optional[str]) -> bool:
     """True when ISO time ``first`` is later than ``second`` (naive values read as UTC)."""
     def _parse(value):
@@ -785,6 +799,7 @@ def build_post_format_state(
     job_id: Optional[uuid.UUID] = None,
     include_validation: bool = True,
     extra_messages: Optional[list[str]] = None,
+    extra_warnings: Optional[list[str]] = None,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
 
@@ -816,7 +831,7 @@ def build_post_format_state(
             + list(extra_messages or [])
             + _document_messages(document, row)
         )
-        validation = PostValidation(valid=not messages, messages=messages)
+        validation = PostValidation(valid=not messages, messages=messages, warnings=list(extra_warnings or []))
     return CampaignPostFormatState(
         platform=platform,
         post_format=active,
@@ -892,6 +907,7 @@ async def get_campaign_post_formats(
             build_post_format_state(
                 platform, options, row, job_id=job_id,
                 extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
+                extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
             )
         )
 
@@ -1040,6 +1056,7 @@ async def set_campaign_post_format(
     return build_post_format_state(
         platform, options, row, job_id=job_id,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
+        extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
     )
 
 
@@ -1188,4 +1205,5 @@ async def regenerate_campaign_document(
     return build_post_format_state(
         platform, options, row, job_id=job_id,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
+        extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
     )

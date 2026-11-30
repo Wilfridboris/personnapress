@@ -114,6 +114,9 @@ class PostValidation(BaseModel):
     """
     valid: bool
     messages: list[str]
+    # Non-blocking notes (FN-8): shown on the readiness panel, never block
+    # publishing and never change ``valid``.
+    warnings: list[str] = []
 
 
 class MediaLimits(BaseModel):
