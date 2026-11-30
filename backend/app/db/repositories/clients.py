@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy import and_, case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.repositories.campaigns import delete_campaign_children
 from app.db.repositories.models import Campaign, Client, GenerationLog, Job, PlatformConnection
 
 
@@ -120,6 +121,10 @@ async def delete_client(
     await session.execute(
         delete(PlatformConnection).where(PlatformConnection.client_id == client_id)
     )
+
+    # Delete the rows that reference those campaigns without a cascade
+    # (published_posts and their metrics, campaign_posts, media_items).
+    await delete_campaign_children(session, campaign_ids)
 
     # Delete campaigns
     await session.execute(delete(Campaign).where(Campaign.client_id == client_id))

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.connection import async_session_factory
+from app.db.repositories.campaigns import delete_campaign_children
 from app.db.repositories.models import (
     Campaign, Client, GenerationLog, Job, PlatformConnection, Subscription, User,
 )
@@ -130,6 +131,8 @@ async def _delete_user_data(db: AsyncSession, user_id) -> list:
             await db.execute(
                 Job.__table__.delete().where(Job.campaign_id.in_(campaign_ids))
             )
+            # Rich-media rows reference campaigns without a cascade.
+            await delete_campaign_children(db, campaign_ids)
         await db.execute(
             Campaign.__table__.delete().where(Campaign.client_id.in_(client_ids))
         )

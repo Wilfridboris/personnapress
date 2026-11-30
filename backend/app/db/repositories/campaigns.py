@@ -2,10 +2,39 @@ import uuid
 from datetime import datetime
 from typing import Optional, Sequence
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from app.db.repositories.models import Campaign, utcnow
+from app.db.repositories.models import (
+    Campaign,
+    CampaignPost,
+    MediaItem,
+    PostMetric,
+    PublishedPost,
+    utcnow,
+)
+
+
+async def delete_campaign_children(session: AsyncSession, campaign_ids: Sequence[uuid.UUID]) -> None:
+    """Delete the rich-media rows that reference these Campaigns, in FK order.
+
+    ``post_metrics`` (references ``published_posts``), then ``published_posts``,
+    ``campaign_posts``, and ``media_items``. None of these foreign keys cascade,
+    so a Campaign delete fails without this. Explicit ordered deletes in the
+    service (not ``ON DELETE CASCADE``): every delete path already runs inside
+    one transaction that collects the Campaign ids first, so the stored files
+    (rendered LinkedIn Document PDFs) are still removed after the commit, and
+    no schema migration is needed. Runs in the caller's transaction; no commit.
+    """
+    ids = list(campaign_ids)
+    if not ids:
+        return
+    published_ids = select(PublishedPost.id).where(PublishedPost.campaign_id.in_(ids))
+    await session.execute(delete(PostMetric).where(PostMetric.published_post_id.in_(published_ids)))
+    await session.execute(delete(PublishedPost).where(PublishedPost.campaign_id.in_(ids)))
+    await session.execute(delete(CampaignPost).where(CampaignPost.campaign_id.in_(ids)))
+    await session.execute(delete(MediaItem).where(MediaItem.campaign_id.in_(ids)))
 
 
 async def create_campaign(
