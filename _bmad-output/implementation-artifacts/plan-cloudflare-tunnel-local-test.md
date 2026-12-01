@@ -1,6 +1,6 @@
 # Plan: Cloudflare Tunnel for local publishing tests
 
-Date: 2026-12-01. Status: Cloudflare items created on 2026-12-01 with the owner's approval (see "Created" below). Local settings are done. The tunnel has not been run; the owner's token, callback addresses and test accounts are still to do.
+Date: 2026-12-01. Status: Cloudflare items created on 2026-12-01 with the owner's approval (see "Created" below). Local settings are done. 
 
 ## Goal
 
@@ -25,6 +25,13 @@ Let Instagram, Facebook and Threads fetch test media from the local machine, and
 - CNAME records `app` and `media`, proxied.
 
 Checked from outside with the tunnel stopped: `app` (page, API, callback, forged header) goes to the login; `media` answers 403 for every other path, method and path trick, and a tunnel error (530) for allowed public paths; other names do not resolve. `personnapress.com`: 15 records, none changed. Not checked yet: the owner's login, and everything that needs the tunnel running.
+
+## Checked with the tunnel running (2026-12-01)
+
+- Media: video range 206, video HEAD, image and PDF 200. Refused: every Storage API, REST and auth path and every write, also with the local service key; path tricks 403; double slashes 404 at the tunnel.
+- App: every page, API route, callback, documentation path, forged login header and forged cookie goes to the Cloudflare login; nothing reached the API log.
+- `cloudflared` runs by hand, not as a service; two connections. Windows Firewall is on, the network is Public, and no inbound rule named for Docker exists.
+- Not checked yet: the owner's login, the app and uploads behind it, and a real recording-audio object (none is stored; its path is refused).
 
 ## Design
 
