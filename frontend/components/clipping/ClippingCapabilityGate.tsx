@@ -28,6 +28,11 @@ interface ClippingCapabilityGateProps {
   children: (support: Exclude<ClippingSupport, { status: "unsupported" }>) => ReactNode;
   /** Read once per check; a new function on each render does not re-run it. */
   detect?: DetectClippingSupport;
+  /**
+   * Shown under the capability message on an unsupported browser or phone
+   * (Story 31.12: read-only information such as the transcript stays usable).
+   */
+  renderUnsupported?: (support: Extract<ClippingSupport, { status: "unsupported" }>) => ReactNode;
 }
 
 type GateState =
@@ -42,6 +47,7 @@ type GateState =
 export function ClippingCapabilityGate({
   children,
   detect = detectBrowserClippingSupport,
+  renderUnsupported,
 }: ClippingCapabilityGateProps) {
   const [state, setState] = useState<GateState>({ phase: "checking" });
   const [attempt, setAttempt] = useState(0);
@@ -64,26 +70,44 @@ export function ClippingCapabilityGate({
     };
   }, [attempt]);
 
-  if (state.phase === "checking") {
-    return (
-      <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
-        Checking this browser for video editing support.
-      </p>
-    );
-  }
+  // One live region that stays mounted through the whole check, so the result
+  // that replaces the checking line is announced too (31.7 deferral): screen
+  // readers do not announce a live region that is inserted with its text.
+  const checking = state.phase === "checking";
+  const unsupported = state.phase === "done" && state.support.status === "unsupported" ? state.support : null;
+  const live = (
+    <p role="status" aria-live="polite" className={checking ? "font-mono text-sm text-graphite" : "sr-only"}>
+      {checking
+        ? "Checking this browser for video editing support."
+        : unsupported
+          ? "Check finished: video editing is not available here. The reason is below."
+          : ""}
+    </p>
+  );
 
-  const { support } = state;
-  if (support.status === "unsupported") {
+  if (checking) return <>{live}</>;
+
+  if (unsupported) {
     return (
-      <ClippingCapabilityMessage
-        support={support}
-        focusOnMount={attempt > 0}
-        onRetry={() => {
-          setState({ phase: "checking" });
-          setAttempt((n) => n + 1);
-        }}
-      />
+      <>
+        {live}
+        <ClippingCapabilityMessage
+          support={unsupported}
+          focusOnMount={attempt > 0}
+          onRetry={() => {
+            setState({ phase: "checking" });
+            setAttempt((n) => n + 1);
+          }}
+        />
+        {renderUnsupported?.(unsupported)}
+      </>
     );
   }
-  return <>{children(support)}</>;
+  const { support } = state as { phase: "done"; support: Exclude<ClippingSupport, { status: "unsupported" }> };
+  return (
+    <>
+      {live}
+      {children(support)}
+    </>
+  );
 }

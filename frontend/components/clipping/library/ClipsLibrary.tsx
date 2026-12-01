@@ -1,0 +1,313 @@
+"use client";
+
+import { useId, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Clapperboard, FileVideo, Trash2 } from "lucide-react";
+import { clientsApi } from "@/lib/api";
+import { recordingsApi as defaultRecordingsApi, type RecordingsApi, type SourceRecording } from "@/lib/clipping/recordingsApi";
+import type { ClippingUsageApi } from "@/lib/clipping/usageApi";
+import type { OpenRecordingResult } from "@/lib/clipping/openRecording";
+import {
+  clipCountsLine,
+  formatCreatedDate,
+  formatRecordingDuration,
+  recordingStatusText,
+} from "@/lib/clipping/library";
+import { clearSessionFile, setSessionFile } from "@/lib/clipping/sessionFiles";
+import { clipsRecordingHref } from "@/lib/routes";
+import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
+import { ClippingUsage } from "../ClippingUsage";
+import { OpenRecording, type CreateMediaRunner } from "../OpenRecording";
+
+export const recordingsQueryKey = (clientId: string) => ["clip-recordings", clientId] as const;
+
+const BUTTON =
+  "inline-flex min-h-11 items-center justify-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
+const TONE: Record<string, string> = {
+  neutral: "border-ink text-ink",
+  working: "border-ink bg-[#FFF1B8] text-ink",
+  done: "border-ink bg-ink text-white",
+  problem: "border-[#B42318] text-[#B42318]",
+};
+
+export interface ClipsLibraryProps {
+  clientId: string;
+  /** Reads the Client's name for the heading (tests inject a fake). */
+  loadClient?: (clientId: string) => Promise<{ name: string }>;
+  api?: RecordingsApi;
+  usageApi?: ClippingUsageApi;
+  detect?: DetectClippingSupport;
+  createRunner?: CreateMediaRunner;
+  fingerprint?: (file: Blob) => Promise<string>;
+}
+
+/**
+ * The Clips library of a Client (Story 31.12): open a new recording, see each
+ * recording with its status and clip counts, open or delete it, and the plan
+ * usage. The list is readable on any device; opening a file needs the
+ * desktop editor (the capability gate shows the message elsewhere, D-5).
+ */
+export function ClipsLibrary({
+  clientId,
+  loadClient = clientsApi.get,
+  api = defaultRecordingsApi,
+  usageApi,
+  detect,
+  createRunner,
+  fingerprint,
+}: ClipsLibraryProps) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const listHeadingId = useId();
+  const [usageKey, setUsageKey] = useState(0);
+  const clientQuery = useQuery({
+    queryKey: ["client", clientId],
+    queryFn: () => loadClient(clientId),
+    staleTime: 5 * 60_000,
+  });
+  const clientName = clientQuery.data?.name ?? null;
+  const query = useQuery({
+    queryKey: recordingsQueryKey(clientId),
+    queryFn: () => api.list(clientId),
+    staleTime: 15_000,
+  });
+
+  const onOpened = (result: OpenRecordingResult, file: File) => {
+    setSessionFile(result.recording.id, file);
+    setUsageKey((n) => n + 1);
+    void queryClient.invalidateQueries({ queryKey: recordingsQueryKey(clientId) });
+    const href = clipsRecordingHref(clientId, result.recording.id);
+    if (href) router.push(href);
+  };
+
+  const recordings = query.data?.items ?? [];
+
+  return (
+    <div className="min-w-0 space-y-10">
+      <header className="min-w-0">
+        <p className="font-mono text-xs uppercase tracking-widest text-graphite">
+          {clientName ? <span className="break-words">{clientName}</span> : "Client"}
+        </p>
+        <h1 className="mt-1 font-serif text-[2.25rem] font-bold leading-tight tracking-[-0.01em] text-ink text-balance">
+          Clips
+        </h1>
+        <p className="mt-2 max-w-2xl text-sm text-graphite text-pretty">
+          Turn a long recording into short vertical clips. The video stays on your computer; only its sound is
+          sent for transcription.
+        </p>
+      </header>
+
+      <div className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        <div className="min-w-0">
+          <ClippingCapabilityGate detect={detect}>
+            {() => (
+              <OpenRecording
+                clientId={clientId}
+                onOpened={onOpened}
+                api={api}
+                usageApi={usageApi}
+                createRunner={createRunner}
+                fingerprint={fingerprint}
+              />
+            )}
+          </ClippingCapabilityGate>
+        </div>
+        <div className="min-w-0">
+          <ClippingUsage api={usageApi} refreshKey={usageKey} />
+        </div>
+      </div>
+
+      <section aria-labelledby={listHeadingId} className="min-w-0">
+        <h2 id={listHeadingId} className="text-xl font-semibold tracking-tight text-ink">
+          Recordings
+        </h2>
+        <div className="mt-4">
+          {query.isPending ? (
+            <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
+              Loading recordings.
+            </p>
+          ) : query.isError ? (
+            <div role="alert" className="border-[1.5px] border-ink bg-white p-4">
+              <p className="text-sm text-ink">The recordings could not be loaded. Check your connection and try again.</p>
+              <button type="button" className={`${BUTTON} mt-3 bg-white hover:bg-[#FFF1B8]`} onClick={() => void query.refetch()}>
+                Try again
+              </button>
+            </div>
+          ) : recordings.length === 0 ? (
+            <div className="border-[1.5px] border-dashed border-ink bg-white p-6">
+              <Clapperboard className="size-6 text-ink" aria-hidden="true" />
+              <p className="mt-3 text-sm font-medium text-ink">No recordings yet.</p>
+              <p className="mt-1 text-sm text-graphite text-pretty">
+                Open a podcast, webinar or call recording above. Its clips will be listed here.
+              </p>
+            </div>
+          ) : (
+            <ul className="grid min-w-0 gap-4" aria-busy={query.isFetching || undefined}>
+              {recordings.map((recording) => (
+                <RecordingRow
+                  key={recording.id}
+                  clientId={clientId}
+                  recording={recording}
+                  api={api}
+                  onDeleted={() => {
+                    clearSessionFile(recording.id);
+                    queryClient.setQueryData<{ items: SourceRecording[] }>(recordingsQueryKey(clientId), (old) =>
+                      old ? { items: old.items.filter((r) => r.id !== recording.id) } : old,
+                    );
+                    void queryClient.invalidateQueries({ queryKey: recordingsQueryKey(clientId) });
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function RecordingRow({
+  clientId,
+  recording,
+  api,
+  onDeleted,
+}: {
+  clientId: string;
+  recording: SourceRecording;
+  api: RecordingsApi;
+  onDeleted: () => void;
+}) {
+  const titleId = useId();
+  const confirmId = useId();
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const keepButtonRef = useRef<HTMLButtonElement>(null);
+  const status = recordingStatusText(recording);
+  const href = clipsRecordingHref(clientId, recording.id);
+  const created = formatCreatedDate(recording.created_at);
+
+  const startConfirm = () => {
+    setError(null);
+    setConfirming(true);
+    // Focus the safe choice first.
+    requestAnimationFrame(() => keepButtonRef.current?.focus());
+  };
+  const cancel = () => {
+    setConfirming(false);
+    requestAnimationFrame(() => deleteButtonRef.current?.focus());
+  };
+  const confirmDelete = async () => {
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.remove(clientId, recording.id);
+      onDeleted();
+    } catch {
+      setError("The recording could not be deleted. Try again.");
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <li
+      aria-labelledby={titleId}
+      className="min-w-0 border-[1.5px] border-ink bg-white p-4 shadow-[4px_4px_0px_#111111] sm:p-5"
+    >
+      <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-start gap-3">
+            <FileVideo className="mt-0.5 size-5 shrink-0 text-ink" aria-hidden="true" />
+            <h3 id={titleId} className="min-w-0 break-words text-base font-semibold text-ink [overflow-wrap:anywhere]">
+              {href ? (
+                <Link
+                  href={href}
+                  className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                >
+                  {recording.file_name}
+                </Link>
+              ) : (
+                recording.file_name
+              )}
+            </h3>
+          </div>
+          <p className="mt-1 font-mono text-xs text-graphite">
+            {formatRecordingDuration(recording.duration_seconds)}
+            {created ? ` · Added ${created}` : ""}
+          </p>
+          <p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+            <span className={`inline-flex items-center border-[1.5px] px-2 py-0.5 font-mono text-xs ${TONE[status.tone]}`}>
+              {status.label}
+            </span>
+            <span className="text-graphite">{clipCountsLine(recording.clip_counts)}</span>
+          </p>
+          {status.detail && <p className="mt-2 text-sm text-graphite text-pretty">{status.detail}</p>}
+        </div>
+        {!confirming && (
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {href && (
+              <Link href={href} className={`${BUTTON} bg-ink text-white hover:bg-[#333333]`} aria-describedby={titleId}>
+                Open
+              </Link>
+            )}
+            <button
+              ref={deleteButtonRef}
+              type="button"
+              className={`${BUTTON} bg-white hover:bg-[#FFF1B8]`}
+              onClick={startConfirm}
+              aria-describedby={titleId}
+            >
+              <Trash2 className="size-4" aria-hidden="true" />
+              Delete
+            </button>
+          </div>
+        )}
+      </div>
+      {confirming && (
+        <div
+          role="group"
+          aria-labelledby={confirmId}
+          className="mt-4 border-t-[1.5px] border-ink pt-4"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !deleting) {
+              e.stopPropagation();
+              cancel();
+            }
+          }}
+        >
+          <p id={confirmId} className="text-sm text-ink text-pretty">
+            Delete this recording? Its transcript, clips and exported files are deleted too. Campaigns made from its
+            clips keep their video. This cannot be undone.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={`${BUTTON} border-[#B42318] bg-[#B42318] text-white hover:bg-[#8F1C13]`}
+              onClick={() => void confirmDelete()}
+              disabled={deleting}
+            >
+              {deleting ? "Deleting" : "Delete recording"}
+            </button>
+            <button
+              ref={keepButtonRef}
+              type="button"
+              className={`${BUTTON} bg-white hover:bg-[#FFF1B8]`}
+              onClick={cancel}
+              disabled={deleting}
+            >
+              Keep it
+            </button>
+          </div>
+          {error && (
+            <p role="alert" className="mt-2 text-sm text-[#B42318]">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}

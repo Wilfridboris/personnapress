@@ -35,6 +35,7 @@ from app.core.constants import CHOOSE_PLAN_PATH
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clients import get_client
+from app.db.repositories.clips import CLIP_COUNT_KEYS, clip_counts_by_recording
 from app.db.repositories.models import Client, SourceRecording, SourceRecordingStatus, utcnow
 from app.db.repositories.source_transcripts import get_transcript_row
 from app.db.repositories.source_recordings import (
@@ -204,7 +205,15 @@ async def list_client_recordings(
     db: AsyncSession = Depends(get_session),
 ) -> RecordingListResponse:
     await _get_owned_client(client_id, current_user, db)
-    return RecordingListResponse(items=[_response(r) for r in await list_recordings(db, client_id)])
+    recordings = await list_recordings(db, client_id)
+    counts = await clip_counts_by_recording(db, client_id, [r.id for r in recordings])
+    zero = dict.fromkeys(CLIP_COUNT_KEYS, 0)
+    items = []
+    for r in recordings:
+        item = _response(r)
+        item.clip_counts = {**zero, **counts.get(r.id, {})}
+        items.append(item)
+    return RecordingListResponse(items=items)
 
 
 @router.get("/match", response_model=RecordingMatchResponse)

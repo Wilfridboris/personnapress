@@ -149,3 +149,37 @@ describe("ClippingCapabilityGate", () => {
     expect(screen.getAllByRole("region")).toHaveLength(2);
   });
 });
+
+describe("ClippingCapabilityGate live region (Story 31.12)", () => {
+  it("announces the unsupported result in the same live region that held the checking line", async () => {
+    let finish: (s: ClippingSupport) => void = () => {};
+    const support = decideClippingSupport({ ...FULL, mobile: true });
+    render(
+      <ClippingCapabilityGate
+        detect={() => new Promise<ClippingSupport>((r) => (finish = r))}
+        renderUnsupported={() => <p>Read-only details</p>}
+      >
+        {editor}
+      </ClippingCapabilityGate>,
+    );
+    const live = screen.getByRole("status");
+    expect(live.textContent).toMatch(/Checking this browser/);
+    finish(support);
+    expect(await screen.findByText("Read-only details")).toBeTruthy();
+    // Same element, new text: a mounted live region announces the change.
+    expect(screen.getAllByRole("status")).toContain(live);
+    expect(live.textContent).toMatch(/not available here/);
+    expect(live.className).toContain("sr-only");
+    expect(screen.queryByTestId("editor")).toBeNull();
+  });
+
+  it("does not render the unsupported extra when editing is possible", async () => {
+    render(
+      <ClippingCapabilityGate detect={async () => decideClippingSupport(FULL)} renderUnsupported={() => <p>Read-only details</p>}>
+        {editor}
+      </ClippingCapabilityGate>,
+    );
+    expect(await screen.findByTestId("editor")).toBeTruthy();
+    expect(screen.queryByText("Read-only details")).toBeNull();
+  });
+});

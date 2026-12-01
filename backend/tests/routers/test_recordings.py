@@ -708,3 +708,45 @@ def test_response_hides_object_paths():
     }])
     dumped = RecordingResponse.model_validate(rec).model_dump_json()
     assert "secret/path" not in dumped
+
+
+# ── Library clip counts (Story 31.12) ────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_list_carries_clip_counts_with_zeros_for_recordings_without_clips(owner, db):
+    from app.routers.recordings import list_client_recordings
+
+    user_id, client = owner
+    with_clips = _recording(client.id, user_id, status="transcribed")
+    without = _recording(client.id, user_id)
+    counts = {with_clips.id: {"suggested": 3, "accepted": 1, "exported": 1, "in_campaign": 1}}
+    count_fn = AsyncMock(return_value=counts)
+    with patch(f"{R}.get_client", AsyncMock(return_value=client)), patch(
+        f"{R}.list_recordings", AsyncMock(return_value=[with_clips, without])
+    ), patch(f"{R}.clip_counts_by_recording", count_fn):
+        res = await list_client_recordings(client.id, _user(user_id), db)
+    assert res.items[0].clip_counts == counts[with_clips.id]
+    assert res.items[1].clip_counts == {"suggested": 0, "accepted": 0, "exported": 0, "in_campaign": 0}
+    # One grouped query for the page, scoped to the Client.
+    count_fn.assert_awaited_once()
+    assert count_fn.await_args.args[1] == client.id
+    assert set(count_fn.await_args.args[2]) == {with_clips.id, without.id}
+
+
+@pytest.mark.asyncio
+async def test_clip_counts_query_is_client_scoped_and_skips_discarded():
+    from sqlalchemy.dialects import postgresql
+
+    from app.db.repositories.clips import clip_counts_by_recording
+
+    session = AsyncMock()
+    rid = uuid.uuid4()
+    result = MagicMock()
+    result.all.return_value = [(rid, 2, 1, 1, 0)]
+    session.execute = AsyncMock(return_value=result)
+    out = await clip_counts_by_recording(session, uuid.uuid4(), [rid])
+    assert out == {rid: {"suggested": 2, "accepted": 1, "exported": 1, "in_campaign": 0}}
+    sql = str(session.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "clips.client_id" in sql and "GROUP BY clips.recording_id" in sql and "FILTER" in sql
+    assert await clip_counts_by_recording(AsyncMock(), uuid.uuid4(), []) == {}

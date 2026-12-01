@@ -12,10 +12,10 @@ export function campaignHref(campaignId: string, jobId?: string | null): string 
 }
 
 /**
- * True once the Clips area pages exist (Story 31.12 builds them and flips this).
- * Until then every clips link helper returns null.
+ * True: the Clips area pages exist (Story 31.12, `app/(app)/clients/[id]/clips/`).
+ * Kept as a switch so a link helper can be turned off again without touching callers.
  */
-export const CLIPS_ROUTES_AVAILABLE = false;
+export const CLIPS_ROUTES_AVAILABLE = true;
 
 /** A recording in the Clips area, or null while that page does not exist. */
 export function clipsRecordingHref(

@@ -87,6 +87,9 @@ class RecordingResponse(BaseModel):
     #: Story 31.11: set on create when the recording needs more transcription
     #: than is left this month (a warning; the upload is not blocked).
     usage_notice: Optional[str] = None
+    #: Story 31.12: on the list only, clip counts ``{suggested, accepted, exported, in_campaign}``
+    #: (discarded clips not counted). Null on every other response.
+    clip_counts: Optional[dict[str, int]] = None
 
     @field_validator("audio_parts", mode="before")
     @classmethod

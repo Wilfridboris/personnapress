@@ -14,7 +14,19 @@ export type SourceRecordingStatus =
   | "audio_uploading"
   | "audio_ready"
   | "audio_expired"
-  | "failed";
+  | "failed"
+  // Story 31.3 transcription states.
+  | "transcribing"
+  | "transcribed"
+  | "transcription_failed";
+
+/** Story 31.12: clip counts on the list response (discarded clips not counted). */
+export interface RecordingClipCounts {
+  suggested: number;
+  accepted: number;
+  exported: number;
+  in_campaign: number;
+}
 
 export interface SourceRecordingPart {
   index: number;
@@ -50,6 +62,8 @@ export interface SourceRecording {
   updated_at: string;
   /** Story 31.11: on create only, a warning that the recording needs more transcription than is left. */
   usage_notice?: string | null;
+  /** Story 31.12: on the list response only. */
+  clip_counts?: RecordingClipCounts | null;
 }
 
 export interface RecordingLimitsResponse {

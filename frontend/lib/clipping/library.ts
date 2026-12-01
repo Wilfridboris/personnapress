@@ -1,0 +1,113 @@
+/**
+ * Plain words for the Clips library and the recording page (Story 31.12).
+ * Pure: the components and their tests share these.
+ */
+
+import type { RecordingClipCounts, SourceRecording, SourceRecordingStatus } from "./recordingsApi";
+
+export type RecordingStage = "audio" | "transcribe" | "clips";
+
+/** Which step a recording is on: prepare the sound, transcribe it, or find and edit clips. */
+export function recordingStage(status: SourceRecordingStatus | string): RecordingStage {
+  switch (status) {
+    case "audio_ready":
+    case "transcribing":
+    case "transcription_failed":
+      return "transcribe";
+    case "transcribed":
+      return "clips";
+    default:
+      // created, audio_uploading, failed, audio_expired, or a status this build does not know.
+      return "audio";
+  }
+}
+
+/** Reasons the server records on a failed recording (31.2 and 31.3), in plain words. */
+const FAILURE_REASONS: Record<string, string> = {
+  upload_timed_out: "Preparing the sound stopped before it finished. Open the file again to resume.",
+  cancelled: "Preparing the sound was cancelled. Open the file again to resume.",
+  provider_unavailable: "The transcription service was busy or unavailable. Try again in a few minutes.",
+  provider_rejected: "The transcription service could not read this sound. Open the file again to prepare it.",
+  not_configured: "Transcription was not available. Try again later.",
+  audio_missing: "Part of the prepared sound is missing. Open the file again to prepare it.",
+  audio_changed: "Part of the prepared sound changed after upload. Open the file again to prepare it.",
+  storage_unavailable: "The prepared sound could not be read. Try again in a few minutes.",
+  timed_out: "Transcription took too long and stopped. Try again; finished parts are kept.",
+  interrupted: "Transcription stopped before it finished. Try again; finished parts are kept.",
+  internal: "Transcription stopped because of an error on our side. Try again in a few minutes.",
+};
+
+export interface RecordingStatusText {
+  /** Short status in plain words. */
+  label: string;
+  /** A sentence with the reason or the next step, when there is one. */
+  detail: string | null;
+  tone: "neutral" | "working" | "done" | "problem";
+}
+
+export function recordingStatusText(recording: Pick<SourceRecording, "status" | "failure_reason">): RecordingStatusText {
+  const reason = recording.failure_reason ? FAILURE_REASONS[recording.failure_reason] ?? null : null;
+  switch (recording.status) {
+    case "created":
+      return { label: "Audio not prepared yet", detail: "Open the file to prepare its sound.", tone: "neutral" };
+    case "audio_uploading":
+      return { label: "Audio being prepared", detail: "If this stopped, open the file again to resume.", tone: "working" };
+    case "audio_ready":
+      return { label: "Ready to transcribe", detail: null, tone: "neutral" };
+    case "transcribing":
+      return { label: "Transcribing", detail: null, tone: "working" };
+    case "transcribed":
+      return { label: "Transcribed", detail: null, tone: "done" };
+    case "transcription_failed":
+      return {
+        label: "Transcription failed",
+        detail: reason ?? "Transcription stopped. Try again.",
+        tone: "problem",
+      };
+    case "audio_expired":
+      return {
+        label: "Prepared sound deleted",
+        detail: "The sound is kept for 72 hours before transcription. Open the file again to prepare it.",
+        tone: "problem",
+      };
+    case "failed":
+      return { label: "Failed", detail: reason ?? "Open the file again to prepare its sound.", tone: "problem" };
+    default:
+      return { label: "Unknown status", detail: null, tone: "neutral" };
+  }
+}
+
+const EMPTY_COUNTS: RecordingClipCounts = { suggested: 0, accepted: 0, exported: 0, in_campaign: 0 };
+
+/** "3 suggested, 1 accepted, 1 exported, 1 in a Campaign", or "No clips yet". */
+export function clipCountsLine(counts: RecordingClipCounts | null | undefined): string {
+  const c = counts ?? EMPTY_COUNTS;
+  const parts: string[] = [];
+  if (c.suggested) parts.push(`${c.suggested} suggested`);
+  if (c.accepted) parts.push(`${c.accepted} accepted`);
+  if (c.exported) parts.push(`${c.exported} exported`);
+  if (c.in_campaign) parts.push(`${c.in_campaign} in ${c.in_campaign === 1 ? "a Campaign" : "Campaigns"}`);
+  return parts.length ? parts.join(", ") : "No clips yet";
+}
+
+/** "1:05:09" or "4:09" for a recording length. */
+export function formatRecordingDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(Number.isFinite(seconds) ? seconds : 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** "1 December 2026" in the reader's time zone. */
+export function formatCreatedDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+}
+
+/** The Clips library of a Client. */
+export function clipsLibraryHref(clientId: string): string {
+  return `/clients/${encodeURIComponent(clientId)}/clips`;
+}

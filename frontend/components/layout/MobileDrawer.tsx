@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { HelpCircle, Newspaper, Plug, X } from "lucide-react";
+import { Clapperboard, HelpCircle, Newspaper, Plug, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { ClientSwitcher } from "./ClientSwitcher";
 import { NavItem } from "./NavItem";
 import {
+  clientSectionHrefs,
   NAV_ITEMS,
   ACCOUNT_NAV_ITEM,
   MOBILE_NAV_TRIGGER_ID,
@@ -28,6 +29,8 @@ export function MobileDrawer() {
   const { activeClientId } = useClientStore();
   const calendarIdx = NAV_ITEMS.findIndex((item) => item.label === "Calendar");
   const clientsHref = activeClientId ? `/clients/${activeClientId}` : "/clients";
+  const section = activeClientId ? clientSectionHrefs(activeClientId) : null;
+  const clientsExclude = section ? [section.connections, section.clips] : undefined;
 
   const panelRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -147,6 +150,7 @@ export function MobileDrawer() {
               key={item.href}
               {...item}
               href={item.href === "/clients" ? clientsHref : item.href}
+              excludePrefixes={item.href === "/clients" ? clientsExclude : undefined}
               onClick={close}
               forceLabel
               labelClassName={NAV_LABEL_CLASS}
@@ -172,11 +176,22 @@ export function MobileDrawer() {
               labelClassName={NAV_LABEL_CLASS}
             />
           )}
+          {section && (
+            <NavItem
+              href={section.clips}
+              label="Clips"
+              icon={Clapperboard}
+              onClick={close}
+              forceLabel
+              labelClassName={NAV_LABEL_CLASS}
+            />
+          )}
           {NAV_ITEMS.slice(calendarIdx).map((item) => (
             <NavItem
               key={item.href}
               {...item}
               href={item.href === "/clients" ? clientsHref : item.href}
+              excludePrefixes={item.href === "/clients" ? clientsExclude : undefined}
               onClick={close}
               forceLabel
               labelClassName={NAV_LABEL_CLASS}

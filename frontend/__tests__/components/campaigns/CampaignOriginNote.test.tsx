@@ -43,15 +43,15 @@ describe("CampaignOriginNote", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("says Made from a clip and hides the recording link while the Clips route does not exist", () => {
-    render(<CampaignOriginNote campaign={campaign()} />);
+  it("says Made from a clip and hides the recording link when the route helper is turned off", () => {
+    render(<CampaignOriginNote campaign={campaign()} recordingHref={(c, r) => clipsRecordingHref(c, r, false)} />);
     expect(screen.getByText("Made from a clip")).toBeTruthy();
     expect(screen.getByText("Why pricing fails")).toBeTruthy();
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  it("links back to the recording once the route helper says it exists", () => {
-    render(<CampaignOriginNote campaign={campaign()} recordingHref={(c, r) => clipsRecordingHref(c, r, true)} />);
+  it("links back to the recording through the default route helper (Story 31.12)", () => {
+    render(<CampaignOriginNote campaign={campaign()} />);
     expect(screen.getByRole("link", { name: "Open the recording" }).getAttribute("href")).toBe("/clients/cl1/clips/r1");
   });
 
@@ -110,6 +110,9 @@ describe("route helpers", () => {
   it("builds campaign and clips links", () => {
     expect(campaignHref("a b")).toBe("/campaigns/a%20b");
     expect(campaignHref("c", "j")).toBe("/campaigns/c?job_id=j");
-    expect(clipsRecordingHref("c", "r")).toBeNull();
+    // Story 31.12 mounted the route at /clients/{clientId}/clips/{recordingId}.
+    expect(clipsRecordingHref("c", "r")).toBe("/clients/c/clips/r");
+    expect(clipsRecordingHref("a b", "r/1")).toBe("/clients/a%20b/clips/r%2F1");
+    expect(clipsRecordingHref("c", "r", false)).toBeNull();
   });
 });
