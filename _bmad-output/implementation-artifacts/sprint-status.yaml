@@ -490,6 +490,8 @@ development_status:
   31-11-clipping-usage-limits-by-plan: backlog
   31-12-clips-library-navigation-and-feature-page: backlog
   31-13-cloud-export-on-modal: backlog
+  31-14-hands-off-cloud-mode: backlog
+  31-15-import-from-a-youtube-link-optional-off-by-default: backlog
 
   # Epic 32: TikTok and YouTube Shorts Publishing. Per epics-video-clipping.md
   epic-32: backlog

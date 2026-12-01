@@ -14,6 +14,9 @@ Turn one long recording (podcast, webinar, tutorial, call recording) into severa
 - D-4. A finished clip is stored as an ordinary Video Asset (Story 29.2) and published by the unchanged Epic 29 steps.
 - D-5. The editor (preview, trim, reframe, captions) is a desktop feature at launch (Chromium-based browsers first). Unsupported browsers and phones get a clear capability message, never a broken editor. Cloud export covers machines that cannot encode locally.
 - D-7. Clips publish to TikTok and YouTube Shorts as well as the Epic 29 video formats (Epic 32).
+- D-8 (owner-confirmed 2026-11-30). **Two ways to work, chosen per recording.** Local mode (D-1, D-2): the browser does the work and the long recording is never uploaded. Hands-off cloud mode (Story 31.14): the user uploads the whole recording and the cloud pipeline on Modal does everything (audio extraction, transcription, suggestions, reframe, captions, render) with nothing required of the browser after the upload. The default follows device capability (capable desktop: local; weak device, phone, or unsupported browser: cloud) and the user can always switch. D-2 therefore applies to local mode only. The PersonnaPress API host still does no media processing in either mode.
+- D-9. Cloud export and cloud mode run face tracking on Modal with the same open model, so a weak device is not left with a centre crop.
+- D-10. Import from a YouTube link (Story 31.15) is optional, built behind a setting that is off by default, and requires the user to confirm they own the video. It supersedes D-6 only when the owner enables it. Risks recorded: it conflicts with YouTube's terms of service, and downloads from cloud servers are unreliable.
 - D-6. No import from a YouTube URL (conflicts with YouTube terms of service). Local file only.
 
 ## Architecture rules for this epic
@@ -394,6 +397,70 @@ So that a slow computer or a closed tab does not stop me.
 **Given** `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` are not set
 **When** the app runs
 **Then** Cloud export is reported unavailable, Local export works, and tests run against a fake dispatcher
+
+**Given** a clip whose crop mode is automatic and which has no stored crop path (the browser could not analyse it)
+**When** it is exported in the cloud
+**Then** the Modal function runs face tracking on the uploaded segment with the same open model and the same smoothing rules as the browser (one shared path format and fixture), stores the resulting crop path on the clip, and renders with it; a manual crop position always wins
+
+### Story 31.14: Hands-off cloud mode
+
+As a user who wants everything handled for me,
+I want to upload a recording and come back to finished clips,
+So that my device does no heavy work.
+
+**Acceptance Criteria:**
+
+**Given** the Clips area
+**When** a user starts a new recording
+**Then** they choose Local or Cloud, with the default set from device capability (capable desktop: Local; weak device, phone, or unsupported browser: Cloud), a plain one-line explanation of each, and the choice is changeable
+
+**Given** Cloud mode
+**When** the user selects a file
+**Then** the whole recording uploads resumably from the browser directly to private storage (reusing the Story 29.2 upload client and the Story 31.2 limits and state machine; never through the API host), and the user may close the tab once the upload completes
+
+**Given** an uploaded recording
+**When** the cloud pipeline runs
+**Then** one durable job drives these stages on Modal and the existing services, each resumable and reported as a stage with progress: probe and audio extraction on Modal; transcription (Story 31.3); clip suggestions (Story 31.4); for the top N suggestions (configurable, default 5): pause cleanup with the default threshold, face-tracked reframe to 9:16, captions in the default style, render to the shared output spec, validation against the Story 29.1 constraint-map, storage as Video Assets linked to their clips
+
+**Given** the pipeline finishes
+**When** the user returns
+**Then** the rendered clips are listed ready to review, download, and send to a Campaign (Story 31.10), the remaining suggestions can be rendered on request, and any clip can still be opened in the browser editor on a capable device
+
+**Given** cost control
+**When** cloud mode is used
+**Then** it is metered per plan (Story 31.11 gains a monthly cloud processing allowance and a maximum recording size and duration for cloud mode), availability by plan is one configuration, and the uploaded source recording is deleted as soon as its clips are rendered or after a retention window, whichever comes first
+
+**Given** a stage fails or times out
+**When** the job ends
+**Then** the recording shows which stage failed in plain language with a retry that resumes from that stage, nothing is left processing, and finished clips are kept
+
+**Given** Modal is not configured
+**When** the app runs
+**Then** Cloud mode is shown as unavailable with a reason and Local mode works
+
+### Story 31.15: Import from a YouTube link (optional, off by default)
+
+As a user,
+I want to paste a YouTube link instead of uploading a file,
+So that I can clip a video that is already published.
+
+**Acceptance Criteria:**
+
+**Given** the setting `YOUTUBE_IMPORT_ENABLED` is false (the default)
+**When** the app runs
+**Then** no YouTube import control is shown and the route refuses
+
+**Given** the setting is enabled
+**When** a user pastes a link in Cloud mode
+**Then** they must confirm that they own the video or have the right to reuse it before the import starts, the confirmation is stored with the recording, and only single public videos within the plan's duration limit are accepted (no playlists, no live streams)
+
+**Given** a confirmed link
+**When** the import runs
+**Then** the download happens only inside the Modal function (never on the API host), the result enters the Story 31.14 pipeline as an uploaded recording, and a failed or blocked download ends with a plain message asking the user to upload the file instead
+
+**Given** the recorded risks (D-10)
+**When** the feature is documented
+**Then** the settings documentation states the terms-of-service conflict and the reliability limits plainly
 
 ## Epic 32: TikTok and YouTube Shorts Publishing
 
