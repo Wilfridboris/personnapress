@@ -27,6 +27,27 @@ from app.services.video_constraints import (
 )
 from tests.test_mp4_probe import audio_trak, ftyp, mdat_header, moov, video_trak
 
+
+@pytest.fixture(autouse=True)
+def _no_leg_in_flight():
+    """Epic 29 retro FN-3: routes now read the legs for a publish in flight; none here by default."""
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+
+    with _patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign", _AsyncMock(return_value=[])):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _rate_limiter_off():
+    """Epic 29 retro FN-5: the sign route is rate limited; these tests call it directly."""
+    from app.core.rate_limit import limiter
+
+    previous = limiter.enabled
+    limiter.enabled = False
+    yield
+    limiter.enabled = previous
+
+
 CAMPAIGN_ID = uuid.uuid4()
 CLIENT_ID = uuid.uuid4()
 _ITEMS: dict = {}
@@ -272,7 +293,7 @@ async def test_confirm_refuses_a_non_mp4_iso_file_plainly():
         with pytest.raises(VideoUploadRefused) as exc:
             await video_assets.confirm_video_upload(db, _campaign(), item)
     assert exc.value.code == "VIDEO_TYPE_NOT_ALLOWED"
-    db.delete.assert_awaited_once_with(item)
+    assert item.meta["status"] == "cancelled"  # Epic 29 retro FN-5: kept as a tombstone
     delete.assert_awaited_once()
 
 
@@ -316,7 +337,7 @@ async def test_confirm_refuses_and_deletes_an_unreadable_file():
             await video_assets.confirm_video_upload(db, _campaign(), item)
     assert exc.value.code == "VIDEO_UNREADABLE"
     assert "MP4 or MOV" in exc.value.message
-    db.delete.assert_awaited_once_with(item)
+    assert item.meta["status"] == "cancelled"  # Epic 29 retro FN-5: kept as a tombstone
     delete.assert_awaited_once_with("campaign-videos", item.meta["storage_path"])
 
 
@@ -331,7 +352,7 @@ async def test_confirm_refuses_a_size_mismatch():
         with pytest.raises(VideoUploadRefused) as exc:
             await video_assets.confirm_video_upload(db, _campaign(), item)
     assert exc.value.code == "VIDEO_SIZE_MISMATCH"
-    db.delete.assert_awaited_once()
+    assert item.meta["status"] == "cancelled"  # Epic 29 retro FN-5: kept as a tombstone
 
 
 @pytest.mark.asyncio
@@ -344,7 +365,7 @@ async def test_confirm_refuses_a_missing_object():
         with pytest.raises(VideoUploadRefused) as exc:
             await video_assets.confirm_video_upload(db, _campaign(), item)
     assert exc.value.code == "VIDEO_NOT_UPLOADED"
-    db.delete.assert_awaited_once()
+    assert item.meta["status"] == "cancelled"  # Epic 29 retro FN-5: kept as a tombstone
 
 
 @pytest.mark.asyncio
@@ -784,5 +805,5 @@ async def test_confirm_on_a_locked_campaign_drops_the_pending_upload():
         with pytest.raises(HTTPException) as exc:
             await campaign_videos.confirm_campaign_video_upload(CAMPAIGN_ID, item.id, user, db)
     assert exc.value.status_code == 409
-    db.delete.assert_awaited_once_with(item)
+    assert item.meta["status"] == "cancelled"  # Epic 29 retro FN-5: kept as a tombstone
     delete.assert_awaited_once()

@@ -387,6 +387,11 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
           jobId={campaign.publish_job.id}
           jobErrorDetails={parseErrorDetails(campaign.publish_job.error_details)}
           attemptCount={campaign.publish_job.attempt_count}
+          onRetryActive={() => {
+            // Story 29.11 (29.3 deferral): refresh the leg states as the retry
+            // starts and while it runs, so the video status line shows at once.
+            void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
+          }}
           onRetrySuccess={() => {
             // FN-7: a settled retry also refreshes the readiness verdict and media pool.
             void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });

@@ -284,6 +284,9 @@ class CampaignPostFormatState(BaseModel):
     document: Optional[DocumentRenderInfo] = None
     # Durable video publish state (Story 29.3); None when nothing to report.
     publish_activity: Optional[PublishActivity] = None
+    # The media title a LinkedIn Video leg will send (Story 29.11), for the
+    # Approval Gate preview; None for every other leg.
+    video_title: Optional[str] = None
 
 
 class CampaignPostFormatsResponse(BaseModel):

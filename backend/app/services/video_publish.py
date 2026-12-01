@@ -638,3 +638,37 @@ def publish_activity(row, *, selected_is_video: bool = False) -> Optional[dict]:
         "reason": None,
         "next_check_at": None if stale else next_check_at,
     }
+
+
+def leg_publish_in_flight(row, *, include_attempt: bool = False, now_epoch: Optional[float] = None) -> bool:
+    """True when a publish of this leg has started and not settled (Epic 29 retro FN-3).
+
+    The one predicate behind every route that changes a leg or media a leg
+    uses: the status surface says it is in flight (uploading or processing),
+    a pending leg still holds a ``publish_continuation`` (even an overdue one:
+    the recovery sweep resumes it), or another run holds an unexpired
+    ``publish_claim``. ``include_attempt`` also counts an attempt marker (an
+    unknown outcome): a format switch would otherwise drop the marker that
+    stops a second post. A published or failed leg is never in flight through
+    its continuation.
+    """
+    if row is None:
+        return False
+    meta = row.meta if isinstance(getattr(row, "meta", None), dict) else {}
+    status = _value(getattr(row, "status", "") or "")
+    activity = publish_activity(row)
+    if activity and activity.get("in_flight"):
+        return True
+    if status == "pending" and isinstance(meta.get("publish_continuation"), dict):
+        return True
+    claim = meta.get("publish_claim")
+    if isinstance(claim, dict):
+        now = now_epoch if now_epoch is not None else wall_now()
+        try:
+            if float(claim.get("expires_at", 0)) > now:
+                return True
+        except (TypeError, ValueError):
+            pass
+    if include_attempt and meta.get("publish_attempt"):
+        return True
+    return False

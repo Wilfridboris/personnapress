@@ -198,9 +198,13 @@ export async function uploadVideoResumable(
       await abortable(wait, backoff(retry), signal);
       try {
         const head = await fetchImpl(uploadUrl, { method: "HEAD", headers, signal });
+        // Epic 29 retro FN-9: a 404 or 410 means the upload link expired or
+        // the upload is gone; resuming cannot work, so say so plainly.
+        if (head.status === 404 || head.status === 410) throw new VideoUploadError(EXPIRED);
         const serverOffset = head.ok ? readOffset(head) : null;
         if (serverOffset !== null) offset = serverOffset;
       } catch (err) {
+        if (err instanceof VideoUploadError) throw err;
         if (isAbort(err) || signal?.aborted) throw new VideoUploadError(CANCELLED, true);
       }
     }

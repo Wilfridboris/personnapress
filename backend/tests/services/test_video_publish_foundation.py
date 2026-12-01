@@ -363,6 +363,7 @@ async def test_continuation_finishes_the_same_job_and_derives_the_campaign_statu
         patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
         patch.object(cont, "get_job", AsyncMock(return_value=_job(details={"x": "success", "instagram": "processing"}))),
         patch.object(cont, "list_campaign_posts_for_campaign", AsyncMock(return_value=[leg])),
+        patch.object(cont, "get_campaign", AsyncMock(return_value=SimpleNamespace(status="approved"))),
         patch("app.services.publishing.dispatch_publish_for_platform", dispatch),
         patch("app.workers.publish.finalize_publish_results", finalize),
     ):
@@ -387,7 +388,11 @@ async def _continue(job, legs, dispatch_result=None, dispatch_error=None, now=1_
         patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
         patch.object(cont, "get_job", AsyncMock(return_value=job)),
         patch.object(cont, "list_campaign_posts_for_campaign", AsyncMock(return_value=legs)),
+        patch.object(cont, "get_campaign", AsyncMock(return_value=SimpleNamespace(status="approved"))),
         patch.object(cont, "update_job", update),
+        patch.object(cont, "update_campaign_status", AsyncMock()),
+        patch.object(cont, "set_publish_failure", AsyncMock()),
+        patch.object(cont, "set_publish_meta", AsyncMock()),
         patch.object(cont, "clear_publish_meta", clear),
         patch.object(cont, "schedule_publish_continuation", schedule),
         patch.object(vp, "wall_now", lambda: now),
@@ -454,12 +459,15 @@ async def test_continuation_error_reschedules_then_gives_up_and_closes_the_job()
 
     job = _job_obj({"instagram": "processing"})
     out = await _continue(job, [_cont_leg(job.id)], dispatch_error=RuntimeError("boom"))
-    assert out.update.await_args.kwargs["attempt_count"] == 1
+    # Epic 29 retro FN-4: the retry budget (attempt_count) is never touched.
+    assert "attempt_count" not in out.update.await_args.kwargs
     assert out.schedule.await_args.kwargs["delay_seconds"] == cont.CONTINUATION_CLAIMED_RETRY_SECONDS
     out.finalize.assert_not_awaited()
 
-    job = _job_obj({"instagram": "processing"}, attempt_count=cont.CONTINUATION_MAX_ERRORS - 1)
-    out = await _continue(job, [_cont_leg(job.id)], dispatch_error=RuntimeError("boom"))
+    job = _job_obj({"instagram": "processing"})
+    leg = _cont_leg(job.id)
+    leg.meta["publish_continuation"][cont.CONTINUATION_ERRORS_FIELD] = cont.CONTINUATION_MAX_ERRORS - 1
+    out = await _continue(job, [leg], dispatch_error=RuntimeError("boom"))
     assert out.finalize.await_args.args[3] == {"instagram": cont.CONTINUATION_GAVE_UP}
     out.clear.assert_awaited()
     out.schedule.assert_not_awaited()
@@ -470,6 +478,7 @@ async def test_continuation_of_a_closed_job_clears_its_legs_and_dispatches_nothi
     job = _job_obj({"instagram": "processing"}, status="failed")
     out = await _continue(job, [_cont_leg(job.id)], {"instagram": "success"})
     out.dispatch.assert_not_awaited()
+    # Epic 29 retro FN-1: the stranded leg is failed plainly, never left pending.
     out.clear.assert_awaited_once()
     out.finalize.assert_not_awaited()
 

@@ -255,12 +255,14 @@ def test_only_shipped_video_formats_are_selectable():
         ("facebook_page", PostFormat.reel.value),
         ("x", PostFormat.video.value),  # Story 29.8
         ("linkedin", PostFormat.video.value),  # Story 29.9
+        ("threads", PostFormat.video.value),  # Story 29.10
     }
     for platform, formats in VALID_FORMATS_BY_PLATFORM.items():
         values = {f.value for f in formats}
         unshipped = {v for v in values & VIDEO_ONLY_FORMATS if (platform, v) not in shipped}
         assert not unshipped, platform
-    assert PostFormat.carousel not in VALID_FORMATS_BY_PLATFORM["threads"]
+    # Story 29.10 shipped the Threads Carousel (images and videos mixed).
+    assert PostFormat.carousel in VALID_FORMATS_BY_PLATFORM["threads"]
 
 
 def test_every_publishable_video_format_has_complete_constraints():

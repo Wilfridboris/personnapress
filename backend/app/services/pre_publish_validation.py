@@ -66,6 +66,7 @@ from app.services.platform_limits import (
     INSTAGRAM_STORY_IMAGE_FORMATS,
     count_chars,
     facebook_story_url_supported,
+    threads_image_url_supported,
     image_url_extension,
     instagram_caption_tag_messages,
     linkedin_multi_image_url_supported,
@@ -86,6 +87,7 @@ from app.services.post_formats import (
     media_post_subject,
     platform_display_name,
     takes_video,
+    is_mixed_media_format,
 )
 from app.services.video_constraints import validate_video, video_metadata_from_meta
 
@@ -118,7 +120,9 @@ _NEEDS_DRAFT_FORMATS = frozenset({PostFormat.poll, PostFormat.thread, PostFormat
 # (platform, format) pairs whose per-image text is never published (FN-13): X
 # Multi-image keeps it as a note in PersonnaPress only, so its length never
 # blocks publishing (the editor still caps what it stores).
-_UNPUBLISHED_SLIDE_TEXT = frozenset({("x", PostFormat.multi_image.value)})
+_UNPUBLISHED_SLIDE_TEXT = frozenset(
+    {("x", PostFormat.multi_image.value), ("threads", PostFormat.carousel.value)}  # Threads: Story 29.10
+)
 
 
 def not_drafted_message(platform: str, post_format) -> str:
@@ -235,15 +239,17 @@ def _validate_media_post(
             # A fixed count (a Story takes exactly one image, or for an
             # Instagram Story one image or one video, Story 29.5).
             messages.append(f"{subject} needs exactly {_fixed_items(platform, fmt, count_range.min_items)}.")
-        elif count > count_range.max_items:
-            messages.append(
-                f"{subject} can have at most {count_range.max_items} images."
-            )
         else:
-            messages.append(
-                f"{subject} needs between {count_range.min_items} and "
-                f"{count_range.max_items} images."
-            )
+            # A carousel that mixes images and videos (Threads, Story 29.10)
+            # counts items; every other ranged format counts images.
+            noun = "items" if is_mixed_media_format(platform, fmt) else "images"
+            if count > count_range.max_items:
+                messages.append(f"{subject} can have at most {count_range.max_items} {noun}.")
+            else:
+                messages.append(
+                    f"{subject} needs between {count_range.min_items} and "
+                    f"{count_range.max_items} {noun}."
+                )
 
     parsed = None
     if content:
@@ -365,6 +371,25 @@ def facebook_story_image_format_violations(image_urls: list[str]) -> list[str]:
     return messages
 
 
+def threads_carousel_image_violations(image_urls: list[str]) -> list[str]:
+    """Plain message per carousel image Threads refuses (JPEG and PNG only, Story 29.10).
+
+    ``image_urls`` is in selection order with "" for a non-image item, so the
+    item number matches what the user sees. PersonnaPress does not convert.
+    """
+    messages: list[str] = []
+    for index, url in enumerate(image_urls, start=1):
+        if not url or threads_image_url_supported(url):
+            continue
+        # Only a named, refused extension reaches here (no extension passes).
+        extension = image_url_extension(url)
+        messages.append(
+            f"Item {index} is a {extension.upper()} file. Threads accepts JPG or PNG images, "
+            "so replace it to publish on Threads."
+        )
+    return messages
+
+
 async def _selection_image_urls(db: AsyncSession, campaign_id, media_refs) -> list[str]:
     """Resolve a selection to image URLs in ``media_refs`` order.
 
@@ -400,7 +425,7 @@ async def _linkedin_media_file_violations(db: AsyncSession, campaign_id, media_r
 
 
 async def media_file_violations(
-    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, status=None
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, status=None, *, fire_time: bool = False
 ) -> list[str]:
     """File-type violations for a leg's media selection (Story 28.5).
 
@@ -413,19 +438,26 @@ async def media_file_violations(
     fmt = post_format.value if hasattr(post_format, "value") else post_format
     if status_value == "published":
         return []
+    video_messages: list[str] = []
     if takes_video(platform, fmt):
         # Epic 29: a video leg is checked against the platform's video rules
         # from the constraint-map, at approval (review state) and in the gate.
-        video_messages = await video_selection_violations(db, campaign_id, platform, fmt, media_refs)
+        video_messages = await video_selection_violations(
+            db, campaign_id, platform, fmt, media_refs, fire_time=fire_time
+        )
         if is_single_video_format(platform, fmt):
             return video_messages
-        if video_messages:
+        if video_messages and not is_mixed_media_format(platform, fmt):
             return video_messages
     if platform == "linkedin" and fmt == PostFormat.multi_image.value:
         return await _linkedin_media_file_violations(db, campaign_id, media_refs)
     if platform == "facebook_page" and fmt == PostFormat.story.value:
         urls = await _selection_image_urls(db, campaign_id, media_refs)
         return facebook_story_image_format_violations(urls)
+    if platform == "threads" and fmt == PostFormat.carousel.value:
+        # Story 29.10: each video item was checked above; images are checked here.
+        urls = await _selection_image_urls(db, campaign_id, media_refs)
+        return video_messages + threads_carousel_image_violations(urls)
     return []
 
 
@@ -435,7 +467,7 @@ def _video_subject(platform: str, fmt: str) -> str:
 
 
 async def video_selection_violations(
-    db: AsyncSession, campaign_id, platform: str, post_format, media_refs
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, *, fire_time: bool = False
 ) -> list[str]:
     """Plain messages for a video leg's selected video (Epic 29, AD-9).
 
@@ -465,9 +497,16 @@ async def video_selection_violations(
     items = await get_media_items_by_ids(db, campaign_id, known) if known else []
     by_id = {item.id: item for item in items}
     subject = _video_subject(platform, fmt)
+    # A carousel that mixes images and videos (Threads, Story 29.10) names the
+    # item each message is about, in selection order.
+    numbered = is_mixed_media_format(platform, fmt)
     messages: list[str] = []
-    for item_id in ids:
+    for position, item_id in enumerate(ids, start=1):
         item = by_id.get(item_id) if item_id is not None else None
+        if numbered:
+            item_messages = _carousel_video_item_messages(platform, fmt, item, fire_time=fire_time)
+            messages.extend(f"Item {position}: {message}" for message in item_messages)
+            continue
         if item is None or not (item.url or "").strip():
             blank_video = item is not None and (item.media_type or "image") == "video"
             if not single and not blank_video:
@@ -493,12 +532,40 @@ async def video_selection_violations(
                 "checked, then publish."
             )
             continue
-        messages.extend(validate_video(platform, fmt, metadata))
+        if not fire_time:
+            # The fit check never runs at scheduled fire time (AD-9): the
+            # facts were verified at upload and checked in the gate; a
+            # selection changed after scheduling is fit-checked by the
+            # selection and format routes (Epic 29 retro FN-6).
+            messages.extend(validate_video(platform, fmt, metadata))
     return messages
 
 
+def _carousel_video_item_messages(platform: str, fmt: str, item, *, fire_time: bool = False) -> list[str]:
+    """Messages for ONE item of a mixed carousel (Story 29.10), checked at approval and in the gate.
+
+    A missing item (deleted, unknown, or a blank URL) and an item that is not
+    an image or a video are reported here, so the gate blocks them instead of
+    the scheduled publish failing. A video must be ``ready`` (the publisher's
+    own rule) and fit ``validate_video``; images go through the image rules.
+    """
+    if item is None or not (item.url or "").strip():
+        return ["This item is no longer available. Remove it or choose it again."]
+    media_type = item.media_type or "image"
+    if media_type == "image":
+        return []
+    if media_type != "video":
+        return ["This item is not an image or a video. Remove it to publish."]
+    meta = item.meta if isinstance(item.meta, dict) else {}
+    metadata = video_metadata_from_meta(meta) if meta.get("status") == "ready" else None
+    if metadata is None:
+        return ["This video is not ready yet. Wait until the upload is checked, then publish."]
+    return [] if fire_time else validate_video(platform, fmt, metadata)
+
+
 async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
-    """True when a Story leg that takes an image or a video holds one video (Story 29.7).
+    """True when a Story leg that takes an image or a video holds one video (Story 29.7),
+    or a mixed carousel holds at least one video (Story 29.10).
 
     Feeds the status line (``publish_activity(selected_is_video=...)``) so a
     published or failed video Story (Instagram or Facebook) reads as a video
@@ -512,13 +579,68 @@ async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
         fmt = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
         status = row.status.value if hasattr(row.status, "value") else row.status
         refs = row.media_refs if isinstance(row.media_refs, list) else []
-        if not is_video_or_image_format(platform, fmt) or status not in ("published", "failed") or len(refs) != 1:
+        if status not in ("published", "failed") or not refs:
+            return False
+        if is_mixed_media_format(platform, fmt):
+            # Story 29.10: a Threads Carousel holding at least one video reads
+            # as a video publish; an image-only carousel never does. A
+            # malformed ref is skipped, never fatal for the others.
+            ids = []
+            for ref in refs:
+                try:
+                    ids.append(uuid.UUID(str(ref)))
+                except (TypeError, ValueError):
+                    continue
+            items = await get_media_items_by_ids(db, campaign_id, ids) if ids else []
+            return any((getattr(item, "media_type", None) or "image") == "video" for item in items)
+        if not is_video_or_image_format(platform, fmt) or len(refs) != 1:
             return False
         items = await get_media_items_by_ids(db, campaign_id, [uuid.UUID(str(refs[0]))])
         return bool(items) and (getattr(items[0], "media_type", None) or "image") == "video"
     except Exception:
         logger.warning("Story media type lookup failed campaign=%s", campaign_id, exc_info=True)
         return False
+
+
+async def leg_video_title(db: AsyncSession, campaign_id, row) -> str | None:
+    """The media title a LinkedIn Video leg will send (Story 29.11), else None.
+
+    The Approval Gate preview shows it next to the video. It uses the same
+    rule as the publisher (``publishing.linkedin_video_title``: the Campaign
+    title, else the chosen file name without its extension), so the preview
+    never shows a title that differs from the one sent. Any lookup failure
+    reads as None (the preview then says the title is the campaign title).
+    """
+    if row is None:
+        return None
+    try:
+        platform = row.platform.value if hasattr(row.platform, "value") else row.platform
+        fmt = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+        if platform != "linkedin" or fmt != PostFormat.video.value:
+            return None
+        from app.db.repositories.campaigns import get_campaign
+        from app.services.publishing import linkedin_video_title
+
+        campaign = await get_campaign(db, campaign_id)
+        if campaign is None:
+            return None
+        item = None
+        if not str(getattr(campaign, "title", "") or "").strip():
+            # The file name is needed only when the Campaign has no title.
+            refs = row.media_refs if isinstance(row.media_refs, list) else []
+            if len(refs) == 1:
+                try:
+                    ref_id = uuid.UUID(str(refs[0]))
+                except (TypeError, ValueError):
+                    ref_id = None
+                if ref_id is not None:
+                    items = await get_media_items_by_ids(db, campaign_id, [ref_id])
+                    item = items[0] if items else None
+        title = linkedin_video_title(campaign, item)
+        return title or None
+    except Exception:
+        logger.warning("LinkedIn video title lookup failed campaign=%s", campaign_id, exc_info=True)
+        return None
 
 
 _EXTENSION_LABELS = {"png": "PNG", "webp": "WEBP", "gif": "GIF", "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}
@@ -576,7 +698,8 @@ def media_count_violation(platform: str, post_format, count: int) -> str | None:
     subject = media_post_subject(platform, post_format)
     if count_range.min_items == count_range.max_items:
         return f"{subject} needs exactly {_fixed_items(platform, post_format, count_range.max_items)}."
-    return f"{subject} can have at most {count_range.max_items} images."
+    noun = "items" if is_mixed_media_format(platform, post_format) else "images"
+    return f"{subject} can have at most {count_range.max_items} {noun}."
 
 
 def _validate_thread(thread: ThreadContent, platform: str) -> list[str]:
@@ -653,6 +776,8 @@ async def validate_campaign_for_publish(
     db: AsyncSession,
     campaign_id: uuid.UUID,
     platforms: list[str] | None = None,
+    *,
+    fire_time: bool = False,
 ) -> list[dict]:
     """Aggregate Phase 1 violations across the legs of a campaign.
 
@@ -663,6 +788,10 @@ async def validate_campaign_for_publish(
     When it is falsy (``None`` or empty), every leg is validated (publish-all).
     When a subset is given, legs for other platforms are skipped so a valid
     partial publish is never blocked by an unrelated, unselected leg.
+
+    ``fire_time`` (Epic 29 retro FN-6): the same gate inside the publish
+    worker, for the content and selection rules only; the video fit check
+    (``validate_video``) is skipped there by design.
     """
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
     violations: list[dict] = []
@@ -690,7 +819,7 @@ async def validate_campaign_for_publish(
         # file from the pool (such as WEBP) blocks the publish here plainly.
         messages.extend(
             await media_file_violations(
-                db, campaign_id, post.platform, post_format, media_refs, status
+                db, campaign_id, post.platform, post_format, media_refs, status, fire_time=fire_time
             )
         )
         # A LinkedIn Document publishes the rendered PDF only when it is

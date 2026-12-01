@@ -35,9 +35,10 @@ async def run_publish_retry(job_id: UUID, campaign_id: UUID, platform: str) -> N
             with publish_job_context(job_id):
                 result = await dispatch_publish_for_platform(db, campaign_id, platform)
             merged = {**existing, **result}
-            if has_publish_continuation(result):
-                # The video leg is uploading or processing (Story 29.3): the same
-                # job continues later; never derive a status from it yet.
+            if has_publish_continuation(merged):
+                # A video leg is uploading or processing (Story 29.3), this one
+                # or another leg of the same job (Epic 29 retro FN-1): the job
+                # continues later; never derive a status or close it yet.
                 await hold_publish_for_continuation(db, job_id, campaign_id, merged)
                 return
             if has_publish_in_flight(result):

@@ -188,6 +188,24 @@ describe("RetryPanel", () => {
     resolveRetry!({ job_id: "job-1" });
   });
 
+  it("calls onRetryActive once the retry has started (Story 29.11)", async () => {
+    mockRetryPublish.mockResolvedValueOnce({ job_id: "job-1" });
+    mockJobGet.mockResolvedValue({ status: "complete" });
+    const onRetryActive = vi.fn();
+    render(
+      <RetryPanel
+        campaign={makeCampaign()}
+        jobId="job-1"
+        jobErrorDetails={{ wordpress: "some error" }}
+        attemptCount={1}
+        onRetrySuccess={vi.fn()}
+        onRetryActive={onRetryActive}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /retry publishing to wordpress/i }));
+    await waitFor(() => expect(onRetryActive).toHaveBeenCalledTimes(1));
+  });
+
   it("calls onRetrySuccess when retry job completes successfully", async () => {
     mockRetryPublish.mockResolvedValueOnce({ job_id: "job-1" });
     mockJobGet.mockResolvedValue({ status: "complete" });

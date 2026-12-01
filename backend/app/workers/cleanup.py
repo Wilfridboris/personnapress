@@ -17,7 +17,11 @@ from app.integrations.email import send_deletion_warning_email
 from app.services.document_render import delete_campaign_documents
 from app.services.recordings import delete_audio_objects
 from app.services.clipping.clip_export import delete_recording_exports, sweep_clip_exports
-from app.services.video_assets import delete_campaign_videos, sweep_expired_video_uploads
+from app.services.video_assets import (
+    delete_campaign_videos,
+    sweep_expired_video_uploads,
+    sweep_orphan_video_objects,
+)
 
 logger = logging.getLogger(__name__)
 BATCH_LIMIT = 50
@@ -41,6 +45,11 @@ async def video_upload_cleanup() -> None:
             removed = await sweep_expired_video_uploads(db)
             if removed:
                 logger.info("Swept %d expired video uploads", removed)
+            # Epic 29 retro FN-5: objects a cancelled upload's token landed
+            # after its tombstone was swept, or with no row at all.
+            orphans = await sweep_orphan_video_objects(db)
+            if orphans:
+                logger.info("Swept %d orphan video objects", orphans)
         except Exception as exc:
             await db.rollback()
             sentry_sdk.capture_exception(exc)

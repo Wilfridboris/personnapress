@@ -65,6 +65,7 @@ from app.services.publish_dispatch import (
     InstagramCarouselError,
     InstagramPublishError,
     InstagramVideoProcessingError,
+    ThreadsContainerError,
     LinkedInDocumentError,
     LinkedInMultiImageError,
     LinkedInPublishError,
@@ -691,8 +692,14 @@ async def _run_claimed_steps(
             )
             raise PublishAlreadyRunningError()
 
+    post_steps = {step_call["name"] for step_call in step_calls if step_call.get("non_idempotent")}
+
     async def _record(name: str, ref: str) -> None:
         record = {"step": name, "ref": ref, "done_at": utcnow().isoformat()}
+        if name in post_steps:
+            # Epic 29 retro FN-2: a format switch keeps only the records of
+            # steps that created a post.
+            record["posted"] = True
         progress.append(record)
         done_by_name[name] = record
         # Persist immediately after each success so a crash is recoverable.
@@ -901,6 +908,7 @@ async def _run_claimed_steps(
 def _continuation_record(
     *, kind: str, step: str, started_at: float, next_run_at: float, polls: int = 0,
     continuations: int = 0, deadline_at: Optional[float] = None, percent: Optional[int] = None,
+    platform: Optional[str] = None, post_format: Optional[str] = None,
 ) -> dict:
     """The ``meta.publish_continuation`` value: no token, credential or URL."""
     record = {
@@ -913,6 +921,12 @@ def _continuation_record(
         "job_id": vp.current_publish_job_id(),
         "updated_at": vp.wall_now(),
     }
+    if platform is not None:
+        # Epic 29 retro FN-2: the continuation runs only while the leg still
+        # has this platform and format.
+        record["platform"] = platform
+    if post_format is not None:
+        record["post_format"] = post_format
     if deadline_at is not None:
         record["deadline_at"] = deadline_at
     if percent is not None:
@@ -955,6 +969,7 @@ async def _run_processing_wait(
     )
 
     async def _save(record: dict) -> None:
+        record = {**record, "platform": platform_value, "post_format": post_format_value}
         await set_publish_meta(db, **leg_keys, key=PUBLISH_CONTINUATION_KEY, value=record)
 
     if state is None:
@@ -1069,6 +1084,7 @@ async def _run_chunked_step(
             value=_continuation_record(
                 kind="uploading", step=name, started_at=started_at, next_run_at=next_run_at,
                 continuations=count, percent=vp.upload_percent(ctx.checkpoint),
+                platform=leg_keys["platform"], post_format=leg_keys["post_format"],
             ),
         )
 
@@ -2540,6 +2556,527 @@ async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_
             exc_info=True,
         )
         return await _fail(_IG_REEL_UNEXPECTED)
+
+
+async def _active_threads_media_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """The Threads leg when its ONE active format is video or carousel, else None (Story 29.10).
+
+    One active-leg read for both formats (one-active-format semantics, as
+    ``_active_leg_with_format``).
+    """
+    rows: list[CampaignPost] = []
+    for fmt in available_formats(Platform.threads.value):
+        leg = await get_campaign_post(db, campaign_id, Platform.threads.value, fmt.value)
+        if isinstance(leg, CampaignPost):
+            rows.append(leg)
+    active = pick_active_campaign_post(rows)
+    if active is None:
+        return None
+    fmt_value = active.post_format.value if hasattr(active.post_format, "value") else active.post_format
+    return active if fmt_value in (PostFormat.video.value, PostFormat.carousel.value) else None
+
+
+async def _publish_threads_media(db: AsyncSession, campaign, creds: dict, leg) -> str:
+    """Route an active Threads Video or Carousel leg to its publisher (Story 29.10)."""
+    fmt_value = leg.post_format.value if hasattr(leg.post_format, "value") else leg.post_format
+    if fmt_value == PostFormat.carousel.value:
+        return await _publish_threads_carousel(db, campaign, creds, leg)
+    return await _publish_threads_video(db, campaign, creds, leg)
+
+
+async def _active_threads_video_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Threads leg when its ONE active format is video, else None (Story 29.10)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.threads.value, PostFormat.video)
+
+
+# Threads video (Story 29.10).
+_TH_VIDEO_STEP_PREFIX = "th_video_"
+_TH_VIDEO_PUBLISH_PREFIX = "th_video_publish_"
+# Containers that can never be published from: dropped so a retry rebuilds.
+# PUBLISHED is included: the failure tells the user to check the profile
+# first, and a deliberate retry must not resume into the same failure.
+_TH_DEAD_CONTAINER_STATUSES = frozenset({"ERROR", "EXPIRED", "PUBLISHED", "GONE"})
+# Threads documents no container lifetime beyond the EXPIRED status; the same
+# 23 hours as Instagram's documented 24-hour container expiry is used, as a
+# Threads constant so an Instagram change never moves it.
+_THREADS_CONTAINER_REUSE_WINDOW = timedelta(hours=23)
+
+_TH_VIDEO_MISSING = "The video in this Threads post is no longer available. Choose a video again."
+_TH_VIDEO_NOT_VIDEO = "A Threads Video post needs a video. Choose one of the campaign's videos."
+_TH_VIDEO_NOT_READY = "The video for this Threads post is not ready yet. Wait until the upload is checked, then publish."
+_TH_VIDEO_COUNT = "A Threads Video post needs exactly one video."
+_TH_NO_CONNECTION = (
+    "The Threads connection is missing details PersonnaPress needs to publish. "
+    "Reconnect Threads in Connections, then publish again."
+)
+_TH_VIDEO_UNEXPECTED = "Threads video publishing failed unexpectedly. Try publishing again."
+_TH_VIDEO_FORMAT_CHANGED = "This Threads post is no longer a Video post. Review it and publish again."
+_TH_UNREACHABLE = "PersonnaPress could not reach Threads. Try publishing again."
+
+
+def _threads_video_fingerprint(media_id: str, video_url: str, threads_user_id: str, text: str) -> str:
+    """Short stable hash of the account, the video and the post text (all part of the container)."""
+    hasher = hashlib.sha256()
+    hasher.update(f"{threads_user_id}\x1d{media_id}\x1f{video_url}\x1e{text}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_threads_video_step_calls(
+    *,
+    access_token: str,
+    threads_user_id: str,
+    media_id: str,
+    video_url: str,
+    text: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a Threads video (Story 29.10, PULL recipe).
+
+    ``container`` (Threads pulls the public ``video_url``), the durable
+    ``status`` wait (``processing_wait``; first check after 30 s, then the
+    constraint-map cadence and maximum), then ``publish`` (``non_idempotent``).
+    Tokens live only in kwargs, never in step names, progress, or logs.
+    """
+    fingerprint = _threads_video_fingerprint(media_id, video_url, threads_user_id, text)
+    base = {"access_token": access_token, "threads_user_id": threads_user_id}
+    container = f"{_TH_VIDEO_STEP_PREFIX}container_{fingerprint}"
+    return [
+        {"name": container, "kwargs": {**base, "action": "container", "video_url": video_url, "text": text}},
+        {
+            "name": f"{_TH_VIDEO_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"creation_id": container},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_TH_VIDEO_PUBLISH_PREFIX}{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"creation_id": container},
+            "non_idempotent": True,
+        },
+    ]
+
+
+def prune_threads_video_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a Threads video retry may safely resume from."""
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_TH_VIDEO_PUBLISH_PREFIX,
+        reuse_window=_THREADS_CONTAINER_REUSE_WINDOW,
+    )
+
+
+async def _discard_dead_threads_containers(
+    db: AsyncSession, campaign, error, *, fmt: str, step_prefix: str, publish_prefix: str
+) -> None:
+    """Drop recorded Threads containers that can never publish (ERROR, EXPIRED, PUBLISHED, GONE).
+
+    A recorded publish (terminal step) is always kept.
+    """
+    if getattr(error, "container_status", "") not in _TH_DEAD_CONTAINER_STATUSES:
+        return
+    try:
+        post = await get_campaign_post(db, campaign.id, Platform.threads.value, fmt)
+        meta = (post.meta if isinstance(post, CampaignPost) else None) or {}
+        progress = list(meta.get("publish_progress", []))
+        kept = [
+            record for record in progress
+            if not str(record.get("step", "")).startswith(step_prefix)
+            or str(record.get("step", "")).startswith(publish_prefix)
+        ]
+        if kept != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=Platform.threads.value, post_format=fmt, progress=kept
+            )
+    except Exception:
+        logger.warning("Could not drop dead Threads containers campaign=%s", campaign.id, exc_info=True)
+
+
+def _threads_permalink_resolver(access_token: str):
+    """Permalink resolver reading the published Threads media's ``permalink`` (best effort)."""
+
+    async def _resolve(media_id: str) -> Optional[str]:
+        return await meta_integration.fetch_threads_permalink(media_id, access_token)
+
+    return _resolve
+
+
+def _threads_platform_reason(pe: PlatformError) -> str:
+    """Plain reason for a Threads ``PlatformError`` (Story 29.10)."""
+    if isinstance(pe, meta_integration.ThreadsRefusedError):
+        return pe.message
+    if pe.status_code == 401:
+        return meta_integration.THREADS_EXPIRED_MESSAGE
+    if pe.status_code == 403:
+        return meta_integration.THREADS_REFUSED_MESSAGE
+    if pe.status_code == 429:
+        return meta_integration.THREADS_RATE_LIMIT_MESSAGE
+    if (pe.status_code or 0) >= 500:
+        return "Threads could not take this post right now. Try publishing again."
+    return f"Threads returned {pe.status_code}: {pe.message}"
+
+
+async def _publish_threads_video(db: AsyncSession, campaign, creds: dict, video_leg) -> str:
+    """Publish an active Threads Video leg through the durable engine (Story 29.10).
+
+    The 29.4 shape: a published snapshot returns ``already_published``; lock
+    first (FN-10); stamp a recorded publish instead of posting again; re-check
+    the business rules on the LOCKED row (one video, text within the Threads
+    limit); check the connection; resolve the ready video; prune stale or
+    out-of-plan progress; run ``run_resumable_publish``. The video's fit was
+    checked at approval and in the publish gate, never at fire time (AD-9).
+    Writes ``campaign_posts`` only (media id, permalink); tokens never logged.
+    """
+    platform = Platform.threads.value
+    fmt = PostFormat.video.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(video_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("Threads video blocked campaign=%s: row changed", campaign.id)
+        return _TH_VIDEO_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else video_leg
+    if _is_published(source):
+        return "already_published"
+
+    access_token = creds.get("user_access_token", "")
+    resolver = _threads_permalink_resolver(access_token)
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_TH_VIDEO_PUBLISH_PREFIX,
+        require_ref=True, permalink_resolver=resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    threads_user_id = creds.get("threads_user_id")
+    if not threads_user_id or not access_token:
+        logger.warning("Threads video blocked campaign=%s: connection details missing", campaign.id)
+        return await _fail(_TH_NO_CONNECTION)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.video, content)
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_TH_VIDEO_MISSING,
+            not_video_reason=_TH_VIDEO_NOT_VIDEO,
+            not_ready_reason=_TH_VIDEO_NOT_READY,
+            count_reason=_TH_VIDEO_COUNT,
+        )
+        if missing is not None:
+            logger.warning("Threads video blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_threads_video_step_calls(
+            access_token=access_token,
+            threads_user_id=str(threads_user_id),
+            media_id=str(item.id),
+            video_url=item.url,
+            text=parsed.caption or "",
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_threads_video_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.video,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except ThreadsContainerError as pe:
+        logger.error("Threads video publish failed campaign=%s: %s", campaign.id, pe.message)
+        await _discard_dead_threads_containers(
+            db, campaign, pe, fmt=fmt, step_prefix=_TH_VIDEO_STEP_PREFIX,
+            publish_prefix=_TH_VIDEO_PUBLISH_PREFIX,
+        )
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError) as pe:
+        logger.error("Threads video publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = _threads_platform_reason(pe)
+        logger.error("Threads video publish failed campaign=%s: status=%s", campaign.id, pe.status_code)
+        return await _fail(reason)
+    except httpx.TransportError:
+        logger.error("Threads video publish failed campaign=%s: transport error", campaign.id)
+        return await _fail(_TH_UNREACHABLE)
+    except Exception as exc:
+        # Type only, no traceback: an httpx error can carry the request URL (and token).
+        logger.error("Threads video publish failed campaign=%s: %s", campaign.id, type(exc).__name__)
+        return await _fail(_TH_VIDEO_UNEXPECTED)
+
+
+async def _active_threads_carousel_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the Threads leg when its ONE active format is carousel, else None (Story 29.10)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.threads.value, PostFormat.carousel)
+
+
+# Threads Carousel (Story 29.10): an ordered mix of the Campaign's images and
+# ready videos, 2 to 20 items (``THREADS_CAROUSEL_RANGE``).
+_TH_CAROUSEL_STEP_PREFIX = "th_carousel_"
+_TH_CAROUSEL_PUBLISH_PREFIX = "th_carousel_publish_"
+_TH_CAROUSEL_ITEM_MISSING = (
+    "Item {index} of this Threads Carousel is no longer available. Remove it or choose it again."
+)
+_TH_CAROUSEL_ITEM_NOT_READY = (
+    "The video in item {index} of this Threads Carousel is not ready yet. Wait until the upload is checked, then publish."
+)
+_TH_CAROUSEL_ITEM_TYPE = "Item {index} of this Threads Carousel is not an image or a video. Remove it to publish."
+_TH_CAROUSEL_UNEXPECTED = "Threads carousel publishing failed unexpectedly. Try publishing again."
+_TH_CAROUSEL_FORMAT_CHANGED = "This Threads post is no longer a Carousel. Review it and publish again."
+
+
+async def _resolve_threads_carousel_items(
+    db: AsyncSession, campaign, media_refs: list
+) -> tuple[list[tuple[str, str, str]], Optional[str]]:
+    """Resolve the ordered selection to ``[(media_id, "IMAGE" | "VIDEO", url)]`` or a plain reason.
+
+    Every item must exist with a URL; a video must be ``ready``. The fit to
+    the Threads rules was checked at approval and in the gate (AD-9).
+    """
+    ids: list[Optional[UUID]] = []
+    for ref in media_refs:
+        try:
+            ids.append(UUID(str(ref)))
+        except (TypeError, ValueError):
+            ids.append(None)
+    known = [item_id for item_id in ids if item_id is not None]
+    found = await get_media_items_by_ids(db, campaign.id, known) if known else []
+    by_id = {item.id: item for item in found}
+    resolved: list[tuple[str, str, str]] = []
+    for index, item_id in enumerate(ids, start=1):
+        item = by_id.get(item_id) if item_id is not None else None
+        if item is None or not (item.url or "").strip():
+            return [], _TH_CAROUSEL_ITEM_MISSING.format(index=index)
+        media_type = item.media_type or "image"
+        if media_type == "video":
+            meta = item.meta if isinstance(item.meta, dict) else {}
+            if meta.get("status") != "ready":
+                return [], _TH_CAROUSEL_ITEM_NOT_READY.format(index=index)
+            resolved.append((str(item.id), "VIDEO", item.url))
+        elif media_type == "image":
+            resolved.append((str(item.id), "IMAGE", item.url))
+        else:
+            return [], _TH_CAROUSEL_ITEM_TYPE.format(index=index)
+    return resolved, None
+
+
+def _threads_carousel_fingerprint(items: list[tuple[str, str, str]], threads_user_id: str, text: str) -> str:
+    """Short stable hash of the account, the ordered items and the post text."""
+    hasher = hashlib.sha256()
+    hasher.update(f"{threads_user_id}\x1d".encode("utf-8"))
+    for media_id, media_type, url in items:
+        hasher.update(f"{media_id}\x1f{media_type}\x1f{url}\x1e".encode("utf-8"))
+    hasher.update(f"\x1c{text}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_threads_carousel_step_calls(
+    *,
+    access_token: str,
+    threads_user_id: str,
+    items: list[tuple[str, str, str]],
+    text: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a Threads Carousel (Story 29.10).
+
+    One ``item`` step per item (``is_carousel_item`` container), ONE
+    ``items_status`` wait over every item (``processing_wait``; ready only when
+    all are FINISHED), the parent ``container`` (children in order, post text),
+    the parent ``status`` wait, then ``publish`` (``non_idempotent``). Tokens
+    live only in kwargs, never in step names, progress, or logs.
+    """
+    fingerprint = _threads_carousel_fingerprint(items, threads_user_id, text)
+    base = {"access_token": access_token, "threads_user_id": threads_user_id}
+    item_names: list[str] = []
+    step_calls: list[dict] = []
+    for index, (_media_id, media_type, url) in enumerate(items):
+        name = f"{_TH_CAROUSEL_STEP_PREFIX}item_{index}_{fingerprint}"
+        item_names.append(name)
+        step_calls.append(
+            {"name": name, "kwargs": {**base, "action": "item", "media_type": media_type, "media_url": url}}
+        )
+    container = f"{_TH_CAROUSEL_STEP_PREFIX}container_{fingerprint}"
+    step_calls.extend([
+        {
+            "name": f"{_TH_CAROUSEL_STEP_PREFIX}items_ready_{fingerprint}",
+            "kwargs": {**base, "action": "items_status"},
+            "refs_from": {"children": item_names},
+            "processing_wait": True,
+        },
+        {
+            "name": container,
+            "kwargs": {**base, "action": "container", "text": text},
+            "refs_from": {"children": item_names},
+        },
+        {
+            "name": f"{_TH_CAROUSEL_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"creation_id": container},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_TH_CAROUSEL_PUBLISH_PREFIX}{fingerprint}",
+            "kwargs": {**base, "action": "publish"},
+            "refs_from": {"creation_id": container},
+            "non_idempotent": True,
+        },
+    ])
+    return step_calls
+
+
+def prune_threads_carousel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a Threads Carousel retry may safely resume from."""
+    return _prune_media_progress(
+        progress,
+        plan_names,
+        now,
+        terminal_prefix=_TH_CAROUSEL_PUBLISH_PREFIX,
+        reuse_window=_THREADS_CONTAINER_REUSE_WINDOW,
+    )
+
+
+async def _publish_threads_carousel(db: AsyncSession, campaign, creds: dict, carousel_leg) -> str:
+    """Publish an active Threads Carousel leg through the durable engine (Story 29.10).
+
+    The 29.4 shape: published snapshot returns ``already_published``; lock
+    first; stamp a recorded publish; re-check the business rules on the LOCKED
+    row (2 to 20 items, text within the Threads limit); check the connection;
+    resolve the ordered items (each video ready); prune; run the engine.
+    The fit of each item was checked at approval and in the gate (AD-9).
+    Writes ``campaign_posts`` only; tokens never logged.
+    """
+    platform = Platform.threads.value
+    fmt = PostFormat.carousel.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(carousel_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("Threads carousel blocked campaign=%s: row changed", campaign.id)
+        return _TH_CAROUSEL_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else carousel_leg
+    if _is_published(source):
+        return "already_published"
+
+    access_token = creds.get("user_access_token", "")
+    resolver = _threads_permalink_resolver(access_token)
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_TH_CAROUSEL_PUBLISH_PREFIX,
+        require_ref=True, permalink_resolver=resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    threads_user_id = creds.get("threads_user_id")
+    if not threads_user_id or not access_token:
+        logger.warning("Threads carousel blocked campaign=%s: connection details missing", campaign.id)
+        return await _fail(_TH_NO_CONNECTION)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.carousel, content)
+        items, missing = await _resolve_threads_carousel_items(db, campaign, media_refs)
+        if missing is not None:
+            logger.warning("Threads carousel blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_threads_carousel_step_calls(
+            access_token=access_token,
+            threads_user_id=str(threads_user_id),
+            items=items,
+            text=parsed.caption or "",
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_threads_carousel_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.carousel,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except ThreadsContainerError as pe:
+        logger.error("Threads carousel publish failed campaign=%s: %s", campaign.id, pe.message)
+        await _discard_dead_threads_containers(
+            db, campaign, pe, fmt=fmt, step_prefix=_TH_CAROUSEL_STEP_PREFIX,
+            publish_prefix=_TH_CAROUSEL_PUBLISH_PREFIX,
+        )
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError) as pe:
+        logger.error("Threads carousel publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = _threads_platform_reason(pe)
+        logger.error("Threads carousel publish failed campaign=%s: status=%s", campaign.id, pe.status_code)
+        return await _fail(reason)
+    except httpx.TransportError:
+        logger.error("Threads carousel publish failed campaign=%s: transport error", campaign.id)
+        return await _fail(_TH_UNREACHABLE)
+    except Exception as exc:
+        # Type only, no traceback: an httpx error can carry the request URL (and token).
+        logger.error("Threads carousel publish failed campaign=%s: %s", campaign.id, type(exc).__name__)
+        return await _fail(_TH_CAROUSEL_UNEXPECTED)
 
 
 async def _active_facebook_story_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
@@ -5800,6 +6337,13 @@ async def dispatch_publish_for_platform(
             await _capture_meta_post(db, campaign, "facebook_page", fb_post_id, creds["page_access_token"])
         elif platform == "threads":
             creds = await _refresh_threads_token_if_needed(creds, db, campaign.client_id)
+            # An active Threads Video or Carousel leg (Story 29.10; one active
+            # format per platform) routes through the durable engine first and
+            # never falls through to a text post. The continuation of a
+            # processing publish comes back through this same branch.
+            th_media_leg = await _active_threads_media_leg(db, campaign_id)
+            if th_media_leg is not None:
+                return {platform: await _publish_threads_media(db, campaign, creds, th_media_leg)}
             resolved_text = campaign.threads_post or campaign.x_post
             if not (resolved_text or "").strip():
                 logger.debug("dispatch_publish_for_platform: skipping threads (no text) campaign=%s", campaign_id)
@@ -5838,7 +6382,10 @@ async def dispatch_publish_for_platform(
         return {platform: f"Unexpected error: {str(exc)[:100]}"}
 
 
-async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None) -> dict:
+async def dispatch_publish(
+    db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None,
+    *, fire_time_gate: bool = False,
+) -> dict:
     """
     Publish to connected platforms. Returns per-platform results dict.
     If platforms is non-empty, only those platforms are targeted.
@@ -5870,11 +6417,36 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
     results: dict[str, str] = {}
     last_x_publish_time = 0.0
     last_linkedin_publish_time = 0.0
+    # Epic 29 retro FN-6: the worker re-runs the pre-publish gate at fire time
+    # (content and selection rules; the video fit check is skipped by design).
+    # A leg that no longer passes is failed with its plain message and never
+    # posts; the other legs publish as usual.
+    gate_blocked: dict[str, tuple[str, str]] = {}
+    if fire_time_gate:
+        from app.services.pre_publish_validation import validate_campaign_for_publish
+
+        for violation in await validate_campaign_for_publish(
+            db, campaign_id, platforms=platforms or None, fire_time=True
+        ):
+            gate_blocked[violation["platform"]] = (
+                violation["post_format"], " ".join(violation["messages"]),
+            )
 
     for conn in connections:
         platform = conn.platform if isinstance(conn.platform, str) else conn.platform.value
         if platform in skip_platforms:
             logger.info("dispatch_publish: skipping %s (already published) campaign=%s", platform, campaign_id)
+            continue
+        if platform in gate_blocked:
+            blocked_format, message = gate_blocked[platform]
+            logger.warning("dispatch_publish: %s failed the fire-time gate campaign=%s", platform, campaign_id)
+            try:
+                await set_publish_failure(
+                    db, campaign_id=campaign_id, platform=platform, post_format=blocked_format, reason=message,
+                )
+            except Exception:
+                logger.warning("could not record the fire-time gate failure platform=%s", platform, exc_info=True)
+            results[platform] = message
             continue
         try:
             # A selectable format with no publisher yet is failed here, never
@@ -6126,6 +6698,12 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
 
             elif platform == "threads":
                 creds = await _refresh_threads_token_if_needed(creds, db, campaign.client_id)
+                # Story 29.10: an active Threads Video or Carousel leg goes to
+                # the durable engine first, never to the text post below.
+                th_media_leg = await _active_threads_media_leg(db, campaign_id)
+                if th_media_leg is not None:
+                    results[platform] = await _publish_threads_media(db, campaign, creds, th_media_leg)
+                    continue
                 resolved_text = campaign.threads_post or campaign.x_post
                 if not (resolved_text or "").strip():
                     logger.debug("dispatch_publish: skipping threads (no text) campaign=%s", campaign_id)

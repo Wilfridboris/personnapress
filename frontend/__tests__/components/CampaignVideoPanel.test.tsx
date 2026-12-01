@@ -8,8 +8,10 @@ import {
   formatLength,
   isExpired,
   lengthWarning,
+  REPLACE_DONE_NOTICE,
   uploadProblem,
 } from "@/components/campaigns/CampaignVideoPanel";
+import { invalidateCampaignVideoState } from "@/hooks/useCampaignVideos";
 import { VideoUploadError } from "@/lib/videoUpload";
 import { campaignVideosApi } from "@/lib/api";
 import { uploadVideoResumable } from "@/lib/videoUpload";
@@ -267,21 +269,51 @@ describe("CampaignVideoPanel", () => {
     await waitFor(() => expect(campaignVideosApi.confirm).toHaveBeenCalledWith("camp-1", "p1"));
   });
 
-  it("replaces a video: uploads the new one, then removes the old one", async () => {
-    vi.mocked(campaignVideosApi.list).mockResolvedValue(listResponse([ready()]));
+  it("replaces a video: the server swaps the posts on confirm and the notice says so (Epic 29 retro FN-8)", async () => {
+    vi.mocked(campaignVideosApi.list)
+      .mockResolvedValueOnce(listResponse([ready()]))
+      .mockResolvedValue(listResponse([ready({ id: "v2" })]));
     vi.mocked(campaignVideosApi.startUpload).mockResolvedValue(ticketResponse());
     vi.mocked(uploadVideoResumable).mockResolvedValue(undefined);
     vi.mocked(campaignVideosApi.confirm).mockResolvedValue(ready({ id: "v2" }));
-    vi.mocked(campaignVideosApi.remove).mockResolvedValue(undefined);
     const { container } = renderPanel();
     await screen.findByTestId("video-asset-v1");
     fireEvent.click(screen.getByText("Replace"));
     chooseVideo(container);
-    await waitFor(() => expect(campaignVideosApi.remove).toHaveBeenCalledWith("camp-1", "v1"));
+    expect(await screen.findByText(new RegExp(REPLACE_DONE_NOTICE))).toBeInTheDocument();
     expect(campaignVideosApi.startUpload).toHaveBeenCalledWith("camp-1", expect.objectContaining({ replaces_id: "v1" }));
-    const confirmOrder = vi.mocked(campaignVideosApi.confirm).mock.invocationCallOrder[0];
-    const removeOrder = vi.mocked(campaignVideosApi.remove).mock.invocationCallOrder[0];
-    expect(removeOrder).toBeGreaterThan(confirmOrder);
+    // The server removed the earlier video; the client never deletes it.
+    expect(campaignVideosApi.remove).not.toHaveBeenCalled();
+  });
+
+  it("says when Replace kept the earlier video for a published post (Epic 29 retro FN-8)", async () => {
+    vi.mocked(campaignVideosApi.list)
+      .mockResolvedValueOnce(listResponse([ready()]))
+      .mockResolvedValue(listResponse([ready(), ready({ id: "v2" })]));
+    vi.mocked(campaignVideosApi.startUpload).mockResolvedValue(ticketResponse());
+    vi.mocked(uploadVideoResumable).mockResolvedValue(undefined);
+    vi.mocked(campaignVideosApi.confirm).mockResolvedValue(ready({ id: "v2" }));
+    const { container } = renderPanel();
+    await screen.findByTestId("video-asset-v1");
+    fireEvent.click(screen.getByText("Replace"));
+    chooseVideo(container);
+    expect(await screen.findByText(/so it was kept/)).toBeInTheDocument();
+  });
+
+  it("refreshes the post formats when a video is removed (Epic 29 retro FN-7)", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const spy = vi.spyOn(client, "invalidateQueries");
+    invalidateCampaignVideoState(client, "camp-1");
+    const keys = spy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey));
+    expect(keys).toContain(JSON.stringify(["campaign-videos", "camp-1"]));
+    expect(keys).toContain(JSON.stringify(["campaign-post-formats", "camp-1"]));
+  });
+
+  it("no longer says video posts cannot be chosen (Epic 29 retro FN-9)", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(listResponse());
+    renderPanel();
+    expect(await screen.findByText(/Choose this video in a Reel, Story or video post/)).toBeInTheDocument();
+    expect(screen.queryByText(/cannot be chosen yet/)).toBeNull();
   });
 
   it("counts only live videos toward the maximum", async () => {

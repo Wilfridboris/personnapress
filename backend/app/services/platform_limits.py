@@ -148,9 +148,17 @@ FACEBOOK_STORY_IMAGE_FORMATS: frozenset[str] = frozenset(
 # Threads carousel (Story 29.1, for Story 29.10). Verified 2026-11-30 against
 # https://developers.facebook.com/docs/threads/posts: 2 to 20 items, images,
 # videos, or a mix. Video items follow ``video_constraints.THREADS_CAROUSEL_VIDEO``.
-# Not in MEDIA_COUNT_RANGES yet: Story 29.10 adds it when the format becomes
-# selectable, so no Threads leg changes behaviour today.
+# Story 29.10 made the format selectable and added it to MEDIA_COUNT_RANGES.
 THREADS_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=20)
+# Threads image rules (Story 29.10, verified 2026-11-30 on the same page):
+# JPEG and PNG, at most 8 MB, minimum width 320 (smaller is scaled up), at most
+# 10:1 width to height, over 4096x4096 scaled down, sRGB (others converted).
+# Enforced before publish: the type, by URL extension. The scale-up and
+# convert rules are Threads' own and are not refusals.
+# Not enforced here (recorded): 8 MB (the media pool takes images under 5 MB
+# only), the 10:1 shape and the 320 pixel width (the pool stores no image
+# dimensions; deferred-work).
+THREADS_IMAGE_FORMATS: frozenset[str] = frozenset({"jpg", "jpeg", "png"})
 
 # Media count range per (platform, post_format) for formats that take an ordered
 # media selection. Keys are plain strings so this module stays import-free of
@@ -161,6 +169,7 @@ MEDIA_COUNT_RANGES: dict[tuple[str, str], MediaCountRange] = {
     ("linkedin", "multi_image"): LINKEDIN_MULTI_IMAGE_RANGE,
     ("instagram", "story"): INSTAGRAM_STORY_RANGE,
     ("facebook_page", "story"): FACEBOOK_STORY_RANGE,
+    ("threads", "carousel"): THREADS_CAROUSEL_RANGE,
 }
 
 # Media formats that publish the image only: the platform shows no caption and
@@ -216,9 +225,15 @@ INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS = 1000
 # caption becomes the tweet text. The note stays bounded at the X post length.
 X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS = 280
 
+# Threads Carousel per-item text (Story 29.10). Threads has no caption per
+# carousel item and no alt text parameter, so the text on an item is never
+# sent; it stays in PersonnaPress as a note, bounded at the post length.
+THREADS_CAROUSEL_MAX_ITEM_NOTE_CHARS = 500
+
 # Per-image text limit for media formats whose per-image text has its own cap.
 # Pairs absent here fall back to the platform text hard limit.
 SLIDE_CAPTION_LIMITS: dict[tuple[str, str], int] = {
+    ("threads", "carousel"): THREADS_CAROUSEL_MAX_ITEM_NOTE_CHARS,
     ("instagram", "carousel"): INSTAGRAM_CAROUSEL_MAX_ALT_TEXT_CHARS,
     ("x", "multi_image"): X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS,
     # LinkedIn Multi-image (Story 28.5): per-image text is the image altText.
@@ -228,6 +243,11 @@ SLIDE_CAPTION_LIMITS: dict[tuple[str, str], int] = {
 # Plain-language note shown next to the per-image text fields when the platform
 # publishes that text somewhere other than a visible caption.
 SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
+    ("threads", "carousel"): (
+        "Threads does not show a caption on each item. Only the post text is published "
+        "on Threads; the text you add to an item stays in PersonnaPress as a note. "
+        "Images must be JPG or PNG files."
+    ),
     ("instagram", "carousel"): (
         "Instagram does not show a caption on each image. The text you add to an "
         "image is published as its alt text, the description screen readers announce."
@@ -446,6 +466,15 @@ def linkedin_multi_image_url_supported(url: str) -> bool:
         or extension in LINKEDIN_MULTI_IMAGE_FORMATS
         or extension in _JPEG_EXTENSION_ALIASES
     )
+
+
+def threads_image_url_supported(url: str) -> bool:
+    """True unless the URL's extension names a format Threads refuses (JPEG and PNG only, Story 29.10).
+
+    A URL without an extension passes here; Threads reports anything it cannot read.
+    """
+    extension = image_url_extension(url)
+    return not extension or extension in THREADS_IMAGE_FORMATS or extension in _JPEG_EXTENSION_ALIASES
 
 
 def facebook_story_url_supported(url: str) -> bool:

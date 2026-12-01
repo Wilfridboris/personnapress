@@ -1,4 +1,6 @@
 # generated: 2026-06-14
+# last_updated: 2026-11-30  # 29-11-format-aware-approval-gate-preview-for-reel-and-video-format backlog -> done (playable format-aware Approval Gate preview for every video format: VideoPreviewPlayer (native video, controls, playsInline, preload metadata, no autoplay or loop, pauses whenever its pane takes no space, plain unplayable and could-not-load messages with an open-the-file link) and VideoFormatPreview (9:16 Reels and video Stories, natural frame for X, LinkedIn, Threads, text where the platform shows it, Instagram Feed line, LinkedIn video title from the new video_title payload field, publish_activity line, PublishReadiness); read-only stands alone, editable sits above the picker with a short verdict; Threads Carousel video items play in place; caption saves on blur and warns on unload; post-formats refreshed when a publish or retry starts; epic-29 -> done)
+# last_updated: 2026-11-30  # 29-10-publish-threads-video-and-carousel backlog -> done ((threads, video) and (threads, carousel) selectable and publishable: thin Threads calls (VIDEO container, carousel items IMAGE or VIDEO, CAROUSEL parent, status, threads_publish) with the token in the form body (header auth undocumented); one registered step per pair; one readiness wait over every carousel item, then the parent and its wait; mixed image and video ordered selection (MIXED_MEDIA_PAIRS, THREADS_CAROUSEL_RANGE in MEDIA_COUNT_RANGES); per-item video fit and JPG or PNG image check at approval and in the gate; plain error mapping; MediaItemsManager mixed mode with Campaign videos; neutral video tile in the preview; Threads docs re-checked 2026-11-30, no new scope)
 # last_updated: 2026-11-30  # 29-9-publish-linkedin-native-video backlog -> done ((linkedin, video) selectable and publishable, the second PUSH format: thin Videos API initializeUpload, part PUT with ETag (no token sent, linkedin.com host only), finalizeUpload, status, rest/posts content.media; one registered step init/upload/finalize/ready/post; documented 4 MB part layout checked at init; upload URLs and token sealed (encrypted) in the init ref, ETags carried to finalize in the upload ref; split fingerprint; rebuild on expired or refused upload URLs, failed processing and timeout; member and organization authors with the Community Management message; seeded from linkedin_post; LegVideoPicker with Post text in the LinkedIn section; LinkedIn docs re-checked 2026-11-30, no new scope)
 # last_updated: 2026-11-30  # 29-8-publish-x-video backlog -> done ((x, video) selectable and publishable, the first PUSH format: thin X v2 initialize, append one segment, finalize, STATUS; one registered step init/upload (chunked_upload, push_upload INDEX protocol, 4 MiB segments)/finalize/ready (STATUS only when finalize returned processing_info, check_after_secs as the retry hint)/post (non_idempotent); upload fingerprint on account and video, post fingerprint adds the text; 23h stale upload rebuild, dead media dropped; 403 scope refusal reads as reconnect X; VideoContent (Reel shape) schema v6 seeded from x_post; LegVideoPicker with Post text in the X section; processing percent on the status line; X docs re-checked 2026-11-30, media.write already requested, no new scope)
 # last_updated: 2026-11-30  # 29-7-publish-facebook-video-story backlog -> done ((facebook_page, story) takes one image or one video on the shared story key; video Story through the Page Stories upload session (start on /video_stories, hosted file_url upload on rupload, durable status wait, finish returning post_id); link read back from /{page-id}/stories by post_id or media_id; status line decided per selected item for Instagram and Facebook video Stories; Meta Page Stories API guide re-checked 2026-11-30, no new permission)
@@ -457,7 +459,7 @@ development_status:
   epic-28-retrospective: done
 
   # Epic 29: Video Upload and Video Formats (Rich-Media Publishing Phase 3). Per epics-rich-media-publishing.md. User-uploaded video (no render); constraint-map + durable processing-aware job first (29-1..29-3), then thin format adapters. OQ-7 phase-gate.
-  epic-29: in-progress
+  epic-29: done
   29-1-enumerate-per-platform-video-constraints-and-build-the-share: done
   29-2-upload-validate-host-and-retain-a-user-provided-video-asset: done
   29-3-durable-processing-aware-video-publish-job: done
@@ -467,8 +469,9 @@ development_status:
   29-7-publish-facebook-video-story: done
   29-8-publish-x-video: done
   29-9-publish-linkedin-native-video: done
-  29-10-publish-threads-video-and-carousel: backlog
-  29-11-format-aware-approval-gate-preview-for-reel-and-video-format: backlog
+  29-10-publish-threads-video-and-carousel: done
+  29-11-format-aware-approval-gate-preview-for-reel-and-video-format: done
+  epic-29-retrospective: done
 
   # Epic 30: Published-State Migration and Analytics Repoint (Rich-Media Publishing). Per epics-rich-media-publishing.md. Retires PublishedPost via expand/contract; repoints analytics readers -- touches Epic 24/25 subsystem. Sequenced LAST as risk boundary; 30-4 drop gated on Epic 27 drift metric ~zero.
   epic-30: backlog
@@ -506,6 +509,7 @@ development_status:
 
   # Epic 33: Platform Scaling (phase 2). Per epics-video-clipping.md
   epic-33: backlog
+  33-0-shared-publisher-template: backlog
   33-1-separate-worker-process-with-a-durable-job-queue: backlog
   33-2-cloudflare-r2-for-video-and-recording-files: backlog
   33-3-per-plan-concurrency-limits-for-cloud-jobs: backlog
@@ -686,3 +690,70 @@ action_items:
     owner: "boris"
     status: open
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-25-fn-1-refuse-or-hold-a-retry-while-another"
+    epic: 29
+    action: "[FN-1] Refuse or hold a retry while another video leg of the job is processing
+      (publish_retry.py, retry route, publish_continuation._continue)"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-26-fn-2-guard-format-switch-during-an-in-fligh"
+    epic: 29
+    action: "[FN-2] Guard the format switch during an in-flight video publish, clear durable
+      meta on a real format change, record the format in the continuation"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-27-fn-3-one-in-flight-guard-on-every-leg-mutat"
+    epic: 29
+    action: "[FN-3] One in-flight guard (409 MEDIA_PUBLISH_IN_PROGRESS) on every route that
+      changes a leg or its media, including video and pool media delete"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-28-fn-4-separate-continuation-error-counter-fr"
+    epic: 29
+    action: "[FN-4] Separate the continuation error counter from jobs.attempt_count"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-29-fn-5-clean-up-orphan-video-uploads-after-ca"
+    epic: 29
+    action: "[FN-5] Clean up orphan video uploads after cancel or refusal (tombstone plus
+      prefix sweep) and rate limit the sign route"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-30-fn-6-validate-on-reschedule-and-on-edits-to"
+    epic: 29
+    action: "[FN-6] Validate on reschedule and on leg edits while a publish is scheduled"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-31-fn-7-fn-8-fn-9-video-panel-state-replace-an"
+    epic: 29
+    action: "[FN-7, FN-8, FN-9] Invalidate post formats after video delete or replace, keep
+      the selection on Replace, fix stale copy and a11y nits"
+    owner: "frontend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-32-fn-10-fn-11-fn-12-low-engine-and-cap-fixes"
+    epic: 29
+    action: "[FN-10, FN-11, FN-12] Give-up clears only due legs, replaces_id checked, reword
+      the validate_video docstring"
+    owner: "backend"
+    status: done
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-33-p1-extract-the-publisher-template-before-ep"
+    epic: 29
+    action: "[P1] Extract the shared publisher template and in-flight helper before Epic 32"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-34-p4-run-the-epic-29-first-staging-session"
+    epic: 29
+    action: "[P4] Run the Epic 29 first staging session and live checklist before production
+      use of video formats"
+    owner: "boris"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"

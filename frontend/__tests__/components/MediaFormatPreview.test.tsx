@@ -2,9 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
+import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import type { CampaignPostFormatState, MediaItem } from "@/lib/types";
 
 vi.mock("@/hooks/useCampaignMedia", () => ({ useCampaignMediaItems: vi.fn() }));
+vi.mock("@/hooks/useCampaignVideos", () => ({ useCampaignVideos: vi.fn() }));
 
 function item(id: string, alt: string | null = null): MediaItem {
   return { id, url: `https://cdn.example/${id}.jpg`, alt, media_type: "image", position: 0, created_at: "" };
@@ -46,6 +48,7 @@ function renderPreview(platform: string, platformLabel: string, formatState: Cam
 describe("MediaFormatPreview (Story 28.11)", () => {
   beforeEach(() => {
     vi.mocked(useCampaignMediaItems).mockReturnValue({ data: { items: POOL }, isLoading: false } as never);
+    vi.mocked(useCampaignVideos).mockReturnValue({ data: undefined } as never);
   });
 
   it("previews an Instagram Carousel as ordered slides with image descriptions and the caption", () => {
@@ -233,5 +236,47 @@ describe("MediaFormatPreview (Story 28.11)", () => {
       state({ validation: { valid: false, messages: ["Plain message."] } })
     );
     expect(container.textContent).not.toMatch(/—|--|!/);
+  });
+});
+
+
+describe("MediaFormatPreview, Threads Carousel (Story 29.10)", () => {
+  beforeEach(() => {
+    vi.mocked(useCampaignMediaItems).mockReturnValue({ data: { items: POOL }, isLoading: false } as never);
+    vi.mocked(useCampaignVideos).mockReturnValue({
+      data: {
+        items: [
+          {
+            id: "v1", status: "ready", url: "https://store.example/v1.mp4", filename: "launch.mp4",
+            created_at: "", expires_at: null, fits: [],
+            metadata: { duration_seconds: 42, width: 1080, height: 1920, rotation: 0, container: "mp4",
+              video_codec: "h264", audio_codec: "aac", frame_rate: 30, byte_size: 1000, has_audio: true },
+          },
+        ],
+      },
+    } as never);
+  });
+
+  it("shows an image item and plays a video item in place (Story 29.11)", () => {
+    const threads = state({
+      platform: "threads",
+      media_refs: ["a", "v1"],
+      content: { caption: "Threads text", slides: [{ caption: null }, { caption: "Keep this" }] },
+      media_limits: { min_items: 2, max_items: 20, slide_caption_hint: "Threads does not show a caption on each item." },
+    });
+    renderPreview("threads", "Threads", threads);
+    const viewer = screen.getByRole("region", { name: "Threads Carousel items" });
+    expect(within(viewer).getByRole("img")).toHaveAttribute("src", "https://cdn.example/a.jpg");
+    expect(screen.getByText("Threads text")).toBeInTheDocument();
+    expect(screen.getByText("Threads does not show a caption on each item.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next item" }));
+    const player = within(viewer).getByLabelText("Threads Carousel item 2 of 2, video: launch.mp4");
+    expect(player.tagName).toBe("VIDEO");
+    expect(viewer).toHaveTextContent("42 seconds");
+    expect(viewer).toHaveTextContent("Note (not published)");
+    // Only the current slide is rendered, so only its video is loaded.
+    expect(viewer.querySelectorAll("video")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Previous item" }));
+    expect(viewer.querySelectorAll("video")).toHaveLength(0);
   });
 });

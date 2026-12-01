@@ -971,7 +971,7 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
   evidence: run_format_generation logs counts but emits no metric; makes a double-draft from the format-switch window hard to detect in production.
 
 - source_spec: `_bmad-output/implementation-artifacts/27-8-pre-publish-format-validation-framework-with-phase-1-rules.md`
-  summary: Re-run pre-publish format validation inside the scheduled publish worker (run_publish) at fire time, not only at the HTTP schedule endpoint.
+  summary: Re-run pre-publish format validation inside the scheduled publish worker (run_publish) at fire time, not only at the HTTP schedule endpoint. **FIXED (7cc552f, Epic 29 retro FN-6): run_publish dispatches with fire_time_gate=True (content and selection rules; the video fit check is skipped by design and is checked at edit time on a scheduled campaign).**
   evidence: Story 27.8 gated publish_campaign_now and schedule_campaign_publish, but the APScheduler-executed run_publish worker has no validation gate. Content edited to become invalid between scheduling and fire time would publish unvalidated. Not reachable for Phase 1 (thread/poll are X-only, have no edit UI until 27.11, and no live poll/thread publish until 27.9/27.10; feed has no Phase 1 business rules), so it was scoped out of 27.8. Revisit when editable format editors (27.11) or live thread/poll publish (27.9/27.10) land.
 
 ## Deferred from: code review of 27-9-publish-x-poll (2026-10-01)
@@ -1592,7 +1592,7 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 
 ### Other deferred items (Story 29.2)
 
-- No rate limit on `POST /campaigns/{id}/videos/uploads`. Reason: none of the media upload routes (article images, client files, the campaign image pool) is rate limited; only voice transcription is (5 per hour, a paid AI call). Add limits to the media upload routes together. The per-campaign maximum (5) and the 24 hour sweep bound what one campaign can hold.
+- No rate limit on `POST /campaigns/{id}/videos/uploads`. **FIXED for this route (3c3f56c, Epic 29 retro FN-5): 20 per minute per signed-in session; the other media upload routes are still unlimited.** Reason: none of the media upload routes (article images, client files, the campaign image pool) is rate limited; only voice transcription is (5 per hour, a paid AI call). Add limits to the media upload routes together. The per-campaign maximum (5) and the 24 hour sweep bound what one campaign can hold.
 - Unverified bytes are publicly reachable before confirm. The `campaign-videos` bucket is public (platforms pull the URL), so a pending upload is readable at its URL until confirm verifies it or the sweep removes it (at most 25 hours), and pre-publish videos are readable by anyone with the URL. Mitigations in place: one server-chosen path per token, MP4 and QuickTime MIME allow-list and size limit on the bucket, and refused files are deleted at confirm. Reason: a private staging bucket promoted by a server-side move needs Supabase's cross-bucket move or copy, which was not verified live; revisit with 29.3 (the publish job could also hand platforms a time-limited signed URL instead of the public one).
 - Objects written after their row is gone are not swept. If a TUS upload is still sending when its pending row is cancelled or discarded (or a still-valid token is reused after a refusal), the object can land with no row; the sweeper only finds objects through pending rows. Cancel now sends a TUS termination DELETE, which covers the common case. Reason: a reconcile that lists `campaign-videos/{campaign_id}/` objects without rows needs per-campaign listing calls on every sweep; until then they go with the Campaign's prefix delete.
 - The signed upload token lives about 2 hours (Supabase default) while the pending row and the TUS URL live 24 hours. A very slow upload can fail partway with "The upload link expired. Upload the video again." Reason: Supabase's signed upload URL lifetime is not configurable through the REST call we use; re-signing the same path mid-upload needs live verification.
@@ -1760,3 +1760,51 @@ Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface
 - The clip suggestion status route reports `runs_limit` 0 for both a lapsed plan and a plan that could not be read, so `ClipSuggestionStatus` cannot tell them apart in its at-limit line (it says suggestions are not available right now and links to choosing a plan). Reason: adding `plan` to the status response is a small API change best made with 31.12's library view.
 - A transcription that starts before midnight UTC at a month end and finishes after it is charged to the month in which it finishes. Reason: accepted; charging on success keeps failed minutes free and needs no month split.
 - Clearing a stored limit refusal when a later status read fails (`TranscriptionStatus`, `ClipSuggestionStatus`) has no dedicated test. Reason: the path needs a failing status read without `keepError`, which the fakes reach only through "Check again"; low risk.
+## Deferred from: Story 29.10 (Publish Threads Video and Carousel, 2026-11-30)
+
+### Needs live account verification (Story 29.10)
+
+- Whether graph.threads.com accepts the token in an `Authorization: Bearer` header (undocumented, so the documented `access_token` parameter is used: form body for POSTs, query for the status GET).
+- Real processing times of video and carousel containers against the 300 s maximum, and whether image item containers report FINISHED at once.
+- The error bodies Threads returns for an unsupported file, a refused publish and the 250 posts a day limit (the mapping reads codes 190, 4, 17, 32, 613, 10, 200 and media wording).
+- That a mixed image and video carousel publishes in the selected order, and that `permalink` reads back for a carousel and a video.
+- What a container status read returns once a container is gone (400, 404 or 410 are treated as gone).
+
+### Other deferred items (Story 29.10)
+
+- Threads image items are checked for type only (JPG or PNG by URL extension); the 10:1 shape and 320 pixel minimum width are not checked. Reason: the media pool stores no image dimensions; Threads scales small images up itself.
+- A lost `threads_publish` answer whose container then reads PUBLISHED stays unknown and the user is asked to check the profile. Reason: the container read returns no media id, so the engine cannot stamp the post.
+- An image-only Threads Carousel waits for the 30 second first check twice (items, then the carousel). Reason: Threads requires finished children and recommends about 30 seconds before publishing; the wait policy is per pair.
+- Each Threads call opens its own HTTP client (the item readiness check now runs at most 5 at once). Reason: thin single-call integration functions are the project rule (same as 29.8 and 29.9).
+
+## Story 29.11 (2026-11-30)
+
+### Resolved here
+
+- 29.4: "A Reel caption typed but not saved in `LegVideoPicker` is lost on leaving the page or switching format." Now saved on blur (and with any video or Feed choice) and warned on page unload.
+- 29.3: the post-formats query is now refreshed when a publish or retry starts and every 10 seconds while it runs.
+- 29.10: the Threads Carousel video item now plays in place (the neutral tile is gone).
+
+### Deferred (Story 29.11)
+
+- A dirty video caption is not guarded against in-app navigation (Next.js `Link` or `router.push`); only a full page unload warns. Reason: needs a shared unsaved-changes guard for every leg editor and the feed editors (wider than this story); the blur save covers leaving the field.
+- No page-level test of `ApprovalGateClient` passing `onRetryActive` to `RetryPanel`. Reason: `RetryPanel` calling it is tested; the existing page test never drives a retry and adding that harness is larger than the wiring.
+- `video_title` can lag a Campaign title edit until post-formats refetches. Reason: title edits do not invalidate post-formats; the publisher reads the title live, so what is sent is current.
+- The four post-format state call sites repeat the same awaited extras (file messages, warnings, `selected_is_video`, `video_title`). Reason: a shared builder is a refactor across every endpoint, not this story.
+- Story permalink expiry labelling (29.5 note) still has no surface: the preview shows no permalink.
+
+## Epic 29 retro fixes (2026-11-30)
+
+### Fixed (FN-1 to FN-12)
+
+- FN-1 retry while a video leg processes (70967b4), FN-2 format switch in flight (70967b4), FN-3 one in-flight guard (b81dc0b), FN-4 continuation error counter (70967b4), FN-5 orphan uploads and sign rate limit (3c3f56c), FN-6 reschedule and fire-time gate (7cc552f), FN-7 to FN-9 frontend (0fcc1ca), FN-10 (70967b4), FN-11 and FN-12 (3c3f56c), FN-8 server-side replace swap (3c3f56c, 0fcc1ca).
+
+### Still open after the retro fixes
+
+- The retry route refuses with 409 while ANY leg of the campaign is in flight (campaign-wide, not per platform). Reason: correctness first; a per-platform rule needs per-leg job results that cannot be closed under a processing leg. Revisit if users hit it.
+- A leg failed by the stranded-leg recovery leaves the campaign `partially_published` when another leg succeeded; the retry route accepts only `failed` campaigns, so that leg is retried by publishing again. Reason: widening retry to `partially_published` is a product decision.
+- The stranded-leg sweep (`list_stranded_publish_legs`) and the orphan prefix sweep are verified against mocks only (SQL compiled, not run on Postgres; the Supabase list endpoint shape mirrors the existing `list_files` call and was not re-checked live).
+- The fire-time gate skips the video fit check by design; a video swapped in by Replace on a scheduled campaign is not fit-checked at edit time (only a selection PUT or a format switch is). Reason: the replace swap runs inside confirm; add the fit check there if scheduled Replace is common.
+- A continuation error count lives in the leg's continuation record, which the engine rewrites after every slice; an error raised after the engine saved a fresh record restarts the count. Reason: dispatcher-level errors (the ones counted) happen before the engine writes.
+- Format switch with only legacy progress records (no `posted` flag) keeps every step whose name contains "publish" or "post". Reason: conservative, a kept record can only stop a second post.
+- P1 shared publisher template (beyond the in-flight helper), moving the Epic 28 inline waits onto `processing_wait`, and live verification stay deferred as the retro recorded.

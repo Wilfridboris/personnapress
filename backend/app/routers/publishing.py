@@ -11,7 +11,9 @@ logger = logging.getLogger(__name__)
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.triggers.date import DateTrigger
-from app.db.repositories.campaign_posts import clear_publish_attempt
+from app.db.repositories.campaign_posts import clear_publish_attempt, list_campaign_posts_for_campaign
+from app.services.publishing import has_publish_continuation
+from app.services.video_publish import leg_publish_in_flight
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -1682,13 +1684,25 @@ async def reschedule_campaign_publish(
 
     platforms_to_use = body.platforms if body.platforms is not None else existing_platforms
 
+    # Epic 29 retro FN-6: the same hard gate as schedule, for the platforms
+    # this publish will run with (a new platform list was never gated).
+    violations = await validate_campaign_for_publish(
+        db, campaign_id, platforms=platforms_to_use or None
+    )
+    if violations:
+        _raise_format_validation_failed(violations)
+
     try:
         scheduler.reschedule_job(
             str(job.id),
             trigger=DateTrigger(run_date=scheduled_at_utc),
         )
-        # reschedule_job only updates the trigger; preserve the grace window explicitly.
-        scheduler.modify_job(str(job.id), misfire_grace_time=3600)
+        # reschedule_job only updates the trigger; preserve the grace window
+        # explicitly, and carry a changed platform list into the job args.
+        scheduler.modify_job(
+            str(job.id), misfire_grace_time=3600,
+            args=[str(job.id), str(campaign_id), platforms_to_use or []],
+        )
     except JobLookupError:
         # If APScheduler lost the job, re-register it to avoid orphan DB row.
         scheduler.add_job(
@@ -1770,6 +1784,23 @@ async def retry_platform_publish(
                 "error": {
                     "code": "PLATFORM_ALREADY_PUBLISHED",
                     "message": f"{body.platform.capitalize()} has already published successfully.",
+                    "detail": {},
+                }
+            },
+        )
+
+    # Epic 29 retro FN-1: while ANY leg of the campaign is still uploading or
+    # processing, the job is held for its continuation. A retry of any
+    # platform (not only the same one) would merge into and close that job,
+    # stranding the processing leg; refuse until it settles.
+    legs = await list_campaign_posts_for_campaign(db, campaign_id)
+    if has_publish_continuation(error_details) or any(leg_publish_in_flight(leg) for leg in legs):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": {
+                    "code": "PUBLISH_IN_PROGRESS",
+                    "message": "A video is still being processed. Try again when it finishes.",
                     "detail": {},
                 }
             },

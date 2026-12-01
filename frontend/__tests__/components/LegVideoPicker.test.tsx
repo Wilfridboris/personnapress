@@ -110,12 +110,53 @@ describe("LegVideoPicker (Story 29.4)", () => {
       }),
     );
     fireEvent.click(screen.getByRole("checkbox", { name: /Also show this Reel in the Instagram Feed/ }));
+    // The mocked leg still holds the old caption, so the Feed choice carries the
+    // typed text with it (Story 29.11: a choice never drops typed text).
     await waitFor(() =>
       expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", {
         items: [{ media_item_id: "v1" }],
+        caption: "New words",
         share_to_feed: false,
       }),
     );
+  });
+
+  it("saves a typed caption on blur and warns before leaving with unsaved text (Story 29.11)", async () => {
+    renderPicker(leg());
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    vi.mocked(campaignMediaApi.setSelection).mockClear();
+    const field = screen.getByLabelText("Caption");
+    fireEvent.change(field, { target: { value: "Typed then left" } });
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    // Moving to the Save button leaves the save to the button.
+    fireEvent.blur(field, { relatedTarget: screen.getByRole("button", { name: "Save caption" }) });
+    expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
+    fireEvent.blur(field);
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", {
+        items: [{ media_item_id: "v1" }],
+        caption: "Typed then left",
+      }),
+    );
+    // A video choice made with unsaved text sends the text with it.
+    vi.mocked(campaignMediaApi.setSelection).mockClear();
+    fireEvent.change(field, { target: { value: "Changed again" } });
+    fireEvent.blur(field, { relatedTarget: screen.getByRole("radio", { name: /v2\.mp4/ }) });
+    expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: /v2\.mp4/ }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", {
+        items: [{ media_item_id: "v2" }],
+        caption: "Changed again",
+      }),
+    );
+    // An unchanged caption is not saved again on blur.
+    vi.mocked(campaignMediaApi.setSelection).mockClear();
+    fireEvent.change(field, { target: { value: "Saved caption" } });
+    fireEvent.blur(field);
+    expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
   });
 
   it("shows plain checks from the API and a save error", async () => {
@@ -323,5 +364,18 @@ describe("LegVideoPicker for an X Video post (Story 29.8)", () => {
     expect(await screen.findByText("v1.mp4")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save post text" })).not.toBeInTheDocument();
     expect(screen.getByText("X words")).toBeInTheDocument();
+  });
+
+  it('announces the caption limit at thresholds only, and the gone line as a status (Epic 29 retro FN-9)', async () => {
+    renderPicker(leg({ media_refs: ['removed'] }));
+    const gone = await screen.findByText(/is no longer available/);
+    expect(gone.closest('[role="status"]')).not.toBeNull();
+    const describedBy = screen.getByLabelText("Caption").getAttribute("aria-describedby") ?? "";
+    const counter = document.getElementById(describedBy);
+    expect(counter).not.toBeNull();
+    expect(counter).not.toHaveAttribute("aria-live");
+    const threshold = document.querySelector('[data-caption-threshold]');
+    expect(threshold).toHaveAttribute('aria-live', 'polite');
+    expect(threshold).toHaveTextContent('');
   });
 });

@@ -49,7 +49,8 @@ from app.schemas.campaign import (
 )
 from app.services import image as image_service
 from app.services.video_constraints import video_limits_payload
-from app.services.video_publish import publish_activity
+from app.services.video_publish import leg_publish_in_flight, publish_activity
+from app.routers.leg_guard import platform_legs, refuse_if_leg_in_flight
 from app.services.document_pdf import content_fingerprint
 from app.services.document_render import (
     RENDER_FAILED,
@@ -87,10 +88,12 @@ from app.services.post_formats import (
     platform_display_name,
 )
 from app.services.pre_publish_validation import (
+    leg_video_title,
     media_file_violations,
     media_file_warnings,
     selected_item_is_video,
     validate_post,
+    video_selection_violations,
 )
 
 _logger = logging.getLogger(__name__)
@@ -105,6 +108,8 @@ _ALLOWED_HTML_TAGS = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "
 _ALLOWED_HTML_ATTRS: dict[str, set[str]] = {"a": {"href", "title", "rel", "target"}, "img": {"src", "alt", "width", "height"}}
 _ALLOWED_URL_SCHEMES = {"http", "https", "mailto"}
 _PATCHABLE_FIELDS = frozenset({"blog_html", "x_post", "linkedin_post"})
+# The leg each editable post text feeds (Epic 29 retro FN-3 in-flight guard).
+_TEXT_FIELD_PLATFORMS = {"x_post": "x", "linkedin_post": "linkedin"}
 
 
 def _nh3_attribute_filter(tag: str, attr: str, value: str) -> Optional[str]:
@@ -428,6 +433,14 @@ async def patch_campaign(
         )
 
     patch_data = {k: v for k, v in body.model_dump(exclude_none=True).items() if k in _PATCHABLE_FIELDS}
+    edited_platforms = {_TEXT_FIELD_PLATFORMS[k] for k in patch_data if k in _TEXT_FIELD_PLATFORMS}
+    if edited_platforms:
+        # Epic 29 retro FN-3: the post text is part of a publish in flight
+        # (an X or LinkedIn video upload); changing it now would post a text
+        # the publish did not start with. Wait for the result first.
+        posts = await list_campaign_posts_for_campaign(db, campaign_id)
+        for edited in sorted(edited_platforms):
+            refuse_if_leg_in_flight(platform_legs(posts, edited))
     if "blog_html" in patch_data:
         sanitized = _sanitize_blog_html(patch_data["blog_html"])
         patch_data["blog_html"] = sanitized or None
@@ -885,6 +898,7 @@ def build_post_format_state(
     extra_messages: Optional[list[str]] = None,
     extra_warnings: Optional[list[str]] = None,
     selected_is_video: bool = False,
+    video_title: Optional[str] = None,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
 
@@ -938,6 +952,7 @@ def build_post_format_state(
         ],
         document=document,
         publish_activity=publish_activity(row, selected_is_video=selected_is_video),
+        video_title=video_title,
     )
 
 
@@ -999,6 +1014,7 @@ async def get_campaign_post_formats(
                 extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
                 extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
                 selected_is_video=await selected_item_is_video(db, campaign_id, row),
+                video_title=await leg_video_title(db, campaign_id, row),
             )
         )
 
@@ -1070,6 +1086,12 @@ async def set_campaign_post_format(
                 }
             },
         )
+
+    # Epic 29 retro FN-2: a leg uploading, processing, held by a claim or an
+    # attempt marker, or waiting on a continuation keeps its format until the
+    # publish settles; a switch now would let the continuation post the new
+    # format with no click and no gate.
+    refuse_if_leg_in_flight(platform_posts, include_attempt=True)
 
     previous_format = None
     if platform_posts:
@@ -1147,6 +1169,28 @@ async def set_campaign_post_format(
                 seed = {"caption": seed_caption, "slides": [{} for _ in refs]}
             row.content = validate_content(PostFormat(active), seed)
             db.add(row)
+        if (
+            previous_format != active
+            and isinstance(getattr(campaign, "scheduled_at", None), datetime)
+            and is_media_selection_format(active)
+        ):
+            # Epic 29 retro FN-6: the video fit check never runs at fire
+            # time, so a scheduled campaign's kept video must fit the new
+            # format now.
+            refs = [str(r) for r in (row.media_refs if isinstance(row.media_refs, list) else [])]
+            fit = await video_selection_violations(db, campaign_id, platform, active, refs) if refs else []
+            if fit:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": {
+                        "code": "SCHEDULED_CHANGE_DOES_NOT_FIT",
+                        "message": (
+                            "This change does not fit the scheduled post. Unschedule first or choose "
+                            f"another format. {' '.join(fit)}"
+                        ),
+                        "detail": {},
+                    }},
+                )
         await db.commit()
     except Exception:
         await db.rollback()
@@ -1165,6 +1209,7 @@ async def set_campaign_post_format(
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
+        video_title=await leg_video_title(db, campaign_id, row),
     )
 
 
@@ -1306,7 +1351,11 @@ async def regenerate_campaign_document(
         # FN-6: a publish uploading or posting this PDF pins it until it settles.
         publish_job = await get_publish_job_for_campaign(db, campaign_id)
         job_active = publish_job is not None and getattr(publish_job, "status", None) in _ACTIVE_JOB_STATUSES
-        if _format_is_locked(row.status) or job_active or document_publish_in_flight(row):
+        # Epic 29 retro FN-3: the shared in-flight predicate also applies.
+        if (
+            _format_is_locked(row.status) or job_active or document_publish_in_flight(row)
+            or leg_publish_in_flight(row)
+        ):
             await db.rollback()
             raise HTTPException(
                 status_code=409,
@@ -1332,4 +1381,5 @@ async def regenerate_campaign_document(
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
+        video_title=await leg_video_title(db, campaign_id, row),
     )

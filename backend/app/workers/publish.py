@@ -188,7 +188,9 @@ async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | No
         await db.commit()
         try:
             with publish_job_context(job_id):
-                results = await dispatch_publish(db, campaign_id, job_id, platforms)
+                # Epic 29 retro FN-6: re-validate at fire time (a scheduled
+                # publish may have been edited since it was gated).
+                results = await dispatch_publish(db, campaign_id, job_id, platforms, fire_time_gate=True)
             if has_publish_continuation(results):
                 await hold_publish_for_continuation(db, job_id, campaign_id, results)
                 return

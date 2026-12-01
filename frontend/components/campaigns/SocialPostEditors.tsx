@@ -15,6 +15,7 @@ import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
 import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
 import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
+import { VideoFormatPreview } from "@/components/campaigns/VideoFormatPreview";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
 import { isMediaPostFormat, isSingleVideoPostFormat, takesImageOrVideo } from "@/lib/types";
 import { StoryMediaChooser } from "@/components/campaigns/StoryMediaChooser";
@@ -65,6 +66,53 @@ function MediaPostSection({ campaignId, platform, platformLabel, formatState, re
           platform={platform}
           platformLabel={platformLabel}
           formatState={formatState}
+        />
+      )}
+    </div>
+  );
+}
+
+interface VideoPostSectionProps extends MediaPostSectionProps {
+  /** Props for the editable leg video picker (Stories 29.4 to 29.10). */
+  withFeedChoice?: boolean;
+  captionLabel?: string;
+}
+
+/**
+ * A single-video leg (Reel, X, LinkedIn or Threads Video) in the Approval Gate
+ * (Story 29.11): the playable format-aware preview, and below it the leg video
+ * picker while the post can still change (the preview then gives a short
+ * verdict, the picker lists the checks). Read-only or locked, the preview
+ * stands alone.
+ */
+function VideoPostSection({
+  campaignId,
+  platform,
+  platformLabel,
+  formatState,
+  readOnly,
+  withFeedChoice,
+  captionLabel,
+}: VideoPostSectionProps) {
+  const editable = !readOnly && !formatState.locked;
+  return (
+    <div className="space-y-6">
+      <VideoFormatPreview
+        campaignId={campaignId}
+        platform={platform}
+        platformLabel={platformLabel}
+        formatState={formatState}
+        checks={editable ? "summary" : "full"}
+      />
+      {editable && (
+        <LegVideoPicker
+          campaignId={campaignId}
+          platform={platform}
+          platformLabel={platformLabel}
+          formatState={formatState}
+          readOnly={false}
+          withFeedChoice={withFeedChoice}
+          captionLabel={captionLabel}
         />
       )}
     </div>
@@ -235,6 +283,13 @@ export const SocialPostEditors = forwardRef<
   // Facebook Reel (Story 29.6): one of the Campaign's videos, chosen in the
   // same leg video picker as the Instagram Reel, with no Feed choice.
   const facebookIsVideo = isSingleVideoPostFormat(facebookFormatState?.post_format);
+  // Threads Video (Story 29.10): one of the Campaign's videos plus the post
+  // text, in the same leg video picker, with no Feed choice.
+  const threadsFormatState = formatStateFor("threads");
+  const threadsIsVideo = isSingleVideoPostFormat(threadsFormatState?.post_format);
+  // Threads Carousel (Story 29.10): an ordered mix of the Campaign's images and
+  // ready videos, in the Media Items manager with its video list.
+  const threadsIsMedia = isMediaPostFormat(threadsFormatState?.post_format);
 
   // Clear local X feed state when the X format switches away from feed so stale
   // feed text is never re-patched to the legacy `x_post` column on approve
@@ -400,7 +455,8 @@ export const SocialPostEditors = forwardRef<
         <CampaignVideoPanel campaignId={campaignId} readOnly={readOnly} />
       </div>
       {/* Story 29.3: per-leg durable video publish status (uploading, processing, result). */}
-      <VideoPublishStatus formatStates={formatStates} />
+      {/* Story 29.11: single-video legs show this line in their preview instead. */}
+      <VideoPublishStatus formatStates={formatStates} skipPreviewedLegs />
       {showXSectionEffective && (
         <div data-social-section="x">
           <div className="flex items-center justify-between mb-2">
@@ -445,7 +501,7 @@ export const SocialPostEditors = forwardRef<
             </p>
           ) : null}
           {xIsVideo && xFormatState ? (
-            <LegVideoPicker
+            <VideoPostSection
               campaignId={campaignId}
               platform="x"
               platformLabel="X"
@@ -552,25 +608,15 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {linkedinIsVideo && linkedinFormatState ? (
-            <>
-              <LegVideoPicker
-                campaignId={campaignId}
-                platform="linkedin"
-                platformLabel="LinkedIn"
-                formatState={linkedinFormatState}
-                readOnly={readOnly}
-                withFeedChoice={false}
-                captionLabel="Post text"
-              />
-              {/* Story 29.9: the media title sent with the video (not editable yet). */}
-              <p
-                data-linkedin-video-title-note
-                className="flex items-center gap-1.5 text-sm text-graphite py-2"
-              >
-                <Info className="size-3.5 shrink-0" aria-hidden="true" />
-                LinkedIn shows the campaign title as the video title.
-              </p>
-            </>
+            <VideoPostSection
+              campaignId={campaignId}
+              platform="linkedin"
+              platformLabel="LinkedIn"
+              formatState={linkedinFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+              captionLabel="Post text"
+            />
           ) : linkedinIsMedia && linkedinFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
@@ -687,7 +733,7 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {instagramIsVideo && instagramFormatState ? (
-            <LegVideoPicker
+            <VideoPostSection
               campaignId={campaignId}
               platform="instagram"
               platformLabel="Instagram"
@@ -771,7 +817,7 @@ export const SocialPostEditors = forwardRef<
             />
           )}
           {facebookIsVideo && facebookFormatState ? (
-            <LegVideoPicker
+            <VideoPostSection
               campaignId={campaignId}
               platform="facebook_page"
               platformLabel="Facebook"
@@ -830,36 +876,70 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="threads">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor="threads-post"
+              htmlFor={threadsIsVideo || threadsIsMedia ? undefined : "threads-post"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="threads" className="size-3" color="mono" aria-hidden="true" />
               Threads
             </label>
           </div>
-          <textarea
-            id="threads-post"
-            value={threadsPost}
-            onChange={(e) => {
-              setThreadsPost(e.target.value);
-              setIsDirty(true);
-            }}
-            onInput={(e) => autoResize(e.currentTarget)}
-            disabled={readOnly}
-            aria-label="Threads post content"
-            aria-describedby={!readOnly ? "threads-post-counter" : undefined}
-            className={textareaBase}
-            placeholder="Threads post..."
-          />
-          {!readOnly && (
-            <span
-              id="threads-post-counter"
-              className={`text-xs font-mono mt-1 block ${threadsOverLimit ? "text-[#8B0000]" : threadsAtDanger ? "text-danger" : "text-graphite"}`}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {threadsCount} / {THREADS_LIMIT}
-            </span>
+          {!readOnly && threadsFormatState && (
+            <FormatSelector
+              platform="threads"
+              platformLabel="Threads"
+              value={threadsFormatState.post_format}
+              availableFormats={threadsFormatState.available_formats}
+              publishableFormats={threadsFormatState.publishable_formats}
+              locked={threadsFormatState.locked}
+              disabled={setPostFormatMutation.isPending}
+              onSelect={(format) => handleSelectFormat("threads", format)}
+            />
+          )}
+          {threadsIsVideo && threadsFormatState ? (
+            <VideoPostSection
+              campaignId={campaignId}
+              platform="threads"
+              platformLabel="Threads"
+              formatState={threadsFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+              captionLabel="Post text"
+            />
+          ) : threadsIsMedia && threadsFormatState ? (
+            <MediaPostSection
+              campaignId={campaignId}
+              platform="threads"
+              platformLabel="Threads"
+              formatState={threadsFormatState}
+              readOnly={readOnly}
+            />
+          ) : (
+            <>
+              <textarea
+                id="threads-post"
+                value={threadsPost}
+                onChange={(e) => {
+                  setThreadsPost(e.target.value);
+                  setIsDirty(true);
+                }}
+                onInput={(e) => autoResize(e.currentTarget)}
+                disabled={readOnly}
+                aria-label="Threads post content"
+                aria-describedby={!readOnly ? "threads-post-counter" : undefined}
+                className={textareaBase}
+                placeholder="Threads post..."
+              />
+              {!readOnly && (
+                <span
+                  id="threads-post-counter"
+                  className={`text-xs font-mono mt-1 block ${threadsOverLimit ? "text-[#8B0000]" : threadsAtDanger ? "text-danger" : "text-graphite"}`}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {threadsCount} / {THREADS_LIMIT}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}

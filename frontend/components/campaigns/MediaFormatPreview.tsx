@@ -3,6 +3,9 @@
 import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
+import { useCampaignVideos } from "@/hooks/useCampaignVideos";
+import { VideoPreviewPlayer } from "@/components/campaigns/VideoPreviewPlayer";
+import { takesMixedMedia } from "@/lib/types";
 import { SlideViewer } from "@/components/campaigns/SlideViewer";
 import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
 import type { CampaignPostFormatState, CarouselContent, MediaItem } from "@/lib/types";
@@ -91,6 +94,17 @@ export function MediaFormatPreview({
   const { data: poolData, isLoading, isError } = useCampaignMediaItems(campaignId);
   const pool: PoolState = isLoading ? "loading" : isError ? "error" : "ready";
   const poolById = new Map((poolData?.items ?? []).map((item) => [item.id, item]));
+  // Story 29.10: a Threads Carousel mixes images and videos. A video item plays
+  // in place (Story 29.11); only the current slide is rendered, so only its
+  // video is loaded.
+  const mixed = takesMixedMedia(platform, formatState.post_format);
+  const { data: videoData, isLoading: isVideosLoading, isError: isVideosError } = useCampaignVideos(
+    campaignId,
+    mixed,
+  );
+  // A selected id found in neither list is unknown until both lists have loaded.
+  const mixedPool: PoolState = isLoading || isVideosLoading ? "loading" : isError || isVideosError ? "error" : "ready";
+  const videoById = new Map((mixed ? (videoData?.items ?? []) : []).map((video) => [video.id, video]));
 
   const format = formatState.post_format;
   const formatTitle = `${platformLabel} ${FORMAT_NAMES[format] ?? "post"}`;
@@ -108,7 +122,62 @@ export function MediaFormatPreview({
 
   let body;
   if (total === 0) {
-    body = <p className="text-sm text-graphite">No images are selected for this post yet.</p>;
+    body = (
+      <p className="text-sm text-graphite">
+        {mixed ? "No images or videos are selected for this post yet." : "No images are selected for this post yet."}
+      </p>
+    );
+  } else if (mixed) {
+    // Threads Carousel: ordered items; per-item text is never sent (a note).
+    body = (
+      <div className="space-y-4">
+        <SlideViewer
+          key={refs.join(",")}
+          label={`${formatTitle} items`}
+          itemNoun="Item"
+          count={total}
+          renderSlide={(i) => {
+            const image = images[i];
+            const video = image.item ? undefined : videoById.get(image.id);
+            return (
+              <figure className="border border-ink bg-white shadow-[4px_4px_0px_#111111]">
+                {video ? (
+                  <div className="bg-paper p-3">
+                    <VideoPreviewPlayer
+                      key={`${i}-${video.id}`}
+                      video={video}
+                      frame="natural"
+                      label={`${formatTitle} item ${i + 1} of ${total}, video: ${video.filename || "campaign video"}`}
+                    />
+                  </div>
+                ) : image.item ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={image.item.url}
+                    alt={image.item.alt?.trim() || `Item ${i + 1} of ${total}`}
+                    className="block w-full h-auto max-h-[24rem] object-contain bg-paper"
+                  />
+                ) : (
+                  <Missing className="w-full aspect-square" pool={mixedPool} />
+                )}
+                {image.text.trim() && (
+                  <figcaption className="border-t border-border p-3">
+                    <CaptionBlock label="Note (not published)" text={image.text} empty="" />
+                  </figcaption>
+                )}
+              </figure>
+            );
+          }}
+        />
+        <CaptionBlock label="Post text" text={content.caption} empty="No post text." />
+        {limits?.slide_caption_hint && (
+          <p className="flex items-start gap-1.5 text-sm text-graphite text-pretty">
+            <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            {limits.slide_caption_hint}
+          </p>
+        )}
+      </div>
+    );
   } else if (format === "story") {
     const image = images[0];
     body = (

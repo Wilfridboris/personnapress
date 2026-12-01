@@ -32,6 +32,16 @@ from sqlalchemy.dialects import postgresql
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, MediaItem, PostFormat
 
 
+@pytest.fixture(autouse=True)
+def _no_leg_in_flight():
+    """Epic 29 retro FN-3: routes now read the legs for a publish in flight; none here by default."""
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+
+    with _patch("app.routers.campaign_media.list_campaign_posts_for_campaign", _AsyncMock(return_value=[])):
+        yield
+
+
+
 def _gate_linkedin_multi_image():
     """Synthetic not-yet-publishable pair (Story 28.5 made every real one publishable).
 
