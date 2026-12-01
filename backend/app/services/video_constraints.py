@@ -1322,8 +1322,9 @@ def upload_container_summary() -> str:
 def video_metadata_from_meta(meta: Optional[dict]) -> Optional[VideoMetadata]:
     """Rebuild ``VideoMetadata`` from a ready video ``media_items.meta`` (Story 29.2), else None.
 
-    Stories 29.3 to 29.11 call this, then ``validate_video``, at approval and
-    publish time, so the stored facts are the ones that were verified.
+    Stories 29.3 to 29.11 call this, then ``validate_video``, in the review
+    state and in the publish and schedule gate, never at fire time, so the
+    stored facts are the ones that were verified.
     """
     if not isinstance(meta, dict) or meta.get("status") != "ready":
         return None

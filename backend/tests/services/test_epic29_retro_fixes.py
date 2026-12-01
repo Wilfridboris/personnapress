@@ -415,15 +415,218 @@ async def test_fn3_video_delete_rechecks_ready_after_the_lock():
 async def test_fn3_cancelling_a_pending_upload_is_always_allowed():
     from app.services import video_assets
 
-    item = _ready_video(uuid.uuid4(), status="pending")
+    item = _media_video("pending")
     db = AsyncMock()
+    db.add = MagicMock()
+    remove_object = AsyncMock()
     with (
         patch.object(video_assets, "lock_campaign_media", AsyncMock()),
         patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()),
-        patch.object(video_assets, "delete_video_object", AsyncMock()),
+        patch.object(video_assets, "delete_video_object", remove_object),
     ):
         await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=False)
-    db.delete.assert_awaited()
+    # FN-5: the cancel is honoured as a tombstone; the object is deleted now.
+    assert item.meta["status"] == "cancelled"
+    remove_object.assert_awaited_once_with("c/v.mp4")
+    db.delete.assert_not_awaited()
+
+
+def _media_video(status, campaign_id=None, expires_in_hours=2):
+    from datetime import datetime, timedelta, timezone
+
+    from app.db.repositories.models import MediaItem
+
+    return MediaItem(
+        id=uuid.uuid4(), campaign_id=campaign_id or uuid.uuid4(), client_id=uuid.uuid4(), url="https://s/v.mp4",
+        media_type="video",
+        meta={"status": status, "storage_path": "c/v.mp4", "declared_bytes": 1,
+              "expires_at": (datetime.now(timezone.utc) + timedelta(hours=expires_in_hours)).isoformat()},
+    )
+
+
+# --- FN-5, FN-8, FN-11: tombstones, orphan sweep, replace -----------------------
+
+
+@pytest.mark.asyncio
+async def test_fn5_confirm_refuses_a_tombstoned_upload():
+    from app.services import video_assets
+    from app.services.video_assets import VideoUploadRefused
+
+    item = _media_video("cancelled")
+    read = AsyncMock()
+    with (
+        patch.object(video_assets, "lock_campaign_media", AsyncMock()),
+        patch.object(video_assets, "get_video_item", AsyncMock(return_value=item)),
+        patch.object(video_assets.supabase_storage, "read_range", read),
+    ):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.confirm_video_upload(AsyncMock(), SimpleNamespace(id=item.campaign_id), item)
+    assert exc.value.code == "VIDEO_UPLOAD_CANCELLED" and exc.value.status == 409
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn5_a_tombstone_keeps_its_slot_under_the_cap_until_its_link_expires():
+    from app.services import video_assets
+    from app.services.video_assets import VideoUploadRefused
+
+    items = [_media_video("ready") for _ in range(4)] + [_media_video("cancelled")]
+    with (
+        patch.object(video_assets, "lock_campaign_media", AsyncMock()),
+        patch.object(video_assets, "list_video_items", AsyncMock(return_value=items)),
+    ):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.sign_video_upload(AsyncMock(), SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4()),
+                                                 filename="a.mp4", content_type="video/mp4", byte_size=10)
+    assert exc.value.code == "VIDEO_LIMIT_REACHED"
+    assert "cancelled upload keeps its place" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_fn11_replaces_id_frees_a_slot_only_for_a_ready_video_of_the_campaign():
+    from app.services import video_assets
+    from app.services.video_assets import VideoUploadRefused
+
+    items = [_media_video("ready") for _ in range(4)] + [_media_video("pending")]
+    for replaces in (str(uuid.uuid4()), str(items[-1].id)):
+        with (
+            patch.object(video_assets, "lock_campaign_media", AsyncMock()),
+            patch.object(video_assets, "list_video_items", AsyncMock(return_value=items)),
+        ):
+            with pytest.raises(VideoUploadRefused):
+                await video_assets.sign_video_upload(
+                    AsyncMock(), SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4()),
+                    filename="a.mp4", content_type="video/mp4", byte_size=10, replaces_id=replaces,
+                )
+
+
+@pytest.mark.asyncio
+async def test_fn5_the_expired_sweep_also_removes_tombstones():
+    from app.services import video_assets
+
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=result)
+    await video_assets.sweep_expired_video_uploads(db)
+    sql = str(db.execute.await_args.args[0].compile(compile_kwargs={"literal_binds": True}))
+    assert "cancelled" in sql and "pending" in sql
+
+
+@pytest.mark.asyncio
+async def test_fn5_orphan_sweep_deletes_only_old_untracked_objects():
+    from app.services import video_assets
+
+    old, new = "2026-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00"
+    pages = {
+        "": [{"name": "camp-a", "id": None}, {"name": "stray.mp4", "id": "1", "created_at": old}],
+        "camp-a": [
+            {"name": "tracked.mp4", "id": "2", "created_at": old},
+            {"name": "orphan.mp4", "id": "3", "created_at": old},
+            {"name": "fresh.mp4", "id": "4", "created_at": new},
+        ],
+    }
+
+    async def _page(bucket, prefix, *, limit=100, offset=0):
+        assert limit <= 100
+        return pages.get(prefix, [])
+
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = ["camp-a/tracked.mp4"]
+    db.execute = AsyncMock(return_value=result)
+    remove = AsyncMock()
+    with (
+        patch.object(video_assets.supabase_storage, "list_objects_page", _page),
+        patch.object(video_assets, "delete_video_object", remove),
+    ):
+        removed = await video_assets.sweep_orphan_video_objects(db)
+    assert removed == 1
+    remove.assert_awaited_once_with("camp-a/orphan.mp4")
+
+
+@pytest.mark.asyncio
+async def test_fn5_list_objects_page_is_bounded_and_tolerates_a_missing_prefix():
+    import httpx
+
+    from app.integrations import supabase_storage
+
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(404 if seen.get("second") else 200, json=[{"name": "a", "id": None}, "junk"])
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+    with (
+        patch.object(supabase_storage.settings, "SUPABASE_URL", "https://proj.supabase.co"),
+        patch.object(supabase_storage.settings, "SUPABASE_SERVICE_ROLE_KEY", "service"),
+        patch.object(supabase_storage.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)),
+    ):
+        entries = await supabase_storage.list_objects_page("campaign-videos", "x", limit=5000)
+        assert entries == [{"name": "a", "id": None}]
+        assert seen["body"]["limit"] == supabase_storage.LIST_PAGE_MAX
+        seen["second"] = True
+        assert await supabase_storage.list_objects_page("campaign-videos", "missing") == []
+
+
+def test_fn5_sign_route_is_rate_limited_per_session():
+    from app.routers import campaign_videos
+
+    request = SimpleNamespace(headers={"authorization": "Bearer abc"}, client=SimpleNamespace(host="1.2.3.4"))
+    key = campaign_videos._session_key(request)
+    assert key.startswith("session:") and "abc" not in key
+    assert campaign_videos.SIGN_RATE_LIMIT == "20/minute"
+
+
+@pytest.mark.asyncio
+async def test_fn8_confirm_of_a_replacement_moves_unpublished_legs_and_removes_the_old_video():
+    from app.services import video_assets
+
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4())
+    old = _media_video("ready", campaign.id)
+    new = _media_video("pending", campaign.id)
+    leg = SimpleNamespace(platform="instagram", status="pending", post_format="reel",
+                          media_refs=[str(old.id)], meta={})
+    published = SimpleNamespace(platform="x", status="published", post_format="video",
+                                media_refs=[str(uuid.uuid4())], meta={})
+    db = AsyncMock()
+    db.add = MagicMock()
+    with (
+        patch.object(video_assets, "get_video_item", AsyncMock(return_value=old)),
+        patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign",
+              AsyncMock(return_value=[leg, published])),
+    ):
+        path = await video_assets._swap_replaced_video(db, campaign, str(old.id), new)
+    assert leg.media_refs == [str(new.id)]
+    assert path == "c/v.mp4"
+    db.delete.assert_awaited_once_with(old)
+
+
+@pytest.mark.asyncio
+async def test_fn8_replace_keeps_the_old_video_when_a_published_or_in_flight_leg_uses_it():
+    from app.services import video_assets
+
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4())
+    old = _media_video("ready", campaign.id)
+    new = _media_video("pending", campaign.id)
+    published = SimpleNamespace(platform="x", status="published", post_format="video",
+                                media_refs=[str(old.id)], meta={})
+    other = SimpleNamespace(platform="instagram", status="pending", post_format="reel",
+                            media_refs=[str(old.id)], meta={})
+    db = AsyncMock()
+    db.add = MagicMock()
+    with (
+        patch.object(video_assets, "get_video_item", AsyncMock(return_value=old)),
+        patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign",
+              AsyncMock(return_value=[published, other])),
+    ):
+        path = await video_assets._swap_replaced_video(db, campaign, str(old.id), new)
+    assert path is None
+    assert published.media_refs == [str(old.id)]
+    assert other.media_refs == [str(new.id)]
+    db.delete.assert_not_awaited()
 
 
 @pytest.mark.asyncio

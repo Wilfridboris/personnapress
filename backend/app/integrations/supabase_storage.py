@@ -123,6 +123,36 @@ async def list_files(bucket: str, prefix: str) -> list[dict[str, Any]]:
         return resp.json()  # type: ignore[return-value]
 
 
+LIST_PAGE_MAX = 100
+
+
+async def list_objects_page(
+    bucket: str, prefix: str, *, limit: int = LIST_PAGE_MAX, offset: int = 0
+) -> list[dict[str, Any]]:
+    """One bounded page of ``POST /object/list/{bucket}`` (Epic 29 retro FN-5).
+
+    Same endpoint and body as ``list_files`` (``prefix``, ``limit``,
+    ``offset``, ``sortBy``). Entries are ``{name, id, created_at, metadata}``;
+    a folder has ``id`` null. ``limit`` is clamped to ``LIST_PAGE_MAX``.
+    Empty when storage is not configured or the bucket or prefix is missing.
+    """
+    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+        return []
+    payload = {
+        "prefix": prefix,
+        "limit": max(1, min(int(limit), LIST_PAGE_MAX)),
+        "offset": max(0, int(offset)),
+        "sortBy": {"column": "name", "order": "asc"},
+    }
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(_storage_url(f"/object/list/{bucket}"), json=payload, headers=_headers())
+        if resp.status_code in (400, 404):
+            return []
+        resp.raise_for_status()
+        data = resp.json()
+    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
 async def download_file(bucket: str, path: str) -> bytes:
     """Download a file from Supabase Storage.
 

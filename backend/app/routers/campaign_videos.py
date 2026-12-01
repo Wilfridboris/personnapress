@@ -7,15 +7,20 @@ DELETE /campaigns/{campaign_id}/videos/{item_id}           cancel a pending uplo
 
 Video bytes never pass through the API. Ownership is checked on every route
 (404 for another tenant's campaign or a video of another campaign). Writes use
-the media pool's editable statuses. Not rate limited, like the other upload
-routes (deferred consistently; see deferred-work.md, Story 29.2).
+the media pool's editable statuses. The sign route is rate limited per session
+(Epic 29 retro FN-5); the others are not, like the other upload routes.
 """
 
+import hashlib
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi import status as http_status
+from slowapi.util import get_remote_address
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
+
+from app.core.rate_limit import limiter
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
@@ -32,6 +37,19 @@ from app.services import video_assets
 from app.services.video_assets import VideoUploadRefused
 
 router = APIRouter(prefix="/campaigns", tags=["campaign-videos"])
+
+# Epic 29 retro FN-5: signing hands out a storage token; 20 per minute per
+# signed-in session is far above a person uploading (the cap is 5 videos)
+# and stops a loop of sign and cancel.
+SIGN_RATE_LIMIT = "20/minute"
+
+
+def _session_key(request: Request) -> str:
+    """Rate-limit key: a hash of the bearer session, else the client address."""
+    auth = request.headers.get("authorization") or ""
+    if auth:
+        return "session:" + hashlib.sha256(auth.encode("utf-8")).hexdigest()[:32]
+    return get_remote_address(request)
 
 _VIDEO_NOT_FOUND = {"error": {"code": "VIDEO_NOT_FOUND", "message": "Video not found.", "detail": {}}}
 
@@ -61,7 +79,8 @@ async def list_campaign_videos(
     """The Campaign's videos with per-format fit, the upload rules, and the connected video formats."""
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     keys = await video_assets.connected_video_formats(db, campaign)
-    items = await video_assets.list_video_items(db, campaign.id)
+    # Epic 29 retro FN-5: a tombstone (cancelled upload) is never listed.
+    items = [i for i in await video_assets.list_video_items(db, campaign.id) if not video_assets.is_tombstone(i)]
     return VideoAssetListResponse(
         items=[VideoAsset(**video_assets.video_asset_payload(i, keys)) for i in items],
         upload_limits=video_assets.upload_limits_payload(),
@@ -74,13 +93,18 @@ async def list_campaign_videos(
     response_model=VideoUploadResponse,
     status_code=http_status.HTTP_201_CREATED,
 )
+@limiter.limit(SIGN_RATE_LIMIT, key_func=_session_key)
 async def start_campaign_video_upload(
     campaign_id: uuid.UUID,
     body: VideoUploadRequest,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
+    request: Request = None,
 ) -> VideoUploadResponse:
-    """Check type and size, create a pending video, and sign one upload to its server-chosen path."""
+    """Check type and size, create a pending video, and sign one upload to its server-chosen path.
+
+    Rate limited per signed-in session (Epic 29 retro FN-5).
+    """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
     # Read before the pending row is created, so a failure here leaves nothing behind.
