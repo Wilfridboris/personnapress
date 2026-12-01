@@ -1626,3 +1626,24 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - A 429 on initialize, append or finalize fails the leg (plain "X is limiting uploads" message) instead of rescheduling from `x-rate-limit-reset`. Reason: the 29.3 engine has no rate-limit continuation kind; the checkpoint keeps the retry cheap.
 - When the X connection has no stored handle and the lookup fails, the fingerprint account is empty for that run, so a later run with a handle starts a new upload. Reason: the connect flow always stores the handle; only legacy rows lack it.
 - The X branch now makes one more leg lookup per publish (`_active_x_video_leg` before multi-image). Reason: same stray-safe pattern as 28.4; resolving the active leg once per platform is a dispatcher refactor.
+
+## Deferred from: Story 29.9 (Publish LinkedIn Native Video, 2026-11-30)
+
+### Needs live account verification (Story 29.9)
+
+- That `initializeUpload` instructions always follow the documented 4,194,304-byte layout (PersonnaPress refuses any other layout with a plain message before sending a byte).
+- That the part PUT needs no Authorization header (the Videos API sample sends none, so none is sent) and which status an expired or refused part URL returns (401 documented; 403 and 400 EXPIRED_UPLOAD_URL are also read as expired).
+- The ETag header form (quoted or not) and that `uploadedPartIds` take it without quotes, as the docs example shows.
+- The exact error a repeated `finalizeUpload` returns after a lost answer (a refusal is settled by one status read).
+- Real processing times against the 30 minute maximum, and how long WAITING_UPLOAD lasts after finalize.
+- Organization video posts on the Development tier and the exact 403 body without Community Management approval; the body of a member 403 for a missing `w_member_social`.
+- Whether `content.media.title` shows anywhere on an organic feed video.
+
+### Other deferred items (Story 29.9)
+
+- The video media title is the Campaign title (else the file name) and is not editable. Reason: the composer states it plainly; an editable title needs a `VideoContent` field, a schema version and picker UI.
+- The organization approval message appears when LinkedIn refuses, not as a new pre-publish check. Reason: LinkedIn has no read that tells whether the app has Community Management approval; the Epic 28 Connections notice is the pre-publish surface and the failure message names the personal-profile fallback.
+- A dropped upload (expired URLs, failed processing, timeout) stays on LinkedIn as an unposted video. Reason: the Videos API documents no delete for it.
+- The sealed init ref grows with the file (one upload URL per 4 MB part, compressed and encrypted; about 125 URLs for 500 MB) and is rewritten with `publish_progress`. Reason: acceptable in JSONB; a separate session store would be an engine change.
+- Each part PUT opens its own HTTP client (one TLS handshake per 4 MB part). Reason: thin single-call integration functions are the project rule (same as 29.8).
+- The 5 second LinkedIn stagger on the new video branch has no separate test. Reason: a Campaign has one LinkedIn leg, so the stagger only spaces LinkedIn from an earlier LinkedIn publish in the same loop, exactly as the tested 28.x branches.

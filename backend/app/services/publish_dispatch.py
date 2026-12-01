@@ -11,6 +11,7 @@ external API, hold no orchestration/retry/state, and never write
 ``campaign_posts`` (the orchestrator owns capture).
 """
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -1786,3 +1787,319 @@ async def linkedin_poll_step(
         access_token, author, question, list(options), duration, commentary
     )
     return PublishStepResult(ref=post_urn, extra={"duration": duration})
+
+
+# ---------------------------------------------------------------------------
+# LinkedIn native video (Story 29.9): the second format on the PUSH recipe.
+# ---------------------------------------------------------------------------
+
+# The init step's ref is ``{video URN}|{sealed session}``. Only refs pass
+# between steps, and the upload step needs LinkedIn's upload URLs (one per
+# 4 MB part) and the upload token for finalize. Those are capabilities, so they
+# never sit in meta in the clear: the session (``{t: uploadToken, e:
+# uploadUrlsExpireAt, u: [urls]}``) is zlib-compressed and sealed with the
+# credential key (AES-256-GCM, the same protection as stored platform tokens).
+# The video URN stays readable so a record shows which upload it belongs to.
+# Part ranges are NOT stored: the Videos API documents a fixed 4194304-byte
+# layout and the init step refuses any other layout before a byte is sent.
+LINKEDIN_VIDEO_SESSION_SEPARATOR = "|"
+# A session this close to its upload URL expiry is rebuilt instead of used.
+LINKEDIN_UPLOAD_URL_EXPIRY_MARGIN_SECONDS = 15 * 60
+
+LINKEDIN_VIDEO_PROCESSING_FAILED = (
+    "LinkedIn could not process this video, so it was not posted. Check that it is an MP4 "
+    "with H.264 video and AAC sound, then publish again."
+)
+LINKEDIN_VIDEO_GONE = "LinkedIn no longer has the uploaded video. Publish again to upload it again."
+LINKEDIN_VIDEO_UPLOAD_EXPIRED = (
+    "The LinkedIn upload links for this video expired before it was sent. Publish again to "
+    "start a new upload."
+)
+LINKEDIN_VIDEO_UPLOAD_INCOMPLETE = (
+    "The LinkedIn video upload did not finish cleanly, so nothing was posted. Publish again to "
+    "send the video again."
+)
+LINKEDIN_VIDEO_LAYOUT_CHANGED = (
+    "LinkedIn asked for this video in parts PersonnaPress does not expect, so nothing was sent. "
+    "Try publishing again later."
+)
+
+
+class LinkedInVideoError(LinkedInPublishError):
+    """A LinkedIn video failure whose ``message`` is already plain (Story 29.9).
+
+    ``discard_upload`` is True when the recorded upload can never be posted
+    (expired upload URLs, a session that cannot be read back), so the
+    publisher drops the recorded upload steps and a retry starts again.
+    """
+
+    def __init__(self, message: str, *, discard_upload: bool = False):
+        super().__init__(message)
+        self.discard_upload = discard_upload
+
+
+class LinkedInVideoProcessingError(video_publish.ProcessingFailedError):
+    """LinkedIn reported PROCESSING_FAILED, or no longer finds the video (plain message)."""
+
+    def __init__(self, message: str, *, discard_upload: bool = True):
+        super().__init__(Platform.linkedin.value, message)
+        self.discard_upload = discard_upload
+
+
+@dataclass(frozen=True)
+class LinkedInVideoSession:
+    video: str
+    upload_token: str
+    expires_at_ms: Optional[int]
+    urls: tuple
+
+    def expired(self, now_seconds: float) -> bool:
+        if self.expires_at_ms is None:
+            return False
+        return now_seconds >= self.expires_at_ms / 1000.0 - LINKEDIN_UPLOAD_URL_EXPIRY_MARGIN_SECONDS
+
+
+def seal_linkedin_video_session(video: str, upload_token: str, expires_at_ms: Optional[int], urls: list) -> str:
+    """The init step's ref: the readable video URN plus the sealed session."""
+    from app.core.security import encrypt_credential
+
+    payload = json.dumps({"t": upload_token or "", "e": expires_at_ms, "u": list(urls)}, separators=(",", ":"))
+    packed = base64.b64encode(zlib.compress(payload.encode("utf-8"), 9)).decode("ascii")
+    return f"{video}{LINKEDIN_VIDEO_SESSION_SEPARATOR}{encrypt_credential(packed)}"
+
+
+def open_linkedin_video_session(ref: Optional[str]) -> Optional[LinkedInVideoSession]:
+    """Read an init ref back, or None when it cannot be read (a rotated key, a damaged record)."""
+    from cryptography.exceptions import InvalidTag
+
+    from app.core.security import decrypt_credential
+
+    if not ref or LINKEDIN_VIDEO_SESSION_SEPARATOR not in ref:
+        return None
+    video, _, sealed = ref.partition(LINKEDIN_VIDEO_SESSION_SEPARATOR)
+    try:
+        payload = json.loads(zlib.decompress(base64.b64decode(decrypt_credential(sealed))).decode("utf-8"))
+    except (ValueError, TypeError, zlib.error, InvalidTag):
+        return None
+    urls = payload.get("u") if isinstance(payload, dict) else None
+    if not video or not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls):
+        return None
+    expires = payload.get("e")
+    return LinkedInVideoSession(
+        video=video,
+        upload_token=str(payload.get("t") or ""),
+        expires_at_ms=(
+            int(expires)
+            if isinstance(expires, (int, float)) and not isinstance(expires, bool) and math.isfinite(expires)
+            else None
+        ),
+        urls=tuple(urls),
+    )
+
+
+def linkedin_video_part_layout(total_bytes: int, part_bytes: int) -> list:
+    """The documented part ranges (inclusive) for a file of ``total_bytes``."""
+    return [(start, min(start + part_bytes, total_bytes) - 1) for start in range(0, total_bytes, part_bytes)]
+
+
+def _plain_platform_detail(text: Optional[str], limit: int = 200) -> str:
+    """A platform's own reason, made safe for user copy: one line, no em-dash or double-dash, bounded."""
+    if not text:
+        return ""
+    cleaned = " ".join(str(text).split())
+    cleaned = re.sub(r"\s*(?:\u2014|\u2013|-{2,})\s*", ", ", cleaned).strip(" ,")
+    if len(cleaned) > limit:
+        cleaned = cleaned[: limit - 1].rstrip() + "."
+    return cleaned
+
+
+def classify_linkedin_video_status(video: str, status: str, failure_reason: str = "") -> PublishStepResult:
+    """Map ``/rest/videos`` status to the durable-wait contract (one status answer).
+
+    AVAILABLE: ready. PROCESSING_FAILED: ``LinkedInVideoProcessingError`` with
+    LinkedIn's reason appended when given. PROCESSING, WAITING_UPLOAD (finalize
+    accepted, LinkedIn still assembling the parts), empty or unknown: pending,
+    bounded by the policy's 30 minute maximum.
+    """
+    value = (status or "").upper()
+    if value == "AVAILABLE":
+        return video_publish.processing_ready(video)
+    if value == "PROCESSING_FAILED":
+        message = LINKEDIN_VIDEO_PROCESSING_FAILED
+        detail = _plain_platform_detail(failure_reason)
+        if detail:
+            message = f"{message} LinkedIn said: {detail}"
+        raise LinkedInVideoProcessingError(message)
+    if value == "WAITING_UPLOAD":
+        logger.info("LinkedIn video still waiting for its upload to be assembled")
+    elif value not in ("PROCESSING", ""):
+        logger.warning("LinkedIn video status unknown: %s", value[:40])
+    return video_publish.processing_pending(video)
+
+
+async def linkedin_video_status(video: str, access_token: str) -> PublishStepResult:
+    """ONE ``/rest/videos/{urn}`` read for the durable wait.
+
+    A 5xx, 429 or transport failure keeps waiting. A 404 means LinkedIn no
+    longer has the video (dropped, rebuilt on retry). Other errors propagate.
+    """
+    try:
+        status, reason = await linkedin_integration.get_video_status(access_token, video)
+    except linkedin_integration.LinkedInVideoScopeError:
+        raise
+    except PlatformError as exc:
+        code = exc.status_code or 0
+        if code >= 500 or code == 429:
+            logger.warning("LinkedIn video status read failed with %s; still waiting", code)
+            return video_publish.processing_pending(video)
+        if code == 404:
+            raise LinkedInVideoProcessingError(LINKEDIN_VIDEO_GONE) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("LinkedIn video status read did not complete; still waiting")
+        return video_publish.processing_pending(video)
+    return classify_linkedin_video_status(video, status, reason)
+
+
+def _linkedin_video_session_or_fail(session: Optional[str], *, check_expiry: bool = True) -> LinkedInVideoSession:
+    """The recorded upload session, or a discard error when it cannot be read or (for parts) is about to expire.
+
+    Finalize passes ``check_expiry=False``: it is one call that may still
+    succeed inside the margin, and LinkedIn's own EXPIRED_UPLOAD_URL answer
+    decides there.
+    """
+    opened = open_linkedin_video_session(session)
+    if opened is None:
+        logger.warning("LinkedIn video upload session could not be read; the upload is rebuilt")
+        raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+    if check_expiry and opened.expired(video_publish.wall_now()):
+        raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_EXPIRED, discard_upload=True)
+    return opened
+
+
+# After a finalize whose answer was lost, a status past WAITING_UPLOAD proves
+# LinkedIn already accepted it.
+_LINKEDIN_VIDEO_FINALIZED_STATUSES = frozenset({"PROCESSING", "AVAILABLE", "PROCESSING_FAILED"})
+
+
+@register_step(Platform.linkedin.value, PostFormat.video)
+async def linkedin_video_step(
+    action: str,
+    access_token: str,
+    owner: str = "",
+    author: str = "",
+    session: Optional[str] = None,
+    etags: Optional[str] = None,
+    video: Optional[str] = None,
+    bucket: str = "",
+    path: str = "",
+    total_bytes: int = 0,
+    part_bytes: int = 0,
+    title: str = "",
+    text: str = "",
+) -> PublishStepResult:
+    """Run one step of a LinkedIn native video publish (Story 29.9, PUSH recipe of 29.3).
+
+    - ``init``: ``initializeUpload`` for ``owner`` and ``total_bytes``; the
+      instructions must match the documented 4194304-byte layout
+      (``part_bytes``) or nothing is sent. Ref: ``{video}|{sealed session}``.
+    - ``upload`` (``chunked_upload``): ``push_upload`` (index protocol, one
+      part in memory at a time) PUTs part N to upload URL N and keeps the
+      ETags in the checkpoint state. Ref: the ETags as a compact JSON list,
+      so finalize can read them after the checkpoint is cleared.
+    - ``finalize``: ``finalizeUpload`` with the ETags in part order. Ref: the
+      video URN.
+    - ``status`` (``processing_wait``): one ``/rest/videos/{urn}`` read.
+    - ``post`` (``non_idempotent``): ``/rest/posts`` with ``content.media``.
+
+    Expired upload URLs (by the recorded expiry, or LinkedIn's 401 on a part)
+    raise ``LinkedInVideoError(discard_upload=True)``. Holds no state and
+    writes nothing to ``campaign_posts``; tokens and URLs never reach a log.
+    """
+    if action == "init":
+        if not owner or total_bytes <= 0 or part_bytes <= 0:
+            raise ValueError("linkedin video init step needs an owner, the file size and the part size")
+        started = await linkedin_integration.initialize_video_upload(access_token, owner, total_bytes)
+        expected = linkedin_video_part_layout(total_bytes, part_bytes)
+        got = [(first, last) for first, last, _url in started["parts"]]
+        if got != expected:
+            logger.warning("LinkedIn video part layout differs: %d parts expected, %d given", len(expected), len(got))
+            raise LinkedInVideoError(LINKEDIN_VIDEO_LAYOUT_CHANGED)
+        ref = seal_linkedin_video_session(
+            started["video"], started["upload_token"], started["expires_at_ms"],
+            [url for _first, _last, url in started["parts"]],
+        )
+        return PublishStepResult(ref=ref, extra={"parts": len(got)})
+    if action == "upload":
+        if not bucket or not path or total_bytes <= 0 or part_bytes <= 0:
+            raise ValueError("linkedin video upload step needs the stored file and the part size")
+        opened = _linkedin_video_session_or_fail(session)
+        urls = opened.urls
+
+        async def send_chunk(*, index: int, offset: int, data: bytes, is_last: bool, state: dict):
+            kept = list(state.get("etags") or [])
+            if index >= len(urls) or len(kept) != index:
+                logger.warning(
+                    "LinkedIn video checkpoint out of step: part %d of %d with %d ETags", index, len(urls), len(kept)
+                )
+                raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+            try:
+                etag = await linkedin_integration.upload_video_part(urls[index], data)
+            except linkedin_integration.LinkedInUploadUrlExpiredError as exc:
+                raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_EXPIRED, discard_upload=True) from exc
+            kept.append(etag)
+            return {"etags": kept}
+
+        outcome = await video_publish.push_upload(
+            platform=Platform.linkedin.value,
+            bucket=bucket,
+            path=path,
+            total_bytes=total_bytes,
+            chunk_size=part_bytes,
+            send_chunk=send_chunk,
+            protocol=video_publish.ChunkProtocol.INDEX,
+            upload_ref=opened.video,
+        )
+        collected = list((outcome.get("state") or {}).get("etags") or [])
+        if len(collected) != len(urls):
+            logger.warning("LinkedIn video upload ended with %d ETags for %d parts", len(collected), len(urls))
+            raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+        return PublishStepResult(ref=json.dumps(collected, separators=(",", ":")), extra={"parts": len(collected)})
+    if action == "finalize":
+        opened = _linkedin_video_session_or_fail(session, check_expiry=False)
+        try:
+            part_ids = json.loads(etags or "[]")
+        except ValueError:
+            part_ids = None
+        if not isinstance(part_ids, list) or len(part_ids) != len(opened.urls):
+            logger.warning("LinkedIn video finalize found no usable ETag list; the upload is rebuilt")
+            raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+        try:
+            await linkedin_integration.finalize_video_upload(
+                access_token, opened.video, opened.upload_token, [str(p) for p in part_ids]
+            )
+        except linkedin_integration.LinkedInUploadUrlExpiredError as exc:
+            raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_EXPIRED, discard_upload=True) from exc
+        except PlatformError as exc:
+            # A retry after a finalize whose answer was lost may be refused
+            # because LinkedIn already finalized it: one status read settles it.
+            if exc.status_code in (401, 403):
+                raise
+            try:
+                status, _reason = await linkedin_integration.get_video_status(access_token, opened.video)
+            except (PlatformError, httpx.HTTPError):
+                raise exc
+            if status.upper() not in _LINKEDIN_VIDEO_FINALIZED_STATUSES:
+                raise
+            logger.warning("LinkedIn video finalize refused but the video is already %s; continuing", status[:20])
+        return PublishStepResult(ref=opened.video)
+    if not video:
+        raise ValueError(f"linkedin video {action} step needs the video URN")
+    if action == "status":
+        return await linkedin_video_status(video, access_token)
+    if action == "post":
+        if not author:
+            raise ValueError("linkedin video post step needs an author")
+        post_urn = await linkedin_integration.create_video_post(access_token, author, title, video, text)
+        return PublishStepResult(ref=post_urn, extra={"video": video})
+    raise ValueError(f"unknown linkedin video step action: {action}")

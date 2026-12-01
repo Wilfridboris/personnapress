@@ -908,8 +908,8 @@ def test_x_video_is_selectable_publishable_and_complete():
     assert selection_media_types("x", "video") == frozenset({"video"})
     assert media_post_subject("x", "video") == "An X Video post"
     assert format_display_name("video") == "Video"
-    # LinkedIn video stays 29.9's.
-    assert PostFormat.video not in VALID_FORMATS_BY_PLATFORM["linkedin"]
+    # LinkedIn video shipped with Story 29.9.
+    assert PostFormat.video in VALID_FORMATS_BY_PLATFORM["linkedin"]
 
 
 def _gate_db(pool):

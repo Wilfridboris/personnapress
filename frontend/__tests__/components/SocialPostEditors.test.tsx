@@ -803,6 +803,23 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByTestId("leg-video-x")).toHaveTextContent("read-only");
     });
 
+    it("renders the leg video picker for a LinkedIn Video post with post text and no Feed choice (Story 29.9)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ linkedin: "video" }) as never);
+      const { unmount } = renderEditors({ showLinkedInSection: false });
+      const picker = await screen.findByTestId("leg-video-linkedin");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker).toHaveTextContent("label:Post text");
+      expect(picker.closest("[data-social-section='linkedin']")).not.toBeNull();
+      expect(screen.queryByLabelText("LinkedIn post content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-linkedin")).toBeNull();
+      expect(screen.getByText("LinkedIn shows the campaign title as the video title.")).toBeInTheDocument();
+      unmount();
+
+      renderEditors({ readOnly: true });
+      expect(await screen.findByTestId("leg-video-linkedin")).toHaveTextContent("read-only");
+    });
+
     it("renders the Story image-or-video chooser for an Instagram Story (Story 29.5)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "story" }) as never);
       renderEditors({ metaContext: { instagram: true } });

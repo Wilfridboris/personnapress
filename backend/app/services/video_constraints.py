@@ -452,6 +452,12 @@ X_VIDEO_SEGMENT_BYTES = 4 * 1024 * 1024
 # Media types the X initialize call accepts for the containers PersonnaPress
 # uploads today (MP4 and MOV; WEBM and MPEG-TS are not accepted for upload yet).
 X_VIDEO_MEDIA_TYPES = {"mp4": "video/mp4", "mov": "video/quicktime"}
+# LinkedIn multipart video part size (Story 29.9). The Videos API documents the
+# part layout: "The first entry is byte range: 0 - 4194303, the next one with
+# 4194304 - 8388607 and so on", so part N covers [N * this, (N + 1) * this - 1]
+# and the last part ends at the file size. The init step checks LinkedIn's
+# instructions against this layout before any byte is sent.
+LINKEDIN_VIDEO_PART_BYTES = 4_194_304
 
 X_VIDEO = VideoConstraints(
     platform="x",

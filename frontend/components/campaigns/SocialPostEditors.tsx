@@ -217,6 +217,9 @@ export const SocialPostEditors = forwardRef<
   // LinkedIn Document (Story 28.9): slides drafted and rendered to a PDF by the
   // same format job; a minimal read-only state until Story 28.11's preview.
   const linkedinIsDocument = linkedinActiveFormat === "document";
+  // LinkedIn Video (Story 29.9): one of the Campaign's videos plus the post
+  // text, in the leg video picker (no Feed choice); never drafted by a job.
+  const linkedinIsVideo = isSingleVideoPostFormat(linkedinActiveFormat);
   const linkedinDraftJobId = draftJobs.linkedin ?? linkedinFormatState?.job_id ?? null;
   const linkedinContent = (linkedinFormatState?.content ?? null) as PollContent | null;
   const linkedinHasDraft = !!linkedinContent && Object.keys(linkedinContent).length > 0;
@@ -311,7 +314,7 @@ export const SocialPostEditors = forwardRef<
   // Same rule as X for a drafted LinkedIn Poll leg: the legacy linkedin_post is
   // not its content, so a social-only poll is never hidden.
   const showLinkedInSectionEffective =
-    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft) || linkedinIsDocument;
+    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft) || linkedinIsDocument || linkedinIsVideo;
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
@@ -531,7 +534,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="linkedin">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={linkedinIsMedia || linkedinIsPoll || linkedinIsDocument ? undefined : "linkedin-post"}
+              htmlFor={linkedinIsMedia || linkedinIsPoll || linkedinIsDocument || linkedinIsVideo ? undefined : "linkedin-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
               LinkedIn
@@ -548,7 +551,27 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("linkedin", format)}
             />
           )}
-          {linkedinIsMedia && linkedinFormatState ? (
+          {linkedinIsVideo && linkedinFormatState ? (
+            <>
+              <LegVideoPicker
+                campaignId={campaignId}
+                platform="linkedin"
+                platformLabel="LinkedIn"
+                formatState={linkedinFormatState}
+                readOnly={readOnly}
+                withFeedChoice={false}
+                captionLabel="Post text"
+              />
+              {/* Story 29.9: the media title sent with the video (not editable yet). */}
+              <p
+                data-linkedin-video-title-note
+                className="flex items-center gap-1.5 text-sm text-graphite py-2"
+              >
+                <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                LinkedIn shows the campaign title as the video title.
+              </p>
+            </>
+          ) : linkedinIsMedia && linkedinFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="linkedin"

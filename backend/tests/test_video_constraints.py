@@ -254,6 +254,7 @@ def test_only_shipped_video_formats_are_selectable():
         ("instagram", PostFormat.reel.value),
         ("facebook_page", PostFormat.reel.value),
         ("x", PostFormat.video.value),  # Story 29.8
+        ("linkedin", PostFormat.video.value),  # Story 29.9
     }
     for platform, formats in VALID_FORMATS_BY_PLATFORM.items():
         values = {f.value for f in formats}

@@ -68,6 +68,8 @@ from app.services.publish_dispatch import (
     LinkedInDocumentError,
     LinkedInMultiImageError,
     LinkedInPublishError,
+    LinkedInVideoError,
+    LinkedInVideoProcessingError,
     PUBLISH_IN_PROGRESS_RESULT,
     PUBLISH_OUTCOME_UNKNOWN_RESULT,
     PUBLISH_PROCESSING_RESULT,
@@ -79,6 +81,7 @@ from app.services.publish_dispatch import (
     XMultiImageError,
     XVideoProcessingError,
     is_outcome_unknown,
+    open_linkedin_video_session,
     resolve_reconcile,
     resolve_step,
 )
@@ -4696,6 +4699,379 @@ async def _publish_linkedin_document(db: AsyncSession, campaign, creds: dict, do
         return await _fail(_LI_DOCUMENT_UNEXPECTED)
 
 
+# LinkedIn native video (Story 29.9), the second format on the PUSH recipe
+# (Story 29.3): init (sealed upload session), chunked part upload with ETags,
+# finalize, durable processing wait on /rest/videos, post. An unposted upload
+# older than 23 hours is rebuilt (the shared LinkedIn reuse window); an upload
+# whose URLs expired, or whose session cannot be read back, is rebuilt at once.
+_LI_VIDEO_STEP_PREFIX = "li_video_"
+_LI_VIDEO_INIT_PREFIX = "li_video_init_"
+_LI_VIDEO_POST_PREFIX = "li_video_post_"
+
+_LI_VIDEO_MISSING = "The video in this LinkedIn Video post is no longer available. Choose a video again."
+_LI_VIDEO_NOT_VIDEO = "A LinkedIn Video post needs a video. Choose one of the campaign's videos."
+_LI_VIDEO_NOT_READY = (
+    "The video for this LinkedIn Video post is not ready yet. Wait until the upload is checked, then publish."
+)
+_LI_VIDEO_COUNT = "A LinkedIn Video post needs exactly one video."
+_LI_VIDEO_NOT_STORED = (
+    "The video for this LinkedIn Video post is missing its stored file details. Upload it again, then publish."
+)
+_LI_VIDEO_CONTAINER = "LinkedIn Video posts take an MP4 file. Choose another video, then publish again."
+_LI_VIDEO_FORMAT_CHANGED = "This LinkedIn post is no longer a Video post. Review it and publish again."
+_LI_VIDEO_REFUSED = (
+    "LinkedIn refused this video post. Check that your LinkedIn account can post videos, then publish again."
+)
+_LI_VIDEO_RATE_LIMITED = "LinkedIn is limiting posts for this account right now. Wait a while, then publish again."
+_LI_VIDEO_UNREACHABLE = "PersonnaPress could not reach LinkedIn to publish this video. Try publishing again."
+_LI_VIDEO_UNEXPECTED = "LinkedIn Video publishing failed unexpectedly. Try publishing again."
+_LI_VIDEO_SERVER = "LinkedIn could not take this video right now. Try publishing again in a few minutes."
+# An unposted LinkedIn video upload is reused for at most this long. LinkedIn
+# documents upload URLs that "typically" expire 30 days after initializeUpload
+# and no retention for an unposted video, so the shared 23 hour LinkedIn rule
+# (Multi-image, Document) applies; the recorded URL expiry is checked as well.
+_LINKEDIN_VIDEO_REUSE_WINDOW = timedelta(hours=23)
+# The media title LinkedIn stores with the video (``content.media.title``).
+LINKEDIN_MEDIA_TITLE_MAX = 200
+
+
+async def _active_linkedin_video_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the LinkedIn leg when its ONE active format is video, else None (Story 29.9)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.linkedin.value, PostFormat.video)
+
+
+def _linkedin_video_fingerprint(author: str, media_item_id: str, storage_path: str, byte_size: int) -> str:
+    """Hash of the author (the video owner) and the one stored video: the upload steps.
+
+    The post text and title are NOT part of it, so editing them after a failed
+    post never uploads the whole video again; the post step adds them to its
+    own name (``_linkedin_video_post_fingerprint``).
+    """
+    payload = json.dumps(["video", author, media_item_id, storage_path, byte_size], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _linkedin_video_post_fingerprint(upload_fingerprint: str, title: str, text: str) -> str:
+    payload = json.dumps([upload_fingerprint, title, text], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def linkedin_video_title(campaign, item) -> str:
+    """The media title sent with the video: the Campaign title, else the file name without extension."""
+    title = str(getattr(campaign, "title", "") or "").strip()
+    if not title:
+        meta = item.meta if isinstance(getattr(item, "meta", None), dict) else {}
+        filename = str(meta.get("filename") or "").strip()
+        title = filename.rsplit(".", 1)[0].strip() if "." in filename else filename
+    return " ".join(title.split())[:LINKEDIN_MEDIA_TITLE_MAX]
+
+
+def build_linkedin_video_step_calls(
+    *,
+    access_token: str,
+    author: str,
+    media_item_id: str,
+    bucket: str,
+    path: str,
+    total_bytes: int,
+    title: str,
+    text: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a LinkedIn native video post (Story 29.9, PUSH recipe).
+
+    ``li_video_init_{fp}`` (ref = ``{video URN}|{sealed upload session}``),
+    ``li_video_upload_{fp}`` (``chunked_upload``, parts of
+    ``LINKEDIN_VIDEO_PART_BYTES``; ref = the part ETags as JSON),
+    ``li_video_finalize_{fp}`` (ref = the video URN), ``li_video_ready_{fp}``
+    (``processing_wait``), then ``li_video_post_{pfp}`` (``non_idempotent``,
+    terminal). ``author`` is the full author URN and the video owner, so a
+    reconnect or a switch between profile and page never reuses an upload.
+    Tokens live only in kwargs; upload URLs never leave the sealed session.
+    """
+    from app.services.video_constraints import LINKEDIN_VIDEO_PART_BYTES
+
+    fingerprint = _linkedin_video_fingerprint(author, media_item_id, path, total_bytes)
+    base = {"access_token": access_token}
+    init = f"{_LI_VIDEO_INIT_PREFIX}{fingerprint}"
+    upload = f"{_LI_VIDEO_STEP_PREFIX}upload_{fingerprint}"
+    finalize = f"{_LI_VIDEO_STEP_PREFIX}finalize_{fingerprint}"
+    return [
+        {
+            "name": init,
+            "kwargs": {
+                **base, "action": "init", "owner": author, "total_bytes": total_bytes,
+                "part_bytes": LINKEDIN_VIDEO_PART_BYTES,
+            },
+        },
+        {
+            "name": upload,
+            "kwargs": {
+                **base, "action": "upload", "bucket": bucket, "path": path,
+                "total_bytes": total_bytes, "part_bytes": LINKEDIN_VIDEO_PART_BYTES,
+            },
+            "refs_from": {"session": init},
+            "chunked_upload": True,
+        },
+        {
+            "name": finalize,
+            "kwargs": {**base, "action": "finalize"},
+            "refs_from": {"session": init, "etags": upload},
+        },
+        {
+            "name": f"{_LI_VIDEO_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"video": finalize},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_LI_VIDEO_POST_PREFIX}{_linkedin_video_post_fingerprint(fingerprint, title, text)}",
+            "kwargs": {**base, "action": "post", "author": author, "title": title, "text": text},
+            "refs_from": {"video": finalize},
+            "non_idempotent": True,
+        },
+    ]
+
+
+def _linkedin_video_upload_records(progress: list) -> list:
+    return [
+        record for record in progress
+        if str(record.get("step", "")).startswith(_LI_VIDEO_STEP_PREFIX)
+        and not str(record.get("step", "")).startswith(_LI_VIDEO_POST_PREFIX)
+    ]
+
+
+def prune_linkedin_video_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records a LinkedIn video retry may safely resume from.
+
+    ``_prune_media_progress`` drops out-of-plan records and rebuilds an unposted
+    upload older than 23 hours. On top of that, the REBUILD RULE: when the
+    recorded init session can no longer be read or its upload URLs expire
+    within 15 minutes, every unposted upload record is dropped so the retry
+    initializes a new upload (a new video URN, so the chunk checkpoint
+    restarts from zero). A recorded post is never dropped.
+    """
+    kept = _prune_media_progress(
+        progress, plan_names, now, terminal_prefix=_LI_VIDEO_POST_PREFIX, reuse_window=_LINKEDIN_VIDEO_REUSE_WINDOW,
+    )
+    if any(str(record.get("step", "")).startswith(_LI_VIDEO_POST_PREFIX) for record in kept):
+        return kept
+    # ``utcnow()`` is naive UTC: pin it to UTC so the expiry check never shifts
+    # by the server's local offset.
+    now_seconds = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).timestamp()
+    finalized = any(
+        str(record.get("step", "")).startswith(f"{_LI_VIDEO_STEP_PREFIX}finalize_") for record in kept
+    )
+    for record in kept:
+        if not str(record.get("step", "")).startswith(_LI_VIDEO_INIT_PREFIX):
+            continue
+        session = open_linkedin_video_session(record.get("ref"))
+        # After finalize the URLs are no longer needed; only an unreadable or
+        # expired session before finalize forces a rebuild.
+        if not finalized and (session is None or session.expired(now_seconds)):
+            return [r for r in kept if r not in _linkedin_video_upload_records(kept)]
+    return kept
+
+
+async def _discard_linkedin_video_upload(db: AsyncSession, campaign_id: UUID) -> None:
+    """Drop the recorded upload (init to ready) and its part checkpoint so a retry uploads again.
+
+    Reads the row locked, keeps a recorded post, and never logs refs (the
+    init ref carries the sealed upload session). Best effort: a failure here
+    only costs one more failed retry, which the expiry rebuild rule then
+    catches.
+    """
+    platform = Platform.linkedin.value
+    fmt = PostFormat.video.value
+    try:
+        leg = await get_campaign_post(db, campaign_id, platform, fmt, for_update=True)
+        meta = (leg.meta if isinstance(leg, CampaignPost) else None) or {}
+        progress = list(meta.get("publish_progress", []))
+        dropped = _linkedin_video_upload_records(progress)
+        if dropped:
+            kept = [record for record in progress if record not in dropped]
+            await set_publish_progress(db, campaign_id=campaign_id, platform=platform, post_format=fmt, progress=kept)
+        if meta.get(PUBLISH_CHECKPOINT_KEY):
+            await clear_publish_meta(
+                db, campaign_id=campaign_id, platform=platform, post_format=fmt, keys=(PUBLISH_CHECKPOINT_KEY,),
+            )
+    except Exception:
+        logger.warning("Could not drop a dead LinkedIn video upload campaign=%s", campaign_id, exc_info=True)
+
+
+def _linkedin_video_platform_reason(pe: PlatformError, *, is_org: bool) -> str:
+    """Plain reason for a LinkedIn error on a video call.
+
+    An organization 403 (any) is the Community Management message with the
+    personal-profile fallback; a member 403 that names a permission is the
+    reconnect message; any other 403 is a plain refusal.
+    """
+    if isinstance(pe, LinkedInPublishError):
+        return pe.message
+    if pe.status_code == 403:
+        if is_org:
+            return LINKEDIN_ORG_FORBIDDEN
+        if isinstance(pe, linkedin_integration.LinkedInVideoScopeError):
+            return pe.message
+        return _LI_VIDEO_REFUSED
+    if pe.status_code == 401:
+        return LINKEDIN_EXPIRED
+    if pe.status_code == 429:
+        return _LI_VIDEO_RATE_LIMITED
+    if (pe.status_code or 0) >= 500:
+        return _LI_VIDEO_SERVER
+    return f"LinkedIn returned {pe.status_code}: {pe.message}"
+
+
+async def _publish_linkedin_video(db: AsyncSession, campaign, creds: dict, video_leg) -> str:
+    """Publish an active LinkedIn Video leg through the durable engine (Story 29.9).
+
+    The 29.4 and 29.8 shape: a published snapshot returns ``already_published``;
+    lock first (FN-10) and stamp a post already recorded under any plan before
+    any LinkedIn call; re-check the business rules on the LOCKED row (one
+    video, post text within ``HARD_LIMITS["linkedin"]``); an organization
+    target without a page fails plainly; resolve the ready MP4 and its stored
+    file; resolve the author (member or page) through the shared helper;
+    prune stale, expired or out-of-plan progress; run ``run_resumable_publish``
+    with ``build_linkedin_video_step_calls``. The fit to the LinkedIn rules was
+    checked at approval and in the publish gate, never here (AD-9).
+
+    Returns ``"success"``, ``"already_published"``, ``"processing"`` (the
+    upload or the wait continues later), another engine token, or a plain
+    failure reason after marking the leg ``failed``. Writes ``campaign_posts``
+    only (raw post URN, feed permalink, ``published``).
+    """
+    platform = Platform.linkedin.value
+    fmt = PostFormat.video.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(video_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("LinkedIn video blocked campaign=%s: row changed", campaign.id)
+        return _LI_VIDEO_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else video_leg
+    if _is_published(source):
+        return "already_published"
+
+    async def _permalink_resolver(urn: str) -> Optional[str]:
+        return linkedin_permalink(urn)
+
+    # A recorded post step means LinkedIn answered 201 (even with an empty
+    # URN): stamp it before validation or any LinkedIn call, never post again.
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_LI_VIDEO_POST_PREFIX,
+        require_ref=False, permalink_resolver=_permalink_resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform, media_refs=media_refs)
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
+        return reason
+
+    is_org, org_id = linkedin_publish_target(creds)
+    if is_org and not org_id:
+        logger.warning("LinkedIn video blocked campaign=%s: organization target without org_id", campaign.id)
+        return await _fail(LINKEDIN_ORG_MISSING)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.video, content)
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_LI_VIDEO_MISSING,
+            not_video_reason=_LI_VIDEO_NOT_VIDEO,
+            not_ready_reason=_LI_VIDEO_NOT_READY,
+            count_reason=_LI_VIDEO_COUNT,
+        )
+        if missing is not None:
+            logger.warning("LinkedIn video blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+        meta = item.meta if isinstance(item.meta, dict) else {}
+        bucket = meta.get("storage_bucket")
+        path = meta.get("storage_path")
+        byte_size = meta.get("byte_size")
+        if not bucket or not path or not isinstance(byte_size, int) or isinstance(byte_size, bool) or byte_size <= 0:
+            logger.warning("LinkedIn video blocked campaign=%s: stored file details missing", campaign.id)
+            return await _fail(_LI_VIDEO_NOT_STORED)
+        if str(meta.get("container") or "").lower() != "mp4":
+            logger.warning("LinkedIn video blocked campaign=%s: container not accepted", campaign.id)
+            return await _fail(_LI_VIDEO_CONTAINER)
+
+        access_token = creds["access_token"]
+        author = await resolve_linkedin_author(access_token, creds)
+        step_calls = build_linkedin_video_step_calls(
+            access_token=access_token,
+            author=author.urn,
+            media_item_id=str(item.id),
+            bucket=bucket,
+            path=path,
+            total_bytes=byte_size,
+            title=linkedin_video_title(campaign, item),
+            text=parsed.caption or "",
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_linkedin_video_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned)
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.video,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except LinkedInVideoProcessingError as pe:
+        logger.error("LinkedIn video publish failed campaign=%s: %s", campaign.id, pe.message)
+        if pe.discard_upload:
+            await _discard_linkedin_video_upload(db, campaign.id)
+        return await _fail(pe.message)
+    except vp.ProcessingTimeoutError as pe:
+        # 30 minutes without AVAILABLE (often a video stuck in WAITING_UPLOAD
+        # after finalize): drop the upload so a retry sends it again instead
+        # of waiting another 30 minutes on the same video.
+        logger.error("LinkedIn video publish timed out campaign=%s", campaign.id)
+        await _discard_linkedin_video_upload(db, campaign.id)
+        return await _fail(pe.message)
+    except (vp.ProcessingFailedError, vp.VideoUploadError) as pe:
+        logger.error("LinkedIn video publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        if isinstance(pe, LinkedInVideoError) and pe.discard_upload:
+            await _discard_linkedin_video_upload(db, campaign.id)
+        reason = _linkedin_video_platform_reason(pe, is_org=is_org)
+        logger.error(
+            "LinkedIn video publish failed campaign=%s: status=%s %s", campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        return await _fail(reason)
+    except httpx.TransportError as exc:
+        # A call that never completed: the part checkpoint is kept, so a retry
+        # resumes from the last confirmed part (an unknown post outcome is the
+        # engine's to handle).
+        logger.error("LinkedIn video publish could not reach LinkedIn campaign=%s: %s", campaign.id, type(exc).__name__)
+        return await _fail(_LI_VIDEO_UNREACHABLE)
+    except Exception as exc:
+        logger.error("LinkedIn video publish failed campaign=%s: %s", campaign.id, str(exc)[:200], exc_info=True)
+        return await _fail(_LI_VIDEO_UNEXPECTED)
+
+
 async def _capture_meta_post(
     db: AsyncSession,
     campaign,
@@ -5298,6 +5674,11 @@ async def dispatch_publish_for_platform(
             else:
                 await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
         elif platform == "linkedin":
+            # An active Video leg (Story 29.9) routes first: one active format
+            # per platform, the video and its post text live on the leg.
+            li_video_leg = await _active_linkedin_video_leg(db, campaign_id)
+            if li_video_leg is not None:
+                return {platform: await _publish_linkedin_video(db, campaign, creds, li_video_leg)}
             # An active Multi-image leg (Story 28.5) routes through the
             # resumable engine before the legacy feed logic (its caption lives
             # on the leg, not linkedin_post). The lookup is stray-safe.
@@ -5582,6 +5963,16 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 last_x_publish_time = asyncio.get_running_loop().time()
 
             elif platform == "linkedin":
+                # An active Video leg (Story 29.9) routes first (one active
+                # format per platform), with the same 5 second LinkedIn stagger.
+                li_video_leg = await _active_linkedin_video_leg(db, campaign_id)
+                if li_video_leg is not None:
+                    now = asyncio.get_running_loop().time()
+                    if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
+                        await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
+                    results[platform] = await _publish_linkedin_video(db, campaign, creds, li_video_leg)
+                    last_linkedin_publish_time = asyncio.get_running_loop().time()
+                    continue
                 # An active Multi-image leg (Story 28.5) routes through the
                 # resumable engine before the legacy feed logic, with the same
                 # 5 second LinkedIn stagger. The lookup is stray-safe.

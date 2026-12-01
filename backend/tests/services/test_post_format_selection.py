@@ -36,7 +36,7 @@ def test_available_formats_media_platforms():
     from app.services.post_formats import available_formats
 
     assert [f.value for f in available_formats("instagram")] == ["feed", "carousel", "story", "reel"]
-    assert [f.value for f in available_formats("linkedin")] == ["feed", "multi_image", "poll", "document"]
+    assert [f.value for f in available_formats("linkedin")] == ["feed", "multi_image", "poll", "document", "video"]
 
 
 def test_available_formats_other_social_feed_only():

@@ -92,7 +92,7 @@ def test_publish_readiness_and_messages():
     assert unpublishable_formats("linkedin") == []  # Story 28.10 made LinkedIn Document publishable
     with _gate_linkedin_multi_image():
         assert is_format_publishable("linkedin", "multi_image") is False
-        assert unpublishable_formats("linkedin") == [PostFormat.multi_image, PostFormat.document]
+        assert unpublishable_formats("linkedin") == [PostFormat.multi_image, PostFormat.document, PostFormat.video]
     assert unpublishable_formats("facebook_page") == []
     assert (
         format_not_publishable_message("instagram", "carousel")
@@ -1304,7 +1304,7 @@ async def test_format_switch_commits_once_and_includes_validation():
     assert resp.validation is not None
     assert resp.validation.messages == ["A LinkedIn Multi-image post needs between 2 and 20 images."]
     # Story 28.5: LinkedIn Multi-image is publishable.
-    assert resp.publishable_formats == ["feed", "multi_image", "poll", "document"]  # 28.8 poll, 28.10 document
+    assert resp.publishable_formats == ["feed", "multi_image", "poll", "document", "video"]  # 28.8, 28.10, 29.9
     assert resp.publish_ready is True
 
 

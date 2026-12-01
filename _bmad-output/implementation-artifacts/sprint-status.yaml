@@ -1,4 +1,5 @@
 # generated: 2026-06-14
+# last_updated: 2026-11-30  # 29-9-publish-linkedin-native-video backlog -> done ((linkedin, video) selectable and publishable, the second PUSH format: thin Videos API initializeUpload, part PUT with ETag (no token sent, linkedin.com host only), finalizeUpload, status, rest/posts content.media; one registered step init/upload/finalize/ready/post; documented 4 MB part layout checked at init; upload URLs and token sealed (encrypted) in the init ref, ETags carried to finalize in the upload ref; split fingerprint; rebuild on expired or refused upload URLs, failed processing and timeout; member and organization authors with the Community Management message; seeded from linkedin_post; LegVideoPicker with Post text in the LinkedIn section; LinkedIn docs re-checked 2026-11-30, no new scope)
 # last_updated: 2026-11-30  # 29-8-publish-x-video backlog -> done ((x, video) selectable and publishable, the first PUSH format: thin X v2 initialize, append one segment, finalize, STATUS; one registered step init/upload (chunked_upload, push_upload INDEX protocol, 4 MiB segments)/finalize/ready (STATUS only when finalize returned processing_info, check_after_secs as the retry hint)/post (non_idempotent); upload fingerprint on account and video, post fingerprint adds the text; 23h stale upload rebuild, dead media dropped; 403 scope refusal reads as reconnect X; VideoContent (Reel shape) schema v6 seeded from x_post; LegVideoPicker with Post text in the X section; processing percent on the status line; X docs re-checked 2026-11-30, media.write already requested, no new scope)
 # last_updated: 2026-11-30  # 29-7-publish-facebook-video-story backlog -> done ((facebook_page, story) takes one image or one video on the shared story key; video Story through the Page Stories upload session (start on /video_stories, hosted file_url upload on rupload, durable status wait, finish returning post_id); link read back from /{page-id}/stories by post_id or media_id; status line decided per selected item for Instagram and Facebook video Stories; Meta Page Stories API guide re-checked 2026-11-30, no new permission)
 # last_updated: 2026-11-30  # 29-6-publish-facebook-reel backlog -> done ((facebook_page, reel) selectable and publishable; Reels upload session start, hosted file_url upload on rupload, durable status wait, finish with video_state=PUBLISHED; Meta documents no maximum file size, so the Facebook Reel and video Story entries enforce the PersonnaPress upload cap with a source note; Meta Reels Publishing guide and Page video_reels reference re-checked 2026-11-30)
@@ -465,7 +466,7 @@ development_status:
   29-6-publish-facebook-reel: done
   29-7-publish-facebook-video-story: done
   29-8-publish-x-video: done
-  29-9-publish-linkedin-native-video: backlog
+  29-9-publish-linkedin-native-video: done
   29-10-publish-threads-video-and-carousel: backlog
   29-11-format-aware-approval-gate-preview-for-reel-and-video-format: backlog
 
