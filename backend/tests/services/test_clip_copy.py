@@ -158,6 +158,30 @@ async def test_run_drafts_texts_and_marks_the_job_complete():
     assert campaign.status == "pending_approval"
 
 
+async def test_only_the_chosen_platforms_get_text(monkeypatch):
+    # Story 31.12: origin.platforms lists the platforms that get a post; the rest stay empty.
+    job, campaign, client = _fixtures(origin={"type": "clip", "platforms": ["instagram", "linkedin"]})
+    db = FakeDB(job, campaign, client)
+    written = []
+
+    async def fake_write(db_, campaign_id, texts):
+        written.append(dict(texts))
+        return list(texts)
+
+    monkeypatch.setattr(clip_copy, "write_texts", fake_write)
+    with patch.object(clip_copy, "write_leg_captions", AsyncMock(return_value=[])):
+        await clip_copy.run_clip_copy(job.id, db, generate=AsyncMock(return_value=dict(REPLY)))
+    assert job.status == "complete"
+    assert set(written[0]) == {"instagram", "linkedin"}
+
+
+def test_chosen_columns_fall_back_to_every_platform_for_older_campaigns():
+    _, campaign, _ = _fixtures()
+    assert clip_copy.chosen_text_columns(campaign) == clip_copy.PLATFORM_TEXT_COLUMNS
+    _, chosen, _ = _fixtures(origin={"type": "clip", "platforms": ["x"]})
+    assert clip_copy.chosen_text_columns(chosen) == {"x": "x_post"}
+
+
 async def test_failure_leaves_the_campaign_usable_and_fails_only_the_job():
     job, campaign, client = _fixtures()
     db = FakeDB(job, campaign, client)

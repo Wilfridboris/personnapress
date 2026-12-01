@@ -13,6 +13,7 @@ import { CaptionOverlay } from "./captions/CaptionOverlay";
 import { ClipExportPanel } from "./export/ClipExportPanel";
 import type { ClippingSupport } from "@/lib/clipping/capabilities";
 import type { ClipExportApi } from "@/lib/clipping/export/exportApi";
+import type { ClipCampaignApi } from "@/lib/clipping/campaignApi";
 import type { ExportWorker, RunClipExportOptions } from "@/lib/clipping/export/runExport";
 
 export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
@@ -26,6 +27,8 @@ export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
   exportApi?: ClipExportApi;
   /** Upload function (tests inject a fake; default is the resumable TUS upload). */
   exportUpload?: RunClipExportOptions["upload"];
+  /** Clip to Campaign routes (31.10); injected in tests and the browser harness. */
+  campaignApi?: ClipCampaignApi;
 }
 
 /**
@@ -44,6 +47,7 @@ export function ClipStudioWorkspace({
   support,
   exportApi,
   exportUpload,
+  campaignApi,
   renderPlayerOverlay,
   renderClipSettings,
   renderClipActions,
@@ -136,6 +140,7 @@ export function ClipStudioWorkspace({
             support={support}
             api={exportApi}
             upload={exportUpload}
+            campaignApi={campaignApi}
             loadWorker={loadWorker as unknown as () => Promise<ExportWorker>}
           />
           {renderClipActions?.(ctx)}

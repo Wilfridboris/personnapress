@@ -17,6 +17,8 @@ export interface ClipCampaignSkipped {
   platform: string;
   label: string;
   reason: string;
+  /** Story 31.12: whether it may still be chosen to get the post text alone. */
+  text_only?: boolean;
 }
 
 export interface ClipCampaignPreview {
@@ -33,13 +35,16 @@ export interface ClipCampaignCreated {
   campaign_id: string;
   job_id: string;
   platforms: ClipCampaignPlatform[];
+  /** Story 31.12: chosen platforms that get the post text without the video. */
+  text_only?: ClipCampaignSkipped[];
   skipped: ClipCampaignSkipped[];
   clip: Clip;
 }
 
 export interface ClipCampaignApi {
   preview(clientId: string, recordingId: string, clipId: string): Promise<ClipCampaignPreview>;
-  create(clientId: string, recordingId: string, clipId: string): Promise<ClipCampaignCreated>;
+  /** `platforms`: the platforms the user ticked (Story 31.12); the server checks them against the connections. */
+  create(clientId: string, recordingId: string, clipId: string, platforms?: string[]): Promise<ClipCampaignCreated>;
 }
 
 const campaignPath = (clientId: string, recordingId: string, clipId: string) =>
@@ -47,5 +52,9 @@ const campaignPath = (clientId: string, recordingId: string, clipId: string) =>
 
 export const clipCampaignApi: ClipCampaignApi = {
   preview: (c, r, clip) => fetchAPI(campaignPath(c, r, clip)),
-  create: (c, r, clip) => fetchAPI(campaignPath(c, r, clip), { method: "POST" }),
+  create: (c, r, clip, platforms) =>
+    fetchAPI(campaignPath(c, r, clip), {
+      method: "POST",
+      ...(platforms ? { body: JSON.stringify({ platforms }) } : {}),
+    }),
 };

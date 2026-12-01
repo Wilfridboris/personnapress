@@ -86,7 +86,15 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
     if (clipId === null || clipStart === null) return;
     const position = wordAt(wordsRef.current, clipStart);
     const el = position >= 0 ? document.getElementById(wordId(position)) : null;
-    el?.scrollIntoView?.({ block: "nearest" });
+    // Scroll the transcript box only: scrollIntoView would also scroll the
+    // page, which jumped to the transcript on load (31.12 browser check).
+    const box = el?.closest<HTMLElement>("[data-transcript-scroll]");
+    if (el && box) {
+      const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      if (top < box.scrollTop || top > box.scrollTop + box.clientHeight - el.offsetHeight) {
+        box.scrollTop = Math.max(0, top - box.clientHeight / 3);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clipId]);
 
@@ -212,6 +220,7 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
           onPointerUp={() => {
             draggingRef.current = false;
           }}
+          data-transcript-scroll=""
           className="mt-4 max-h-[28rem] select-none overflow-y-auto border-[1.5px] border-ink bg-paper p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
         >
           {lines.map((line) => (

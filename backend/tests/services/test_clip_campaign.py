@@ -376,3 +376,64 @@ async def test_failure_point_cancelled_request_deletes_the_copied_object():
     exc, copy, delete, _ = await _create(clip, db, cc.plan_platforms(["instagram"], FACTS))
     assert isinstance(exc, asyncio.CancelledError)
     delete.assert_awaited_once_with(copy.await_args.args[3])
+
+
+# ── Platform choice (Story 31.12) ────────────────────────────────────────────
+
+
+def test_skipped_platforms_say_whether_they_can_take_text_alone(linkedin_has_no_video):
+    long_video = {**FACTS, "duration_seconds": 4 * 3600.0}
+    plan = cc.plan_platforms(["instagram", "linkedin"], long_video)
+    flags = {s["platform"]: s["text_only"] for s in plan.skipped}
+    assert flags == {"instagram": False, "linkedin": True}
+
+
+def test_default_selection_keeps_video_platforms_and_adds_no_text_only(linkedin_has_no_video):
+    plan = cc.apply_selection(cc.plan_platforms(["instagram", "linkedin"], FACTS), None)
+    assert [p["platform"] for p in plan.selected] == ["instagram"]
+    assert plan.text_only == [] and [s["platform"] for s in plan.skipped] == ["linkedin"]
+    assert plan.platforms() == ["instagram"]
+
+
+def test_chosen_text_only_platform_is_kept_and_unchosen_video_platform_is_dropped(linkedin_has_no_video):
+    base = cc.plan_platforms(["instagram", "facebook_page", "linkedin"], FACTS)
+    plan = cc.apply_selection(base, ["instagram", "linkedin", "instagram"])
+    assert [p["platform"] for p in plan.selected] == ["instagram"]
+    assert [p["platform"] for p in plan.text_only] == ["linkedin"]
+    dropped = next(s for s in plan.skipped if s["platform"] == "facebook_page")
+    assert dropped["reason"] == "Not chosen for this Campaign."
+    assert plan.platforms() == ["instagram", "linkedin"]
+
+
+@pytest.mark.parametrize(
+    "chosen, code, status",
+    [
+        ([], "NO_PLATFORM_SELECTED", 422),
+        (["instagram", "x"], "PLATFORM_NOT_CONNECTED", 422),
+        (["linkedin"], "NO_VIDEO_PLATFORM", 409),
+    ],
+)
+def test_selection_refusals(linkedin_has_no_video, chosen, code, status):
+    base = cc.plan_platforms(["instagram", "linkedin"], FACTS)
+    with pytest.raises(ClipCampaignRefused) as exc:
+        cc.apply_selection(base, chosen)
+    assert exc.value.code == code and exc.value.status == status and exc.value.message
+
+
+def test_a_platform_that_needs_media_cannot_be_chosen_text_only():
+    long_for_reels = {**FACTS, "duration_seconds": 4 * 3600.0}
+    base = cc.plan_platforms(["instagram", "x"], long_for_reels)
+    base.selected.append({"platform": "x", "post_format": "video", "label": "X Video"})
+    base.skipped = [s for s in base.skipped if s["platform"] != "x"]
+    with pytest.raises(ClipCampaignRefused) as exc:
+        cc.apply_selection(base, ["x", "instagram"])
+    assert exc.value.code == "TEXT_ONLY_UNAVAILABLE" and "Instagram" in exc.value.message
+
+
+async def test_create_records_the_chosen_platforms_on_the_origin(linkedin_has_no_video):
+    clip = _exported_clip()
+    plan = cc.apply_selection(cc.plan_platforms(["instagram", "linkedin", "facebook_page"], FACTS), ["instagram", "linkedin"])
+    result, _, _, set_format = await _create(clip, _db(), plan)
+    assert result.campaign.origin["platforms"] == ["instagram", "linkedin"]
+    # Legs only for the video platforms; a text-only platform gets its column, not a leg.
+    assert {c.kwargs["platform"] for c in set_format.await_args_list} == {"instagram"}

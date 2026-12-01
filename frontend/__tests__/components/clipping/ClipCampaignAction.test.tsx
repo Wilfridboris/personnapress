@@ -25,7 +25,10 @@ const PREVIEW: ClipCampaignPreview = {
   can_create: true,
   refusal: null,
   platforms: [{ platform: "instagram", post_format: "reel", label: "Instagram Reel" }],
-  skipped: [{ platform: "threads", label: "Threads", reason: "Threads does not take a video post yet." }],
+  skipped: [
+    { platform: "linkedin", label: "LinkedIn", reason: "LinkedIn Video: The video is too long.", text_only: true },
+    { platform: "facebook_page", label: "Facebook Page", reason: "Facebook Reel: too long.", text_only: false },
+  ],
 };
 
 function makeApi(over: Partial<ClipCampaignApi> = {}): ClipCampaignApi {
@@ -55,13 +58,13 @@ describe("ClipCampaignAction", () => {
     const heading = await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(screen.getByText("Instagram Reel")).toBeTruthy();
-    expect(screen.getByText(/Threads does not take a video post yet/)).toBeTruthy();
+    expect(screen.getByText(/LinkedIn Video: The video is too long/)).toBeTruthy();
     expect(screen.getByText(/Nothing is published until you approve it/)).toBeTruthy();
     expect(api.create).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     const link = await screen.findByRole("link", { name: "Open Campaign" });
     expect(link.getAttribute("href")).toBe("/campaigns/camp1");
-    expect(api.create).toHaveBeenCalledWith("cl", "r1", "c1");
+    expect(api.create).toHaveBeenCalledWith("cl", "r1", "c1", ["instagram"]);
     expect(onClipChange).toHaveBeenCalledWith(expect.objectContaining({ campaign_id: "camp1" }));
     expect(screen.getByRole("status").textContent).toMatch(/post text is being written/);
     await waitFor(() => expect(document.activeElement).toBe(link));
@@ -165,5 +168,38 @@ describe("ClipCampaignAction", () => {
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/could not attach the video/);
+  });
+
+  it("ticks the video platforms, leaves text-only ones unticked with their reason, and sends the choice", async () => {
+    const { api } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
+    const ig = screen.getByRole("checkbox", { name: /Instagram Reel/ }) as HTMLInputElement;
+    const li = screen.getByRole("checkbox", { name: /LinkedIn/ }) as HTMLInputElement;
+    const fb = screen.getByRole("checkbox", { name: /Facebook Page/ }) as HTMLInputElement;
+    expect(ig.checked).toBe(true);
+    expect(li.checked).toBe(false);
+    expect(screen.getByText(/text only, without the video/)).toBeTruthy();
+    expect(li.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(li.getAttribute("aria-describedby") as string)?.textContent).toMatch(/too long/);
+    // A platform that cannot post text alone cannot be ticked.
+    expect(fb.disabled).toBe(true);
+    // Unconnected platforms are not listed at all.
+    expect(screen.queryByRole("checkbox", { name: /X/ })).toBeNull();
+    fireEvent.click(li);
+    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    await screen.findByRole("link", { name: "Open Campaign" });
+    expect(api.create).toHaveBeenCalledWith("cl", "r1", "c1", ["instagram", "linkedin"]);
+  });
+
+  it("refuses to continue without a video platform and says why", async () => {
+    const { api } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Instagram Reel/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /LinkedIn/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/at least one platform that takes the video/);
+    expect(api.create).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,9 @@
 An exported, fresh clip becomes an ordinary social-only Campaign: the export
 object is copied into the Campaign's video path, registered as a ready Video
 Asset (29.2), and every connected platform with a publishable video format the
-clip fits gets that format selected with the video. Post text is drafted
+clip fits gets that format selected with the video. Since Story 31.12 the user
+ticks the platforms in the confirm step (``apply_selection``): video platforms
+the clip fits, and optionally platforms it does not fit as text only. Post text is drafted
 afterwards by the ``clip_copy_generation`` job (``workers/clip_copy.py``) from
 the clip's transcript through the existing social generation prompt.
 
@@ -98,6 +100,17 @@ NO_VIDEO_PLATFORM = (
     "None of the connected platforms can take this video. Connect a platform that publishes video, "
     "or check the reasons listed."
 )
+NO_PLATFORM_SELECTED = "Choose at least one platform for this Campaign."
+NO_VIDEO_PLATFORM_SELECTED = (
+    "Choose at least one platform that takes this video. A Campaign made from a clip always carries its video."
+)
+PLATFORM_NOT_CONNECTED = "One of the chosen platforms is not connected for this Client. Reload and choose again."
+TEXT_ONLY_UNAVAILABLE = "{label} needs a picture or a video for every post, so it cannot take the post text alone."
+
+#: Platforms whose feed post publishes with text alone (Story 31.12). A
+#: connected platform the clip does not fit may be chosen "text only" when it
+#: is listed here; Instagram needs a picture or a video for every post.
+TEXT_POST_PLATFORMS: frozenset[str] = frozenset({"x", "linkedin", "facebook_page", "threads"})
 
 
 # ── Platform plan (pure) ─────────────────────────────────────────────────────
@@ -105,8 +118,14 @@ NO_VIDEO_PLATFORM = (
 
 @dataclass
 class PlatformPlan:
-    selected: list[dict] = field(default_factory=list)  # {platform, post_format, label}
-    skipped: list[dict] = field(default_factory=list)  # {platform, label, reason}
+    selected: list[dict] = field(default_factory=list)  # {platform, post_format, label}: gets the video
+    skipped: list[dict] = field(default_factory=list)  # {platform, label, reason, text_only}: no video
+    #: Story 31.12: skipped platforms the user chose to get the post text alone.
+    text_only: list[dict] = field(default_factory=list)  # {platform, label, reason, text_only}
+
+    def platforms(self) -> list[str]:
+        """Every platform that gets a post in the Campaign (video first, then text only)."""
+        return [p["platform"] for p in self.selected] + [p["platform"] for p in self.text_only]
 
 
 def _preference_rank(post_format: str, platform: str) -> tuple[int, int]:
@@ -152,7 +171,12 @@ def plan_platforms(connected: list[str], video: dict, **pairs) -> PlatformPlan:
         candidates = video_format_candidates(platform, **pairs)
         if not candidates:
             plan.skipped.append(
-                {"platform": platform, "label": label, "reason": f"{label} does not take a video post yet."}
+                {
+                    "platform": platform,
+                    "label": label,
+                    "reason": f"{label} does not take a video post yet.",
+                    "text_only": platform in TEXT_POST_PLATFORMS,
+                }
             )
             continue
         reasons: list[str] = []
@@ -177,8 +201,52 @@ def plan_platforms(connected: list[str], video: dict, **pairs) -> PlatformPlan:
         if chosen is not None:
             plan.selected.append(chosen)
         else:
-            plan.skipped.append({"platform": platform, "label": label, "reason": reasons[0] if reasons else ""})
+            plan.skipped.append(
+                {
+                    "platform": platform,
+                    "label": label,
+                    "reason": reasons[0] if reasons else "",
+                    "text_only": platform in TEXT_POST_PLATFORMS,
+                }
+            )
     return plan
+
+
+def apply_selection(plan: PlatformPlan, chosen: Optional[list[str]]) -> PlatformPlan:
+    """Keep only the platforms the user ticked (Story 31.12); the rest get nothing.
+
+    ``chosen`` None keeps the default: every platform the video fits, and no
+    text-only post. A chosen platform must be connected (in the plan), a
+    text-only one must be able to post text alone, and at least one chosen
+    platform must take the video: a Campaign made from a clip always carries
+    its video, so a text-only Campaign is refused (409 ``NO_VIDEO_PLATFORM``)
+    in favour of an ordinary social Campaign.
+    """
+    if chosen is None:
+        chosen = [p["platform"] for p in plan.selected]
+    wanted = list(dict.fromkeys(chosen))
+    if not wanted:
+        raise ClipCampaignRefused("NO_PLATFORM_SELECTED", NO_PLATFORM_SELECTED, 422)
+    video = {p["platform"]: p for p in plan.selected}
+    other = {p["platform"]: p for p in plan.skipped}
+    for platform in wanted:
+        if platform not in video and platform not in other:
+            raise ClipCampaignRefused("PLATFORM_NOT_CONNECTED", PLATFORM_NOT_CONNECTED, 422)
+        if platform in other and not other[platform].get("text_only"):
+            raise ClipCampaignRefused(
+                "TEXT_ONLY_UNAVAILABLE", TEXT_ONLY_UNAVAILABLE.format(label=other[platform]["label"]), 422
+            )
+    selected = [p for p in plan.selected if p["platform"] in wanted]
+    if not selected:
+        raise ClipCampaignRefused("NO_VIDEO_PLATFORM", NO_VIDEO_PLATFORM_SELECTED)
+    text_only = [p for p in plan.skipped if p["platform"] in wanted]
+    skipped = [p for p in plan.skipped if p["platform"] not in wanted]
+    skipped += [
+        {"platform": p["platform"], "label": p["label"], "reason": "Not chosen for this Campaign.", "text_only": False}
+        for p in plan.selected
+        if p["platform"] not in wanted
+    ]
+    return PlatformPlan(selected=selected, skipped=skipped, text_only=text_only)
 
 
 # ── Checks ───────────────────────────────────────────────────────────────────
@@ -323,6 +391,8 @@ async def create_campaign_from_clip(
                 "clip_id": str(clip.id),
                 "recording_id": str(clip.recording_id),
                 "title": clip.title,
+                # Story 31.12: the platforms that get a post; the copy job drafts these only.
+                "platforms": plan.platforms(),
             },
         )
         db.add(campaign)
@@ -396,6 +466,8 @@ __all__ = [
     "CLIP_FORMAT_PREFERENCE",
     "ClipCampaignRefused",
     "PUBLISHABLE_FORMATS_BY_PLATFORM",
+    "TEXT_POST_PLATFORMS",
+    "apply_selection",
     "check_clip",
     "clip_source_text",
     "create_campaign_from_clip",

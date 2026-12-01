@@ -85,8 +85,9 @@ export function ClipsLibrary({
   const recordings = query.data?.items ?? [];
 
   return (
-    <div className="min-w-0 space-y-10">
-      <header className="min-w-0">
+    // On a phone the list comes before opening a file (the editor is desktop only, D-5).
+    <div className="flex min-w-0 flex-col gap-10">
+      <header className="order-1 min-w-0">
         <p className="font-mono text-xs uppercase tracking-widest text-graphite">
           {clientName ? <span className="break-words">{clientName}</span> : "Client"}
         </p>
@@ -99,7 +100,7 @@ export function ClipsLibrary({
         </p>
       </header>
 
-      <div className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="order-3 grid min-w-0 gap-8 md:order-2 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="min-w-0">
           <ClippingCapabilityGate detect={detect}>
             {() => (
@@ -119,7 +120,7 @@ export function ClipsLibrary({
         </div>
       </div>
 
-      <section aria-labelledby={listHeadingId} className="min-w-0">
+      <section aria-labelledby={listHeadingId} className="order-2 min-w-0 md:order-3">
         <h2 id={listHeadingId} className="text-xl font-semibold tracking-tight text-ink">
           Recordings
         </h2>

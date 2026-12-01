@@ -481,6 +481,16 @@ class ClipCampaignSkipped(BaseModel):
     platform: str
     label: str
     reason: str
+    #: Story 31.12: whether it may still be chosen to get the post text alone.
+    text_only: bool = False
+
+
+class ClipCampaignCreateRequest(BaseModel):
+    """Story 31.12: the platforms the user ticked. Omitted keeps the default (every platform the video fits)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platforms: Optional[list[str]] = Field(default=None, max_length=20)
 
 
 class ClipCampaignRefusal(BaseModel):
@@ -505,5 +515,7 @@ class ClipCampaignCreateResponse(BaseModel):
     campaign_id: uuid.UUID
     job_id: uuid.UUID
     platforms: list[ClipCampaignPlatform] = []
+    #: Story 31.12: chosen platforms that get the post text without the video.
+    text_only: list[ClipCampaignSkipped] = []
     skipped: list[ClipCampaignSkipped] = []
     clip: ClipResponse

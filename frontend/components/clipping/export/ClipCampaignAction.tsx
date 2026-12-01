@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, CircleAlert, CircleCheck, Megaphone, X } from "lucide-react";
+import { ArrowRight, CircleAlert, Megaphone, X } from "lucide-react";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import {
@@ -28,8 +28,8 @@ export interface ClipCampaignActionProps {
 type Step =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "confirm"; preview: ClipCampaignPreview }
-  | { kind: "creating"; preview: ClipCampaignPreview }
+  | { kind: "confirm"; preview: ClipCampaignPreview; chosen: string[]; problem?: string }
+  | { kind: "creating"; preview: ClipCampaignPreview; chosen: string[] }
   | { kind: "created"; campaignId: string }
   | { kind: "linked"; campaignId: string }
   | { kind: "error"; message: string };
@@ -37,12 +37,20 @@ type Step =
 type FocusTarget = "start" | "confirm" | "open" | null;
 
 const GENERIC_ERROR = "The Campaign could not be made. Try again in a moment.";
+const NONE_CHOSEN = "Choose at least one platform that takes the video.";
+
+/** Video platforms the clip fits are ticked by default; text-only ones are not. */
+export function defaultChosenPlatforms(preview: ClipCampaignPreview): string[] {
+  return preview.platforms.map((p) => p.platform);
+}
 
 /**
  * "Create Campaign" for an exported, fresh clip (Story 31.10): a small confirm
- * step lists which platforms get the video and which get the text only (and
- * why), then a bounded status line while the Campaign is made, then a link to
- * open it. A clip already in a Campaign shows "Open Campaign" instead. Focus
+ * step with a checkbox per connected platform (Story 31.12): platforms the
+ * video fits are ticked; platforms it does not fit are unticked and marked
+ * "text only" with the plain reason (and disabled when they cannot post text
+ * alone). At least one video platform must stay ticked. Then a bounded status
+ * line while the Campaign is made, then a link to open it. A clip already in a Campaign shows "Open Campaign" instead. Focus
  * follows every step so keyboard and screen reader users keep their place.
  */
 export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, api = clipCampaignApi }: ClipCampaignActionProps) {
@@ -89,16 +97,21 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
       const preview = await api.preview(clientId, recordingId, clip.id);
       if (preview.campaign_id) return showLinked(preview);
       if (!preview.can_create) return go({ kind: "error", message: preview.refusal?.message ?? GENERIC_ERROR }, "start");
-      go({ kind: "confirm", preview }, "confirm");
+      go({ kind: "confirm", preview, chosen: defaultChosenPlatforms(preview) }, "confirm");
     } catch (err) {
       go({ kind: "error", message: err instanceof APIError ? err.message : GENERIC_ERROR }, "start");
     }
   };
 
-  const create = async (preview: ClipCampaignPreview) => {
-    setStep({ kind: "creating", preview });
+  const create = async (preview: ClipCampaignPreview, chosen: string[]) => {
+    const videoChosen = preview.platforms.some((p) => chosen.includes(p.platform));
+    if (!videoChosen) {
+      setStep({ kind: "confirm", preview, chosen, problem: NONE_CHOSEN });
+      return;
+    }
+    setStep({ kind: "creating", preview, chosen });
     try {
-      const created = await api.create(clientId, recordingId, clip.id);
+      const created = await api.create(clientId, recordingId, clip.id, chosen);
       onClipChange(created.clip);
       go({ kind: "created", campaignId: created.campaign_id }, "open");
     } catch (err) {
@@ -113,6 +126,14 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
       }
       go({ kind: "error", message: err instanceof APIError ? err.message : GENERIC_ERROR }, "start");
     }
+  };
+
+  const toggle = (platform: string, on: boolean) => {
+    if (step.kind !== "confirm") return;
+    const chosen = on
+      ? [...step.chosen.filter((p) => p !== platform), platform]
+      : step.chosen.filter((p) => p !== platform);
+    setStep({ kind: "confirm", preview: step.preview, chosen });
   };
 
   const status =
@@ -167,34 +188,40 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
           >
             Make a Campaign from this clip
           </h5>
-          <div className="space-y-1">
-            <p className="text-sm text-ink">The video goes to:</p>
+          <fieldset className="min-w-0 space-y-2" aria-describedby={step.kind === "confirm" && step.problem ? `${headingId}-problem` : undefined}>
+            <legend className="text-sm text-ink">Choose where it goes:</legend>
             <ul className="space-y-1">
               {step.preview.platforms.map((p) => (
-                <li key={p.platform} className="flex items-start gap-2 text-sm text-ink">
-                  <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <span>{p.label}</span>
-                </li>
+                <PlatformChoice
+                  key={p.platform}
+                  id={`${headingId}-${p.platform}`}
+                  label={p.label}
+                  note="with the video"
+                  checked={step.chosen.includes(p.platform)}
+                  disabled={step.kind === "creating"}
+                  onChange={(on) => toggle(p.platform, on)}
+                />
+              ))}
+              {step.preview.skipped.map((s) => (
+                <PlatformChoice
+                  key={s.platform}
+                  id={`${headingId}-${s.platform}`}
+                  label={s.label}
+                  note={s.text_only ? "text only, without the video" : "cannot post text alone"}
+                  reason={s.reason}
+                  checked={step.chosen.includes(s.platform)}
+                  disabled={step.kind === "creating" || !s.text_only}
+                  onChange={(on) => toggle(s.platform, on)}
+                />
               ))}
             </ul>
-          </div>
-          {step.preview.skipped.length > 0 && (
-            <div className="space-y-1">
-              <p className="text-sm text-ink">These get the post text only, without the video:</p>
-              <ul className="space-y-1">
-                {step.preview.skipped.map((s) => (
-                  <li key={s.platform} className="flex items-start gap-2 text-sm text-ink">
-                    <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                    <span>
-                      <span className="font-medium">{s.label}</span>
-                      {": "}
-                      {s.reason}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+            {step.kind === "confirm" && step.problem && (
+              <p id={`${headingId}-problem`} role="alert" className="flex items-start gap-2 text-sm text-ink">
+                <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>{step.problem}</span>
+              </p>
+            )}
+          </fieldset>
           <p className="text-sm text-ink/80">The Campaign waits for your approval. Nothing is published until you approve it.</p>
           <div className="flex flex-wrap gap-3">
             <button
@@ -202,7 +229,7 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
               className={PRIMARY}
               aria-disabled={step.kind === "creating"}
               onClick={() => {
-                if (step.kind === "confirm") void create(step.preview);
+                if (step.kind === "confirm") void create(step.preview, step.chosen);
               }}
             >
               Create Campaign
@@ -243,5 +270,52 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
         </p>
       )}
     </section>
+  );
+}
+
+function PlatformChoice({
+  id,
+  label,
+  note,
+  reason,
+  checked,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  note: string;
+  reason?: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const reasonId = reason ? `${id}-reason` : undefined;
+  return (
+    <li className="min-w-0">
+      <label
+        htmlFor={id}
+        className={`flex min-h-11 min-w-0 items-start gap-3 py-2 text-sm text-ink ${disabled ? "opacity-60" : "cursor-pointer"}`}
+      >
+        <input
+          id={id}
+          type="checkbox"
+          className="mt-0.5 size-5 shrink-0 accent-ink"
+          checked={checked}
+          disabled={disabled}
+          aria-describedby={reasonId}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        <span className="min-w-0">
+          <span className="font-medium">{label}</span>
+          <span className="text-ink/70"> ({note})</span>
+          {reason && (
+            <span id={reasonId} className="block text-ink/80 text-pretty">
+              {reason}
+            </span>
+          )}
+        </span>
+      </label>
+    </li>
   );
 }

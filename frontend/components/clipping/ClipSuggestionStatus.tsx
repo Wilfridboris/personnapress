@@ -202,7 +202,7 @@ export function ClipSuggestionStatus({
             tabIndex={-1}
             role="status"
             aria-live="polite"
-            className="mt-3 max-w-full truncate font-mono text-sm text-graphite focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+            className="mt-3 max-w-full font-mono text-pretty [overflow-wrap:anywhere] text-sm text-graphite focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
           >
             {error && !status ? "Status not available." : suggestionLine(status)}
           </p>

@@ -95,6 +95,19 @@ def is_clip_campaign(campaign: Optional[Campaign]) -> bool:
     return isinstance(origin, dict) and origin.get("type") == ORIGIN_CLIP
 
 
+def chosen_text_columns(campaign: Optional[Campaign]) -> dict[str, str]:
+    """The text columns of the platforms chosen for this clip Campaign (Story 31.12).
+
+    ``origin.platforms`` lists the platforms that get a post; a Campaign made
+    before 31.12 has no list and keeps every column (the old behaviour).
+    """
+    origin = getattr(campaign, "origin", None)
+    chosen = origin.get("platforms") if isinstance(origin, dict) else None
+    if not isinstance(chosen, list):
+        return dict(PLATFORM_TEXT_COLUMNS)
+    return {p: c for p, c in PLATFORM_TEXT_COLUMNS.items() if p in chosen}
+
+
 def _is_stale(job: Job) -> bool:
     started = job.started_at or job.created_at
     return started is not None and _utcnow() - started > STALE_COPY_JOB
@@ -270,9 +283,11 @@ async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Option
         )
         if not isinstance(social, dict):
             raise ValueError("clip copy: provider returned no posts")
+        # Only the platforms the user chose get text: an unchosen platform
+        # never receives a text-only post (Story 31.12).
         texts = {
             platform: fit_text(platform, social.get(column))
-            for platform, column in PLATFORM_TEXT_COLUMNS.items()
+            for platform, column in chosen_text_columns(campaign).items()
         }
         if not any(texts.values()):
             raise ValueError("clip copy: provider returned empty posts")

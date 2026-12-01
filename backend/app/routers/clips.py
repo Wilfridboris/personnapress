@@ -48,6 +48,7 @@ from app.db.repositories.source_transcripts import load_transcript
 from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecordingStatus
 from app.routers.recordings import _error, _get_owned_recording, _user_id
 from app.schemas.clip import (
+    ClipCampaignCreateRequest,
     ClipCampaignCreateResponse,
     ClipCampaignPreviewResponse,
     ClipCaptionsRequest,
@@ -782,8 +783,16 @@ async def create_clip_campaign(
     background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
+    body: Optional[ClipCampaignCreateRequest] = None,
 ) -> ClipCampaignCreateResponse:
     """Make a pending social-only Campaign from an exported, fresh clip; draft its text in the background.
+
+    Story 31.12: ``body.platforms`` lists the platforms the user ticked; each
+    must be connected for this Client (checked against the plan built from the
+    Client's connections, never trusted from the browser). Platforms the video
+    fits get the video; others chosen get the post text only; unchosen
+    platforms get nothing. Omitted keeps the default (every platform the
+    video fits). At least one chosen platform must take the video.
 
     The clip row lock makes concurrent clicks safe: the second waits, then sees
     the link and gets 409 ``CLIP_ALREADY_IN_CAMPAIGN`` with the Campaign id. A
@@ -801,6 +810,11 @@ async def create_clip_campaign(
     plan = clip_campaign.plan_platforms(
         await clip_campaign.connected_platforms(db, client_id), source["video"]
     )
+    try:
+        plan = clip_campaign.apply_selection(plan, body.platforms if body is not None else None)
+    except ClipCampaignRefused as exc:
+        await db.rollback()
+        raise _campaign_http(exc)
 
     async def reserve() -> None:
         # Locks the subscription row; runs after the storage copy (see the service).
@@ -814,14 +828,15 @@ async def create_clip_campaign(
         await db.rollback()
         raise _campaign_http(exc)
     logger.info(
-        "clip campaign created clip=%s campaign=%s platforms=%d skipped=%d",
-        clip_id, created.campaign.id, len(plan.selected), len(plan.skipped),
+        "clip campaign created clip=%s campaign=%s platforms=%d text_only=%d skipped=%d",
+        clip_id, created.campaign.id, len(plan.selected), len(plan.text_only), len(plan.skipped),
     )
     background_tasks.add_task(run_clip_copy_generation, created.job_id)
     return ClipCampaignCreateResponse(
         campaign_id=created.campaign.id,
         job_id=created.job_id,
         platforms=plan.selected,
+        text_only=plan.text_only,
         skipped=plan.skipped,
         clip=ClipResponse.model_validate(clip),
     )

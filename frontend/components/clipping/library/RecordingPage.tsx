@@ -262,7 +262,7 @@ export function RecordingPage({
             <ClippingCapabilityGate
               detect={detect}
               renderUnsupported={() => (
-                <div className={`${PANEL} mt-6`}>
+                <div className="mt-6 min-w-0">
                   <TranscriptView clientId={clientId} recordingId={recordingId} api={transcriptionApi} />
                 </div>
               )}

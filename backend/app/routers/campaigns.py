@@ -276,7 +276,7 @@ async def retry_clip_copy(
             status_code=409,
             detail={"error": {"code": "CAMPAIGN_NOT_EDITABLE", "message": "This campaign can no longer change.", "detail": {}}},
         )
-    if all(getattr(campaign, f, None) for f in clip_copy.PLATFORM_TEXT_COLUMNS.values()):
+    if all(getattr(campaign, f, None) for f in clip_copy.chosen_text_columns(campaign).values()):
         raise HTTPException(
             status_code=409,
             detail={"error": {"code": "NOTHING_TO_DRAFT", "message": "Every post already has text.", "detail": {}}},

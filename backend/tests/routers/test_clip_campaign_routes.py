@@ -261,3 +261,79 @@ async def test_clip_campaigns_cannot_be_regenerated_or_revoiced_and_wait_to_be_a
         with pytest.raises(HTTPException) as exc:
             await approve_campaign(campaign.id, _user(user_id), db)
         assert exc.value.status_code == 409 and exc.value.detail["error"]["code"] == "CLIP_COPY_RUNNING"
+
+
+# ── Platform choice (Story 31.12) ────────────────────────────────────────────
+
+
+async def _post_body(user_id, client, rec, clip, db, body, **kw):
+    from app.routers.clips import create_clip_campaign
+
+    created = MagicMock()
+    created.campaign.id = uuid.uuid4()
+    created.job_id = uuid.uuid4()
+    create = AsyncMock(return_value=created)
+    ps = _patches(client, rec, clip, **kw) + [patch(f"{C}.clip_campaign.create_campaign_from_clip", create)]
+    for p in ps:
+        p.start()
+    try:
+        res = await create_clip_campaign(client.id, rec.id, clip.id, BackgroundTasks(), _user(user_id), db, body)
+        return res, create
+    finally:
+        for p in ps:
+            p.stop()
+
+
+async def test_chosen_platforms_shape_the_plan_and_the_response(owner, db, linkedin_has_no_video):
+    from app.schemas.clip import ClipCampaignCreateRequest
+
+    user_id, client, rec, clip = _setup(owner)
+    res, create = await _post_body(
+        user_id, client, rec, clip, db, ClipCampaignCreateRequest(platforms=["instagram", "linkedin"]),
+    )
+    plan = create.await_args.kwargs["plan"]
+    assert plan.platforms() == ["instagram", "linkedin"]
+    assert [p.platform for p in res.platforms] == ["instagram"]
+    assert [p.platform for p in res.text_only] == ["linkedin"] and res.skipped == []
+
+
+async def test_a_platform_not_connected_is_refused_before_anything_is_made(owner, db, linkedin_has_no_video):
+    from app.schemas.clip import ClipCampaignCreateRequest
+
+    user_id, client, rec, clip = _setup(owner)
+    with pytest.raises(HTTPException) as exc:
+        await _post_body(user_id, client, rec, clip, db, ClipCampaignCreateRequest(platforms=["instagram", "x"]))
+    assert exc.value.status_code == 422 and exc.value.detail["error"]["code"] == "PLATFORM_NOT_CONNECTED"
+    db.rollback.assert_awaited()
+
+
+async def test_a_text_only_choice_alone_is_refused(owner, db, linkedin_has_no_video):
+    from app.schemas.clip import ClipCampaignCreateRequest
+
+    user_id, client, rec, clip = _setup(owner)
+    with pytest.raises(HTTPException) as exc:
+        await _post_body(user_id, client, rec, clip, db, ClipCampaignCreateRequest(platforms=["linkedin"]))
+    assert exc.value.status_code == 409 and exc.value.detail["error"]["code"] == "NO_VIDEO_PLATFORM"
+
+
+def test_create_request_refuses_extra_fields():
+    from pydantic import ValidationError
+
+    from app.schemas.clip import ClipCampaignCreateRequest
+
+    with pytest.raises(ValidationError):
+        ClipCampaignCreateRequest(platforms=["x"], legs=[])
+
+
+async def test_retry_counts_only_the_chosen_platforms(owner, db):
+    from app.routers.campaigns import retry_clip_copy
+
+    user_id, client = owner
+    campaign = _campaign(client.id, origin={"type": "clip", "clip_id": str(uuid.uuid4()), "platforms": ["x"]})
+    campaign.x_post = "text"  # the only chosen platform already has text; the others stay empty by design
+    with patch(f"{CR}.get_campaign", AsyncMock(return_value=campaign)), patch(
+        f"{CR}.get_client", AsyncMock(return_value=client)
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await retry_clip_copy(campaign.id, BackgroundTasks(), _user(user_id), db)
+    assert exc.value.detail["error"]["code"] == "NOTHING_TO_DRAFT"
