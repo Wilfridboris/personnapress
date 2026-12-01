@@ -14,6 +14,12 @@ import type { ClippingErrorCode } from "../engine";
 import type { ProbeResult } from "../probe";
 import type { AnalyzeReframeParams, AnalyzeReframeResult } from "../reframe/analyzeReframe";
 import type { TimeRange } from "../timeline";
+import type { StoredClipEdit } from "../clipTimeline";
+import type { ClipCrop } from "../reframe/cropPath";
+import type { ClipQuality } from "../outputSpec";
+import type { ClipCaptions } from "../captions/model";
+import type { TranscriptSegment, TranscriptWord } from "../transcriptionApi";
+import type { ExportClipResult } from "../export/exportClip";
 
 export interface DecodeSummaryParams {
   file: Blob;
@@ -57,6 +63,20 @@ export interface MediaWorkerOperations {
    * caption font is not in use), so an export never draws with the fallback.
    */
   "caption-fonts": { params: Record<string, never>; result: CaptionFontsCheck };
+  /** Story 31.9: render one clip to a fast-start MP4 (H.264, AAC) in the worker. */
+  "export-clip": { params: ExportClipParams; result: ExportClipResult };
+}
+
+export interface ExportClipParams {
+  file: Blob;
+  clip: StoredClipEdit;
+  crop: ClipCrop | null;
+  quality: ClipQuality;
+  /** Null or disabled means no captions. */
+  captions: ClipCaptions | null;
+  /** Transcript words overlapping the clip trim (only needed with captions). */
+  words: TranscriptWord[];
+  segments: TranscriptSegment[];
 }
 
 export interface CaptionFontsCheck {
@@ -116,7 +136,7 @@ export type WorkerToMainMessage =
   | MediaWorkerError
   | MediaWorkerCancelled;
 
-const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio", "analyze-reframe", "caption-fonts"];
+const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio", "analyze-reframe", "caption-fonts", "export-clip"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

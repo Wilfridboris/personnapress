@@ -17,6 +17,11 @@ import { probeHandle } from "../probe";
 import { analyzeReframe } from "../reframe/analyzeReframe";
 import type { CreateAnalysisCanvas } from "../reframe/analyzeReframe";
 import type { FaceDetectorLoader } from "../reframe/detector";
+import { parseClipCrop } from "../reframe/cropPath";
+import { timelineForClip } from "../clipTimeline";
+import { layoutForClip } from "../captions/clipCaptions";
+import { createCanvasMeasurer } from "../captions/render";
+import { exportClip, type ExportCanvas } from "../export/exportClip";
 import {
   isMainToWorkerMessage,
   type MediaWorkerOp,
@@ -47,13 +52,56 @@ export interface DefaultOperationOptions {
   createAnalysisCanvas?: CreateAnalysisCanvas;
   /** Story 31.8: loads the caption fonts into the worker scope and measures a sample. */
   prepareCaptionFonts?: () => Promise<CaptionFontsCheck>;
+  /** Story 31.9: the output canvas for export (default: OffscreenCanvas). */
+  createExportCanvas?: (width: number, height: number) => ExportCanvas;
+  now?: () => number;
+}
+
+function defaultExportCanvas(width: number, height: number): ExportCanvas {
+  if (typeof OffscreenCanvas === "undefined") throw new ClippingError("cannot_encode");
+  return new OffscreenCanvas(width, height);
 }
 
 export function createDefaultOperations(
   adapter: MediaEngineAdapter,
-  { loadFaceDetector, createAnalysisCanvas, prepareCaptionFonts }: DefaultOperationOptions = {},
+  { loadFaceDetector, createAnalysisCanvas, prepareCaptionFonts, createExportCanvas, now }: DefaultOperationOptions = {},
 ): OperationHandlers {
   return {
+    "export-clip": async ({ file, clip, crop, quality, captions, words, segments }, { signal, progress }) => {
+      throwIfAborted(signal);
+      if (!adapter.clipWriter) throw new ClippingError("cannot_encode");
+      const timeline = timelineForClip(clip);
+      const handle = await adapter.open(file);
+      try {
+        return await exportClip(handle, {
+          timeline,
+          crop: crop ? parseClipCrop(crop) : null,
+          quality,
+          writer: adapter.clipWriter,
+          createCanvas: createExportCanvas ?? defaultExportCanvas,
+          signal,
+          progress,
+          now,
+          layoutCaptions: async (ctx, aspect) => {
+            if (!captions || !captions.enabled) return null;
+            // Never export with the fallback font (Story 31.8 rule).
+            if (!prepareCaptionFonts) throw new ClippingError("unknown");
+            await prepareCaptionFonts();
+            return layoutForClip({
+              clip,
+              captions,
+              words,
+              segments,
+              aspect,
+              quality,
+              measure: createCanvasMeasurer(ctx),
+            });
+          },
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
     "caption-fonts": async (_params, { signal, progress }) => {
       throwIfAborted(signal);
       if (!prepareCaptionFonts) throw new ClippingError("unknown");

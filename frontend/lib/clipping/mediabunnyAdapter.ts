@@ -11,7 +11,11 @@
 import {
   ClippingError,
   type AudioEncoderSupport,
+  type ClipMp4Writer,
+  type ClipWriterSpec,
+  type ClipWriterSupport,
   type ContainerName,
+  type VideoEncodeMode,
   type EngineAudioSample,
   type EngineVideoSample,
   type MediaEngineAdapter,
@@ -66,6 +70,7 @@ function wrapAudioSample(sample: import("mediabunny").AudioSample): EngineAudioS
     numberOfFrames: sample.numberOfFrames,
     toAudioData: () => sample.toAudioData(),
     readMono: () => readMonoFloat32(sample),
+    readPlanar: () => readPlanarFloat32(sample),
     close: () => sample.close(),
   };
 }
@@ -91,6 +96,116 @@ export function readMonoFloat32(sample: {
   const scale = 1 / channels;
   for (let i = 0; i < frames; i += 1) mono[i] *= scale;
   return mono;
+}
+
+/** Every channel as its own float plane (Story 31.9 export). */
+export function readPlanarFloat32(sample: {
+  numberOfFrames: number;
+  numberOfChannels: number;
+  copyTo(destination: Float32Array, options: { planeIndex: number; format: "f32-planar" }): void;
+}): Float32Array[] {
+  const planes: Float32Array[] = [];
+  for (let c = 0; c < Math.max(1, sample.numberOfChannels); c += 1) {
+    const plane = new Float32Array(sample.numberOfFrames);
+    sample.copyTo(plane, { planeIndex: c, format: "f32-planar" });
+    planes.push(plane);
+  }
+  return planes;
+}
+
+interface VideoEncoderGlobal {
+  isConfigSupported(config: VideoEncoderConfig): Promise<{ supported?: boolean }>;
+}
+
+/** H.264 encode probe through WebCodecs: hardware first, then any encoder. */
+export async function probeVideoEncodeMode(
+  spec: ClipWriterSpec,
+  encoder: VideoEncoderGlobal | undefined = (globalThis as { VideoEncoder?: VideoEncoderGlobal }).VideoEncoder,
+): Promise<VideoEncodeMode> {
+  if (!encoder) return "unsupported";
+  const base: VideoEncoderConfig = {
+    codec: spec.videoCodecString,
+    width: spec.width,
+    height: spec.height,
+    bitrate: spec.videoBitrate,
+    framerate: spec.frameRate,
+  };
+  const check = async (hardwareAcceleration: HardwareAcceleration) => {
+    try {
+      return (await encoder.isConfigSupported({ ...base, hardwareAcceleration })).supported === true;
+    } catch {
+      return false;
+    }
+  };
+  if (await check("prefer-hardware")) return "hardware";
+  if (await check("no-preference")) return "software";
+  return "unsupported";
+}
+
+/** Fast-start MP4 with H.264 from a canvas and AAC from float planes (Story 31.9). */
+function createMediabunnyClipWriter(): ClipWriterSupport {
+  return {
+    videoEncodeMode: (spec) => probeVideoEncodeMode(spec),
+    async createMp4Writer(canvas, spec, { hardware, withAudio }): Promise<ClipMp4Writer> {
+      const mb = await loadMediabunny();
+      const target = new mb.BufferTarget();
+      const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target });
+      const video = new mb.CanvasSource(canvas, {
+        codec: "avc",
+        bitrate: spec.videoBitrate,
+        keyFrameInterval: spec.keyFrameIntervalSeconds,
+        fullCodecString: spec.videoCodecString,
+        hardwareAcceleration: hardware ? "prefer-hardware" : "no-preference",
+        latencyMode: "quality",
+      });
+      output.addVideoTrack(video, { frameRate: spec.frameRate });
+      const audio = withAudio
+        ? new mb.AudioSampleSource({ codec: "aac", bitrate: spec.audioBitrate })
+        : null;
+      if (audio) output.addAudioTrack(audio);
+      await output.start();
+      let done = false;
+      return {
+        addVideoFrame: (timestamp, duration) => video.add(timestamp, duration),
+        async addAudio(planes, timestamp) {
+          if (!audio || planes.length === 0 || planes[0].length === 0) return;
+          const frames = planes[0].length;
+          const data = new Float32Array(frames * planes.length);
+          planes.forEach((p, c) => data.set(p, c * frames));
+          const sample = new mb.AudioSample({
+            data,
+            format: "f32-planar",
+            numberOfChannels: planes.length,
+            sampleRate: spec.audioSampleRate,
+            timestamp,
+          });
+          try {
+            await audio.add(sample);
+          } finally {
+            sample.close();
+          }
+        },
+        async finish() {
+          done = true;
+          try {
+            video.close();
+            audio?.close();
+            await output.finalize();
+          } catch (error) {
+            await output.cancel().catch(() => {});
+            throw error;
+          }
+          if (!target.buffer) throw new ClippingError("unknown");
+          return new Blob([target.buffer], { type: "video/mp4" });
+        },
+        async abort() {
+          if (done) return;
+          done = true;
+          await output.cancel().catch(() => {});
+        },
+      };
+    },
+  };
 }
 
 /** Opus in WebM through Mediabunny's encoder and muxer (Story 31.2). */
@@ -193,6 +308,7 @@ export function normaliseRotation(value: number): 0 | 90 | 180 | 270 {
 export function createMediabunnyAdapter(): MediaEngineAdapter {
   return {
     audioEncoder: createMediabunnyAudioEncoder(),
+    clipWriter: createMediabunnyClipWriter(),
     async open(file: Blob): Promise<MediaInputHandle> {
       const mb = await loadMediabunny();
       const input = new mb.Input({

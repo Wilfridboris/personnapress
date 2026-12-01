@@ -39,6 +39,7 @@ function block(timestamp: number, samples: Float32Array, rate = 48000): EngineAu
       throw new Error("not in jsdom");
     },
     readMono: () => samples,
+    readPlanar: () => [samples],
     close: () => {
       b.closed = true;
     },

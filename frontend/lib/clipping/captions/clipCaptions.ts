@@ -31,7 +31,7 @@ export function clipCaptionWords(clip: Pick<Clip, "start_seconds" | "end_seconds
  * the export default).
  */
 export function layoutForClip(args: {
-  clip: Clip;
+  clip: Pick<Clip, "start_seconds" | "end_seconds" | "keep_segments">;
   captions: ClipCaptions | null;
   words: readonly TranscriptWord[];
   segments: readonly TranscriptSegment[];

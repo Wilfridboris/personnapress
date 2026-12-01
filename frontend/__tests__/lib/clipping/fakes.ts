@@ -75,6 +75,7 @@ export function fakeAudioSample(
       throw new Error("not in jsdom");
     },
     readMono: () => new Float32Array(Math.round(duration * 48000)),
+    readPlanar: () => [new Float32Array(Math.round(duration * 48000)), new Float32Array(Math.round(duration * 48000))],
     close: () => {
       if (!closed) {
         closed = true;
