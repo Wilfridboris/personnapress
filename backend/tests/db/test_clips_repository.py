@@ -55,6 +55,7 @@ async def test_replace_deletes_only_untouched_suggestions_and_adds_new():
     sql = _sql(s.execute.await_args.args[0])
     assert sql.startswith("DELETE FROM clips")
     assert "clips.status = 'suggested'" in sql and "clips.origin = 'suggested'" in sql and str(cid) in sql
+    assert "clips.export_state IS NULL OR clips.export_state = 'failed'" in sql and "pending_delete_path" in sql
     assert len(clips) == 1 and isinstance(clips[0], Clip)
     c = clips[0]
     assert (c.status, c.origin, c.score, c.suggestion_job_id, c.client_id) == ("suggested", "suggested", 70, jid, cid)
@@ -65,4 +66,7 @@ async def test_kept_ranges_exclude_replaceable_suggestions():
     s = _session()
     await repo.kept_clip_ranges(s, uuid.uuid4(), uuid.uuid4())
     sql = _sql(s.execute.await_args.args[0])
-    assert "NOT (clips.status = 'suggested' AND clips.origin = 'suggested' AND clips.export_state IS NULL AND clips.video_media_item_id IS NULL)" in sql  # 31.9: an exported suggestion is kept
+    assert "NOT (clips.status = 'suggested' AND clips.origin = 'suggested'" in sql
+    # 31.9: a suggestion with an export file or a pending object delete is kept.
+    assert "clips.export_state IS NULL OR clips.export_state = 'failed'" in sql
+    assert "clips.export ? 'pending_delete_path'" in sql and "clips.video_media_item_id IS NULL" in sql

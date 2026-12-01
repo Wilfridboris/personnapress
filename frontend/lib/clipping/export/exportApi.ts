@@ -26,8 +26,18 @@ export interface ClipExportState {
   fits: ClipExportFit[];
 }
 
+/** The edit the browser rendered; the server fingerprints it so an edit made while rendering marks the export stale. */
+export interface ClipRenderedEdit {
+  start_seconds: number;
+  end_seconds: number;
+  keep_segments: [number, number][] | null;
+  crop: Record<string, unknown> | null;
+  captions: Record<string, unknown> | null;
+}
+
 export interface ClipExportStartBody {
   target: "local";
+  rendered_edit?: ClipRenderedEdit;
   quality: ClipQuality;
   byte_size: number;
   encoder?: "hardware" | "software" | null;

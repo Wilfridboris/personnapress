@@ -58,6 +58,23 @@ type RunState =
   | { kind: "error"; message: string };
 
 /** Status text shown at most every 10 percent or on a phase change. */
+/** A safe download file name from the clip title. */
+export function downloadName(title: string | null | undefined): string {
+  const base = (title ?? "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return `${base || "clip"}.mp4`;
+}
+
+/** Supabase serves a public object as an attachment with this query parameter. */
+export function publicDownloadUrl(url: string, name: string): string {
+  try {
+    const u = new URL(url);
+    u.searchParams.set("download", name);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
 export function statusLine(phase: ExportPhase, percent: number): string {
   return `${PHASE_LABELS[phase]} ${Math.floor(percent / 10) * 10}%`;
 }
@@ -81,6 +98,13 @@ export function ClipExportPanel({
   const groupName = useId();
   const cloud = cloudExportAvailability();
   const [choice, setChoice] = useState(() => initialExportChoice(support, readExportPreference(), cloud));
+  // The capability decision can arrive after mount: take its default then (the remembered choice still wins).
+  const supportKey = support ? `${support.status}:${support.status === "full" ? `${support.preferredExport}:${support.localQuality}` : support.reason}` : "none";
+  const [seenSupport, setSeenSupport] = useState(supportKey);
+  if (seenSupport !== supportKey) {
+    setSeenSupport(supportKey);
+    setChoice(initialExportChoice(support, readExportPreference(), cloud));
+  }
   const [run, setRun] = useState<RunState>({ kind: "idle" });
   const [fits, setFits] = useState<ClipExportFit[]>([]);
   const [download, setDownload] = useState<string | null>(null);
@@ -181,7 +205,7 @@ export function ClipExportPanel({
       if (err instanceof ClipExportRunError && err.cancelled) {
         setRun({ kind: "idle" });
       } else {
-        setRun({ kind: "error", message: err instanceof Error ? err.message : "The export did not finish. Try again." });
+        setRun({ kind: "error", message: err instanceof ClipExportRunError ? err.message : "The export did not finish. Try again." });
       }
       api.get(clientId, recordingId, clip.id).then((s) => onClipChange(s.clip), () => undefined);
     } finally {
@@ -204,7 +228,8 @@ export function ClipExportPanel({
   const failedMessage =
     run.kind === "error" ? run.message : clip.export_state === "failed" ? String(record.error_message ?? "The export did not finish.") : null;
   const orphanExport = clip.export_state === "exporting" && !running;
-  const downloadHref = download ?? (exported ? exportedUrl : null);
+  const fileName = downloadName(clip.title);
+  const downloadHref = download ?? (exported && exportedUrl ? publicDownloadUrl(exportedUrl, fileName) : null);
 
   return (
     <section aria-labelledby={headingId} className={PANEL + " space-y-4"}>
@@ -280,7 +305,7 @@ export function ClipExportPanel({
         {downloadHref && !running && (
           <a
             href={downloadHref}
-            download={`${clip.title || "clip"}.mp4`}
+            download={fileName}
             target={download ? undefined : "_blank"}
             rel="noreferrer"
             className={SECONDARY}

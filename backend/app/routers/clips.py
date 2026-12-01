@@ -606,7 +606,12 @@ async def start_clip_export(
     clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
     try:
         export_id = clip_export.start_export(
-            clip, byte_size=body.byte_size, quality=body.quality, target=body.target, facts=body.render_facts()
+            clip,
+            byte_size=body.byte_size,
+            quality=body.quality,
+            target=body.target,
+            facts=body.render_facts(),
+            rendered_edit=body.rendered_edit,
         )
     except ExportRefused as exc:
         await db.rollback()
@@ -628,9 +633,14 @@ async def _fail_and_delete(db, client_id, recording_id, clip_id, export_id, code
     locked = await get_clip(db, client_id, recording_id, clip_id, for_update=True)
     current = locked is not None and clip_export.is_current(locked, export_id)
     path = clip_export.fail_export(locked, export_id, code=code, reason=reason) if current else None
+    await _delete_object(locked, path)
     await _finish(db, current)
-    if path:
-        await clip_export.delete_export_object(path)
+
+
+async def _delete_object(clip, path) -> None:
+    """Delete the export object while the row is locked; keep ``pending_delete_path`` only when that failed."""
+    if path and await clip_export.delete_export_object(path):
+        clip_export.clear_pending_delete(clip, path)
 
 
 @router.post("/{recording_id}/clips/{clip_id}/export/confirm", response_model=ClipExportResponse)
@@ -654,14 +664,15 @@ async def confirm_clip_export(
     except ExportRefused as exc:
         expired = exc.code == "EXPORT_EXPIRED"
         stale_path = clip_export.fail_export(clip, body.export_id, code="expired", reason=exc.message) if expired else None
+        await _delete_object(clip, stale_path)
         await _finish(db, expired)
-        if stale_path:
-            await clip_export.delete_export_object(stale_path)
         raise _export_http(exc)
-    await db.rollback()  # release the row lock during the Storage reads
+    render = dict(clip_export.export_record(clip).get("render") or {})
+    await db.rollback()  # release the row lock during the Storage reads (expires the instance)
 
     try:
         facts = await clip_export.verify_export(path, declared)
+        clip_export.check_against_render(render, facts)
     except VideoUploadRefused as exc:
         if not exc.retryable:
             await _fail_and_delete(db, client_id, recording_id, clip_id, body.export_id, "check_failed", exc.message)
@@ -674,6 +685,8 @@ async def confirm_clip_export(
     response = ClipResponse.model_validate(clip)
     await db.commit()
     logger.info("clip export confirmed clip=%s export=%s stale=%s", clip_id, body.export_id, response.export_stale)
+    # The new file is verified: earlier export objects of this clip go now (best effort).
+    await clip_export.delete_clip_objects(clip, keep=path)
     return ClipExportResponse(clip=response, fits=await clip_export.export_fits(db, clip))
 
 
@@ -690,10 +703,9 @@ async def fail_clip_export(
     clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
     changed = clip_export.is_current(clip, body.export_id)
     path = clip_export.fail_export(clip, body.export_id, code=body.code, reason=body.reason)
+    await _delete_object(clip, path)
     response = ClipResponse.model_validate(clip)
     await _finish(db, changed)
-    if path:
-        await clip_export.delete_export_object(path)
     if changed:
         logger.info("clip export failed clip=%s export=%s code=%s", clip_id, body.export_id, body.code)
     return response
@@ -712,10 +724,9 @@ async def cancel_clip_export(
     clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
     changed = clip_export.is_current(clip, body.export_id)
     path = clip_export.cancel_export(clip, body.export_id)
+    await _delete_object(clip, path)
     response = ClipResponse.model_validate(clip)
     await _finish(db, changed)
-    if path:
-        await clip_export.delete_export_object(path)
     if changed:
         logger.info("clip export cancelled clip=%s export=%s", clip_id, body.export_id)
     return response

@@ -183,7 +183,7 @@ describe("ClipExportPanel", () => {
 
   it("on reload shows the exported state with the public URL, fits and the stale notice", async () => {
     setup({ clip: clip({ export_state: "exported", export_stale: true, export: { id: "e1", url: "https://s/x.mp4" } }) });
-    expect(screen.getByRole("link", { name: /Download/ })).toHaveAttribute("href", "https://s/x.mp4");
+    expect(screen.getByRole("link", { name: /Download/ })).toHaveAttribute("href", "https://s/x.mp4?download=My+clip.mp4");
     expect(screen.getByText(/changed after it was exported/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Re-export/ })).toBeEnabled();
     await screen.findByText(/Instagram Reel/);
@@ -209,5 +209,46 @@ describe("ClipExportPanel", () => {
     setup();
     fireEvent.change(screen.getByLabelText("Quality"), { target: { value: "720p" } });
     expect(window.localStorage.getItem("personnapress.clipExport.preference")).toContain("720p");
+  });
+});
+
+describe("ClipExportPanel review fixes", () => {
+  it("makes a safe file name and a download URL for a stored export", async () => {
+    const { downloadName, publicDownloadUrl } = await import("@/components/clipping/export/ClipExportPanel");
+    expect(downloadName('A/B: "c"?')).toBe("A B c .mp4".replace(" .mp4", ".mp4"));
+    expect(downloadName("")).toBe("clip.mp4");
+    expect(publicDownloadUrl("https://s/x.mp4", "a b.mp4")).toBe("https://s/x.mp4?download=a+b.mp4");
+  });
+
+  it("takes the default from a capability decision that arrives after mount", () => {
+    const software = decideClippingSupport({
+      ...caps,
+      videoEncode: { "1080p": { supported: true, hardware: false }, "720p": { supported: true, hardware: false } },
+      hardwareEncoder: false,
+    });
+    const { rerender } = setup({ support: null });
+    expect(screen.getByLabelText("Quality")).toHaveValue("1080p");
+    rerender(
+      <ClipExportPanel
+        clientId="cl"
+        recordingId="r1"
+        clip={clip()}
+        file={new File(["src"], "talk.mp4")}
+        words={[]}
+        segments={[]}
+        onClipChange={vi.fn()}
+        support={software}
+        api={makeApi()}
+        loadWorker={async () => worker() as never}
+      />,
+    );
+    expect(screen.getByLabelText("Quality")).toHaveValue("720p");
+    expect(screen.getByText(/no hardware video encoder/)).toBeInTheDocument();
+  });
+
+  it("shows a plain message when the worker cannot load", async () => {
+    setup({ loadWorker: async () => { throw new Error("TypeError: internal x"); } });
+    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The export did not finish. Try again.");
   });
 });

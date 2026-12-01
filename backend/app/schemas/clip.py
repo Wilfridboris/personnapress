@@ -392,10 +392,29 @@ class ClipExportStartRequest(BaseModel):
     elapsed_seconds: Optional[float] = Field(default=None, ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
     realtime_factor: Optional[float] = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
 
+    #: The edit the browser rendered (range, keep-segments, crop, captions), so an
+    #: edit made while rendering marks the export stale. The clip is used when absent.
+    rendered_edit: Optional["ClipRenderedEdit"] = None
+
     def render_facts(self) -> dict:
         return self.model_dump(
             include={"encoder", "duration_seconds", "width", "height", "frames", "elapsed_seconds", "realtime_factor"}
         )
+
+
+class ClipRenderedEdit(BaseModel):
+    """The output-relevant fields of the clip as the browser rendered them (only fingerprinted)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_seconds: float = Field(ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
+    end_seconds: float = Field(ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
+    keep_segments: Optional[list[list[float]]] = Field(default=None, max_length=10_000)
+    crop: Optional[dict] = None
+    captions: Optional[dict] = None
+
+
+ClipExportStartRequest.model_rebuild()
 
 
 class ClipExportUpload(BaseModel):

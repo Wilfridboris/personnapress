@@ -105,8 +105,8 @@ async def upload_file(bucket: str, path: str, file_bytes: bytes, public: bool = 
         resp.raise_for_status()
 
 
-async def list_files(bucket: str, prefix: str) -> list[dict[str, Any]]:
-    """List files in bucket under prefix.
+async def list_files(bucket: str, prefix: str, *, search: Optional[str] = None) -> list[dict[str, Any]]:
+    """List files in bucket under prefix (at most 100; ``search`` filters names by a substring).
 
     Returns list of dicts with at least {"name": str, "metadata": {"size": int}}.
     Returns empty list if storage is not configured.
@@ -116,7 +116,9 @@ async def list_files(bucket: str, prefix: str) -> list[dict[str, Any]]:
         return []
 
     url = _storage_url(f"/object/list/{bucket}")
-    payload = {"prefix": prefix, "limit": 100, "offset": 0}
+    payload: dict[str, Any] = {"prefix": prefix, "limit": 100, "offset": 0}
+    if search:
+        payload["search"] = search
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(url, json=payload, headers=_headers())
         resp.raise_for_status()
@@ -548,7 +550,11 @@ async def copy_object(bucket: str, from_path: str, to_bucket: str, to_path: str)
     }
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(_storage_url("/object/copy"), json=body, headers=_headers())
-    if resp.status_code == 404 or (resp.status_code == 400 and "not found" in resp.text.lower()):
+    text = resp.text.lower() if resp.status_code in (400, 404) else ""
+    if "bucket not found" in text:
+        # A missing bucket is a configuration problem, never a missing source.
+        raise httpx.HTTPStatusError("bucket not found", request=resp.request, response=resp)
+    if resp.status_code == 404 or (resp.status_code == 400 and "not found" in text):
         raise StorageObjectMissing(f"{bucket}/{from_path}")
     resp.raise_for_status()
     data = resp.json() if resp.content else {}

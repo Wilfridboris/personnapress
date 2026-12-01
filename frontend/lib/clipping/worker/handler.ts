@@ -86,7 +86,11 @@ export function createDefaultOperations(
             if (!captions || !captions.enabled) return null;
             // Never export with the fallback font (Story 31.8 rule).
             if (!prepareCaptionFonts) throw new ClippingError("unknown");
-            await prepareCaptionFonts();
+            const fonts = await prepareCaptionFonts();
+            // The fonts reported loaded, but text still measures like the fallback: refuse.
+            if (fonts.sampleWidth !== null && fonts.sampleWidth === fonts.fallbackWidth) {
+              throw new ClippingError("unknown", "The caption font did not load. Try the export again.");
+            }
             return layoutForClip({
               clip,
               captions,

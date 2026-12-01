@@ -201,3 +201,48 @@ describe("runClipExport", () => {
     expect(out.clip.export_stale).toBe(true);
   });
 });
+
+describe("runClipExport review fixes", () => {
+  it("sends the edit it rendered so an edit while rendering is caught", async () => {
+    const s = setup();
+    await run(s);
+    expect(s.api.start).toHaveBeenCalledWith(
+      "cl",
+      "r1",
+      "c1",
+      expect.objectContaining({ rendered_edit: { start_seconds: 10, end_seconds: 40, keep_segments: null, crop: null, captions: CLIP.captions } }),
+    );
+  });
+
+  it("retries confirm after a 503 and never fails the export for it", async () => {
+    const { APIError } = await import("@/lib/api");
+    let calls = 0;
+    const s = setup({
+      confirm: async () => {
+        calls += 1;
+        if (calls < 2) throw new APIError("Try again.", "STORAGE_UNAVAILABLE", 503);
+        return { clip: { ...CLIP, export_state: "exported" }, fits: [] };
+      },
+    });
+    const out = await runClipExport({
+      clientId: "cl", recordingId: "r1", clip: CLIP, file: new Blob(["s"]), quality: "1080p", words: [], segments: [],
+      worker: s.worker as never, api: s.api, upload: s.upload as never, signal: new AbortController().signal, wait: async () => {},
+    });
+    expect(out.clip.export_state).toBe("exported");
+    expect(calls).toBe(2);
+    expect(s.api.fail).not.toHaveBeenCalled();
+  });
+
+  it("leaves the export in flight when storage stays unavailable", async () => {
+    const { APIError } = await import("@/lib/api");
+    const s = setup({ confirm: async () => { throw new APIError("Try again.", "STORAGE_UNAVAILABLE", 503); } });
+    const err = await runClipExport({
+      clientId: "cl", recordingId: "r1", clip: CLIP, file: new Blob(["s"]), quality: "1080p", words: [], segments: [],
+      worker: s.worker as never, api: s.api, upload: s.upload as never, signal: new AbortController().signal, wait: async () => {},
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(ClipExportRunError);
+    expect(s.api.confirm).toHaveBeenCalledTimes(3);
+    expect(s.api.fail).not.toHaveBeenCalled();
+    expect(s.api.cancel).not.toHaveBeenCalled();
+  });
+});

@@ -2,7 +2,7 @@
 title: 'Story 31.9: Export with local or cloud choice, in-browser path'
 type: 'feature'
 created: '2026-11-30'
-status: 'in-progress'
+status: 'done'
 review_loop_iteration: 0
 followup_review_recommended: false
 context:
@@ -72,6 +72,28 @@ deferred: []
 
 ## Review Triage Log
 
+### 2026-11-30 — Review pass (parts A, B and C, `git diff 8c4f644..HEAD`)
+- intent_gap: 0
+- bad_spec: 0
+- patch: 24 (high 3, medium 10, low 11)
+- defer: 6 (medium 3, low 3)
+- reject: 4
+- addressed_findings:
+  - `[high]` `[patch]` Fingerprint taken at start, after the render: an edit while rendering was confirmed as fresh. The browser now sends `rendered_edit`; the server fingerprints it and marks stale at start and confirm.
+  - `[high]` `[patch]` A 503 on confirm made the browser call fail and delete a good upload. The browser retries confirm 3 times and never fails the export for a 503.
+  - `[high]` `[patch]` A re-export deleted the last good file before the new one existed. Earlier objects are now deleted only after the new export is confirmed.
+  - `[medium]` `[patch]` Clip object listing capped at 100 per recording: listing now searches for the clip's own names.
+  - `[medium]` `[patch]` `_REPLACEABLE` protected failed exports forever and dropped rows with a pending delete. Now replaceable when the export is null or failed and no object delete is pending.
+  - `[medium]` `[patch]` An unexpected error while signing left the export in flight (409 for 2 hours). Every sign error now fails the export with 503.
+  - `[medium]` `[patch]` `pending_delete_path` was never cleared after a successful delete. The routes delete while the row is locked and keep the key only when the delete failed.
+  - `[medium]` `[patch]` Confirm accepted any MP4 of the declared size. It now checks width, height and duration (1 s) against the render facts (`EXPORT_MISMATCH`).
+  - `[medium]` `[patch]` The worker ignored the caption font check result; it now refuses when the font measures like the fallback.
+  - `[medium]` `[patch]` The panel computed its default once; a capability decision arriving later now resets the default.
+  - `[medium]` `[patch]` `copy_object` read a missing destination bucket as a missing source; a missing bucket is now an HTTP error.
+  - `[medium]` `[patch]` Missing tests: client delete removes exports after commit; confirm passes the stored path and declared size to the verifier; the sweep's pending-delete query; exact export API paths and bodies.
+  - `[medium]` `[patch]` Response models are validated before a rollback (a rollback expires the instance).
+  - `[low]` `[patch]` `audioSamples` now reports what was written; unsafe download file names sanitised and stored exports downloaded with `?download=`; raw error text from a failed worker load replaced by a plain message; `_matches` alias removed; schema key list pinned to the service by a test; dead test code and an E402 import fixed; the replace query test checks the new conditions; confirm retry after a 503 is tested.
+
 ## Design Notes
 
 See `## Auto Run Result` for the decisions recorded during the run (storage model, memory bound, measured export time).
@@ -95,3 +117,7 @@ Memory: at most one held frame, one incoming frame, one audio block and a small 
 Real browser (desktop app Chromium pane, `next dev` Turbopack, classic media worker, temporary `app/dev-harness/clips` page and proxy exception, both deleted): source generated with MediaRecorder (1280x720 H.264 Baseline plus AAC 48 kHz stereo, about 28.5 fps, VFR). Export with manual crop x 0.25 at 9:16, cut 2.5 to 3.5 s, karaoke captions: 8 s source gave 6.016 s (expected 6), 1080x1920, `avc1.640428` plus `mp4a.40.2` 48 kHz stereo, 30 fps, top-level boxes `ftyp, moov, mdat` (fast start), hardware encoder. Frames drawn to a canvas: the red marker at x 0.25 fills the crop, burned-in counter matches the expected source time at every sampled clip time (c 1.0 shows 1.5, c 1.95 shows 2.4, c 2.05 shows 3.5 after the cut), karaoke highlight on the word spoken at that time, words inside the removed pause absent. **Measured: a 64 s clip at 1080p (crop, one cut, captions) exported in 29.1 s (2.2x real time, hardware H.264)**, so a 60 s clip takes about 27 s; CNFR-5 met on this machine. Not verified in the browser: cancel mid-export, encoder loss, a real 4K or 60 fps camera file, rotated sources.
 
 Remaining: part B (server export record, storage model, upload, confirm, sweeps, deletion) and part C (ExportTarget, panel, stale handling, preference, epic context section, review).
+
+### Final (parts B and C, review), 2026-11-30
+
+Done. Part B (`8dff5ac`): storage model, routes, shared 29.2 verification, `copy_object`, sweep, retention; part C (`18d5d67`): `target.ts`, `exportApi.ts`, `runExport.ts`, `ClipExportPanel` in `renderClipActions`; review fixes in the final commit. Storage: public `campaign-videos` bucket, prefix `clip-exports/{client_id}/{recording_id}/{clip_id}-export-{export_id}.mp4`, facts in `clips.export`; no migration (head `d48f16ca405d`). 31.10 uses `clip_export.export_source(clip)` with `supabase_storage.copy_object`. Decisions are in `epic-31-context.md` (Story 31.9 section). Not checked in a real browser in parts B and C: the panel flow against real Storage and cancel mid-export (fakes only, see `deferred-work.md`).

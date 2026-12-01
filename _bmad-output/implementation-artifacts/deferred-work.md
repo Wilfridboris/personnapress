@@ -1732,3 +1732,14 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - The sealed init ref grows with the file (one upload URL per 4 MB part, compressed and encrypted; about 125 URLs for 500 MB) and is rewritten with `publish_progress`. Reason: acceptable in JSONB; a separate session store would be an engine change.
 - Each part PUT opens its own HTTP client (one TLS handshake per 4 MB part). Reason: thin single-call integration functions are the project rule (same as 29.8).
 - The 5 second LinkedIn stagger on the new video branch has no separate test. Reason: a Campaign has one LinkedIn leg, so the stagger only spaces LinkedIn from an earlier LinkedIn publish in the same loop, exactly as the tested 28.x branches.
+
+
+## Deferred from: Story 31.9 (Export with local or cloud choice, in-browser path, 2026-11-30)
+
+- Not checked in a real browser: cancel during a render, encoder loss mid-export, a real 4K or 60 fps camera file, rotated sources, a production build of the Clips route, and the full panel flow against real Storage (start, TUS upload, confirm). Reason: the in-browser render was measured in part A with a temporary harness; the panel and server flow were verified with fakes only, within the run's time budget.
+- The finished MP4 is buffered in memory (about 92 MB at 1080p for 90 s) before upload. Reason: fast start needs the index first; streaming to OPFS is a later optimisation.
+- Audio blocks whose sample rate changes mid-stream are read at the first rate, and a timeline piece shorter than one output frame gets no audio written. Reason: neither occurs in the H.264/AAC files the editor accepts; handling needs per-block resampling in `audioMapping.ts`.
+- `sweep_clip_exports` scans `clips` without an index on `export_state` or the JSON keys, holds row locks while it deletes up to 100 objects, and rows whose deletes keep failing can fill every batch. Reason: the table is small (90 clips per recording at most) and an index needs a migration; revisit with Epic 33 scaling.
+- Export objects of a clip deleted by a new suggestion run before 31.9, or whose best-effort delete failed when their recording, Client or account was deleted, are not swept (no bucket scan). Reason: same retention model as 29.2 Campaign videos; a bucket-wide orphan scan is a separate job.
+- `clips.video_media_item_id` still has no foreign key. Reason: 31.10 sets it and decides the delete behaviour.
+- `ClipStudioWorkspace` casts its shared worker loader to the export worker type. Reason: the loader is typed for 31.7's `ReframeWorker`; one typed worker handle for all slots is a refactor across 31.7 to 31.9.

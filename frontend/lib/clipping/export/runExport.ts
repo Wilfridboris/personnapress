@@ -21,7 +21,7 @@ import type { ClipQuality } from "../outputSpec";
 import { parseClipCrop } from "../reframe/cropPath";
 import { parseClipCaptions } from "../captions/model";
 import type { TranscriptSegment, TranscriptWord } from "../transcriptionApi";
-import type { ClipExportApi, ClipExportFailCode, ClipExportFit } from "./exportApi";
+import type { ClipExportApi, ClipExportFailCode, ClipExportFit, ClipExportState } from "./exportApi";
 
 /** The slice of the media worker client the export uses (structural: `client.ts` is only loaded lazily). */
 export interface ExportWorker {
@@ -54,6 +54,8 @@ export interface RunClipExportOptions {
   api: ClipExportApi;
   upload?: typeof uploadVideoResumable;
   signal: AbortSignal;
+  /** Wait between confirm attempts after a temporary storage error (tests pass a fake). */
+  wait?: (ms: number) => Promise<void>;
   /** Phase and fraction (0 to 1) of that phase. */
   onProgress?: (phase: ExportPhase, fraction: number) => void;
 }
@@ -76,6 +78,12 @@ export class ClipExportRunError extends Error {
 }
 
 const CHECK_FAILED = "The exported file could not be read back. Export the clip again.";
+const CONFIRM_LATER = "The video was uploaded, but we could not check it yet. Try again in a few minutes.";
+/** Confirm attempts after a temporary (503) storage error; the server keeps the export in flight meanwhile. */
+export const CONFIRM_ATTEMPTS = 3;
+
+/** A confirm that failed only because storage was briefly unavailable: never reported as a failure. */
+class ConfirmPending extends Error {}
 const GENERIC = "The export did not finish. Try again.";
 
 /** Words and segments overlapping the clip trim (all the caption layout needs). */
@@ -119,6 +127,15 @@ function isCancel(err: unknown, signal: AbortSignal): boolean {
 export async function runClipExport(options: RunClipExportOptions): Promise<RunClipExportResult> {
   const { clientId, recordingId, clip, file, quality, worker, api, signal } = options;
   const upload = options.upload ?? uploadVideoResumable;
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // Snapshot of what is rendered, taken before the render starts.
+  const renderedEdit = {
+    start_seconds: clip.start_seconds,
+    end_seconds: clip.end_seconds,
+    keep_segments: clip.keep_segments,
+    crop: clip.crop,
+    captions: clip.captions,
+  };
   const report = (phase: ExportPhase, fraction: number) => options.onProgress?.(phase, Math.max(0, Math.min(1, fraction)));
   let exportId: string | null = null;
 
@@ -160,6 +177,7 @@ export async function runClipExport(options: RunClipExportOptions): Promise<RunC
     const started = await api.start(clientId, recordingId, clip.id, {
       target: "local",
       quality,
+      rendered_edit: renderedEdit,
       byte_size: render.byteSize,
       encoder: render.encoder,
       duration_seconds: render.durationSeconds,
@@ -177,10 +195,24 @@ export async function runClipExport(options: RunClipExportOptions): Promise<RunC
     });
 
     report("confirming", 0);
-    const confirmed = await api.confirm(clientId, recordingId, clip.id, exportId);
+    let confirmed: ClipExportState | null = null;
+    for (let attempt = 1; confirmed === null; attempt += 1) {
+      try {
+        confirmed = await api.confirm(clientId, recordingId, clip.id, exportId);
+      } catch (err) {
+        const temporary = err instanceof APIError && err.status === 503;
+        if (!temporary || signal.aborted) throw err;
+        if (attempt >= CONFIRM_ATTEMPTS) throw new ConfirmPending(CONFIRM_LATER);
+        await wait(2000 * attempt);
+      }
+    }
     report("confirming", 1);
     return { clip: confirmed.clip, fits: confirmed.fits, render };
   } catch (err) {
+    if (err instanceof ConfirmPending) {
+      // The upload is stored and the export stays in flight; the sweep fails it if never confirmed.
+      throw new ClipExportRunError(err.message, "check_failed");
+    }
     const cancelled = isCancel(err, signal);
     if (exportId) {
       const id = exportId;

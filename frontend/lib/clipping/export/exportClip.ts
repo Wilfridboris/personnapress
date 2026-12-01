@@ -36,7 +36,7 @@ import type { ClipTimeline } from "../timeline";
 import { drawCaptions, type CaptionContext } from "../captions/render";
 import type { CaptionLayout } from "../captions/layout";
 import { createFramePicker, planOutputFrames, type PieceFrames } from "./schedule";
-import { createPieceResampler, pieceSampleRanges, totalOutputSamples, type PieceSamples } from "./audioMapping";
+import { createPieceResampler, pieceSampleRanges, type PieceSamples } from "./audioMapping";
 
 export type ExportCanvasContext = CaptionContext & {
   fillRect(x: number, y: number, w: number, h: number): void;
@@ -184,7 +184,8 @@ export async function exportClip(handle: MediaInputHandle, options: ExportClipOp
       height: spec.height,
       frameRate: spec.frameRate,
       frames: state.framesDone,
-      audioSamples: hasSourceAudio ? totalOutputSamples(timeline, spec.audio.sampleRate) : 0,
+      // What was actually written, not the planned total (a dropped piece would be over-reported).
+      audioSamples: hasSourceAudio ? state.audioSamples : 0,
       durationSeconds: plan.duration,
       hasSourceAudio,
       encoder: mode,

@@ -15,10 +15,10 @@ from app.schemas.clip import (
 )
 from app.services.clipping import clip_export
 from app.services.video_assets import VideoUploadRefused
+from app.services.video_constraints import VIDEO_CONSTRAINTS
 from tests.routers.test_clips_router import C, R, _clip, _recording, _user, db, owner  # noqa: F401
 
 S = "app.services.clipping.clip_export"
-from app.services.video_constraints import VIDEO_CONSTRAINTS  # noqa: E402
 
 KEY = next(iter(VIDEO_CONSTRAINTS))
 
@@ -133,23 +133,84 @@ def test_start_body_is_validated():
             _start_body(**bad)
 
 
-async def test_re_export_deletes_the_clips_earlier_objects_only(owner, db):
-    from app.routers.clips import start_clip_export
+async def test_re_export_keeps_the_old_file_until_the_new_one_is_confirmed(owner, db):
+    from app.routers.clips import confirm_clip_export
 
     user_id, client, rec, clip = _setup(owner)
+    res = await _start(client, rec, clip, user_id, db)  # start deletes nothing (no delete_file awaited there)
+    new_name = clip.export["storage_path"].rsplit("/", 1)[1]
     other = uuid.uuid4()
     listing = [
         {"name": f"{clip.id}-export-old.mp4", "id": "1"},
+        {"name": new_name, "id": "3"},
         {"name": f"{other}-export-x.mp4", "id": "2"},
         {"name": "folder", "id": None},
     ]
     p = _patches(client, rec, clip)
-    s = _storage()
-    with p[0], p[1], p[2], s[0], s[2], s[3], \
-            patch(f"{S}.supabase_storage.list_files", AsyncMock(return_value=listing)), \
-            patch(f"{S}.supabase_storage.delete_file", AsyncMock()) as deleted:
-        await start_clip_export(client.id, rec.id, clip.id, _start_body(), _user(user_id), db)
+    with p[0], p[1], p[2], patch(f"{C}.clip_export.verify_export", AsyncMock(return_value=dict(FACTS))), patch(
+        f"{S}.connected_video_formats_for_client", AsyncMock(return_value=[])
+    ), patch(f"{S}.supabase_storage.storage_configured", return_value=True), patch(
+        f"{S}.supabase_storage.list_files", AsyncMock(return_value=listing)
+    ) as listed, patch(f"{S}.supabase_storage.delete_file", AsyncMock()) as deleted:
+        await confirm_clip_export(client.id, rec.id, clip.id, ClipExportRef(export_id=res.export_id), _user(user_id), db)
     deleted.assert_awaited_once_with("campaign-videos", f"clip-exports/{client.id}/{rec.id}/{clip.id}-export-old.mp4")
+    assert listed.await_args.kwargs["search"] == f"{clip.id}-export-"
+
+
+async def test_start_does_not_delete_the_previous_export(owner, db):
+    user_id, client, rec, clip = _setup(owner)
+    clip.export_state = "exported"
+    clip.export = {"id": "old", "storage_path": f"clip-exports/{client.id}/{rec.id}/{clip.id}-export-old.mp4"}
+    from app.routers.clips import start_clip_export
+
+    p = _patches(client, rec, clip)
+    s = _storage()
+    with p[0], p[1], p[2], s[0], s[1], s[2], s[3], patch(f"{S}.supabase_storage.delete_file", AsyncMock()) as deleted:
+        await start_clip_export(client.id, rec.id, clip.id, _start_body(), _user(user_id), db)
+    deleted.assert_not_awaited()
+
+
+async def test_an_edit_during_the_render_is_stale_from_the_start(owner, db):
+    user_id, client, rec, clip = _setup(owner)
+    rendered = {"start_seconds": clip.start_seconds, "end_seconds": clip.end_seconds, "keep_segments": None,
+                "crop": None, "captions": None}
+    clip.captions = {"v": 1, "enabled": True}  # edited after the browser rendered
+    res = await _start(client, rec, clip, user_id, db, rendered_edit=rendered)
+    assert clip.export_stale is True
+    await _confirm(client, rec, clip, user_id, db, res.export_id)
+    assert clip.export_state == "exported" and clip.export_stale is True
+
+
+async def test_rendered_edit_matching_the_clip_is_not_stale(owner, db):
+    user_id, client, rec, clip = _setup(owner)
+    rendered = {"start_seconds": clip.start_seconds, "end_seconds": clip.end_seconds, "keep_segments": None,
+                "crop": None, "captions": None}
+    res = await _start(client, rec, clip, user_id, db, rendered_edit=rendered)
+    await _confirm(client, rec, clip, user_id, db, res.export_id)
+    assert clip.export_stale is False
+
+
+async def test_confirm_refuses_a_file_that_does_not_match_the_render(owner, db):
+    user_id, client, rec, clip = _setup(owner)
+    res = await _start(client, rec, clip, user_id, db)
+    wrong = dict(FACTS, width=720, height=1280)
+    with pytest.raises(HTTPException) as exc:
+        await _confirm(client, rec, clip, user_id, db, res.export_id, verify=AsyncMock(return_value=wrong))
+    assert exc.value.detail["error"]["code"] == "EXPORT_MISMATCH" and clip.export_state == "failed"
+    long = dict(FACTS, duration_seconds=45.0)
+    res = await _start(client, rec, clip, user_id, db)
+    with pytest.raises(HTTPException):
+        await _confirm(client, rec, clip, user_id, db, res.export_id, verify=AsyncMock(return_value=long))
+
+
+async def test_confirm_after_a_503_can_be_retried(owner, db):
+    user_id, client, rec, clip = _setup(owner)
+    res = await _start(client, rec, clip, user_id, db)
+    outage = AsyncMock(side_effect=VideoUploadRefused("STORAGE_UNAVAILABLE", "Try again.", 503, retryable=True))
+    with pytest.raises(HTTPException):
+        await _confirm(client, rec, clip, user_id, db, res.export_id, verify=outage)
+    await _confirm(client, rec, clip, user_id, db, res.export_id)
+    assert clip.export_state == "exported"
 
 
 async def test_sign_failure_fails_the_export_and_returns_503(owner, db):
@@ -192,7 +253,10 @@ async def _confirm(client, rec, clip, user_id, db, export_id, *, verify=None, fi
 async def test_confirm_stores_facts_url_and_returns_fits(owner, db):
     user_id, client, rec, clip = _setup(owner)
     res = await _start(client, rec, clip, user_id, db)
-    out, deleted = await _confirm(client, rec, clip, user_id, db, res.export_id)
+    path = clip.export["storage_path"]
+    verify = AsyncMock(return_value=dict(FACTS))
+    out, deleted = await _confirm(client, rec, clip, user_id, db, res.export_id, verify=verify)
+    verify.assert_awaited_once_with(path, 5000)
     assert clip.export_state == "exported" and clip.export_stale is False
     assert clip.export["url"].endswith(f"/storage/v1/object/public/campaign-videos/{clip.export['storage_path']}")
     assert clip.export["video"]["width"] == 1080 and clip.export["video"]["status"] == "ready"
@@ -298,8 +362,24 @@ async def test_fail_stores_a_plain_reason_and_deletes_the_object(owner, db):
     assert out.export["error_message"].startswith("The video encoder stopped.") and len(out.export["error_message"]) <= 300
     assert "\x00" not in out.export["error_message"]
     deleted.assert_awaited_once_with("campaign-videos", path)
-    # The pending delete is kept for the sweep but never shown.
-    assert clip.export["pending_delete_path"] == path and "pending_delete_path" not in out.export
+    # The object is gone, so nothing is left for the sweep; bookkeeping never shown.
+    assert "pending_delete_path" not in clip.export and "pending_delete_path" not in out.export
+
+
+async def test_a_failed_delete_is_left_for_the_sweep(owner, db):
+    import httpx
+
+    from app.routers.clips import cancel_clip_export
+
+    user_id, client, rec, clip = _setup(owner)
+    res = await _start(client, rec, clip, user_id, db)
+    path = clip.export["storage_path"]
+    p = _patches(client, rec, clip)
+    with p[0], p[1], p[2], patch(f"{S}.supabase_storage.storage_configured", return_value=True), patch(
+        f"{S}.supabase_storage.delete_file", AsyncMock(side_effect=httpx.ConnectError("down"))
+    ):
+        out = await cancel_clip_export(client.id, rec.id, clip.id, ClipExportRef(export_id=res.export_id), _user(user_id), db)
+    assert out.export_state is None and clip.export["pending_delete_path"] == path
 
 
 async def test_fail_with_a_stale_id_changes_nothing(owner, db):
@@ -325,6 +405,7 @@ async def test_cancel_clears_the_record_and_deletes_the_object(owner, db):
     out, deleted = await _finish_call(cancel_clip_export, client, rec, clip, user_id, db, ClipExportRef(export_id=res.export_id))
     assert out.export_state is None and "cancelled_at" in out.export
     deleted.assert_awaited_once_with("campaign-videos", path)
+    assert "pending_delete_path" not in clip.export
     # Cancelled twice: nothing more happens.
     out, deleted = await _finish_call(cancel_clip_export, client, rec, clip, user_id, db, ClipExportRef(export_id=res.export_id))
     deleted.assert_not_awaited()
@@ -368,6 +449,12 @@ async def test_foreign_tenant_gets_404_on_every_export_route(owner, db):
             assert exc.value.status_code == 404
 
 
+def test_internal_export_keys_match_the_service():
+    from app.schemas.clip import _INTERNAL_EXPORT_KEYS
+
+    assert _INTERNAL_EXPORT_KEYS == clip_export.INTERNAL_EXPORT_KEYS
+
+
 async def test_unknown_clip_is_404(owner, db):
     from app.routers.clips import start_clip_export
 
@@ -395,13 +482,11 @@ async def test_get_export_returns_fits_only_when_exported(owner, db):
 
 
 def test_clip_response_hides_internal_export_keys():
-    clip = MagicMock()
     data = {
         "id": uuid.uuid4(), "recording_id": uuid.uuid4(), "status": "accepted", "origin": "manual",
         "start_seconds": 0.0, "end_seconds": 20.0, "title": "t", "created_at": datetime.now(), "updated_at": datetime.now(),
         "export": {"id": "1", "storage_path": "clip-exports/a", "storage_bucket": "b", "pending_delete_path": "p",
                    "declared_bytes": 4, "url": "u"},
     }
-    del clip
     out = ClipResponse.model_validate(data)
     assert out.export == {"id": "1", "url": "u"}

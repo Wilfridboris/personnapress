@@ -136,12 +136,13 @@ def _is_own_path(clip: Clip, path) -> bool:
 # ── Fingerprint ──────────────────────────────────────────────────────────────
 
 
-def output_fingerprint(clip: Clip) -> str:
+def output_fingerprint(clip) -> str:
     """A digest of everything that changes the exported video: range, keep-segments, crop, captions.
 
     Times are compared at microsecond precision (as the trim route does), so
     a float round trip never makes an export look stale. Title and hook are
-    not in the video and are left out.
+    not in the video and are left out. ``clip`` is a ``Clip`` or any object
+    with the same five attributes (the edit the browser rendered).
     """
     def micros(value):
         return to_micros(float(value)) if value is not None else None
@@ -176,9 +177,6 @@ def is_current(clip: Clip, export_id: uuid.UUID) -> bool:
     return clip.export_state == STATE_EXPORTING and export_record(clip).get("id") == str(export_id)
 
 
-_matches = is_current
-
-
 def _write(clip: Clip, state: Optional[str], record: Optional[dict]) -> None:
     clip.export_state = state
     clip.export = record
@@ -194,12 +192,24 @@ def _clean_reason(reason: Optional[str]) -> str:
 # ── Start ────────────────────────────────────────────────────────────────────
 
 
-def start_export(clip: Clip, *, byte_size: int, quality: str, target: str, facts: Optional[dict] = None) -> uuid.UUID:
+def start_export(
+    clip: Clip,
+    *,
+    byte_size: int,
+    quality: str,
+    target: str,
+    facts: Optional[dict] = None,
+    rendered_edit=None,
+) -> uuid.UUID:
     """Mark the clip ``exporting`` with a new export id (caller holds the row lock, then commits).
 
-    Raises ``ExportRefused`` (409 ``EXPORT_IN_PROGRESS`` while another export
-    is in flight; 422 for an empty or oversized file). An expired export in
-    flight is superseded. Returns the new export id.
+    The fingerprint is taken from ``rendered_edit`` (the range, keep-segments,
+    crop and captions the browser rendered, possibly before an edit made while
+    rendering), or from the clip when not given. Raises ``ExportRefused`` (409
+    ``EXPORT_IN_PROGRESS`` while another export is in flight; 422 for an empty
+    or oversized file). An expired export in flight is superseded. Returns the
+    new export id. The previous export's object stays until the new one is
+    confirmed (``superseded_cleanup``).
     """
     if is_in_flight(clip):
         raise ExportRefused(
@@ -223,7 +233,7 @@ def start_export(clip: Clip, *, byte_size: int, quality: str, target: str, facts
         "storage_bucket": CLIP_EXPORT_BUCKET,
         "storage_path": export_object_path(clip, export_id),
         "declared_bytes": byte_size,
-        "fingerprint": output_fingerprint(clip),
+        "fingerprint": output_fingerprint(rendered_edit if rendered_edit is not None else clip),
         "started_at": started.isoformat(),
         "expires_at": (started + CLIP_EXPORT_TTL).isoformat(),
         "render": {k: v for k, v in (facts or {}).items() if v is not None},
@@ -231,7 +241,8 @@ def start_export(clip: Clip, *, byte_size: int, quality: str, target: str, facts
     if previous.get("pending_delete_path"):
         record["pending_delete_path"] = previous["pending_delete_path"]
     _write(clip, STATE_EXPORTING, record)
-    clip.export_stale = False
+    # Stale until confirmed against the fingerprint (an edit during the render counts).
+    clip.export_stale = record["fingerprint"] != output_fingerprint(clip)
     return export_id
 
 
@@ -241,7 +252,7 @@ async def delete_clip_objects(clip: Clip, *, keep: Optional[str] = None) -> bool
         return True
     prefix = recording_export_prefix(clip.client_id, clip.recording_id)
     try:
-        entries = await supabase_storage.list_files(CLIP_EXPORT_BUCKET, prefix)
+        entries = await supabase_storage.list_files(CLIP_EXPORT_BUCKET, prefix, search=f"{clip.id}-export-")
     except Exception as exc:
         logger.warning("clip export list failed clip=%s: %s", clip.id, type(exc).__name__)
         return False
@@ -278,12 +289,14 @@ async def delete_export_object(path: str) -> bool:
 async def sign_export_upload(clip: Clip) -> dict:
     """The signed TUS upload for the clip's current export (after the start commit).
 
-    Deletes the clip's earlier export objects first (a re-export supersedes
-    them). Raises ``ExportRefused`` 503 when Storage cannot sign.
+    The clip's earlier export objects are kept until the new export is
+    confirmed (``delete_clip_objects`` after ``finish_export``), so a failed
+    re-export never loses the last good file. Raises ``ExportRefused`` 503
+    when Storage cannot sign (any unexpected error is mapped too, so the
+    caller always fails the export).
     """
     record = export_record(clip)
     path = record["storage_path"]
-    await delete_clip_objects(clip, keep=path)
     try:
         await supabase_storage.ensure_public_bucket(
             CLIP_EXPORT_BUCKET, file_size_limit=max_upload_bytes(), allowed_mime_types=sorted(VIDEO_UPLOAD_MIME_TYPES)
@@ -291,7 +304,7 @@ async def sign_export_upload(clip: Clip) -> dict:
         token = await supabase_storage.create_signed_upload(CLIP_EXPORT_BUCKET, path)
     except supabase_storage.StorageNotConfigured as exc:
         raise ExportRefused("STORAGE_UNAVAILABLE", "Clip exports cannot be stored right now.", 503) from exc
-    except (httpx.HTTPError, RuntimeError) as exc:
+    except Exception as exc:
         logger.warning("clip export sign failed clip=%s: %s", clip.id, type(exc).__name__)
         raise ExportRefused("STORAGE_UNAVAILABLE", START_FAILED_MESSAGE, 503) from exc
     return {
@@ -315,7 +328,7 @@ def fail_export(clip: Clip, export_id: Optional[uuid.UUID], *, code: str, reason
     ``export_id`` None fails whatever is in flight (used by the sweep). A
     stale id changes nothing (returns None), so a late or repeated call is safe.
     """
-    if export_id is not None and not _matches(clip, export_id):
+    if export_id is not None and not is_current(clip, export_id):
         return None
     if export_id is None and clip.export_state != STATE_EXPORTING:
         return None
@@ -340,7 +353,7 @@ def fail_export(clip: Clip, export_id: Optional[uuid.UUID], *, code: str, reason
 
 def cancel_export(clip: Clip, export_id: uuid.UUID) -> Optional[str]:
     """Clear the current export (caller locks and commits). Returns the object path to delete; None for a stale id."""
-    if not _matches(clip, export_id):
+    if not is_current(clip, export_id):
         return None
     path = export_record(clip).get("storage_path")
     own = _is_own_path(clip, path)
@@ -351,6 +364,34 @@ def cancel_export(clip: Clip, export_id: uuid.UUID) -> Optional[str]:
 # ── Confirm ──────────────────────────────────────────────────────────────────
 
 
+def clear_pending_delete(clip: Clip, path: Optional[str]) -> None:
+    """Drop ``pending_delete_path`` once that object is known to be gone (caller commits)."""
+    record = export_record(clip)
+    if path and record.get("pending_delete_path") == path:
+        record.pop("pending_delete_path", None)
+        _write(clip, clip.export_state, record or None)
+
+
+#: Largest difference between the probed duration and the render's own duration.
+DURATION_TOLERANCE_SECONDS = 1.0
+MISMATCH_MESSAGE = "The uploaded video does not match the export. Export the clip again."
+
+
+def check_against_render(render: dict, facts: dict) -> None:
+    """Refuse a stored file whose size in pixels or duration differs from what the browser rendered.
+
+    ``render`` is ``clips.export["render"]`` read at the start of confirm.
+    """
+    render = render or {}
+    for key in ("width", "height"):
+        if render.get(key) is not None and facts.get(key) != render.get(key):
+            raise VideoUploadRefused("EXPORT_MISMATCH", MISMATCH_MESSAGE)
+    declared = render.get("duration_seconds")
+    probed = facts.get("duration_seconds")
+    if declared is not None and (probed is None or abs(float(probed) - float(declared)) > DURATION_TOLERANCE_SECONDS):
+        raise VideoUploadRefused("EXPORT_MISMATCH", MISMATCH_MESSAGE)
+
+
 def confirm_target(clip: Clip, export_id: uuid.UUID) -> tuple[str, int]:
     """Checks before verification (caller holds the lock): ``(path, declared_bytes)``.
 
@@ -358,7 +399,7 @@ def confirm_target(clip: Clip, export_id: uuid.UUID) -> tuple[str, int]:
     finished export and 422 ``EXPORT_EXPIRED`` past the expiry (the caller
     then fails the export).
     """
-    if not _matches(clip, export_id):
+    if not is_current(clip, export_id):
         raise ExportRefused("EXPORT_NOT_IN_PROGRESS", "This export is no longer in progress. Export the clip again.", 409)
     record = export_record(clip)
     path = record.get("storage_path")
@@ -380,7 +421,7 @@ def finish_export(clip: Clip, export_id: uuid.UUID, facts: dict) -> bool:
     Returns False when the export is no longer the current one (cancelled
     meanwhile). ``export_stale`` is True when the clip changed since the start.
     """
-    if not _matches(clip, export_id):
+    if not is_current(clip, export_id):
         return False
     record = export_record(clip)
     path = record["storage_path"]

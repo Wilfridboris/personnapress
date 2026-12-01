@@ -101,6 +101,8 @@ async def test_sweep_query_targets_expired_exporting_rows():
 
     sql = str(db.execute.await_args_list[0].args[0].compile(dialect=postgresql.dialect()))
     assert "clips.export_state =" in sql and "clips.export ->>" in sql and "FOR UPDATE SKIP LOCKED" in sql
+    second = str(db.execute.await_args_list[1].args[0].compile(dialect=postgresql.dialect()))
+    assert "clips.export ? " in second and "FOR UPDATE SKIP LOCKED" in second
 
 
 async def test_delete_recording_exports_deletes_the_recording_prefix():
@@ -174,3 +176,39 @@ async def test_hourly_sweep_runs_clip_exports_after_video_uploads():
          patch.object(cleanup, "sentry_sdk"):
         await cleanup.video_upload_cleanup()
     sweep.assert_awaited_once_with(session)
+
+
+async def test_verify_export_reads_the_export_bucket_with_the_declared_size():
+    with patch(f"{S}.verify_stored_video", AsyncMock(return_value={"status": "ready"})) as verify:
+        await clip_export.verify_export("clip-exports/a/b/c-export-d.mp4", 1234)
+    verify.assert_awaited_once_with("campaign-videos", "clip-exports/a/b/c-export-d.mp4", declared_bytes=1234)
+
+
+def test_check_against_render_allows_a_small_duration_difference():
+    clip_export.check_against_render({"width": 1080, "height": 1920, "duration_seconds": 30.0},
+                                     {"width": 1080, "height": 1920, "duration_seconds": 30.4})
+    clip_export.check_against_render({}, {"width": 1, "height": 1, "duration_seconds": 1.0})
+
+
+async def test_client_delete_removes_clip_exports_after_commit():
+    from app.routers.clients import delete_client_detail
+
+    user_id = uuid.uuid4()
+    client = MagicMock()
+    client.id, client.user_id = uuid.uuid4(), user_id
+    rec_a, rec_b = uuid.uuid4(), uuid.uuid4()
+    db = AsyncMock()
+    order = []
+    db.commit = AsyncMock(side_effect=lambda: order.append("commit"))
+    with patch("app.routers.clients.get_client", AsyncMock(return_value=client)), patch(
+        "app.routers.clients.list_recording_ids_for_client", AsyncMock(return_value=[rec_a, rec_b])
+    ), patch("app.routers.clients.delete_client", AsyncMock(return_value=[])), patch(
+        "app.routers.clients.delete_campaign_documents", AsyncMock()
+    ), patch("app.routers.clients.delete_audio_objects", AsyncMock()), patch(
+        "app.routers.clients.delete_campaign_videos", AsyncMock()
+    ), patch(
+        "app.routers.clients.delete_recording_exports", AsyncMock(side_effect=lambda *a: order.append("exports"))
+    ) as exports:
+        await delete_client_detail(client.id, {"user_id": str(user_id)}, db)
+    assert [c.args for c in exports.await_args_list] == [(client.id, rec_a), (client.id, rec_b)]
+    assert order == ["commit", "exports", "exports"]

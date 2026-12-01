@@ -7,17 +7,20 @@ still part of every query so a wrong id finds nothing (CA-7).
 import uuid
 from typing import Iterable, Optional, Sequence
 
-from sqlalchemy import and_, delete, func, not_, select
+from sqlalchemy import and_, delete, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.models import Clip, ClipOrigin, ClipStatus, utcnow
 
 #: Clips a suggestion run replaces: still ``suggested`` and made by a run.
-#: A new suggestion run replaces untouched suggestions only; an exported (or exporting) clip is kept (31.9).
+#: A new suggestion run replaces untouched suggestions only. A clip with an
+#: export file (exporting, exported, or an object still waiting to be deleted)
+#: or a Campaign video is kept (31.9); a failed or cancelled export is not.
 _REPLACEABLE = and_(
     Clip.status == ClipStatus.suggested.value,
     Clip.origin == ClipOrigin.suggested.value,
-    Clip.export_state.is_(None),
+    or_(Clip.export_state.is_(None), Clip.export_state == "failed"),
+    or_(Clip.export.is_(None), not_(Clip.export.has_key("pending_delete_path"))),
     Clip.video_media_item_id.is_(None),
 )
 
