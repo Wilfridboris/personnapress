@@ -68,7 +68,7 @@ from app.services.post_formats import (
     selection_media_types,
 )
 from app.services.pre_publish_validation import leg_video_title, media_count_violation, selected_item_is_video
-from app.services.video_publish import publish_activity
+from app.routers.leg_guard import refuse_if_leg_in_flight, refuse_if_media_in_flight
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +240,10 @@ async def delete_campaign_media_item(
             ),
         )
 
+    # Epic 29 retro FN-3: a Threads mixed carousel (or any media post) being
+    # published right now still needs this image.
+    refuse_if_media_in_flight(await list_campaign_posts_for_campaign(db, campaign.id), media_item_id)
+
     try:
         await strip_media_ref_from_posts(db, campaign.id, media_item_id)
     except MediaInPublishedPostError:
@@ -307,18 +311,10 @@ async def set_post_media_selection(
             status_code=409,
             detail=_error("MEDIA_LOCKED", "Images cannot change after publishing."),
         )
-    activity = publish_activity(leg)
-    if activity and activity.get("in_flight"):
-        # Story 29.4: the video, caption and Feed choice are part of the
-        # platform container being processed; an edit now would start a
-        # second container. Wait for the result first.
-        raise HTTPException(
-            status_code=409,
-            detail=_error(
-                "MEDIA_PUBLISH_IN_PROGRESS",
-                "This post is being published. Wait for the result before changing it.",
-            ),
-        )
+    # Story 29.4 and Epic 29 retro FN-3: the video, caption and Feed choice
+    # are part of the platform container being processed; an edit now would
+    # start a second container. Wait for the result first.
+    refuse_if_leg_in_flight(leg)
 
     not_in_pool = HTTPException(
         status_code=422,

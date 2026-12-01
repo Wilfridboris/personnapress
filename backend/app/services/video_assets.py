@@ -482,12 +482,43 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
 # ── Delete and retention ─────────────────────────────────────────────────────
 
 
-async def delete_video_asset(db: AsyncSession, campaign: Campaign, item: MediaItem) -> None:
+VIDEO_IN_USE_BY_PUBLISH_MESSAGE = (
+    "A post using this video is being published. Wait for the result before removing it."
+)
+
+
+async def delete_video_asset(
+    db: AsyncSession, campaign: Campaign, item: MediaItem, *, editable: Optional[bool] = None
+) -> None:
     """Remove a video from the Campaign and every unpublished leg, then its object.
 
-    Raises ``MediaInPublishedPostError`` when a published leg uses it.
+    Raises ``MediaInPublishedPostError`` when a published leg uses it. Epic 29
+    retro FN-3 (SEC6): pending versus ready is re-read after taking the
+    campaign media lock (a confirm may have finished in between). A ready
+    video needs ``editable`` (when given) and no leg using it with a publish
+    in flight (409 ``VideoUploadRefused``); cancelling a pending upload is
+    always allowed.
     """
     await lock_campaign_media(db, campaign.id)
+    try:
+        await db.refresh(item)
+    except Exception:
+        # Already removed by a concurrent delete or the sweeper.
+        logger.info("video delete: item already gone campaign=%s", campaign.id)
+        return
+    if not is_pending(item):
+        if editable is False:
+            raise VideoUploadRefused(
+                "CAMPAIGN_NOT_EDITABLE", "Videos cannot change for this campaign in its current state.", 409
+            )
+        from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
+        from app.services.video_publish import leg_publish_in_flight
+
+        wanted = str(item.id)
+        for leg in await list_campaign_posts_for_campaign(db, campaign.id):
+            refs = leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else []
+            if wanted in {str(ref) for ref in refs} and leg_publish_in_flight(leg):
+                raise VideoUploadRefused("MEDIA_PUBLISH_IN_PROGRESS", VIDEO_IN_USE_BY_PUBLISH_MESSAGE, 409)
     await strip_media_ref_from_posts(db, campaign.id, item.id)
     path = (item.meta or {}).get("storage_path")
     await db.delete(item)

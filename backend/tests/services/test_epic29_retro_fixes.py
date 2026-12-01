@@ -351,3 +351,136 @@ async def test_fn1_recovery_sweep_leaves_a_leg_of_a_job_still_in_progress():
     ):
         await cont.recover_publish_continuations()
     fail.assert_not_awaited()
+
+
+# --- FN-3: one in-flight guard on every route that changes a leg or its media ---
+
+
+def _ready_video(item_id, status="ready"):
+    return SimpleNamespace(id=item_id, media_type="video", meta={"status": status, "storage_path": "c/v.mp4"})
+
+
+def _using_leg(media_id, platform="x", post_format="video"):
+    return SimpleNamespace(platform=platform, status="pending", post_format=post_format,
+                           media_refs=[str(media_id)],
+                           meta={"publish_continuation": {"job_id": "j", "kind": "uploading",
+                                                          "next_run_at": vp.wall_now() + 5}})
+
+
+@pytest.mark.asyncio
+async def test_fn3_video_delete_is_refused_while_a_leg_using_it_uploads():
+    from app.services import video_assets
+    from app.services.video_assets import VideoUploadRefused
+
+    item = _ready_video(uuid.uuid4())
+    db = AsyncMock()
+    strip = AsyncMock()
+    with (
+        patch.object(video_assets, "lock_campaign_media", AsyncMock()),
+        patch.object(video_assets, "strip_media_ref_from_posts", strip),
+        patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign",
+              AsyncMock(return_value=[_using_leg(item.id)])),
+    ):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=True)
+    assert exc.value.status == 409 and exc.value.code == "MEDIA_PUBLISH_IN_PROGRESS"
+    strip.assert_not_awaited()
+    db.delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn3_video_delete_rechecks_ready_after_the_lock():
+    """SEC6: the route saw a pending upload; a confirm made it ready before the lock."""
+    from app.services import video_assets
+    from app.services.video_assets import VideoUploadRefused
+
+    item = _ready_video(uuid.uuid4(), status="pending")
+
+    async def _confirmed(obj):
+        obj.meta = {**obj.meta, "status": "ready"}
+
+    db = AsyncMock()
+    db.refresh = AsyncMock(side_effect=_confirmed)
+    with (
+        patch.object(video_assets, "lock_campaign_media", AsyncMock()),
+        patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()),
+    ):
+        with pytest.raises(VideoUploadRefused) as exc:
+            await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=False)
+    assert exc.value.code == "CAMPAIGN_NOT_EDITABLE"
+    db.delete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn3_cancelling_a_pending_upload_is_always_allowed():
+    from app.services import video_assets
+
+    item = _ready_video(uuid.uuid4(), status="pending")
+    db = AsyncMock()
+    with (
+        patch.object(video_assets, "lock_campaign_media", AsyncMock()),
+        patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()),
+        patch.object(video_assets, "delete_video_object", AsyncMock()),
+    ):
+        await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=False)
+    db.delete.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn3_pool_image_delete_is_refused_while_a_carousel_using_it_publishes():
+    from app.routers.campaign_media import delete_campaign_media_item
+
+    user_id = uuid.uuid4()
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="approved", image_url=None)
+    item = SimpleNamespace(id=uuid.uuid4(), media_type="image", url="https://x/y.png")
+    strip = AsyncMock()
+    with (
+        patch("app.routers.campaign_media.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaign_media.get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))),
+        patch("app.routers.campaign_media.lock_campaign_media", AsyncMock()),
+        patch("app.routers.campaign_media.get_media_item", AsyncMock(return_value=item)),
+        patch("app.routers.campaign_media.list_campaign_posts_for_campaign",
+              AsyncMock(return_value=[_using_leg(item.id, platform="threads", post_format="carousel")])),
+        patch("app.routers.campaign_media.strip_media_ref_from_posts", strip),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await delete_campaign_media_item(campaign_id=campaign.id, media_item_id=item.id,
+                                             current_user={"user_id": str(user_id)}, db=AsyncMock())
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["code"] == "MEDIA_PUBLISH_IN_PROGRESS"
+    strip.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn3_post_text_edit_is_refused_while_that_leg_publishes():
+    from app.routers.campaigns import patch_campaign
+    from app.schemas.campaign import CampaignPatch
+
+    user_id = uuid.uuid4()
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="approved")
+    leg = _using_leg(uuid.uuid4(), platform="x")
+    db = AsyncMock()
+    db.add = MagicMock()
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[leg])),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await patch_campaign(campaign_id=campaign.id, body=CampaignPatch(x_post="new"),
+                                 current_user={"user_id": str(user_id)}, db=db)
+    assert exc.value.status_code == 409
+    db.commit.assert_not_awaited()
+
+
+def test_fn3_in_flight_predicate():
+    now = 1_800_000_000.0
+    pending = lambda meta, status="pending": SimpleNamespace(  # noqa: E731
+        status=status, platform="x", post_format="video", meta=meta)
+    assert vp.leg_publish_in_flight(pending({"publish_claim": {"expires_at": now + 10}}), now_epoch=now)
+    assert not vp.leg_publish_in_flight(pending({"publish_claim": {"expires_at": now - 10}}), now_epoch=now)
+    assert vp.leg_publish_in_flight(pending({"publish_continuation": {"kind": "processing", "next_run_at": 0}}),
+                                    now_epoch=now)
+    assert not vp.leg_publish_in_flight(pending({"publish_attempt": {"step": "p"}}), now_epoch=now)
+    assert vp.leg_publish_in_flight(pending({"publish_attempt": {"step": "p"}}), include_attempt=True, now_epoch=now)
+    assert not vp.leg_publish_in_flight(pending({}, status="failed"), now_epoch=now)

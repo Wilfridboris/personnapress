@@ -27,6 +27,16 @@ from app.services.video_constraints import (
 )
 from tests.test_mp4_probe import audio_trak, ftyp, mdat_header, moov, video_trak
 
+
+@pytest.fixture(autouse=True)
+def _no_leg_in_flight():
+    """Epic 29 retro FN-3: routes now read the legs for a publish in flight; none here by default."""
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+
+    with _patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign", _AsyncMock(return_value=[])):
+        yield
+
+
 CAMPAIGN_ID = uuid.uuid4()
 CLIENT_ID = uuid.uuid4()
 _ITEMS: dict = {}

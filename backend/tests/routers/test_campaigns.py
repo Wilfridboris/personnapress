@@ -12,6 +12,16 @@ import pytest
 from fastapi import HTTPException
 
 
+@pytest.fixture(autouse=True)
+def _no_leg_in_flight():
+    """Epic 29 retro FN-3: routes now read the legs for a publish in flight; none here by default."""
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+
+    with _patch("app.routers.campaigns.list_campaign_posts_for_campaign", _AsyncMock(return_value=[])):
+        yield
+
+
+
 def _make_campaign(client_id=None, status="pending_approval"):
     c = MagicMock()
     c.id = uuid.uuid4()

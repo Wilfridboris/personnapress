@@ -49,8 +49,8 @@ from app.schemas.campaign import (
 )
 from app.services import image as image_service
 from app.services.video_constraints import video_limits_payload
-from app.services.video_publish import publish_activity
-from app.routers.leg_guard import refuse_if_leg_in_flight
+from app.services.video_publish import leg_publish_in_flight, publish_activity
+from app.routers.leg_guard import platform_legs, refuse_if_leg_in_flight
 from app.services.document_pdf import content_fingerprint
 from app.services.document_render import (
     RENDER_FAILED,
@@ -105,6 +105,8 @@ _ALLOWED_HTML_TAGS = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "
 _ALLOWED_HTML_ATTRS: dict[str, set[str]] = {"a": {"href", "title", "rel", "target"}, "img": {"src", "alt", "width", "height"}}
 _ALLOWED_URL_SCHEMES = {"http", "https", "mailto"}
 _PATCHABLE_FIELDS = frozenset({"blog_html", "x_post", "linkedin_post"})
+# The leg each editable post text feeds (Epic 29 retro FN-3 in-flight guard).
+_TEXT_FIELD_PLATFORMS = {"x_post": "x", "linkedin_post": "linkedin"}
 
 
 def _nh3_attribute_filter(tag: str, attr: str, value: str) -> Optional[str]:
@@ -374,6 +376,14 @@ async def patch_campaign(
         )
 
     patch_data = {k: v for k, v in body.model_dump(exclude_none=True).items() if k in _PATCHABLE_FIELDS}
+    edited_platforms = {_TEXT_FIELD_PLATFORMS[k] for k in patch_data if k in _TEXT_FIELD_PLATFORMS}
+    if edited_platforms:
+        # Epic 29 retro FN-3: the post text is part of a publish in flight
+        # (an X or LinkedIn video upload); changing it now would post a text
+        # the publish did not start with. Wait for the result first.
+        posts = await list_campaign_posts_for_campaign(db, campaign_id)
+        for edited in sorted(edited_platforms):
+            refuse_if_leg_in_flight(platform_legs(posts, edited))
     if "blog_html" in patch_data:
         sanitized = _sanitize_blog_html(patch_data["blog_html"])
         patch_data["blog_html"] = sanitized or None
@@ -1250,7 +1260,11 @@ async def regenerate_campaign_document(
         # FN-6: a publish uploading or posting this PDF pins it until it settles.
         publish_job = await get_publish_job_for_campaign(db, campaign_id)
         job_active = publish_job is not None and getattr(publish_job, "status", None) in _ACTIVE_JOB_STATUSES
-        if _format_is_locked(row.status) or job_active or document_publish_in_flight(row):
+        # Epic 29 retro FN-3: the shared in-flight predicate also applies.
+        if (
+            _format_is_locked(row.status) or job_active or document_publish_in_flight(row)
+            or leg_publish_in_flight(row)
+        ):
             await db.rollback()
             raise HTTPException(
                 status_code=409,

@@ -147,7 +147,14 @@ async def delete_campaign_video(
     if not video_assets.is_pending(item):
         _require_editable(campaign)
     try:
-        await video_assets.delete_video_asset(db, campaign, item)
+        # Epic 29 retro FN-3: pending versus ready and the in-flight guard
+        # are checked again inside the campaign media lock.
+        await video_assets.delete_video_asset(
+            db, campaign, item, editable=_status_value(campaign.status) in _EDITABLE_STATUSES
+        )
+    except VideoUploadRefused as exc:
+        await db.rollback()
+        raise _refused(exc)
     except MediaInPublishedPostError:
         await db.rollback()
         raise HTTPException(
