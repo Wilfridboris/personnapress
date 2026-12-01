@@ -12,8 +12,9 @@ for the same user and month (and an upsert with a null Client never merged).
 
 Decision: drop the ``client_id`` foreign key, so deleting a Client keeps its
 id on the usage rows (the totals survive, nothing is nulled, the key stays
-unique), and make the unique constraint ``NULLS NOT DISTINCT`` (Postgres 15
-or later) so rows already nulled merge into one. Usage is a per-user ledger:
+unique), and make the unique constraint ``NULLS NOT DISTINCT`` on Postgres 15
+or later (the plain key on an older server, which stays sound because no new
+null ``client_id`` is written; see :func:`unique_key_sql`). Usage is a per-user ledger:
 every read is scoped by ``user_id``, and the usage route names only the
 user's existing Clients (others are one "deleted Clients" entry).
 
@@ -79,15 +80,34 @@ def drop_client_fk_sql(table: str) -> str:
     )
 
 
+def unique_key_sql(table: str) -> str:
+    """Recreate the (user, client, month) key; ``NULLS NOT DISTINCT`` only on Postgres 15+.
+
+    The repo does not state the server version (the 4317d2f4b9b7 autogenerate
+    rendered ``postgresql_nulls_not_distinct``, which SQLAlchemy reflects only
+    from Postgres 15, but that is not proof). On an older server the plain key
+    is kept: with the foreign key gone no new null ``client_id`` is ever
+    written, and the merge above already folded the old ones, so the key is
+    still effectively unique. Same constraint name either way, so the
+    ``ON CONFLICT ON CONSTRAINT`` upserts work on both.
+    """
+    name = f"uq_{table}_user_client_month"
+    return (
+        "DO $$ BEGIN "
+        f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}; "
+        "IF current_setting('server_version_num')::int >= 150000 THEN "
+        f"EXECUTE 'ALTER TABLE {table} ADD CONSTRAINT {name} UNIQUE NULLS NOT DISTINCT (user_id, client_id, month)'; "
+        "ELSE "
+        f"EXECUTE 'ALTER TABLE {table} ADD CONSTRAINT {name} UNIQUE (user_id, client_id, month)'; "
+        "END IF; END $$"
+    )
+
+
 def upgrade() -> None:
     for table, columns in TABLES.items():
         for statement in merge_null_rows_sql(table, columns):
             op.execute(statement)
-        name = f"uq_{table}_user_client_month"
-        op.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
-        op.execute(
-            f"ALTER TABLE {table} ADD CONSTRAINT {name} UNIQUE NULLS NOT DISTINCT (user_id, client_id, month)"
-        )
+        op.execute(unique_key_sql(table))
         op.execute(drop_client_fk_sql(table))
 
 

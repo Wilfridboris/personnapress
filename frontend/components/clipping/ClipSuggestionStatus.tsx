@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { RotateCcw, Scissors } from "lucide-react";
+import { ArrowRight, RotateCcw, Scissors } from "lucide-react";
 import { APIError } from "@/lib/api";
+import { CHOOSE_PLAN_HREF, formatResetDate, limitRefusal, type LimitRefusal } from "@/lib/clipping/usageApi";
 import {
   clipsApi,
   isSuggestionRunning,
@@ -42,6 +44,8 @@ export function ClipSuggestionStatus({
   const headingId = useId();
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Story 31.11: a plan-limit refusal keeps its reset date and upgrade link. */
+  const [refusal, setRefusal] = useState<LimitRefusal | null>(null);
   const [starting, setStarting] = useState(false);
   const [checking, setChecking] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -78,7 +82,10 @@ export function ClipSuggestionStatus({
     statusRef.current = next;
     failuresRef.current = 0;
     setStatus(next);
-    if (!keepError) setError(null);
+    if (!keepError) {
+      setError(null);
+      setRefusal(null);
+    }
     if (isSuggestionRunning(next)) sawRunningRef.current = true;
     if (
       next.job_status === "complete" &&
@@ -146,6 +153,7 @@ export function ClipSuggestionStatus({
     } catch (err) {
       if (gen !== genRef.current) return;
       // Server refusals carry a plain message; anything else (offline) gets ours.
+      setRefusal(limitRefusal(err));
       setError(
         err instanceof APIError && err.message
           ? err.message
@@ -228,12 +236,26 @@ export function ClipSuggestionStatus({
             </p>
           )}
 
+          {error && refusal?.resetsOn && (
+            <p className="mt-3 text-sm text-graphite">Your runs reset on {formatResetDate(refusal.resetsOn)}.</p>
+          )}
+
           {status && status.runs_limit != null && ready && (
             <p className="mt-3 text-sm text-pretty text-graphite">
               {atLimit
-                ? "You have used this month's clip suggestions."
+                ? `You have used all ${status.runs_limit} clip suggestion runs on your plan this month.`
                 : `${status.runs_used} of ${status.runs_limit} suggestion runs used this month.`}
             </p>
+          )}
+
+          {((error && refusal) || (atLimit && ready)) && (
+            <Link
+              href={refusal?.upgradeHref ?? CHOOSE_PLAN_HREF}
+              className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
+            >
+              Choose a plan
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </Link>
           )}
 
           {(ready || (error && !status)) && (

@@ -48,6 +48,8 @@ export interface SourceRecording {
   audio_deleted_at: string | null;
   created_at: string;
   updated_at: string;
+  /** Story 31.11: on create only, a warning that the recording needs more transcription than is left. */
+  usage_notice?: string | null;
 }
 
 export interface RecordingLimitsResponse {

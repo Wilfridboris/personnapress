@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { CheckCircle2, X } from "lucide-react";
 import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
+import { clippingFeatureLines, trialClippingLine } from "@/lib/plans/clippingAllowances";
 
 const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
 
@@ -97,6 +98,7 @@ export default function PricingPage() {
           <p className="font-body text-lg text-graphite text-pretty">
             14-day free trial on all plans. No credit card required.
           </p>
+          <p className="font-body text-sm text-graphite text-pretty mt-2">{trialClippingLine()}</p>
         </header>
 
         {/* Plan cards */}
@@ -107,7 +109,7 @@ export default function PricingPage() {
             <p className="font-display text-4xl font-bold text-ink mb-1">$29<span className="text-base font-body font-normal text-graphite">/mo</span></p>
             <p className="font-body text-sm text-graphite mb-8">For individuals getting started with AI content automation.</p>
             <ul className="space-y-2 mb-8">
-              {["2 clients", "10 campaigns per month", "10 image generations per month", "All publishing platforms (WordPress, GitHub)", "X and LinkedIn publishing", "Brand voice profiles", "Content calendar", "Scheduled publishing", "Headless blog API", "14-day free trial"].map((feat) => (
+              {["2 clients", "10 campaigns per month", "10 image generations per month", ...clippingFeatureLines("starter"), "All publishing platforms (WordPress, GitHub)", "X and LinkedIn publishing", "Brand voice profiles", "Content calendar", "Scheduled publishing", "Headless blog API", "14-day free trial"].map((feat) => (
                 <li key={feat} className="flex items-start gap-2 font-body text-sm text-graphite">
                   <CheckCircle2 className="size-4 text-ink mt-0.5 shrink-0" aria-hidden="true" />
                   {feat}
@@ -128,7 +130,7 @@ export default function PricingPage() {
             <p className="font-display text-4xl font-bold text-ink mb-1">$49<span className="text-base font-body font-normal text-graphite">/mo</span></p>
             <p className="font-body text-sm text-graphite mb-8">For businesses that publish weekly.</p>
             <ul className="space-y-2 mb-8">
-              {["5 clients", "30 campaigns per month", "30 image generations per month", "Everything in Starter"].map((feat) => (
+              {["5 clients", "30 campaigns per month", "30 image generations per month", ...clippingFeatureLines("growth"), "Everything in Starter"].map((feat) => (
                 <li key={feat} className="flex items-start gap-2 font-body text-sm text-graphite">
                   <CheckCircle2 className="size-4 text-ink mt-0.5 shrink-0" aria-hidden="true" />
                   {feat}
@@ -149,7 +151,7 @@ export default function PricingPage() {
             <p className="font-display text-4xl font-bold text-ink mb-1">$149<span className="text-base font-body font-normal text-graphite">/mo</span></p>
             <p className="font-body text-sm text-graphite mb-8">For agencies managing multiple client voices.</p>
             <ul className="space-y-2 mb-8">
-              {["20 clients", "Unlimited campaigns", "100 image generations per month", "Everything in Growth", "Priority support"].map((feat) => (
+              {["20 clients", "Unlimited campaigns", "100 image generations per month", ...clippingFeatureLines("agency"), "Everything in Growth", "Priority support"].map((feat) => (
                 <li key={feat} className="flex items-start gap-2 font-body text-sm text-graphite">
                   <CheckCircle2 className="size-4 text-ink mt-0.5 shrink-0" aria-hidden="true" />
                   {feat}

@@ -1,0 +1,7 @@
+{
+  "_comment": "Story 31.11. Clipping allowances per tier, mirrored by backend/app/core/constants.py (CLIPPING_PLAN_LIMITS) and frontend/lib/plans/clippingAllowances.ts. Tests on both sides compare against this file, so a change must be made in all three places. Placeholder numbers for the owner to confirm.",
+  "trial": { "transcription_minutes": 60, "max_recording_minutes": 60, "suggestion_runs": 3 },
+  "starter": { "transcription_minutes": 300, "max_recording_minutes": 120, "suggestion_runs": 10 },
+  "growth": { "transcription_minutes": 600, "max_recording_minutes": 180, "suggestion_runs": 20 },
+  "agency": { "transcription_minutes": 2400, "max_recording_minutes": 240, "suggestion_runs": 80 }
+}

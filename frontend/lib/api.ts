@@ -6,11 +6,14 @@ const API_BASE = `${API_URL}/api/v1`;
 export class APIError extends Error {
   readonly code: string;
   readonly status: number;
-  constructor(message: string, code: string, status = 0) {
+  /** The server's `error.detail` object when it sent one (for example limit refusals). */
+  readonly detail: Record<string, unknown> | undefined;
+  constructor(message: string, code: string, status = 0, detail?: Record<string, unknown>) {
     super(message);
     this.name = "APIError";
     this.code = code;
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -32,14 +35,18 @@ export function apiErrorFromBody(
       ? (detail as Record<string, unknown>).error
       : undefined;
   const errShape = (nestedError ?? data?.error) as
-    | { message?: string; code?: string }
+    | { message?: string; code?: string; detail?: unknown }
     | undefined;
   const message =
     errShape?.message ??
     (typeof detail === "string" ? detail : undefined) ??
     fallbackMessage;
   const code = errShape?.code ?? "UNKNOWN_ERROR";
-  return new APIError(message, code, status);
+  const extra =
+    errShape?.detail && typeof errShape.detail === "object" && !Array.isArray(errShape.detail)
+      ? (errShape.detail as Record<string, unknown>)
+      : undefined;
+  return new APIError(message, code, status, extra);
 }
 
 export async function fetchAPI<T>(path: string, init?: RequestInit): Promise<T> {

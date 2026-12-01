@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
-import { FileVideo, X } from "lucide-react";
+import { ArrowRight, FileVideo, X } from "lucide-react";
 import { ClippingError } from "@/lib/clipping/engine";
 import {
   openErrorMessage,
@@ -12,6 +13,14 @@ import {
 } from "@/lib/clipping/openRecording";
 import { recordingsApi, type RecordingsApi } from "@/lib/clipping/recordingsApi";
 import type { PutBlob } from "@/lib/clipping/audioUpload";
+import {
+  CHOOSE_PLAN_HREF,
+  clippingUsageApi,
+  formatMinutes,
+  formatResetDate,
+  type ClippingUsage,
+  type ClippingUsageApi,
+} from "@/lib/clipping/usageApi";
 
 /** Creates the media worker client; the default loads it lazily (Story 31.1 rule). */
 export type CreateMediaRunner = () => Promise<MediaRunner & { terminate?: () => void }>;
@@ -29,6 +38,16 @@ interface OpenRecordingProps {
   createRunner?: CreateMediaRunner;
   fingerprint?: (file: Blob) => Promise<string>;
   put?: PutBlob;
+  /** Story 31.11: reads the remaining allowance shown before a file is chosen. */
+  usageApi?: ClippingUsageApi;
+}
+
+/** One line about the plan before a long recording is chosen (Story 31.11). */
+export function allowanceLine(usage: ClippingUsage): string {
+  const longest = `Recordings can be up to ${formatMinutes(usage.max_recording_seconds)} long on your plan.`;
+  const left = usage.transcription.remaining_seconds;
+  if (left === null) return longest;
+  return `${formatMinutes(left)} of transcription left this month, until ${formatResetDate(usage.resets_on)}. ${longest}`;
 }
 
 type ViewState =
@@ -78,6 +97,7 @@ export function OpenRecording({
   createRunner = createDefaultRunner,
   fingerprint,
   put,
+  usageApi = clippingUsageApi,
 }: OpenRecordingProps) {
   const headingId = useId();
   const inputId = useId();
@@ -85,6 +105,21 @@ export function OpenRecording({
   const controllerRef = useRef<AbortController | null>(null);
   const runnerRef = useRef<(MediaRunner & { terminate?: () => void }) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [usage, setUsage] = useState<ClippingUsage | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    // A missing allowance line never blocks opening a recording.
+    usageApi
+      .usage()
+      .then((next) => {
+        if (live) setUsage(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [usageApi]);
 
   useEffect(
     () => () => {
@@ -160,6 +195,11 @@ export function OpenRecording({
             Choose a video file from your computer. Only its sound is uploaded, for transcription. The
             video stays on your computer.
           </p>
+          {usage && (
+            <p className="mt-2 text-sm text-graphite text-pretty" data-testid="clipping-allowance">
+              {allowanceLine(usage)}
+            </p>
+          )}
 
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <input
@@ -234,6 +274,19 @@ export function OpenRecording({
 
           {view.phase === "done" && view.result.notice && (
             <p className="mt-3 text-sm text-ink text-pretty">{view.result.notice}</p>
+          )}
+
+          {view.phase === "done" && view.result.usageNotice && (
+            <div className="mt-3">
+              <p className="text-sm text-ink text-pretty">{view.result.usageNotice}</p>
+              <Link
+                href={CHOOSE_PLAN_HREF}
+                className="mt-3 inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+              >
+                Choose a plan
+                <ArrowRight className="size-4" aria-hidden="true" />
+              </Link>
+            </div>
           )}
 
           {view.phase === "error" && (

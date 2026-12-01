@@ -159,6 +159,50 @@ describe("TranscriptionStatus", () => {
   });
 });
 
+describe("TranscriptionStatus plan limits (Story 31.11)", () => {
+  it("shows the refusal, the reset date and a link to choose a plan", async () => {
+    const message =
+      "This recording needs 45 minutes of transcription, and your Starter plan has 10 minutes left this month.";
+    const api = fakeApi({
+      start: vi.fn(async () =>
+        Promise.reject(
+          new APIError(message, "TRANSCRIPTION_LIMIT", 422, {
+            resets_on: "2027-01-01",
+            upgrade_url: "/account#choose-plan",
+          }),
+        ),
+      ),
+    });
+    render(<TranscriptionStatus clientId="c1" recordingId="r1" api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Starter plan has 10 minutes left");
+    expect(screen.getByText("Your allowance resets on 1 January 2027.")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Choose a plan" });
+    expect(link).toHaveAttribute("href", "/account#choose-plan");
+    expect(link.className).toContain("min-h-11");
+  });
+
+  it("never follows an off-site upgrade link and shows no link for other errors", async () => {
+    const api = fakeApi({
+      start: vi.fn(async () =>
+        Promise.reject(new APIError("Over.", "TRANSCRIPTION_LIMIT", 422, { upgrade_url: "//evil.example" })),
+      ),
+    });
+    const { unmount } = render(<TranscriptionStatus clientId="c1" recordingId="r1" api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    expect(await screen.findByRole("link", { name: "Choose a plan" })).toHaveAttribute("href", "/account#choose-plan");
+    unmount();
+
+    const other = fakeApi({
+      start: vi.fn(async () => Promise.reject(new APIError("Not ready.", "AUDIO_NOT_READY", 409))),
+    });
+    render(<TranscriptionStatus clientId="c1" recordingId="r2" api={other} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
+  });
+});
+
 describe("TranscriptionStatus resilience", () => {
   it("keeps following a run through a failed status read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

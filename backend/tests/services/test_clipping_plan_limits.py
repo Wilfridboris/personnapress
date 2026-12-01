@@ -50,6 +50,18 @@ def test_every_paid_tier_and_trial_lapsed_unverified_have_clipping_limits():
         assert plan["cloud_mode_max_recording_minutes"] is None
 
 
+def test_config_matches_the_shared_fixture_the_frontend_lists():
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[3] / "shared" / "fixtures" / "plans" / "clipping_allowances.json"
+    fixture = {k: v for k, v in json.loads(path.read_text(encoding="utf-8")).items() if not k.startswith("_")}
+    assert set(fixture) == {"trial", "starter", "growth", "agency"}
+    for tier, row in fixture.items():
+        plan = CLIPPING_PLAN_LIMITS[tier]
+        assert {k: plan[k] for k in row} == row, tier
+
+
 def test_allowances_scale_with_price_and_never_lose_money_on_transcription():
     price = {"starter": 29, "growth": 49, "agency": 149}
     for tier, usd in price.items():
@@ -451,6 +463,9 @@ def test_usage_key_migration_merges_duplicates_and_keeps_data():
     text = "\n".join(executed)
     assert text.index("SUM(seconds)") < text.index("NULLS NOT DISTINCT")  # merge before the new key
     assert text.count("UNIQUE NULLS NOT DISTINCT (user_id, client_id, month)") == 2
+    # Safe on servers older than Postgres 15: version-checked, plain key otherwise.
+    assert text.count("server_version_num')::int >= 150000") == 2
+    assert text.count("UNIQUE (user_id, client_id, month)'") == 2
     assert "contype = 'f'" in text and "DROP TABLE" not in text and "DROP COLUMN" not in text
 
     executed.clear()

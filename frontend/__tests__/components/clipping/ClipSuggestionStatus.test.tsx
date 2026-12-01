@@ -164,8 +164,30 @@ describe("ClipSuggestionStatus", () => {
 
     const limited = fakeApi({ suggestionStatus: vi.fn(async () => status({ runs_used: 100, runs_limit: 100 })) });
     render(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={limited} />);
-    await screen.findByText("You have used this month's clip suggestions.");
+    await screen.findByText("You have used all 100 clip suggestion runs on your plan this month.");
     expect(screen.queryByRole("button")).toBeNull();
+    // Story 31.11: at the limit, the way out is choosing a plan.
+    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/account#choose-plan");
+  });
+
+  it("shows the reset date and upgrade link from a plan-limit refusal", async () => {
+    const api = fakeApi({
+      startSuggestions: vi.fn(() =>
+        Promise.reject(
+          new APIError("You have used 20 of the 20 clip suggestion runs on your Growth plan this month.", "SUGGESTION_LIMIT", 422, {
+            resets_on: "2027-01-01",
+            upgrade_url: "/account#choose-plan",
+          }),
+        ),
+      ),
+    });
+    render(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Find clips" }));
+    expect(await screen.findByText(/20 of the 20 clip suggestion runs/)).toBeTruthy();
+    expect(screen.getByText("Your runs reset on 1 January 2027.")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Choose a plan" });
+    expect(link.getAttribute("href")).toBe("/account#choose-plan");
+    expect(link.className).toContain("min-h-11");
   });
 
   it("offers Check again when the status cannot be read", async () => {

@@ -75,12 +75,49 @@ function setup(props: Partial<Parameters<typeof OpenRecording>[0]> = {}) {
       fingerprint={fingerprint}
       put={async () => {}}
       onOpened={onOpened}
+      usageApi={{ usage: vi.fn(() => Promise.reject(new Error("offline"))) }}
       {...props}
     />,
   );
   const input = utils.container.querySelector("input[type=file]") as HTMLInputElement;
   return { ...utils, input, onOpened };
 }
+
+describe("OpenRecording plan allowance (Story 31.11)", () => {
+  const usage = {
+    plan: "starter", plan_label: "Starter plan", month: "2026-12-01", resets_on: "2027-01-01",
+    max_recording_seconds: 7200, near_limit_share: 0.8,
+    transcription: { limit_seconds: 18000, used_seconds: 15000, reserved_seconds: 0, remaining_seconds: 3000 },
+    suggestions: { limit_runs: 10, used_runs: 1, remaining_runs: 9 },
+    clients: [], upgrade_url: "/account#choose-plan",
+  };
+
+  it("shows what is left before a file is chosen", async () => {
+    setup({ usageApi: { usage: vi.fn(async () => usage) } });
+    expect(await screen.findByTestId("clipping-allowance")).toHaveTextContent(
+      "50 minutes of transcription left this month, until 1 January 2027. Recordings can be up to 2 hours long on your plan.",
+    );
+    expect(document.body.textContent).not.toMatch(BANNED);
+  });
+
+  it("says nothing about the allowance when it cannot be read", async () => {
+    setup();
+    await waitFor(() => expect(screen.queryByTestId("clipping-allowance")).toBeNull());
+  });
+
+  it("shows the server's usage warning after opening, with a link to choose a plan", async () => {
+    const warning = "This recording is 1 hour long, and your Starter plan has 50 minutes of transcription left this month.";
+    const a = api({ create: vi.fn(async () => ({ ...rec("created"), usage_notice: warning })) });
+    const { input, onOpened } = setup({ api: a });
+    await userEvent.upload(input, file());
+    await waitFor(() => expect(onOpened).toHaveBeenCalled());
+    expect(onOpened.mock.calls[0][0].usageNotice).toBe(warning);
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Choose a plan" });
+    expect(link).toHaveAttribute("href", "/account#choose-plan");
+    expect(link.className).toMatch(/min-h-11/);
+  });
+});
 
 describe("OpenRecording", () => {
   it("renders a labelled region, a 44px file control, and a polite status line", () => {

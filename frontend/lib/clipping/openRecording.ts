@@ -47,6 +47,8 @@ export interface OpenRecordingResult {
   reopened: boolean;
   /** Plain note when a recording with this file name exists but the content differs. */
   notice: string | null;
+  /** Story 31.11: the server's warning that this recording needs more transcription than is left this month. */
+  usageNotice?: string | null;
 }
 
 export interface OpenRecordingOptions {
@@ -116,9 +118,10 @@ export async function openRecording(options: OpenRecordingOptions): Promise<Open
       fingerprint,
     });
   }
+  const usageNotice = recording.usage_notice ?? null;
   if (recording.status === "audio_ready") {
     onStage?.({ stage: "done" });
-    return { recording, probe, reopened, notice };
+    return { recording, probe, reopened, notice, usageNotice };
   }
 
   const recordingId = recording.id;
@@ -150,7 +153,7 @@ export async function openRecording(options: OpenRecordingOptions): Promise<Open
       onProgress: (fraction) => onStage?.({ stage: "uploading", fraction }),
     });
     onStage?.({ stage: "done" });
-    return { recording: ready, probe, reopened, notice };
+    return { recording: ready, probe, reopened, notice, usageNotice };
   } catch (error) {
     const cancelled = signal?.aborted || (error instanceof ClippingError && error.code === "aborted");
     if (cancelled || !uploadStarted) {
