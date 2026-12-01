@@ -14,6 +14,8 @@ PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/range     tr
 PATCH /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}          title and hook (31.5)
 PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/crop      save the reframe crop (31.7)
 DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/crop    clear it (31.7)
+PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/captions  save caption settings and word corrections (31.8)
+DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/captions clear them (31.8)
 
 Same prefix as ``app/routers/recordings.py`` and the same ownership helpers:
 every route returns 404 for a Client, recording or clip the caller does not
@@ -39,6 +41,7 @@ from app.db.repositories.source_transcripts import load_transcript
 from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecordingStatus
 from app.routers.recordings import _error, _get_owned_recording, _user_id
 from app.schemas.clip import (
+    ClipCaptionsRequest,
     ClipCropRequest,
     ClipListResponse,
     ClipRangeRequest,
@@ -51,6 +54,7 @@ from app.schemas.clip import (
 )
 from app.services.clipping import clip_review
 from app.services.clipping.clip_review import ClipReviewError
+from app.services.clipping.captions import out_of_range_corrections, store_captions
 from app.services.clipping.reframe import store_crop
 from app.services.clipping.pause_cleanup import (
     PauseCleanupError,
@@ -299,6 +303,68 @@ async def delete_clip_crop(
     await _finish(db, changed)
     if changed:
         logger.info("clip crop cleared clip=%s", clip_id)
+    return response
+
+
+# ── Captions (Story 31.8) ────────────────────────────────────────────────────
+
+
+@router.put("/{recording_id}/clips/{clip_id}/captions", response_model=ClipResponse)
+async def set_clip_captions(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipCaptionsRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Store caption settings and word corrections. Timing and the transcript never change."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    # Read the transcript before locking the clip, so the row lock stays short.
+    transcript = await load_transcript(db, client_id, recording_id) if body.corrections else None
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    if body.corrections and transcript is None:
+        await db.rollback()
+        raise _review_http(ClipReviewError("TRANSCRIPT_NOT_READY"))
+    if transcript is not None:
+        outside = out_of_range_corrections(
+            body.corrections, transcript.word_range(clip.start_seconds, clip.end_seconds)
+        )
+        if outside:
+            await db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail=_error("CAPTION_WORD_OUT_OF_RANGE", "A corrected word is not part of this clip."),
+            )
+    changed = store_captions(clip, body.stored())
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if changed:
+        logger.info(
+            "clip captions set clip=%s enabled=%s style=%s corrections=%d",
+            clip_id,
+            body.enabled,
+            body.style,
+            len(body.corrections),
+        )
+    return response
+
+
+@router.delete("/{recording_id}/clips/{clip_id}/captions", response_model=ClipResponse)
+async def delete_clip_captions(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Clear captions and every correction: the clip exports without captions."""
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    changed = store_captions(clip, None)
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if changed:
+        logger.info("clip captions cleared clip=%s", clip_id)
     return response
 
 

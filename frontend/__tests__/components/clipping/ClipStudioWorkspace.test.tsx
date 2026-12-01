@@ -18,6 +18,9 @@ const CLIP = {
 } as unknown as Clip;
 
 const onClipChange = vi.fn();
+const NO_WORDS: never[] = [];
+const NO_SEGMENTS: never[] = [];
+const seekClip = vi.fn();
 let overlayCtx: ClipPlayerOverlayContext = {
   clip: CLIP,
   timeline: { trim: { start: 10, end: 30 }, pieces: [], duration: 20 },
@@ -36,7 +39,14 @@ vi.mock("@/components/clipping/ClipReviewWorkspace", () => ({
     <div>
       <div data-testid="overlay-slot">{props.renderPlayerOverlay(overlayCtx)}</div>
       <div data-testid="settings-slot">
-        {props.renderClipSettings({ clip: CLIP, file: new File([], "t.mp4"), words: [], onClipChange })}
+        {props.renderClipSettings({
+          clip: CLIP,
+          file: new File([], "t.mp4"),
+          words: NO_WORDS,
+          segments: NO_SEGMENTS,
+          onClipChange,
+          seekClip,
+        })}
       </div>
     </div>
   ),
@@ -55,6 +65,7 @@ describe("ClipStudioWorkspace", () => {
       recordingId: "r1",
       reframeApi: api,
       loadReframeWorker,
+      loadCaptionFonts: () => Promise.resolve(),
       renderPlayerOverlay: () => <span data-testid="caption-overlay" />,
       renderClipSettings: () => <span data-testid="caption-settings" />,
     };
@@ -65,6 +76,9 @@ describe("ClipStudioWorkspace", () => {
     expect(await screen.findByTestId("crop-frame")).toHaveAttribute("data-fit", "crop");
     expect(screen.getByTestId("caption-overlay")).toBeInTheDocument();
     expect(screen.getByTestId("caption-settings")).toBeInTheDocument();
+    // Story 31.8: the caption editor sits after the reframe control in the settings slot.
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual(["Vertical reframe", "Captions"]);
     fireEvent.click(screen.getByRole("radio", { name: "1:1 square" }));
     await waitFor(() => expect(onClipChange).toHaveBeenCalledWith(saved));
     await act(async () => unmount());

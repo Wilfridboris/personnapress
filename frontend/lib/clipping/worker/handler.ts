@@ -20,6 +20,7 @@ import type { FaceDetectorLoader } from "../reframe/detector";
 import {
   isMainToWorkerMessage,
   type MediaWorkerOp,
+  type CaptionFontsCheck,
   type MediaWorkerOperations,
   type WorkerToMainMessage,
 } from "./protocol";
@@ -44,13 +45,22 @@ export interface DefaultOperationOptions {
   loadFaceDetector?: FaceDetectorLoader;
   /** Tests replace the OffscreenCanvas the frames are scaled onto. */
   createAnalysisCanvas?: CreateAnalysisCanvas;
+  /** Story 31.8: loads the caption fonts into the worker scope and measures a sample. */
+  prepareCaptionFonts?: () => Promise<CaptionFontsCheck>;
 }
 
 export function createDefaultOperations(
   adapter: MediaEngineAdapter,
-  { loadFaceDetector, createAnalysisCanvas }: DefaultOperationOptions = {},
+  { loadFaceDetector, createAnalysisCanvas, prepareCaptionFonts }: DefaultOperationOptions = {},
 ): OperationHandlers {
   return {
+    "caption-fonts": async (_params, { signal, progress }) => {
+      throwIfAborted(signal);
+      if (!prepareCaptionFonts) throw new ClippingError("unknown");
+      const result = await prepareCaptionFonts();
+      progress(1);
+      return result;
+    },
     probe: async ({ file }, { signal, progress }) => {
       throwIfAborted(signal);
       const handle = await adapter.open(file);

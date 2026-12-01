@@ -2,32 +2,44 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createReframeStore } from "@/lib/clipping/reframe/reframeStore";
+import type { CaptionsApi } from "@/lib/clipping/captions/captionsApi";
+import { createCaptionsStore } from "@/lib/clipping/captions/captionsStore";
 import type { ReframeApi, ReframeWorker } from "@/lib/clipping/reframe/reframeApi";
-import { ClipReviewWorkspace, type ClipReviewWorkspaceProps } from "./ClipReviewWorkspace";
+import { ClipReviewWorkspace, type ClipReviewWorkspaceProps, type ClipWorkspaceSlotContext } from "./ClipReviewWorkspace";
 import { CropOverlay, TimeBridge } from "./reframe/CropOverlay";
 import { ReframeControl } from "./reframe/ReframeControl";
+import { CaptionControl } from "./captions/CaptionControl";
+import { CaptionOverlay } from "./captions/CaptionOverlay";
 
 export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
   reframeApi?: ReframeApi;
   loadReframeWorker?: () => Promise<ReframeWorker>;
+  captionsApi?: CaptionsApi;
+  /** Caption font loader (tests inject a fake; default loads the bundled fonts on the main thread). */
+  loadCaptionFonts?: () => Promise<void>;
 }
 
 /**
  * The clip editor as the Clips area mounts it (31.12): the generic review
  * workspace (31.5) with each editing story plugged into its slots. 31.7 adds
  * the crop overlay and the reframe settings here; 31.8 adds its caption
- * preview to the overlay and its editor to the settings, and 31.9 its export
+ * preview to the overlay and its editor to the settings (done), and 31.9 its export
  * panel to `renderClipActions`, alongside these. Slots passed in props are
  * rendered after the built-in ones.
  */
 export function ClipStudioWorkspace({
   reframeApi,
   loadReframeWorker,
+  captionsApi,
+  loadCaptionFonts,
   renderPlayerOverlay,
   renderClipSettings,
   ...props
 }: ClipStudioWorkspaceProps) {
   const [store] = useState(createReframeStore);
+  const [captionsStore] = useState(createCaptionsStore);
+  // The overlay slot has no transcript; keep the last words and segments the settings slot saw.
+  const [transcript, setTranscript] = useState<Pick<ClipWorkspaceSlotContext, "words" | "segments">>({ words: [], segments: [] });
   // One media worker for the whole workspace: switching clips keeps the loaded detector files cached.
   const workerRef = useRef<Promise<ReframeWorker> | null>(null);
   useEffect(
@@ -56,6 +68,14 @@ export function ClipStudioWorkspace({
         <>
           <TimeBridge store={store} ctx={ctx} />
           <CropOverlay clip={ctx.clip} store={store} />
+          <CaptionOverlay
+            clip={ctx.clip}
+            words={transcript.words}
+            segments={transcript.segments}
+            reframeStore={store}
+            captionsStore={captionsStore}
+            loadFonts={loadCaptionFonts}
+          />
           {renderPlayerOverlay?.(ctx)}
         </>
       )}
@@ -72,9 +92,38 @@ export function ClipStudioWorkspace({
             api={reframeApi}
             loadWorker={loadWorker}
           />
+          <TranscriptBridge ctx={ctx} onChange={setTranscript} />
+          <CaptionControl
+            key={`captions-${ctx.clip.id}`}
+            clientId={props.clientId}
+            recordingId={props.recordingId}
+            clip={ctx.clip}
+            words={ctx.words}
+            segments={ctx.segments}
+            store={captionsStore}
+            onClipChange={ctx.onClipChange}
+            seekClip={ctx.seekClip}
+            api={captionsApi}
+            loadFonts={loadCaptionFonts}
+          />
           {renderClipSettings?.(ctx)}
         </>
       )}
     />
   );
+}
+
+/** Hands the loaded transcript from the settings slot to the player overlay (renders nothing). */
+function TranscriptBridge({
+  ctx,
+  onChange,
+}: {
+  ctx: ClipWorkspaceSlotContext;
+  onChange: (next: Pick<ClipWorkspaceSlotContext, "words" | "segments">) => void;
+}) {
+  const { words, segments } = ctx;
+  useEffect(() => {
+    onChange({ words, segments });
+  }, [words, segments, onChange]);
+  return null;
 }

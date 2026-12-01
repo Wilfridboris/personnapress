@@ -22,7 +22,7 @@ import {
   type TranscriptWord,
 } from "@/lib/clipping/transcriptionApi";
 import { ClipDetailsForm } from "./ClipDetailsForm";
-import { ClipPlayer, type ClipPlayerOverlayContext } from "./ClipPlayer";
+import { ClipPlayer, type ClipPlayerHandle, type ClipPlayerOverlayContext } from "./ClipPlayer";
 import { ClipReviewList } from "./ClipReviewList";
 import { ClipSuggestionStatus } from "./ClipSuggestionStatus";
 import { ClipTrimControl } from "./ClipTrimControl";
@@ -36,6 +36,10 @@ export interface ClipWorkspaceSlotContext {
   file: File | null;
   /** Loaded transcript words (for captions). */
   words: readonly TranscriptWord[];
+  /** Loaded transcript segments (31.8 natural caption breaks at `first_word`). */
+  segments: readonly TranscriptSegment[];
+  /** Seek the player to a clip time; does nothing while no player is shown. */
+  seekClip: (clipTime: number) => void;
   /** Replace the clip in the workspace with a saved copy from the server. */
   onClipChange: (clip: Clip) => void;
 }
@@ -111,6 +115,8 @@ export function ClipReviewWorkspace({
   const [recordingFailed, setRecordingFailed] = useState(false);
   const [recordingAttempt, setRecordingAttempt] = useState(0);
   const transcriptRef = useRef<ReviewTranscriptHandle>(null);
+  // The player's imperative handle, kept in state (a callback ref) so slots never read a ref during render.
+  const [player, setPlayer] = useState<ClipPlayerHandle | null>(null);
   const genRef = useRef(0);
 
   const [seenFile, setSeenFile] = useState(file);
@@ -277,7 +283,14 @@ export function ClipReviewWorkspace({
   }
 
   const slotContext: ClipWorkspaceSlotContext | null = selected
-    ? { clip: selected, file: localFile, words, onClipChange: replaceClip }
+    ? {
+        clip: selected,
+        file: localFile,
+        words,
+        segments,
+        onClipChange: replaceClip,
+        seekClip: (t: number) => player?.seekClip(t),
+      }
     : null;
   const discarded = selected?.status === "discarded";
 
@@ -347,6 +360,7 @@ export function ClipReviewWorkspace({
               <p className="text-sm text-graphite">Choose a clip to preview it.</p>
             ) : localFile ? (
               <ClipPlayer
+                ref={setPlayer}
                 file={localFile}
                 clip={selected}
                 overlay={renderPlayerOverlay}

@@ -249,3 +249,106 @@ class ClipCropRequest(BaseModel):
             "manual_x": None if self.manual_x is None else round_half_up_6(self.manual_x),
             "analysis": None if self.analysis is None else self.analysis.model_dump(),
         }
+
+
+# ── Captions (Story 31.8) ────────────────────────────────────────────────────
+
+#: Built-in caption style ids (``frontend/lib/clipping/captions/styles.ts``; same order).
+CAPTION_STYLE_IDS = ("clean", "bold_outline", "boxed", "karaoke", "pop_pill", "high_contrast")
+CaptionStyleId = Literal["clean", "bold_outline", "boxed", "karaoke", "pop_pill", "high_contrast"]
+#: Most corrected words stored on one clip (a 90 s clip has about 300 words).
+CAPTION_MAX_CORRECTIONS = 1000
+#: Longest replacement text for one word, characters after cleaning.
+CAPTION_MAX_CORRECTION_CHARS = 40
+_CAPTION_MAX_WORD_INDEX = 10_000_000
+
+
+def clean_caption_text(text: str) -> str:
+    """Drop control and bidi-override characters, collapse whitespace, trim.
+
+    Kept: letters, digits, punctuation, symbols and emoji (with zero-width
+    joiners and variation selectors), so a correction is shown as typed.
+    """
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if ch in "\t\n\r\v\f":
+            out.append(" ")
+            continue
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            continue  # C0 and C1 controls
+        if 0xD800 <= code <= 0xDFFF:
+            continue  # lone surrogate halves (not storable as JSONB text)
+        if 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069 or code in (0x200E, 0x200F, 0x061C):
+            continue  # bidi embedding, override, isolate and marks
+        if code in (0xFEFF, 0x2028, 0x2029):
+            out.append(" " if code != 0xFEFF else "")
+            continue
+        out.append(ch)
+    return " ".join("".join(out).split())
+
+
+class ClipCaptionsRequest(BaseModel):
+    """The clip's captions, version 1 (Story 31.8). See ``frontend/lib/clipping/captions/model.ts``.
+
+    ``corrections`` maps a transcript word index (``TranscriptWord.i``, as a
+    string key in JSON) to its replacement display text; an empty string hides
+    the word. Timing never changes and the transcript is never modified. Every
+    index must lie inside the clip's trim range (checked by the route).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = 1
+    enabled: bool
+    style: CaptionStyleId
+    position: Literal["top", "middle", "bottom"] = "bottom"
+    size: Literal["small", "medium", "large"] = "medium"
+    uppercase: bool = False
+    corrections: dict[int, str] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bounded(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            corrections = data.get("corrections")
+            if isinstance(corrections, dict) and len(corrections) > CAPTION_MAX_CORRECTIONS:
+                raise ValueError(f"At most {CAPTION_MAX_CORRECTIONS} corrected words.")
+            if isinstance(corrections, dict):
+                for key, value in corrections.items():
+                    if not isinstance(value, str) or len(value) > CAPTION_MAX_CORRECTION_CHARS * 4:
+                        raise ValueError("A correction must be short text.")
+                    text_key = str(key)
+                    if (
+                        isinstance(key, bool)
+                        or not text_key.isascii()
+                        or not text_key.isdigit()
+                        or (len(text_key) > 1 and text_key.startswith("0"))
+                    ):
+                        raise ValueError("Correction keys are word indexes.")
+        return data
+
+    @model_validator(mode="after")
+    def _check(self) -> "ClipCaptionsRequest":
+        cleaned: dict[int, str] = {}
+        for index, text in self.corrections.items():
+            if not (0 <= index <= _CAPTION_MAX_WORD_INDEX):
+                raise ValueError("Word index out of range.")
+            value = clean_caption_text(text)
+            if len(value) > CAPTION_MAX_CORRECTION_CHARS:
+                raise ValueError(f"A correction is at most {CAPTION_MAX_CORRECTION_CHARS} characters.")
+            cleaned[index] = value
+        self.corrections = cleaned
+        return self
+
+    def stored(self) -> dict:
+        """The JSON stored in ``clips.captions`` (keys as decimal strings, ascending, no leading zeros)."""
+        return {
+            "v": 1,
+            "enabled": self.enabled,
+            "style": self.style,
+            "position": self.position,
+            "size": self.size,
+            "uppercase": self.uppercase,
+            "corrections": {str(i): self.corrections[i] for i in sorted(self.corrections)},
+        }

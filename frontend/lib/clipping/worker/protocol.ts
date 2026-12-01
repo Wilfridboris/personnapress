@@ -50,6 +50,20 @@ export interface MediaWorkerOperations {
   "extract-audio": { params: ExtractAudioParams; result: ExtractedAudio };
   /** Story 31.7: face analysis and the smoothed crop path for one clip. */
   "analyze-reframe": { params: AnalyzeReframeParams; result: AnalyzeReframeResult };
+  /**
+   * Story 31.8: load the bundled caption fonts in the worker (31.9 runs it
+   * before the first export frame) and report a measured sample line. Fails
+   * when the sample measures the same as the plain sans-serif fallback (the
+   * caption font is not in use), so an export never draws with the fallback.
+   */
+  "caption-fonts": { params: Record<string, never>; result: CaptionFontsCheck };
+}
+
+export interface CaptionFontsCheck {
+  loaded: true;
+  /** Width of the sample line in the caption font and in plain sans-serif, or null without OffscreenCanvas. */
+  sampleWidth: number | null;
+  fallbackWidth: number | null;
 }
 
 export type MediaWorkerOp = keyof MediaWorkerOperations;
@@ -102,7 +116,7 @@ export type WorkerToMainMessage =
   | MediaWorkerError
   | MediaWorkerCancelled;
 
-const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio", "analyze-reframe"];
+const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio", "analyze-reframe", "caption-fonts"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

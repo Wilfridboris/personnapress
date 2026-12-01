@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Pause, Play, RotateCcw } from "lucide-react";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import { timelineForClip } from "@/lib/clipping/clipTimeline";
@@ -21,7 +21,15 @@ export interface ClipPlayerOverlayContext {
   playing: boolean;
 }
 
+/** Imperative control for slots (31.8 selecting a caption cue seeks the player). */
+export interface ClipPlayerHandle {
+  /** Move the playhead to a clip time (after pause cuts), clamped to the clip. */
+  seekClip(clipTime: number): void;
+}
+
 interface ClipPlayerProps {
+  /** Imperative handle (React 19 ref prop). */
+  ref?: Ref<ClipPlayerHandle>;
   /** The local recording selected in this session. Never uploaded. */
   file: File;
   clip: Clip;
@@ -44,6 +52,7 @@ const CANNOT_PLAY =
  * (`planPlayback`, CA-3) and shows clip time, not source time. No autoplay.
  */
 export function ClipPlayer({
+  ref,
   file,
   clip,
   onSourceTime,
@@ -163,6 +172,13 @@ export function ClipPlayer({
     const t = clipToSourceTime(timeline, c);
     if (t !== null) seekSource(t);
   }
+
+  // A stable handle (the workspace keeps it in state): it calls the latest seekClip through a ref.
+  const seekRef = useRef(seekClip);
+  useEffect(() => {
+    seekRef.current = seekClip;
+  });
+  useImperativeHandle(ref, () => ({ seekClip: (t: number) => seekRef.current(t) }), []);
 
   function togglePlay() {
     const video = videoRef.current;
