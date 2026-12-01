@@ -1665,3 +1665,19 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - An image-only Threads Carousel waits for the 30 second first check twice (items, then the carousel). Reason: Threads requires finished children and recommends about 30 seconds before publishing; the wait policy is per pair.
 - Each Threads call opens its own HTTP client (the item readiness check now runs at most 5 at once). Reason: thin single-call integration functions are the project rule (same as 29.8 and 29.9).
 
+## Story 29.11 (2026-11-30)
+
+### Resolved here
+
+- 29.4: "A Reel caption typed but not saved in `LegVideoPicker` is lost on leaving the page or switching format." Now saved on blur (and with any video or Feed choice) and warned on page unload.
+- 29.3: the post-formats query is now refreshed when a publish or retry starts and every 10 seconds while it runs.
+- 29.10: the Threads Carousel video item now plays in place (the neutral tile is gone).
+
+### Deferred (Story 29.11)
+
+- A dirty video caption is not guarded against in-app navigation (Next.js `Link` or `router.push`); only a full page unload warns. Reason: needs a shared unsaved-changes guard for every leg editor and the feed editors (wider than this story); the blur save covers leaving the field.
+- No page-level test of `ApprovalGateClient` passing `onRetryActive` to `RetryPanel`. Reason: `RetryPanel` calling it is tested; the existing page test never drives a retry and adding that harness is larger than the wiring.
+- `video_title` can lag a Campaign title edit until post-formats refetches. Reason: title edits do not invalidate post-formats; the publisher reads the title live, so what is sent is current.
+- The four post-format state call sites repeat the same awaited extras (file messages, warnings, `selected_is_video`, `video_title`). Reason: a shared builder is a refactor across every endpoint, not this story.
+- Story permalink expiry labelling (29.5 note) still has no surface: the preview shows no permalink.
+

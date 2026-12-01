@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
 import { Info, XCircle } from "lucide-react";
 import { FitLine, fitFor, videoFacts } from "@/components/campaigns/videoFit";
 import { APIError } from "@/lib/api";
@@ -47,8 +47,12 @@ interface LegVideoPickerProps {
  * `withCaption={false}` (a video Story, Story 29.5) there is no caption or
  * Feed choice; a choice saves an empty caption, and leftover text gets a
  * Remove text button. Read-only or locked, it shows the chosen video, its
- * caption (when the format has one), and checks only; the full playable
- * preview is Story 29.11.
+ * caption (when the format has one), and checks only (kept for any caller
+ * outside the Approval Gate); the gate itself shows the playable preview
+ * instead (Story 29.11, `VideoFormatPreview`) and mounts the picker only
+ * while the leg is editable. A typed
+ * caption saves itself when the field loses focus (as the 28.2 captions do),
+ * and leaving the page with unsaved text asks first.
  */
 export function LegVideoPicker({
   campaignId,
@@ -78,9 +82,16 @@ export function LegVideoPicker({
   const captionId = useId();
   const counterId = useId();
 
-  // Follow the saved caption when the server value changes (another save, a refetch).
+  // Follow the saved caption when the server value changes (another save, a
+  // refetch), but keep text typed while a save was on its way (Story 29.11).
+  const prevSavedRef = useRef(savedCaption);
+  const sentCaptionRef = useRef<string | null>(null);
   useEffect(() => {
-    setCaption(savedCaption);
+    const prevSaved = prevSavedRef.current;
+    prevSavedRef.current = savedCaption;
+    setCaption((current) =>
+      current === prevSaved || current === sentCaptionRef.current ? savedCaption : current,
+    );
   }, [savedCaption]);
 
   const ready = (videosQuery.data?.items ?? []).filter((item) => item.status === "ready");
@@ -94,18 +105,45 @@ export function LegVideoPicker({
   const danger = count >= dangerThreshold(platform);
   const messages = formatState.validation?.messages ?? [];
   const busy = setSelection.isPending;
+  const captionDirty = editable && withCaption && caption !== savedCaption;
+
+  // Story 29.11 (29.4 deferral): warn before leaving the page with unsaved text.
+  useEffect(() => {
+    if (!captionDirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [captionDirty]);
+
+  // Save a changed caption when the field (or the Save button) loses focus,
+  // as the 28.2 captions do. Focus moving between the field and Save, or onto
+  // a video choice or the Feed choice (those saves carry the typed text
+  // themselves), saves nothing here; nor does text that cannot be saved now.
+  function handleCaptionBlur(e: FocusEvent<HTMLElement>) {
+    const next = e.relatedTarget as HTMLElement | null;
+    if (next && (next.id === captionId || next.closest("[data-caption-save], [data-caption-carrier]"))) return;
+    if (!captionDirty || busy || !loaded || over) return;
+    save({ caption });
+  }
 
   function save(update: { mediaItemId?: string | null; caption?: string; shareToFeed?: boolean }) {
     setError(null);
     // Never resend a saved choice that is no longer a ready video: the server
     // would refuse the whole save (and with it a caption edit).
     const id = update.mediaItemId !== undefined ? update.mediaItemId : selected ? selected.id : null;
+    // A video or Feed choice made with unsaved text sends the text too, so a
+    // choice never drops a typed caption (Story 29.11).
+    const text = update.caption !== undefined ? update.caption : captionDirty && !over ? caption : undefined;
+    if (text !== undefined) sentCaptionRef.current = text;
     setSelection.mutate(
       {
         platform,
         items: id ? [{ media_item_id: id }] : [],
         // A video-only format (a Story) never carries text: clear any left over.
-        caption: withCaption ? update.caption : "",
+        caption: withCaption ? text : "",
         shareToFeed: withCaption && withFeedChoice ? update.shareToFeed : undefined,
       },
       {
@@ -165,6 +203,7 @@ export function LegVideoPicker({
                       checked={checked}
                       disabled={busy}
                       onChange={() => save({ mediaItemId: item.id })}
+                      data-caption-carrier=""
                       className="mt-1 size-4 shrink-0 accent-ink"
                     />
                     <span className="min-w-0 flex-1 space-y-1">
@@ -203,6 +242,7 @@ export function LegVideoPicker({
                     checked={false}
                     disabled={busy}
                     onChange={() => save({ mediaItemId: item.id })}
+                    data-caption-carrier=""
                     className="mt-1 size-4 shrink-0 accent-ink"
                   />
                   <span className="min-w-0 flex-1 space-y-1">
@@ -228,6 +268,7 @@ export function LegVideoPicker({
               id={captionId}
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
+              onBlur={handleCaptionBlur}
               aria-describedby={counterId}
               className="w-full resize-none bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink placeholder:text-graphite [field-sizing:content] min-h-[6rem] max-h-[32rem] overflow-y-auto"
               placeholder={`${platformLabel} ${captionLabel.toLowerCase()}...`}
@@ -244,7 +285,9 @@ export function LegVideoPicker({
               </span>
               <button
                 type="button"
+                data-caption-save=""
                 onClick={() => save({ caption })}
+                onBlur={handleCaptionBlur}
                 disabled={busy || !loaded || over || caption === savedCaption}
                 className="inline-flex min-h-11 items-center px-4 border border-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
               >
@@ -282,6 +325,7 @@ export function LegVideoPicker({
               checked={shareToFeed}
               disabled={busy}
               onChange={(e) => save({ shareToFeed: e.target.checked })}
+              data-caption-carrier=""
               className="size-4 shrink-0 accent-ink focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
             />
             Also show this {formatName} in the {platformLabel} Feed, not only the {tabName}

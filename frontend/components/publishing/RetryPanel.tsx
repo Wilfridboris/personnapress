@@ -13,6 +13,11 @@ interface RetryPanelProps {
   jobErrorDetails: Record<string, string> | null;
   attemptCount: number;
   onRetrySuccess: () => void;
+  /**
+   * Called when a retry has started and every 10 s while it runs (Story
+   * 29.11), so the caller can refresh the leg states (the video status line).
+   */
+  onRetryActive?: () => void;
 }
 
 const MAX_RETRIES = 3;
@@ -59,6 +64,7 @@ export function RetryPanel({
   jobErrorDetails,
   attemptCount,
   onRetrySuccess,
+  onRetryActive,
 }: RetryPanelProps) {
   const addToast = useUIStore((s) => s.addToast);
   const [isRetrying, setIsRetrying] = useState<Record<string, boolean>>({});
@@ -84,6 +90,8 @@ export function RetryPanel({
       const { job_id } = postAgainAnyway
         ? await campaignsApi.retryPublish(campaign.id, platform, { postAgainAnyway: true })
         : await campaignsApi.retryPublish(campaign.id, platform);
+      onRetryActive?.();
+      let ticks = 0;
       // Poll until terminal state
       await new Promise<void>((resolve, reject) => {
         const interval = setInterval(async () => {
@@ -92,6 +100,8 @@ export function RetryPanel({
             if (job.status === "complete" || job.status === "failed") {
               clearInterval(interval);
               resolve();
+            } else if (++ticks % 5 === 0) {
+              onRetryActive?.();
             }
           } catch (err) {
             clearInterval(interval);

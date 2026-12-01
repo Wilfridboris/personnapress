@@ -1,4 +1,5 @@
 # generated: 2026-06-14
+# last_updated: 2026-11-30  # 29-11-format-aware-approval-gate-preview-for-reel-and-video-format backlog -> done (playable format-aware Approval Gate preview for every video format: VideoPreviewPlayer (native video, controls, playsInline, preload metadata, no autoplay or loop, pauses whenever its pane takes no space, plain unplayable and could-not-load messages with an open-the-file link) and VideoFormatPreview (9:16 Reels and video Stories, natural frame for X, LinkedIn, Threads, text where the platform shows it, Instagram Feed line, LinkedIn video title from the new video_title payload field, publish_activity line, PublishReadiness); read-only stands alone, editable sits above the picker with a short verdict; Threads Carousel video items play in place; caption saves on blur and warns on unload; post-formats refreshed when a publish or retry starts; epic-29 -> done)
 # last_updated: 2026-11-30  # 29-10-publish-threads-video-and-carousel backlog -> done ((threads, video) and (threads, carousel) selectable and publishable: thin Threads calls (VIDEO container, carousel items IMAGE or VIDEO, CAROUSEL parent, status, threads_publish) with the token in the form body (header auth undocumented); one registered step per pair; one readiness wait over every carousel item, then the parent and its wait; mixed image and video ordered selection (MIXED_MEDIA_PAIRS, THREADS_CAROUSEL_RANGE in MEDIA_COUNT_RANGES); per-item video fit and JPG or PNG image check at approval and in the gate; plain error mapping; MediaItemsManager mixed mode with Campaign videos; neutral video tile in the preview; Threads docs re-checked 2026-11-30, no new scope)
 # last_updated: 2026-11-30  # 29-9-publish-linkedin-native-video backlog -> done ((linkedin, video) selectable and publishable, the second PUSH format: thin Videos API initializeUpload, part PUT with ETag (no token sent, linkedin.com host only), finalizeUpload, status, rest/posts content.media; one registered step init/upload/finalize/ready/post; documented 4 MB part layout checked at init; upload URLs and token sealed (encrypted) in the init ref, ETags carried to finalize in the upload ref; split fingerprint; rebuild on expired or refused upload URLs, failed processing and timeout; member and organization authors with the Community Management message; seeded from linkedin_post; LegVideoPicker with Post text in the LinkedIn section; LinkedIn docs re-checked 2026-11-30, no new scope)
 # last_updated: 2026-11-30  # 29-8-publish-x-video backlog -> done ((x, video) selectable and publishable, the first PUSH format: thin X v2 initialize, append one segment, finalize, STATUS; one registered step init/upload (chunked_upload, push_upload INDEX protocol, 4 MiB segments)/finalize/ready (STATUS only when finalize returned processing_info, check_after_secs as the retry hint)/post (non_idempotent); upload fingerprint on account and video, post fingerprint adds the text; 23h stale upload rebuild, dead media dropped; 403 scope refusal reads as reconnect X; VideoContent (Reel shape) schema v6 seeded from x_post; LegVideoPicker with Post text in the X section; processing percent on the status line; X docs re-checked 2026-11-30, media.write already requested, no new scope)
@@ -458,7 +459,7 @@ development_status:
   epic-28-retrospective: done
 
   # Epic 29: Video Upload and Video Formats (Rich-Media Publishing Phase 3). Per epics-rich-media-publishing.md. User-uploaded video (no render); constraint-map + durable processing-aware job first (29-1..29-3), then thin format adapters. OQ-7 phase-gate.
-  epic-29: in-progress
+  epic-29: done
   29-1-enumerate-per-platform-video-constraints-and-build-the-share: done
   29-2-upload-validate-host-and-retain-a-user-provided-video-asset: done
   29-3-durable-processing-aware-video-publish-job: done
@@ -469,7 +470,7 @@ development_status:
   29-8-publish-x-video: done
   29-9-publish-linkedin-native-video: done
   29-10-publish-threads-video-and-carousel: done
-  29-11-format-aware-approval-gate-preview-for-reel-and-video-format: backlog
+  29-11-format-aware-approval-gate-preview-for-reel-and-video-format: done
 
   # Epic 30: Published-State Migration and Analytics Repoint (Rich-Media Publishing). Per epics-rich-media-publishing.md. Retires PublishedPost via expand/contract; repoints analytics readers -- touches Epic 24/25 subsystem. Sequenced LAST as risk boundary; 30-4 drop gated on Epic 27 drift metric ~zero.
   epic-30: backlog

@@ -337,6 +337,8 @@ export interface CampaignPostFormatState {
   document?: DocumentRenderInfo | null;
   /** Durable video publish state (Story 29.3); null when there is nothing to report. */
   publish_activity?: PublishActivity | null;
+  /** The media title a LinkedIn Video leg will send (Story 29.11); null for every other leg. */
+  video_title?: string | null;
 }
 
 /** Where a leg's durable video publish stands (Story 29.3). */

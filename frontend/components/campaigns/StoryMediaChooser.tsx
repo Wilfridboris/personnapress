@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { Film, ImageIcon, Info } from "lucide-react";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
+import { VideoFormatPreview } from "@/components/campaigns/VideoFormatPreview";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { cn } from "@/lib/utils";
@@ -28,7 +29,9 @@ interface StoryMediaChooserProps {
  * holds an image and a video together. The choice opens on the type of the
  * saved item, and again whenever the saved item changes. Video rules from the
  * API show in the Video panel only (while a video is chosen, or while one is
- * being chosen), never next to a chosen image.
+ * being chosen), never next to a chosen image. A chosen video shows the
+ * playable preview (Story 29.11): above the picker while editable, alone when
+ * read-only.
  */
 export function StoryMediaChooser({ campaignId, platform, platformLabel, formatState, readOnly }: StoryMediaChooserProps) {
   const editable = !readOnly && !formatState.locked;
@@ -79,15 +82,17 @@ export function StoryMediaChooser({ campaignId, platform, platformLabel, formatS
 
   if (!editable) {
     if (selectedType === "video") {
+      // Story 29.11: the playable 9:16 preview stands alone, with every check.
       return (
-        <LegVideoPicker
-          campaignId={campaignId}
-          platform={platform}
-          platformLabel={platformLabel}
-          formatState={formatState}
-          readOnly
-          withCaption={false}
-        />
+        <div data-story-media={platform}>
+          <VideoFormatPreview
+            campaignId={campaignId}
+            platform={platform}
+            platformLabel={platformLabel}
+            formatState={formatState}
+            checks="full"
+          />
+        </div>
       );
     }
     return (
@@ -149,6 +154,16 @@ export function StoryMediaChooser({ campaignId, platform, platformLabel, formatS
 
       {mode === "video" ? (
         <div className="space-y-4">
+          {selectedType === "video" ? (
+            // Story 29.11: the playable preview with a short verdict; the picker below lists the checks.
+            <VideoFormatPreview
+              campaignId={campaignId}
+              platform={platform}
+              platformLabel={platformLabel}
+              formatState={formatState}
+              checks="summary"
+            />
+          ) : null}
           {showVideoRules && rules.length > 0 ? (
             <div className="border border-border p-3">
               <p className="text-xs font-mono uppercase tracking-widest text-graphite mb-1">

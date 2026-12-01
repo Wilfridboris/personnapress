@@ -168,9 +168,24 @@ describe("StoryMediaChooser (Story 29.5)", () => {
 
   it("is read-only at the Approval Gate", async () => {
     renderChooser(storyLeg({ media_refs: ["v1"] }), true);
-    expect(await screen.findByText("v1.mp4")).toBeInTheDocument();
+    // Story 29.11: the playable 9:16 preview stands alone, with no caption.
+    const player = await screen.findByLabelText("Instagram Story video: v1.mp4");
+    expect(player.tagName).toBe("VIDEO");
+    expect(player.closest("[data-preview-frame='vertical']")).not.toBeNull();
+    expect(screen.getByRole("region", { name: "Instagram Story preview" })).toBeInTheDocument();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.queryByLabelText("Caption")).toBeNull();
+  });
+
+  it("shows the playable preview with a short verdict above the picker for a saved video (Story 29.11)", async () => {
+    renderChooser(storyLeg({ media_refs: ["v1"] }), false);
+    const player = await screen.findByLabelText("Instagram Story video: v1.mp4");
+    const region = screen.getByRole("region", { name: "Instagram Story preview" });
+    expect(region).toContainElement(player);
+    // Summary: the hint above already says a Story shows no caption.
+    expect(region.textContent).not.toMatch(/show no caption/);
+    const picker = document.querySelector("[data-leg-video='instagram']") as HTMLElement;
+    expect(region.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("read-only image Story shows the full preview", async () => {

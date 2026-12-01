@@ -661,6 +661,9 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
       if (connectedSelected.length > 0) {
         const { job_id } = await campaignsApi.publishNow(campaign.id, connectedSelected);
         setActiveJobId(job_id);
+        // Story 29.11 (29.3 deferral): refresh the leg states as the publish
+        // starts, so the video status line and its polling begin at once.
+        invalidatePublishViews();
       } else {
         setIsPublishing(false);
         if (headlessSelected) {
@@ -676,7 +679,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
       }
       setIsPublishing(false);
     }
-  }, [campaign.id, selectedPlatforms, availablePlatforms, router, addToast, showUpgradePrompt]);
+  }, [campaign.id, selectedPlatforms, availablePlatforms, router, addToast, showUpgradePrompt, invalidatePublishViews]);
 
   const handleConfirmGitHubPublish = useCallback(async () => {
     setIsGitHubPublishing(true);
@@ -788,9 +791,17 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   // Poll regular publish job every 2s while in-flight
   useEffect(() => {
     if (!activeJobId) return;
+    let ticks = 0;
     const interval = setInterval(async () => {
       try {
         const job = await jobsApi.get(activeJobId);
+        ticks += 1;
+        // Story 29.11: while the job runs, refresh the leg states every 10 s,
+        // so a video leg's status line (and its own polling) shows up as soon
+        // as the worker reaches it, not only when the job ends.
+        if (job.status !== "complete" && job.status !== "failed" && ticks % 5 === 0) {
+          void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
+        }
         if (job.status === "complete") {
           clearInterval(interval);
           setIsPublishing(false);
@@ -832,7 +843,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
       }
     }, 2000);
     return () => clearInterval(interval);
-  }, [activeJobId, router, addToast, invalidatePublishViews]);
+  }, [activeJobId, router, addToast, invalidatePublishViews, queryClient, campaign.id]);
 
   // Poll GitHub publish job every 2s while in-flight
   useEffect(() => {

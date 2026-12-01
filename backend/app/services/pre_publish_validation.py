@@ -595,6 +595,47 @@ async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
         return False
 
 
+async def leg_video_title(db: AsyncSession, campaign_id, row) -> str | None:
+    """The media title a LinkedIn Video leg will send (Story 29.11), else None.
+
+    The Approval Gate preview shows it next to the video. It uses the same
+    rule as the publisher (``publishing.linkedin_video_title``: the Campaign
+    title, else the chosen file name without its extension), so the preview
+    never shows a title that differs from the one sent. Any lookup failure
+    reads as None (the preview then says the title is the campaign title).
+    """
+    if row is None:
+        return None
+    try:
+        platform = row.platform.value if hasattr(row.platform, "value") else row.platform
+        fmt = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+        if platform != "linkedin" or fmt != PostFormat.video.value:
+            return None
+        from app.db.repositories.campaigns import get_campaign
+        from app.services.publishing import linkedin_video_title
+
+        campaign = await get_campaign(db, campaign_id)
+        if campaign is None:
+            return None
+        item = None
+        if not str(getattr(campaign, "title", "") or "").strip():
+            # The file name is needed only when the Campaign has no title.
+            refs = row.media_refs if isinstance(row.media_refs, list) else []
+            if len(refs) == 1:
+                try:
+                    ref_id = uuid.UUID(str(refs[0]))
+                except (TypeError, ValueError):
+                    ref_id = None
+                if ref_id is not None:
+                    items = await get_media_items_by_ids(db, campaign_id, [ref_id])
+                    item = items[0] if items else None
+        title = linkedin_video_title(campaign, item)
+        return title or None
+    except Exception:
+        logger.warning("LinkedIn video title lookup failed campaign=%s", campaign_id, exc_info=True)
+        return None
+
+
 _EXTENSION_LABELS = {"png": "PNG", "webp": "WEBP", "gif": "GIF", "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}
 
 

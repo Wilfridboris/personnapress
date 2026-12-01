@@ -257,7 +257,7 @@ describe("MediaFormatPreview, Threads Carousel (Story 29.10)", () => {
     } as never);
   });
 
-  it("shows an image item and a neutral video tile with the file name and length", () => {
+  it("shows an image item and plays a video item in place (Story 29.11)", () => {
     const threads = state({
       platform: "threads",
       media_refs: ["a", "v1"],
@@ -270,9 +270,13 @@ describe("MediaFormatPreview, Threads Carousel (Story 29.10)", () => {
     expect(screen.getByText("Threads text")).toBeInTheDocument();
     expect(screen.getByText("Threads does not show a caption on each item.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Next item" }));
-    expect(viewer).toHaveTextContent("launch.mp4");
-    expect(viewer).toHaveTextContent("Video, 42 seconds");
+    const player = within(viewer).getByLabelText("Threads Carousel item 2 of 2, video: launch.mp4");
+    expect(player.tagName).toBe("VIDEO");
+    expect(viewer).toHaveTextContent("42 seconds");
     expect(viewer).toHaveTextContent("Note (not published)");
-    expect(within(viewer).getByRole("img", { name: "Item 2 of 2: video launch.mp4, 42 seconds" })).toBeInTheDocument();
+    // Only the current slide is rendered, so only its video is loaded.
+    expect(viewer.querySelectorAll("video")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Previous item" }));
+    expect(viewer.querySelectorAll("video")).toHaveLength(0);
   });
 });

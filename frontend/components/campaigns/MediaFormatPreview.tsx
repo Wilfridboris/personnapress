@@ -1,14 +1,14 @@
 "use client";
 
-import { Film, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
-import { formatLength } from "@/components/campaigns/CampaignVideoPanel";
+import { VideoPreviewPlayer } from "@/components/campaigns/VideoPreviewPlayer";
 import { takesMixedMedia } from "@/lib/types";
 import { SlideViewer } from "@/components/campaigns/SlideViewer";
 import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
-import type { CampaignPostFormatState, CarouselContent, MediaItem, VideoAsset } from "@/lib/types";
+import type { CampaignPostFormatState, CarouselContent, MediaItem } from "@/lib/types";
 
 const FORMAT_NAMES: Record<string, string> = {
   carousel: "Carousel",
@@ -63,30 +63,6 @@ function Missing({ className, pool }: { className?: string; pool: PoolState }) {
   );
 }
 
-/**
- * A neutral tile for a video item (Story 29.10): file name and length only.
- * The playable video preview is Story 29.11.
- */
-function VideoTile({ video, label, className }: { video: VideoAsset; label: string; className?: string }) {
-  const length = video.metadata?.duration_seconds ? formatLength(video.metadata.duration_seconds) : null;
-  const name = video.filename || "Video";
-  return (
-    <span
-      role="img"
-      aria-label={`${label}: video ${name}${length ? `, ${length}` : ""}`}
-      className={cn(
-        "flex flex-col items-center justify-center gap-2 border border-border bg-paper text-center p-3",
-        className,
-      )}
-      data-preview-video={video.id}
-    >
-      <Film className="size-6 text-ink" aria-hidden="true" />
-      <span className="text-sm font-medium text-ink break-all">{video.filename || "Video"}</span>
-      <span className="text-xs font-mono text-graphite">{length ? `Video, ${length}` : "Video"}</span>
-    </span>
-  );
-}
-
 function CaptionBlock({ label, text, empty }: { label: string; text: string; empty: string }) {
   return (
     <div className="min-w-0">
@@ -118,8 +94,9 @@ export function MediaFormatPreview({
   const { data: poolData, isLoading, isError } = useCampaignMediaItems(campaignId);
   const pool: PoolState = isLoading ? "loading" : isError ? "error" : "ready";
   const poolById = new Map((poolData?.items ?? []).map((item) => [item.id, item]));
-  // Story 29.10: a Threads Carousel mixes images and videos. A video item shows
-  // a neutral tile (name and length) until the playable preview of Story 29.11.
+  // Story 29.10: a Threads Carousel mixes images and videos. A video item plays
+  // in place (Story 29.11); only the current slide is rendered, so only its
+  // video is loaded.
   const mixed = takesMixedMedia(platform, formatState.post_format);
   const { data: videoData, isLoading: isVideosLoading, isError: isVideosError } = useCampaignVideos(
     campaignId,
@@ -165,7 +142,14 @@ export function MediaFormatPreview({
             return (
               <figure className="border border-ink bg-white shadow-[4px_4px_0px_#111111]">
                 {video ? (
-                  <VideoTile video={video} label={`Item ${i + 1} of ${total}`} className="w-full aspect-square" />
+                  <div className="bg-paper p-3">
+                    <VideoPreviewPlayer
+                      key={`${i}-${video.id}`}
+                      video={video}
+                      frame="natural"
+                      label={`${formatTitle} item ${i + 1} of ${total}, video: ${video.filename || "campaign video"}`}
+                    />
+                  </div>
                 ) : image.item ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img

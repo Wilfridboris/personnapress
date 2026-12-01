@@ -87,6 +87,7 @@ from app.services.post_formats import (
     platform_display_name,
 )
 from app.services.pre_publish_validation import (
+    leg_video_title,
     media_file_violations,
     media_file_warnings,
     selected_item_is_video,
@@ -817,6 +818,7 @@ def build_post_format_state(
     extra_messages: Optional[list[str]] = None,
     extra_warnings: Optional[list[str]] = None,
     selected_is_video: bool = False,
+    video_title: Optional[str] = None,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
 
@@ -870,6 +872,7 @@ def build_post_format_state(
         ],
         document=document,
         publish_activity=publish_activity(row, selected_is_video=selected_is_video),
+        video_title=video_title,
     )
 
 
@@ -931,6 +934,7 @@ async def get_campaign_post_formats(
                 extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
                 extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
                 selected_is_video=await selected_item_is_video(db, campaign_id, row),
+                video_title=await leg_video_title(db, campaign_id, row),
             )
         )
 
@@ -1097,6 +1101,7 @@ async def set_campaign_post_format(
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
+        video_title=await leg_video_title(db, campaign_id, row),
     )
 
 
@@ -1264,4 +1269,5 @@ async def regenerate_campaign_document(
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
+        video_title=await leg_video_title(db, campaign_id, row),
     )

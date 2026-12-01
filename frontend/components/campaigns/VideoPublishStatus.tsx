@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, Clock, Upload, XCircle } from "lucide-react";
+import { isSingleVideoPostFormat } from "@/lib/types";
 import type { CampaignPostFormatState, PublishActivity } from "@/lib/types";
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -73,6 +74,11 @@ function PhaseIcon({ phase }: { phase: string }) {
 
 interface VideoPublishStatusProps {
   formatStates: CampaignPostFormatState[];
+  /**
+   * Leave out single-video legs (Reel, Video): their playable preview shows
+   * the same line next to the video (Story 29.11), so it is never shown twice.
+   */
+  skipPreviewedLegs?: boolean;
 }
 
 /**
@@ -82,8 +88,10 @@ interface VideoPublishStatusProps {
  * uses a native progress element. Status is given by text and icon, never by
  * color alone.
  */
-export function VideoPublishStatus({ formatStates }: VideoPublishStatusProps) {
-  const rows = formatStates.filter((post) => post.publish_activity);
+export function VideoPublishStatus({ formatStates, skipPreviewedLegs = false }: VideoPublishStatusProps) {
+  const rows = formatStates.filter(
+    (post) => post.publish_activity && !(skipPreviewedLegs && isSingleVideoPostFormat(post.post_format)),
+  );
   if (rows.length === 0) return null;
   return (
     <section aria-label="Video publishing status" data-video-publish-status className="space-y-2">

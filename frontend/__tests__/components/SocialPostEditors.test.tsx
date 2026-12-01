@@ -64,6 +64,11 @@ vi.mock("@/components/campaigns/LegVideoPicker", () => ({
     </div>
   ),
 }));
+vi.mock("@/components/campaigns/VideoFormatPreview", () => ({
+  VideoFormatPreview: ({ platform, checks }: { platform: string; checks?: string }) => (
+    <div data-testid={`video-preview-${platform}`}>video preview {platform} {checks}</div>
+  ),
+}));
 vi.mock("@/components/campaigns/MediaFormatPreview", () => ({
   MediaFormatPreview: ({ platform, checks }: { platform: string; checks?: string }) => (
     <div data-testid={`media-preview-${platform}`}>media preview {platform} {checks}</div>
@@ -707,7 +712,9 @@ describe("SocialPostEditors", () => {
       unmount();
 
       renderEditors({ readOnly: true, metaContext: { threads: true } });
-      expect(await screen.findByTestId("leg-video-threads")).toHaveTextContent("read-only");
+      // Story 29.11: read-only, the playable preview stands alone with every check.
+      expect(await screen.findByTestId("video-preview-threads")).toHaveTextContent("full");
+      expect(screen.queryByTestId("leg-video-threads")).toBeNull();
     });
 
     it("renders the media section for a Threads Carousel (Story 29.10)", async () => {
@@ -819,12 +826,19 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "reel" }) as never);
       const { unmount } = renderEditors({ metaContext: { instagram: true } });
       expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("editable");
+      // Story 29.11: the preview gives a short verdict above the editable picker.
+      const preview = screen.getByTestId("video-preview-instagram");
+      expect(preview).toHaveTextContent("summary");
+      expect(preview.compareDocumentPosition(screen.getByTestId("leg-video-instagram")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(preview.closest("[data-social-section='instagram']")).not.toBeNull();
       expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
       expect(screen.queryByTestId("media-manager-instagram")).toBeNull();
       unmount();
 
       renderEditors({ metaContext: { instagram: true }, readOnly: true });
-      expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("read-only");
+      // Story 29.11: read-only, the playable preview stands alone with every check.
+      expect(await screen.findByTestId("video-preview-instagram")).toHaveTextContent("full");
+      expect(screen.queryByTestId("leg-video-instagram")).toBeNull();
       expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
     });
 
@@ -841,7 +855,9 @@ describe("SocialPostEditors", () => {
       unmount();
 
       renderEditors({ readOnly: true });
-      expect(await screen.findByTestId("leg-video-x")).toHaveTextContent("read-only");
+      // Story 29.11: read-only, the playable preview stands alone with every check.
+      expect(await screen.findByTestId("video-preview-x")).toHaveTextContent("full");
+      expect(screen.queryByTestId("leg-video-x")).toBeNull();
     });
 
     it("renders the leg video picker for a LinkedIn Video post with post text and no Feed choice (Story 29.9)", async () => {
@@ -854,11 +870,14 @@ describe("SocialPostEditors", () => {
       expect(picker.closest("[data-social-section='linkedin']")).not.toBeNull();
       expect(screen.queryByLabelText("LinkedIn post content")).toBeNull();
       expect(screen.queryByTestId("media-manager-linkedin")).toBeNull();
-      expect(screen.getByText("LinkedIn shows the campaign title as the video title.")).toBeInTheDocument();
+      // Story 29.11: the preview shows the real title, so the old note is gone.
+      expect(screen.queryByText("LinkedIn shows the campaign title as the video title.")).toBeNull();
       unmount();
 
       renderEditors({ readOnly: true });
-      expect(await screen.findByTestId("leg-video-linkedin")).toHaveTextContent("read-only");
+      // Story 29.11: read-only, the playable preview stands alone with every check.
+      expect(await screen.findByTestId("video-preview-linkedin")).toHaveTextContent("full");
+      expect(screen.queryByTestId("leg-video-linkedin")).toBeNull();
     });
 
     it("renders the Story image-or-video chooser for an Instagram Story (Story 29.5)", async () => {
@@ -1011,7 +1030,9 @@ describe("SocialPostEditors", () => {
       unmount();
 
       renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
-      expect(await screen.findByTestId("leg-video-facebook_page")).toHaveTextContent("read-only");
+      // Story 29.11: read-only, the playable preview stands alone with every check.
+      expect(await screen.findByTestId("video-preview-facebook_page")).toHaveTextContent("full");
+      expect(screen.queryByTestId("leg-video-facebook_page")).toBeNull();
       expect(screen.queryByLabelText("Facebook post content")).toBeNull();
     });
   });

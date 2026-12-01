@@ -682,4 +682,20 @@ describe("ApprovalPanel — readiness refresh after publish (FN-7)", () => {
     );
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaign-media-items", "campaign-123"] });
   }, 10000);
+
+  it("refreshes the leg states as soon as a publish starts (Story 29.11)", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    function Seeded({ children }: { children: React.ReactNode }) {
+      return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    }
+    mockPublishNow.mockResolvedValueOnce({ job_id: "job-start" });
+    // The job never settles here, so only the start-of-publish refresh can match.
+    mockJobGet.mockResolvedValue({ status: "running", error_details: null });
+
+    render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper: Seeded });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /publish now/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /publish now/i }));
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: postFormatsKey("campaign-123") }));
+  });
 });
