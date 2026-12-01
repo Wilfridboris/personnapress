@@ -648,3 +648,29 @@ So that a few users cannot queue unbounded cloud work.
 **Given** a global safety cap
 **When** total running cloud jobs reach it
 **Then** new jobs wait in the queue and the operator-facing health check shows it
+
+### Story 33.0: Shared publisher template (do this first in phase 2, before Epic 32)
+
+As the engineering owner,
+I want every format publisher built from one shared template,
+So that a guard added once applies to all formats and new platforms do not copy a five-thousand-line pattern.
+
+Recorded 2026-11-30 from the Epic 28 and Epic 29 retrospectives: `publishing.py` grew from 1,613 to 5,982 lines across the two epics, and both high-severity defects found in the Epic 29 retrospective were guards present on one path and missing on its siblings.
+
+**Acceptance Criteria:**
+
+**Given** the format publishers built in Epics 27 to 29
+**When** this story lands
+**Then** the shared sequence (lock the leg first, stamp an already recorded post, validate, resolve media, build fingerprinted steps, run the resumable engine, capture the result, map errors to plain messages) lives in one template, and each format supplies only its plan, its thin integration calls and its error mapping
+
+**Given** the two dispatcher chains (`dispatch_publish` and `dispatch_publish_for_platform`)
+**When** refactored
+**Then** there is one routing table keyed by platform and post format, used by both, with one-active-format semantics in one place
+
+**Given** behaviour
+**When** the refactor is complete
+**Then** every existing publisher test passes unchanged in meaning, no user-visible behaviour changes, and the modules are split by platform so no single file holds more than one platform's publishers
+
+**Given** Epic 32
+**When** TikTok and YouTube publishers are added afterwards
+**Then** each is a plan plus thin calls registered in the routing table, with no copy of the shared sequence

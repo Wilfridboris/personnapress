@@ -509,6 +509,7 @@ development_status:
 
   # Epic 33: Platform Scaling (phase 2). Per epics-video-clipping.md
   epic-33: backlog
+  33-0-shared-publisher-template: backlog
   33-1-separate-worker-process-with-a-durable-job-queue: backlog
   33-2-cloudflare-r2-for-video-and-recording-files: backlog
   33-3-per-plan-concurrency-limits-for-cloud-jobs: backlog
