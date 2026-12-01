@@ -86,7 +86,12 @@ from app.services.post_formats import (
     selection_media_types,
     platform_display_name,
 )
-from app.services.pre_publish_validation import media_file_violations, media_file_warnings, validate_post
+from app.services.pre_publish_validation import (
+    media_file_violations,
+    media_file_warnings,
+    selected_item_is_video,
+    validate_post,
+)
 
 _logger = logging.getLogger(__name__)
 from app.services.publishing import resolve_platform_text
@@ -811,8 +816,12 @@ def build_post_format_state(
     include_validation: bool = True,
     extra_messages: Optional[list[str]] = None,
     extra_warnings: Optional[list[str]] = None,
+    selected_is_video: bool = False,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
+
+    ``selected_is_video`` (Story 29.7, from ``selected_item_is_video``) lets
+    the status line treat a published or failed video Story as a video publish.
 
     Shared by the GET and PATCH post-format routes and the media selection
     route (Story 28.2), so every response carries the same media_refs,
@@ -860,7 +869,7 @@ def build_post_format_state(
             fmt.value for fmt in options if is_format_publishable(platform, fmt.value)
         ],
         document=document,
-        publish_activity=publish_activity(row),
+        publish_activity=publish_activity(row, selected_is_video=selected_is_video),
     )
 
 
@@ -921,6 +930,7 @@ async def get_campaign_post_formats(
                 platform, options, row, job_id=job_id,
                 extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
                 extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
+                selected_is_video=await selected_item_is_video(db, campaign_id, row),
             )
         )
 
@@ -1086,6 +1096,7 @@ async def set_campaign_post_format(
         platform, options, row, job_id=job_id,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
+        selected_is_video=await selected_item_is_video(db, campaign_id, row),
     )
 
 
@@ -1252,4 +1263,5 @@ async def regenerate_campaign_document(
         platform, options, row, job_id=job_id,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, row),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
+        selected_is_video=await selected_item_is_video(db, campaign_id, row),
     )

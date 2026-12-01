@@ -420,8 +420,12 @@ async def test_instagram_reconcile_reads_the_container_status():
         AsyncMock(side_effect=PlatformError("instagram", 500, "e")),
     ):
         assert await reconcile(action="publish", access_token="t", creation_id="c1") is None
-    for platform, fmt in [("x", PostFormat.poll), ("linkedin", PostFormat.document), ("facebook_page", PostFormat.story)]:
+    for platform, fmt in [("x", PostFormat.poll), ("linkedin", PostFormat.document)]:
         assert resolve_reconcile(platform, fmt) is None
+    # Story 29.7: the Facebook Story reconciles its video finish only; the
+    # 28.7 photo publish still cannot be reconciled.
+    fb_story = resolve_reconcile("facebook_page", PostFormat.story)
+    assert await fb_story(action="publish", access_token="t", photo_id="p1") is None
 
 
 # --- Repository statements ----------------------------------------------------

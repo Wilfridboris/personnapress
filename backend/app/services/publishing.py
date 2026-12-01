@@ -2551,9 +2551,13 @@ _FB_STORY_STEP_PREFIX = "fb_story_"
 _FB_STORY_PUBLISH_PREFIX = "fb_story_publish_"
 _FB_STORY_PHOTO_REUSE_WINDOW = timedelta(hours=23)
 
-_FB_STORY_IMAGE_MISSING = "The image in this Facebook Story is no longer available."
-_FB_STORY_NOT_IMAGE = "A Facebook Story can only include an image."
-_FB_STORY_COUNT = "A Facebook Story needs exactly one image."
+# Story 29.7: a Facebook Story holds one image or one video, so the image
+# path's reasons name both (a deleted item can no longer tell which it was).
+_FB_STORY_IMAGE_MISSING = (
+    "The image or video in this Facebook Story is no longer available. Choose an image or a video again."
+)
+_FB_STORY_NOT_IMAGE = "A Facebook Story takes one image or one video."
+_FB_STORY_COUNT = "A Facebook Story needs exactly one image or one video."
 _FB_STORY_UNEXPECTED = "Facebook Story publishing failed unexpectedly. Try publishing again."
 _FB_STORY_FORMAT_CHANGED = "This Facebook post is no longer a Story. Review it and publish again."
 _FB_STORY_EXPIRED = "Facebook Page connection expired. Reconnect it in Connections, then publish again."
@@ -2631,10 +2635,20 @@ def prune_facebook_story_progress(progress: list, plan_names: set[str], now: dat
     )
 
 
-def _facebook_story_permalink_resolver(page_id: str, access_token: str):
-    """Permalink resolver reading the Story's ``url`` from ``/{page-id}/stories`` (Story 28.7)."""
+def _facebook_story_permalink_resolver(page_id: str, access_token: str, *, match_media_id: bool = False):
+    """Permalink resolver reading the Story's ``url`` from ``/{page-id}/stories`` (Story 28.7).
+
+    ``match_media_id`` (Story 29.7): a video Story recorded by its video id
+    also matches the entry's ``media_id``.
+    """
 
     async def _resolve(post_id: str) -> Optional[str]:
+        if not page_id:
+            return None
+        if match_media_id:
+            return await meta_integration.fetch_facebook_story_url(
+                page_id, access_token, post_id, match_media_id=True
+            )
         return await meta_integration.fetch_facebook_story_url(page_id, access_token, post_id)
 
     return _resolve
@@ -2690,6 +2704,36 @@ async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story
         return "already_published"
     content = source.content or {}
     media_refs = list(source.media_refs or [])
+
+    # Story 29.7: a leg can now switch between an image and a video, so a Story
+    # already recorded on THIS Page (image or video, any plan) is stamped before
+    # any validation (FN-10). Without a Page id nothing is stamped: a Story on
+    # another Page must never mark this leg published, and the connection
+    # check below reports the missing Page instead.
+    stamp_page_id = creds.get("page_id")
+    if stamp_page_id and await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt,
+        post_prefix=f"{_FB_STORY_PUBLISH_PREFIX}{_facebook_page_tag(stamp_page_id)}_", require_ref=True,
+        permalink_resolver=_facebook_story_permalink_resolver(
+            stamp_page_id, creds.get("page_access_token", ""), match_media_id=True
+        ),
+    ):
+        return "already_published"
+
+    try:
+        is_video = await _selected_item_is_video(db, campaign, media_refs)
+    except Exception as exc:
+        logger.error(
+            "Facebook Story media lookup failed campaign=%s: %s", campaign.id, str(exc)[:200], exc_info=True,
+        )
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=_FB_STORY_UNEXPECTED
+        )
+        return _FB_STORY_UNEXPECTED
+    if is_video:
+        # Story 29.7: the same ``story`` key, told apart by the selected item's
+        # media type. The video Story runs the upload-session flow of 29.6.
+        return await _publish_facebook_video_story(db, campaign, creds, source)
 
     guard = await _reject_if_invalid(
         db, campaign, fmt, content, platform=platform, media_refs=media_refs
@@ -2783,6 +2827,209 @@ async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story
     except Exception as exc:
         logger.error(
             "Facebook Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
+            exc_info=True,
+        )
+        return await _fail(_FB_STORY_UNEXPECTED)
+
+
+# Facebook Page video Story (Story 29.7). The upload-session flow of the Page
+# Stories guide (start, hosted ``file_url`` upload, status wait, finish), the
+# 29.6 Reel shape. The video steps share the ``fb_story_`` prefix and the
+# publish step shares ``fb_story_publish_{page_tag}_``, so a Story recorded for
+# either media type is stamped, never posted twice; the fingerprint carries a
+# ``video`` marker, so an image plan never resumes onto a video one.
+_FB_STORY_VIDEO_STEP_PREFIX = "fb_story_video_"
+_FB_VIDEO_STORY_MISSING = "The video in this Facebook Story is no longer available. Choose a video again."
+_FB_VIDEO_STORY_NOT_VIDEO = "This Facebook Story no longer holds a video. Review it and publish again."
+_FB_VIDEO_STORY_NOT_READY = (
+    "The video for this Facebook Story is not ready yet. Wait until the upload is checked, then publish."
+)
+_FB_VIDEO_STORY_NO_CONNECTION = (
+    "The Facebook Page connection is missing details PersonnaPress needs to publish. "
+    "Reconnect Facebook in Connections, then publish again."
+)
+_FB_VIDEO_STORY_UNREACHABLE = "PersonnaPress could not reach Facebook to publish this Story. Try publishing again."
+
+
+def _facebook_video_story_fingerprint(media_id: str, video_url: str, page_id: str) -> str:
+    """Short stable hash of the Page and the one video (a Story sends no text)."""
+    hasher = hashlib.sha256()
+    hasher.update(f"video\x1d{page_id}\x1d{media_id}\x1f{video_url}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_facebook_video_story_step_calls(
+    *,
+    access_token: str,
+    page_id: str,
+    media_id: str,
+    video_url: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for a Facebook Page video Story (Story 29.7).
+
+    ``video_start`` (session, ref ``video_id``), ``video_upload`` (hosted
+    ``file_url``, fed the ``video_id``), the durable ``video_status`` wait
+    (``processing_wait``), then ``video_publish`` (``finish``, the only
+    ``non_idempotent`` step and the last one: it makes the Story visible). The
+    wait sits before finish, as for Reels: the guide treats the status read as
+    optional, but finish publishes at once and a video Facebook cannot process
+    (too low a resolution, for one) is reported by the status read, so waiting
+    first reports it before anything is posted. Tokens live only in kwargs.
+    """
+    fingerprint = _facebook_video_story_fingerprint(media_id, video_url, page_id)
+    tag = _facebook_page_tag(page_id)
+    base = {"access_token": access_token, "page_id": page_id}
+    start = f"{_FB_STORY_VIDEO_STEP_PREFIX}start_{tag}_{fingerprint}"
+    return [
+        {"name": start, "kwargs": {**base, "action": "video_start"}},
+        {
+            "name": f"{_FB_STORY_VIDEO_STEP_PREFIX}upload_{tag}_{fingerprint}",
+            "kwargs": {**base, "action": "video_upload", "video_url": video_url},
+            "refs_from": {"video_id": start},
+        },
+        {
+            "name": f"{_FB_STORY_VIDEO_STEP_PREFIX}ready_{tag}_{fingerprint}",
+            "kwargs": {**base, "action": "video_status"},
+            "refs_from": {"video_id": start},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_FB_STORY_PUBLISH_PREFIX}{tag}_{fingerprint}",
+            "kwargs": {**base, "action": "video_publish"},
+            "refs_from": {"video_id": start},
+            "non_idempotent": True,
+        },
+    ]
+
+
+async def _discard_dead_facebook_video_story_session(db: AsyncSession, campaign) -> None:
+    """Drop a recorded video Story upload session Facebook reported dead (Story 29.7).
+
+    A retry with an unchanged selection then opens a new session. A recorded
+    publish is always kept. Best effort.
+    """
+    platform = Platform.facebook_page.value
+    fmt = PostFormat.story.value
+    try:
+        post = await get_campaign_post(db, campaign.id, platform, fmt)
+        meta = (post.meta if isinstance(post, CampaignPost) else None) or {}
+        progress = list(meta.get("publish_progress", []))
+        kept = [
+            record for record in progress
+            if not str(record.get("step", "")).startswith(_FB_STORY_VIDEO_STEP_PREFIX)
+        ]
+        if kept != progress:
+            await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=kept)
+    except Exception:
+        logger.warning("Could not drop a dead Facebook video Story session campaign=%s", campaign.id, exc_info=True)
+
+
+async def _publish_facebook_video_story(db: AsyncSession, campaign, creds: dict, source) -> str:
+    """Publish a Facebook Page video Story through the durable engine (Story 29.7).
+
+    Called by ``_publish_facebook_story`` with the LOCKED row when its one
+    selected item is a video, after it stamped any recorded Story publish on
+    this Page. The 29.6 Reel shape: re-check the business rules (one item, no
+    caption or text), check the connection, resolve the ready video, prune
+    stale or out-of-plan progress (sessions older than 23 hours are rebuilt),
+    and run ``run_resumable_publish``. The video's fit to the Story rules was
+    checked at approval and in the publish gate, never here at fire time (AD-9).
+
+    Returns ``"success"``, ``"processing"`` (the job continues later), another
+    engine token, or a plain failure reason after marking the leg ``failed``.
+    Writes ``campaign_posts`` only (the Story post id, its link, ``published``).
+    """
+    platform = Platform.facebook_page.value
+    fmt = PostFormat.story.value
+    access_token = creds.get("page_access_token", "")
+    page_id = creds.get("page_id")
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(
+        db, campaign, fmt, content, platform=platform, media_refs=media_refs
+    )
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(
+            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason
+        )
+        return reason
+
+    if not page_id or not access_token:
+        logger.warning("Facebook video Story blocked campaign=%s: connection details missing", campaign.id)
+        return await _fail(_FB_VIDEO_STORY_NO_CONNECTION)
+
+    try:
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_FB_VIDEO_STORY_MISSING,
+            not_video_reason=_FB_VIDEO_STORY_NOT_VIDEO,
+            not_ready_reason=_FB_VIDEO_STORY_NOT_READY,
+            count_reason=_FB_STORY_COUNT,
+        )
+        if missing is not None:
+            logger.warning("Facebook video Story blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+
+        step_calls = build_facebook_video_story_step_calls(
+            access_token=access_token, page_id=page_id, media_id=str(item.id), video_url=item.url,
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_facebook_story_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
+            )
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.story,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_facebook_story_permalink_resolver(page_id, access_token, match_media_id=True),
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except FacebookVideoProcessingError as pe:
+        logger.error("Facebook video Story publish failed campaign=%s: %s", campaign.id, pe.message)
+        if pe.session_dead:
+            await _discard_dead_facebook_video_story_session(db, campaign)
+        return await _fail(pe.message)
+    except FacebookVideoRefusedError as pe:
+        logger.error(
+            "Facebook video Story refused campaign=%s graph_code=%s: %s", campaign.id, pe.graph_code, pe.message
+        )
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError) as pe:
+        logger.error("Facebook video Story publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = _facebook_story_platform_reason(pe)
+        logger.error(
+            "Facebook video Story publish failed campaign=%s: status=%s %s",
+            campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        if pe.status_code in (400, 404, 410):
+            # A definite refusal of the upload or finish (an invalid or vanished
+            # session, for one): a retry opens a new session instead of reusing it.
+            await _discard_dead_facebook_video_story_session(db, campaign)
+        return await _fail(reason)
+    except httpx.TransportError as exc:
+        logger.error(
+            "Facebook video Story publish could not reach Meta campaign=%s: %s", campaign.id, type(exc).__name__
+        )
+        return await _fail(_FB_VIDEO_STORY_UNREACHABLE)
+    except Exception as exc:
+        logger.error(
+            "Facebook video Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
             exc_info=True,
         )
         return await _fail(_FB_STORY_UNEXPECTED)

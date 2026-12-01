@@ -80,7 +80,8 @@ describe("StoryMediaChooser (Story 29.5)", () => {
 
   it("knows which legs take an image or a video", () => {
     expect(takesImageOrVideo("instagram", "story")).toBe(true);
-    expect(takesImageOrVideo("facebook_page", "story")).toBe(false);
+    expect(takesImageOrVideo("facebook_page", "story")).toBe(true);
+    expect(takesImageOrVideo("facebook_page", "reel")).toBe(false);
     expect(takesImageOrVideo("instagram", "reel")).toBe(false);
   });
 
@@ -176,5 +177,28 @@ describe("StoryMediaChooser (Story 29.5)", () => {
     renderChooser(storyLeg({ media_refs: ["img1"] }), true);
     expect(await screen.findByTestId("image-preview")).toHaveTextContent("preview full");
     expect(screen.queryByRole("radio")).toBeNull();
+  });
+
+  it("serves a Facebook Story with Facebook labels and no caption (Story 29.7)", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const fbVideo = { ...video("v1"), fits: [{ platform: "facebook_page", post_format: "story", label: "Facebook Story", fits: true, messages: [], blocker: null }] } as VideoAsset;
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({ items: [fbVideo], upload_limits: {} as never, formats: [] });
+    render(
+      <QueryClientProvider client={client}>
+        <StoryMediaChooser
+          campaignId="c1"
+          platform="facebook_page"
+          platformLabel="Facebook"
+          formatState={storyLeg({ platform: "facebook_page", available_formats: ["feed", "story", "reel"], media_refs: ["v1"] })}
+          readOnly={false}
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("group", { name: "Media for this Facebook Story" })).toBeInTheDocument();
+    expect(await screen.findByText("Video rules for this Facebook Story")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Video" })).toBeChecked();
+    expect(screen.queryByLabelText("Caption")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(document.querySelector('[data-story-media="facebook_page"]')).not.toBeNull();
   });
 });

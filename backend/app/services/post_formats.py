@@ -55,12 +55,15 @@ SINGLE_VIDEO_PAIRS: frozenset[tuple[str, str]] = frozenset(
 # 29.5 adds the Instagram Story; 29.7 adds the Facebook Story. The publisher
 # branches on the selected item's ``media_type``.
 VIDEO_OR_IMAGE_PAIRS: frozenset[tuple[str, str]] = frozenset(
-    {(Platform.instagram.value, PostFormat.story.value)}
+    {
+        (Platform.instagram.value, PostFormat.story.value),
+        (Platform.facebook_page.value, PostFormat.story.value),
+    }
 )
 
 
 def is_video_or_image_format(platform: str, post_format) -> bool:
-    """True when the leg's one item may be an image or a video (an Instagram Story, Story 29.5)."""
+    """True when the leg's one item may be an image or a video (an Instagram or Facebook Story, 29.5 and 29.7)."""
     return (platform, _format_value(post_format)) in VIDEO_OR_IMAGE_PAIRS
 
 # Formats the dispatcher can actually publish today, per platform. Feed

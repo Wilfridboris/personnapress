@@ -175,8 +175,8 @@ MEDIA_TEXT_NOTES: dict[tuple[str, str], str] = {
         "The Story publishes the image or video only."
     ),
     ("facebook_page", "story"): (
-        "Facebook Stories do not show a caption or text on the image. "
-        "The Story publishes the image only."
+        "Facebook Stories do not show a caption or text. "
+        "The Story publishes the image or video only."
     ),
 }
 MEDIA_FORMATS_WITHOUT_TEXT: frozenset[tuple[str, str]] = frozenset(MEDIA_TEXT_NOTES)

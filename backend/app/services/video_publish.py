@@ -559,7 +559,17 @@ def _is_video_pair(platform: str, post_format: str) -> bool:
         return False
 
 
-def publish_activity(row) -> Optional[dict]:
+def _takes_video_pair(platform: str, post_format: str) -> bool:
+    """True for a pair whose selection may hold a video and that has video rules."""
+    from app.services.post_formats import takes_video
+
+    try:
+        return takes_video(platform, post_format) and video_constraints(platform, post_format) is not None
+    except Exception:  # pragma: no cover - defensive
+        return False
+
+
+def publish_activity(row, *, selected_is_video: bool = False) -> Optional[dict]:
     """Where a leg's durable publish stands, for the Approval Gate status line.
 
     ``uploading`` (with ``percent`` from the chunk checkpoint), ``processing``
@@ -567,6 +577,11 @@ def publish_activity(row) -> Optional[dict]:
     ``reason``), ``published``. None for a leg with nothing to report (no
     durable state, and not a video format that published or failed). Reads
     only the engine-owned meta keys: no token or URL can reach the payload.
+
+    ``selected_is_video`` (Story 29.7): the caller looked up the leg's one
+    selected item and found a video. A Story that takes an image or a video
+    then reads as a video publish too (the 24-hour "published" line and the
+    "failed" line), decided per selected item rather than per pair.
     """
     if row is None:
         return None
@@ -578,7 +593,10 @@ def publish_activity(row) -> Optional[dict]:
     checkpoint = meta.get("publish_checkpoint") if isinstance(meta.get("publish_checkpoint"), dict) else None
     timed_out = isinstance(meta.get("publish_timeout"), dict)
     failure = meta.get("publish_failure") if isinstance(meta.get("publish_failure"), dict) else {}
-    durable = bool(continuation or checkpoint or timed_out) or _is_video_pair(platform, post_format)
+    is_video = _is_video_pair(platform, post_format) or (
+        bool(selected_is_video) and _takes_video_pair(platform, post_format)
+    )
+    durable = bool(continuation or checkpoint or timed_out) or is_video
 
     if status == "failed":
         if not durable:
@@ -592,7 +610,7 @@ def publish_activity(row) -> Optional[dict]:
         }
     if status == "published":
         published_at = getattr(row, "published_at", None)
-        if not _is_video_pair(platform, post_format) or not isinstance(published_at, datetime):
+        if not is_video or not isinstance(published_at, datetime):
             return None
         stamp = published_at if published_at.tzinfo else published_at.replace(tzinfo=timezone.utc)
         if wall_now() - stamp.timestamp() > ACTIVITY_PUBLISHED_WINDOW_SECONDS:

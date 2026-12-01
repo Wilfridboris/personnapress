@@ -130,7 +130,7 @@ export function MediaFormatPreview({
         </div>
         {total > 1 && (
           <p className="text-sm text-ink text-pretty">
-            {total} images are selected. A Story publishes exactly one image.
+            {total} images are selected. A Story publishes exactly one image or one video.
           </p>
         )}
         {/* The editable manager below already shows the text note. */}
@@ -138,7 +138,7 @@ export function MediaFormatPreview({
           <p className="flex items-start gap-1.5 text-sm text-graphite text-pretty">
             <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
             {limits?.text_note ||
-              `${platformLabel} Stories show no caption. Only the image is published.`}
+              `${platformLabel} Stories show no caption. Only the image or video is published.`}
           </p>
         )}
       </div>

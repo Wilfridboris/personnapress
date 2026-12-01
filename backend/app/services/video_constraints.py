@@ -440,7 +440,8 @@ FACEBOOK_VIDEO_STORY = VideoConstraints(
     notes=(
         "The 10 MB limit on that page applies to photo Stories only; no video file size is stated "
         "(not documented by Meta); max_bytes is PersonnaPress's own upload cap (Story 29.6). "
-        "Complete for the constraint-map only: the video Story is not selectable until Story 29.7.",
+        "Selectable and publishable since Story 29.7 (the Page Stories guide also says a video "
+        "already used in a published post cannot be used for a Story).",
     ),
 )
 

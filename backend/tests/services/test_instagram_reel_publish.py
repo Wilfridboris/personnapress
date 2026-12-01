@@ -616,9 +616,9 @@ def test_reel_is_selectable_publishable_and_complete():
     assert is_single_video_format("instagram", PostFormat.reel)
     assert selection_media_types("instagram", "reel") == frozenset({"video"})
     assert selection_media_types("instagram", "carousel") == frozenset({"image"})
-    # Story 29.5: an Instagram Story takes an image or a video; Facebook's waits for 29.7.
+    # Stories 29.5 and 29.7: an Instagram or Facebook Story takes an image or a video.
     assert takes_video("instagram", "reel") and takes_video("instagram", "story")
-    assert not takes_video("facebook_page", "story")
+    assert takes_video("facebook_page", "story")
 
 
 def test_reel_content_schema_defaults_share_to_feed():

@@ -859,10 +859,10 @@ def test_reel_is_selectable_publishable_and_complete_video_story_is_not():
     assert is_single_video_format("facebook_page", "reel")
     assert selection_media_types("facebook_page", "reel") == frozenset({"video"})
     assert media_post_subject("facebook_page", "reel") == "A Facebook Reel"
-    # Story 29.7 owns the Facebook video Story: its entry is complete but a
-    # Facebook Story still takes an image only.
+    # Story 29.7: the Facebook Story's video entry is complete and the Story
+    # takes an image or a video.
     assert video_format_blocker("facebook_page", "story") is None
-    assert not takes_video("facebook_page", "story")
+    assert takes_video("facebook_page", "story")
 
 
 def _gate_db(pool):

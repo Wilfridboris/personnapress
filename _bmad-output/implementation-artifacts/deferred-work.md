@@ -1584,3 +1584,23 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - No pre-check of the 30 Reels per Page per 24 hours limit; a batch finds it at `start` (plain rate-limit message). Reason: needs a per-Page publish count across Campaigns.
 - The `upload_url` returned by `start` is not used; the upload is addressed by `video_id` on `RUPLOAD_VIDEO_BASE` with the app's Graph version. Reason: storing a URL in kwargs or progress was avoided; revisit with the Epic 30 version bump.
 
+
+## Deferred from: Story 29.7 (Publish Facebook Video Story, 2026-11-30)
+
+### Needs live account verification (Story 29.7)
+
+- The Page Stories guide's rupload example shows only the `file_url` header; PersonnaPress also sends `Authorization: OAuth {page token}` as the Reels guide documents for the same host. Check that a video Story upload is accepted with it.
+- Whether the status read before `finish` behaves as for Reels (`ready`, or upload complete with processing not started), and whether a Story's Video node reports `publishing_phase` complete or `publish_status` published after `finish` (the lost-finish reconcile settles only on that; otherwise the outcome stays unknown and the user confirms).
+- Whether `finish` always returns `post_id`; when it does not (and after a reconciled finish) the leg stores the video id and the link is found by the `/stories` entry's `media_id`. Check that `media_id` is the uploaded video id.
+- Whether video Story refusals use the Reels codes 1363040, 1363127, 1363128, 1363129 (mapped with Story wording) and what code Meta returns for "a video already used in a published post".
+- Whether a file at the PersonnaPress upload cap (1 GB by default) is accepted for a Story, and real processing time against the 15 minute wait.
+
+### Other deferred items (Story 29.7)
+
+- `selected_item_is_video` (status line) swallows a failed media lookup and returns False; in Postgres a failed statement can leave the request transaction aborted for later queries. Reason: the existing review-state lookups (`post_format_file_messages`) share the same pattern; a savepoint for every read lookup is a cross-cutting change.
+- The "failed" or "published" status line follows the CURRENT selection: swapping a failed video Story to an image hides the line. Reason: recording the published media type needs a new engine meta key; the leg's own validation still explains the state.
+- Out-of-plan `fb_story_publish_` records for another Page can be pruned by `prune_facebook_story_progress` (28.7 behaviour, now shared by the video path). Reason: pre-existing 28.7 pruning rule; only the record of a Story on a disconnected Page is lost, never a repost on this Page.
+- No pre-publish check that the same Video Asset is not reused for a Facebook Reel and a Facebook Story (Meta refuses a video already used in a published post). Reason: needs a cross-leg rule and the live refusal code.
+- `platform_post_id` holds the video id when `finish` returns no `post_id` or after a reconcile. Reason: the read-back that returns `post_id` runs after capture; replacing the id needs an engine hook.
+- Uploaded but unpublished Story videos (dropped or dead sessions) stay on the Page. Reason: same as 29.6 (`DELETE /{video-id}` not verified live).
+- The shared upload helpers keep their Reel names (`upload_facebook_reel_hosted_file`, `classify_facebook_reel_status`, `facebook_reel_video_status`) with a typed `kind` (`FacebookVideoKind`). Reason: renaming would churn 29.6 code and tests for no behaviour change.

@@ -882,6 +882,9 @@ describe("SocialPostEditors", () => {
       expect(screen.queryByLabelText("Facebook post content")).not.toBeInTheDocument();
       const section = document.querySelector('[data-social-section="facebook"]');
       expect(section).not.toBeNull();
+      // Story 29.7: the Facebook Story takes one image or one video through the shared chooser.
+      expect(section?.querySelector('[data-story-media="facebook_page"]')).not.toBeNull();
+      expect(screen.getByRole("group", { name: "Media for this Facebook Story" })).toBeInTheDocument();
     });
 
     it("renders the Facebook Story preview alone for a reviewer", async () => {

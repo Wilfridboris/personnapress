@@ -421,14 +421,14 @@ async def test_video_selection_check_skips_images_and_missing_items_on_a_story()
     assert msgs[0].startswith("The video for this Instagram Story is not ready yet")
 
 
-def test_story_count_message_names_image_or_video_and_facebook_is_unchanged():
+def test_story_count_message_names_image_or_video_on_both_platforms():
     from app.services.pre_publish_validation import media_count_violation, validate_post
 
     assert validate_post("instagram", "story", {"caption": ""}, []) == [
         "An Instagram Story needs exactly one image or one video."
     ]
     assert media_count_violation("instagram", "story", 2) == "An Instagram Story needs exactly one image or one video."
-    assert media_count_violation("facebook_page", "story", 2) == "A Facebook Story needs exactly one image."
+    assert media_count_violation("facebook_page", "story", 2) == "A Facebook Story needs exactly one image or one video."
 
 
 def test_story_takes_image_or_video_and_state_carries_both_rule_sets():
@@ -437,7 +437,7 @@ def test_story_takes_image_or_video_and_state_carries_both_rule_sets():
 
     assert selection_media_types("instagram", "story") == frozenset({"image", "video"})
     assert is_video_or_image_format("instagram", PostFormat.story)
-    assert not is_video_or_image_format("facebook_page", "story")
+    assert is_video_or_image_format("facebook_page", "story")  # Story 29.7
     leg, _, _ = _one_video_story()
     state = build_post_format_state("instagram", available_formats("instagram"), leg)
     assert state.media_limits is not None and state.media_limits.max_items == 1

@@ -86,11 +86,14 @@ export function isSingleVideoPostFormat(format: string | null | undefined): form
 }
 
 /**
- * Legs whose one item may be an image OR a video (Story 29.5): the Instagram
- * Story. The server decides by the selected item's media type; the Facebook
- * Story joins in Story 29.7. Mirrors `VIDEO_OR_IMAGE_PAIRS` in the backend.
+ * Legs whose one item may be an image OR a video: the Instagram Story (Story
+ * 29.5) and the Facebook Story (Story 29.7). The server decides by the
+ * selected item's media type. Mirrors `VIDEO_OR_IMAGE_PAIRS` in the backend.
  */
-export const IMAGE_OR_VIDEO_LEGS: readonly (readonly [string, PostFormat])[] = [["instagram", "story"]];
+export const IMAGE_OR_VIDEO_LEGS: readonly (readonly [string, PostFormat])[] = [
+  ["instagram", "story"],
+  ["facebook_page", "story"],
+];
 
 export function takesImageOrVideo(platform: string, format: string | null | undefined): boolean {
   return IMAGE_OR_VIDEO_LEGS.some(([p, f]) => p === platform && f === format);

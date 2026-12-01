@@ -743,6 +743,14 @@ export const SocialPostEditors = forwardRef<
               readOnly={readOnly}
               withFeedChoice={false}
             />
+          ) : facebookIsMedia && facebookFormatState && takesImageOrVideo("facebook_page", facebookFormatState.post_format) ? (
+            <StoryMediaChooser
+              campaignId={campaignId}
+              platform="facebook_page"
+              platformLabel="Facebook"
+              formatState={facebookFormatState}
+              readOnly={readOnly}
+            />
           ) : facebookIsMedia && facebookFormatState ? (
             <MediaPostSection
               campaignId={campaignId}

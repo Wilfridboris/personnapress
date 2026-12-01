@@ -5,7 +5,7 @@ Threads uses graph.threads.com/v1.0 (a separate host per the official Threads AP
 """
 import asyncio
 import logging
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -614,7 +614,7 @@ _FACEBOOK_STORY_READBACK_MAX_PAGES = 3
 
 
 async def fetch_facebook_story_url(
-    page_id: str, page_access_token: str, post_id: str
+    page_id: str, page_access_token: str, post_id: str, *, match_media_id: bool = False
 ) -> Optional[str]:
     """Best-effort read of a published Page Story's link. Returns None on any failure.
 
@@ -623,12 +623,21 @@ async def fetch_facebook_story_url(
     field), so the entry whose ``post_id`` matches gives the link. Follows
     ``paging.next`` for at most ``_FACEBOOK_STORY_READBACK_MAX_PAGES`` pages
     (a fresh Story is normally on the first one).
+
+    ``match_media_id`` (Story 29.7, video Stories): an entry whose ``media_id``
+    equals the given id also matches, so a video Story recorded by its video
+    id (a finish answer without ``post_id``, or a reconciled finish) still
+    finds its link.
     """
+    if not str(post_id or "").strip():
+        # An empty id would match the first entry without one.
+        return None
+    fields = "post_id,url,media_id" if match_media_id else "post_id,url"
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 f"{META_GRAPH_BASE}/{page_id}/stories",
-                params={"fields": "post_id,url"},
+                params={"fields": fields},
                 headers=_bearer(page_access_token),
             )
             for page_number in range(_FACEBOOK_STORY_READBACK_MAX_PAGES):
@@ -639,7 +648,11 @@ async def fetch_facebook_story_url(
                     return None
                 body = _json_dict(resp)
                 for entry in body.get("data", []) or []:
-                    if isinstance(entry, dict) and str(entry.get("post_id", "")) == str(post_id):
+                    if not isinstance(entry, dict):
+                        continue
+                    if str(entry.get("post_id", "")) == str(post_id) or (
+                        match_media_id and str(entry.get("media_id", "") or "") == str(post_id)
+                    ):
                         return entry.get("url") or None
                 paging = body.get("paging")
                 next_url = paging.get("next") if isinstance(paging, dict) else None
@@ -682,6 +695,9 @@ async def fetch_facebook_story_url(
 # already uses, so no new scope. Rate limit: 30 API-published Reels per Page in
 # a moving 24 hours, enforced on ``/video_reels`` (rate-limit error codes map to
 # 429 through ``_facebook_page_error``). Graph stays v25.0 (Epic 30 owns the bump).
+# Which Facebook video post a shared upload-session call serves (Stories 29.6, 29.7).
+FacebookVideoKind = Literal["reel", "story"]
+
 RUPLOAD_VIDEO_BASE = f"https://rupload.facebook.com/video-upload/{META_API_VERSION}"
 
 # Graph error codes the Reels guide lists for a video Facebook will not take
@@ -717,11 +733,35 @@ class FacebookVideoRefusedError(PlatformError):
         self.graph_code = graph_code
 
 
-def _facebook_reel_error(resp: httpx.Response) -> PlatformError:
-    """Map a failed Reel call: known video refusals first, then ``_facebook_page_error``."""
+# The same video refusal codes worded for a Page video Story (Story 29.7). The
+# Page Stories guide lists no error codes of its own; the video checks are the
+# Reels ones (same rupload service, same 9:16, 540x960, 24 to 60 fps rules).
+FACEBOOK_VIDEO_STORY_REFUSAL_MESSAGES: dict[int, str] = {
+    1363040: (
+        "Facebook does not accept the shape of this video. Facebook Stories need a "
+        "vertical 9:16 video. Choose another video, then publish again."
+    ),
+    1363127: (
+        "Facebook does not accept the resolution of this video. Choose a sharper "
+        "vertical video, then publish again."
+    ),
+    1363128: (
+        "Facebook does not accept the length of this video for a Story. Choose "
+        "another video, then publish again."
+    ),
+    1363129: (
+        "Facebook does not accept the frame rate of this video. Choose another "
+        "video, then publish again."
+    ),
+}
+
+
+def _facebook_reel_error(resp: httpx.Response, kind: FacebookVideoKind = "reel") -> PlatformError:
+    """Map a failed Reel or video Story call: known video refusals first, then ``_facebook_page_error``."""
+    messages = FACEBOOK_VIDEO_STORY_REFUSAL_MESSAGES if kind == "story" else FACEBOOK_REEL_REFUSAL_MESSAGES
     for code in (_graph_error_subcode(resp), _graph_error_code(resp)):
-        if code in FACEBOOK_REEL_REFUSAL_MESSAGES:
-            return FacebookVideoRefusedError(resp.status_code, FACEBOOK_REEL_REFUSAL_MESSAGES[code], code)
+        if code in messages:
+            return FacebookVideoRefusedError(resp.status_code, messages[code], code)
     return _facebook_page_error(resp)
 
 
@@ -746,13 +786,17 @@ async def start_facebook_reel_upload(page_id: str, page_access_token: str) -> st
     return video_id
 
 
-async def upload_facebook_reel_hosted_file(video_id: str, page_access_token: str, file_url: str) -> None:
-    """Hand Facebook the public ``file_url`` of the Reel video (Story 29.6, ONE call).
+async def upload_facebook_reel_hosted_file(
+    video_id: str, page_access_token: str, file_url: str, *, kind: FacebookVideoKind = "reel"
+) -> None:
+    """Hand Facebook the public ``file_url`` of a Reel or video Story (Stories 29.6, 29.7; ONE call).
 
     ``rupload.facebook.com`` takes ``Authorization: OAuth {token}`` and a
     ``file_url`` header; Facebook fetches the file itself, so no video byte
-    passes through the API host. Raises ``PlatformError`` unless Meta answers
-    ``{"success": true}``.
+    passes through the API host. The Page Stories guide's rupload example
+    shows only the ``file_url`` header; the OAuth header is the one the Reels
+    guide documents for the same host. Raises ``PlatformError`` unless Meta
+    answers ``{"success": true}``. ``kind="story"`` words a refusal for a Story.
     """
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(
@@ -760,16 +804,16 @@ async def upload_facebook_reel_hosted_file(video_id: str, page_access_token: str
             headers={"Authorization": f"OAuth {page_access_token}", "file_url": file_url},
         )
     if resp.status_code != 200:
-        raise _facebook_reel_error(resp)
+        raise _facebook_reel_error(resp, kind)
     if _json_dict(resp).get("success") is not True:
-        raise PlatformError("facebook_page", 200, "reel hosted file upload was not accepted")
+        raise PlatformError("facebook_page", 200, f"{kind} hosted file upload was not accepted")
 
 
-async def get_facebook_video_status(video_id: str, page_access_token: str) -> dict:
+async def get_facebook_video_status(video_id: str, page_access_token: str, *, kind: FacebookVideoKind = "reel") -> dict:
     """Read a Page video's ``status`` object (``GET /{video-id}?fields=status``). ONE call.
 
     Returns the ``status`` dict (``video_status`` and the three phases), or
-    ``{}`` when the answer carries none.
+    ``{}`` when the answer carries none. Shared by Reels and video Stories.
     """
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.get(
@@ -778,7 +822,7 @@ async def get_facebook_video_status(video_id: str, page_access_token: str) -> di
             headers=_bearer(page_access_token),
         )
     if resp.status_code != 200:
-        raise _facebook_reel_error(resp)
+        raise _facebook_reel_error(resp, kind)
     status = _json_dict(resp).get("status")
     return status if isinstance(status, dict) else {}
 
@@ -811,6 +855,67 @@ async def finish_facebook_reel(
     body = _json_dict(resp)
     if body.get("success") is not True:
         raise PlatformError("facebook_page", 200, "reel finish was not accepted")
+    return body
+
+
+# Facebook Page video Stories (Story 29.7). Verified 2026-11-30 against Meta's
+# Page Stories API guide (https://developers.facebook.com/docs/page-stories-api,
+# no page date, examples on v27.0). The same upload session shape as Reels:
+#   1. ``POST /{page-id}/video_stories`` with ``upload_phase=start``: returns
+#      ``video_id`` and ``upload_url`` (rupload host).
+#   2. Upload on rupload: a ``file_url`` header (hosted file, used here) or the
+#      bytes with ``offset`` and ``file_size``; answers ``{"success": true}``
+#      (``upload_facebook_reel_hosted_file(kind="story")``).
+#   3. Optional ``GET /{video-id}?fields=status`` (``get_facebook_video_status``).
+#   4. ``POST /{page-id}/video_stories`` with ``upload_phase=finish`` and
+#      ``video_id``: answers ``{"success": true, "post_id": ...}``. The optional
+#      ``is_ai_generated`` flag (default false) is not sent.
+# Permissions: ``pages_manage_posts``, ``pages_read_engagement``, ``pages_show_list``
+# plus CREATE_CONTENT on the Page (the 28.7 and 29.6 set, no new scope). A video
+# Story can be at most 60 seconds, and a video already used in a published post
+# cannot be used again. Read back: ``GET /{page-id}/stories`` lists ``post_id``,
+# ``media_id`` (the video id) and ``url`` (``fetch_facebook_story_url``).
+
+
+async def start_facebook_video_story_upload(page_id: str, page_access_token: str) -> str:
+    """Open a Page video Story upload session (``upload_phase=start``). Returns the ``video_id``.
+
+    Story 29.7, ONE call, token in the Authorization header. The returned
+    ``upload_url`` is not kept: the upload is addressed by ``video_id`` on
+    ``RUPLOAD_VIDEO_BASE``, exactly as for Reels.
+    """
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{page_id}/video_stories",
+            data={"upload_phase": "start"},
+            headers=_bearer(page_access_token),
+        )
+    if resp.status_code != 200:
+        raise _facebook_reel_error(resp, "story")
+    video_id = str(_json_dict(resp).get("video_id", "") or "")
+    if not video_id:
+        raise PlatformError("facebook_page", 200, "video story upload start returned no video id")
+    return video_id
+
+
+async def finish_facebook_video_story(page_id: str, page_access_token: str, video_id: str) -> dict:
+    """Publish the uploaded video as a Page Story (``upload_phase=finish``). ONE call.
+
+    This is the call that makes the Story visible. No caption or text is
+    sent (a Story shows none). Returns Meta's body (``success`` and
+    ``post_id``); raises unless ``success`` is true.
+    """
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{META_GRAPH_BASE}/{page_id}/video_stories",
+            data={"upload_phase": "finish", "video_id": video_id},
+            headers=_bearer(page_access_token),
+        )
+    if resp.status_code != 200:
+        raise _facebook_reel_error(resp, "story")
+    body = _json_dict(resp)
+    if body.get("success") is not True:
+        raise PlatformError("facebook_page", 200, "video story finish was not accepted")
     return body
 
 

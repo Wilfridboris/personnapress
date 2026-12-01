@@ -41,6 +41,7 @@ double-dashes, no emoji, no raw API error codes, no field paths.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -87,6 +88,8 @@ from app.services.post_formats import (
     takes_video,
 )
 from app.services.video_constraints import validate_video, video_metadata_from_meta
+
+logger = logging.getLogger(__name__)
 
 # Maximum posts in a single thread, enforced so a pathologically long thread is
 # blocked before any tweet is posted rather than firing an unbounded number of
@@ -492,6 +495,30 @@ async def video_selection_violations(
             continue
         messages.extend(validate_video(platform, fmt, metadata))
     return messages
+
+
+async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
+    """True when a Story leg that takes an image or a video holds one video (Story 29.7).
+
+    Feeds the status line (``publish_activity(selected_is_video=...)``) so a
+    published or failed video Story (Instagram or Facebook) reads as a video
+    publish, while an image Story never does. Looked up only for a published
+    or failed leg with exactly one ref; any failure reads as False.
+    """
+    if row is None:
+        return False
+    try:
+        platform = row.platform.value if hasattr(row.platform, "value") else row.platform
+        fmt = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+        status = row.status.value if hasattr(row.status, "value") else row.status
+        refs = row.media_refs if isinstance(row.media_refs, list) else []
+        if not is_video_or_image_format(platform, fmt) or status not in ("published", "failed") or len(refs) != 1:
+            return False
+        items = await get_media_items_by_ids(db, campaign_id, [uuid.UUID(str(refs[0]))])
+        return bool(items) and (getattr(items[0], "media_type", None) or "image") == "video"
+    except Exception:
+        logger.warning("Story media type lookup failed campaign=%s", campaign_id, exc_info=True)
+        return False
 
 
 _EXTENSION_LABELS = {"png": "PNG", "webp": "WEBP", "gif": "GIF", "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}

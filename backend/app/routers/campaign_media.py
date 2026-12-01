@@ -67,7 +67,7 @@ from app.services.post_formats import (
     media_post_subject,
     selection_media_types,
 )
-from app.services.pre_publish_validation import media_count_violation
+from app.services.pre_publish_validation import media_count_violation, selected_item_is_video
 from app.services.video_publish import publish_activity
 
 logger = logging.getLogger(__name__)
@@ -429,4 +429,5 @@ async def set_post_media_selection(
         platform, options, leg,
         extra_messages=await post_format_file_messages(db, campaign_id, platform, leg),
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, leg),
+        selected_is_video=await selected_item_is_video(db, campaign_id, leg),
     )

@@ -21,7 +21,7 @@ interface StoryMediaChooserProps {
 
 /**
  * The one control for a Story leg that takes an image OR a video (Story 29.5,
- * the Instagram Story; the Facebook video Story reuses it in 29.7). A two-way
+ * the Instagram Story; Story 29.7, the Facebook Story). A two-way
  * choice, Image or Video, shows either the image manager (Story 28.6, one
  * image) or the video picker without a caption (a Story shows no text).
  * Picking an item of the other type replaces the selection, so the leg never
