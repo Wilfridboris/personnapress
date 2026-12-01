@@ -471,6 +471,7 @@ development_status:
   29-9-publish-linkedin-native-video: done
   29-10-publish-threads-video-and-carousel: done
   29-11-format-aware-approval-gate-preview-for-reel-and-video-format: done
+  epic-29-retrospective: done
 
   # Epic 30: Published-State Migration and Analytics Repoint (Rich-Media Publishing). Per epics-rich-media-publishing.md. Retires PublishedPost via expand/contract; repoints analytics readers -- touches Epic 24/25 subsystem. Sequenced LAST as risk boundary; 30-4 drop gated on Epic 27 drift metric ~zero.
   epic-30: backlog
@@ -688,3 +689,70 @@ action_items:
     owner: "boris"
     status: open
     ref: "_bmad-output/implementation-artifacts/epic-28-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-25-fn-1-refuse-or-hold-a-retry-while-another"
+    epic: 29
+    action: "[FN-1] Refuse or hold a retry while another video leg of the job is processing
+      (publish_retry.py, retry route, publish_continuation._continue)"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-26-fn-2-guard-format-switch-during-an-in-fligh"
+    epic: 29
+    action: "[FN-2] Guard the format switch during an in-flight video publish, clear durable
+      meta on a real format change, record the format in the continuation"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-27-fn-3-one-in-flight-guard-on-every-leg-mutat"
+    epic: 29
+    action: "[FN-3] One in-flight guard (409 MEDIA_PUBLISH_IN_PROGRESS) on every route that
+      changes a leg or its media, including video and pool media delete"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-28-fn-4-separate-continuation-error-counter-fr"
+    epic: 29
+    action: "[FN-4] Separate the continuation error counter from jobs.attempt_count"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-29-fn-5-clean-up-orphan-video-uploads-after-ca"
+    epic: 29
+    action: "[FN-5] Clean up orphan video uploads after cancel or refusal (tombstone plus
+      prefix sweep) and rate limit the sign route"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-30-fn-6-validate-on-reschedule-and-on-edits-to"
+    epic: 29
+    action: "[FN-6] Validate on reschedule and on leg edits while a publish is scheduled"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-31-fn-7-fn-8-fn-9-video-panel-state-replace-an"
+    epic: 29
+    action: "[FN-7, FN-8, FN-9] Invalidate post formats after video delete or replace, keep
+      the selection on Replace, fix stale copy and a11y nits"
+    owner: "frontend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-32-fn-10-fn-11-fn-12-low-engine-and-cap-fixes"
+    epic: 29
+    action: "[FN-10, FN-11, FN-12] Give-up clears only due legs, replaces_id checked, reword
+      the validate_video docstring"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-33-p1-extract-the-publisher-template-before-ep"
+    epic: 29
+    action: "[P1] Extract the shared publisher template and in-flight helper before Epic 32"
+    owner: "backend"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
+  - id: "epic-29-retro-item-34-p4-run-the-epic-29-first-staging-session"
+    epic: 29
+    action: "[P4] Run the Epic 29 first staging session and live checklist before production
+      use of video formats"
+    owner: "boris"
+    status: open
+    ref: "_bmad-output/implementation-artifacts/epic-29-retro-2026-11-30.md"
