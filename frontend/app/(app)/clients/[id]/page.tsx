@@ -4,6 +4,9 @@ import { notFound, redirect } from "next/navigation";
 import { ClientDetail } from "@/components/clients/ClientDetail";
 import type { ClientResponse } from "@/lib/types";
 
+// Server side: the API directly, never its public address (which may ask for a login).
+const BACKEND = process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
 type Props = { params: Promise<{ id: string }> };
 
 type GetClientResult = ClientResponse | "expired" | null;
@@ -11,7 +14,7 @@ type GetClientResult = ClientResponse | "expired" | null;
 async function getClient(id: string, session: string): Promise<GetClientResult> {
   try {
     const res = await fetch(
-      `${process.env.NEXT_PUBLIC_API_URL}/api/v1/clients/${id}`,
+      `${BACKEND}/api/v1/clients/${id}`,
       {
         headers: { Cookie: `session=${session}` },
         cache: "no-store",
@@ -20,7 +23,7 @@ async function getClient(id: string, session: string): Promise<GetClientResult> 
     if (res.status === 401) return "expired";
     if (res.status === 403 || res.status === 404) return null;
     if (!res.ok) return null;
-    return res.json() as Promise<ClientResponse>;
+    return (await res.json()) as ClientResponse;
   } catch {
     return null;
   }

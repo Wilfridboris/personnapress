@@ -6,6 +6,9 @@ import { SubscriptionStatusBadge } from "@/components/ui/SubscriptionStatusBadge
 import type { SubscriptionResponse } from "@/lib/types";
 import { AccountClient } from "./AccountClient";
 
+// Server side: the API directly, never its public address (which may ask for a login).
+const BACKEND = process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
 export const metadata: Metadata = {
   title: "Account",
 };
@@ -22,7 +25,7 @@ export default async function AccountPage() {
   }
 
   const res = await fetch(
-    `${process.env.NEXT_PUBLIC_API_URL}/api/v1/subscriptions/me`,
+    `${BACKEND}/api/v1/subscriptions/me`,
     {
       headers: { Cookie: `session=${session}` },
       cache: "no-store",
