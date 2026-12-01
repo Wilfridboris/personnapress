@@ -1516,3 +1516,174 @@ def _strip_blog_trailer(html: str) -> str:
     if not m:
         return html
     return m.group(0).rstrip()
+
+
+# ── Clip suggestions (Epic 31, Story 31.4) ───────────────────────────────────
+
+_CLIP_SUGGESTION_SHAPE = (
+    '{{"clips": [{{"start": 12.4, "end": 48.1, "title": "...", "hook": "...", '
+    '"score": 82, "reason": "..."}}]}}'
+)
+
+_CLIP_SUGGESTION_PROMPT = (
+    """You are a video editor. You find the best moments in a long recording to publish as short vertical clips on Instagram Reels, TikTok, YouTube Shorts, and LinkedIn.
+
+Below is part of the recording's transcript. Each line starts with its start and end time in seconds, like [12.40-18.95].
+
+WHAT MAKES A GOOD CLIP
+- It is one complete thought: a story, an insight, an answer, a strong opinion, or a practical tip, with a clear ending.
+- Its first sentence grabs attention on its own: a bold claim, a question, or a surprising fact.
+- It makes sense to someone who has not seen the rest of the recording. Skip moments that depend on earlier context, such as "as I said" or "going back to that".
+- It lasts between {min_seconds} and {max_seconds} seconds.
+- Clips never overlap each other.
+
+TIMES
+- Copy times exactly from the transcript lines. start is the start time of the clip's first line; end is the end time of its last line. Never invent a time.
+- Every time lies between {window_start} and {window_end}.
+
+TITLE, HOOK, AND REASON
+- title: a short, specific title of at most {title_max} characters.
+- hook: one line of at most {hook_max} characters that makes a viewer want to keep watching, in the speaker's own words where possible.
+- reason: one sentence on why this moment works as a short clip.
+- Title and hook suit this brand voice: {voice}
+- Plain text only. No emoji, no hashtags, no em dashes, and no double hyphens.
+
+SCORE
+- score: a whole number from 0 to 100 for how likely the clip is to hold a viewer's attention. Be honest; weak moments get low scores.
+
+Return at most {max_candidates} clips, best first. If no moment qualifies, return an empty list.
+
+Reply with JSON only, without prose or code fences, in exactly this shape:
+"""
+    + _CLIP_SUGGESTION_SHAPE
+    + """
+
+TRANSCRIPT
+{transcript}
+"""
+)
+
+_CLIP_SUGGESTION_REPAIR_PROMPT = (
+    """Your previous reply could not be read as the required JSON ({error}).
+
+Rewrite it as JSON only, without prose or code fences, in exactly this shape:
+"""
+    + _CLIP_SUGGESTION_SHAPE
+    + """
+start and end are numbers in seconds; score is a whole number from 0 to 100. If you cannot, reply {{"clips": []}}.
+
+PREVIOUS REPLY
+{previous}
+"""
+)
+
+#: Longest Brand Voice note injected into a clip suggestion prompt.
+_CLIP_VOICE_MAX_CHARS = 600
+
+
+def _no_dashes(text: str) -> str:
+    """Prompt text never carries an em dash or a double hyphen."""
+    text = text.replace("—", ", ").replace("―", ", ").replace("–", "-")
+    return re.sub(r"-{2,}", "-", text)
+
+
+def build_clip_voice_note(bvp: dict | None) -> str:
+    """A compact, single-line Brand Voice note for clip titles and hooks (no post copy)."""
+    built = build_voice_for_surface(bvp, "instagram") if bvp else ""
+    note = re.sub(r"\s+", " ", built).strip() if built else _DEFAULT_VOICE
+    if len(note) > _CLIP_VOICE_MAX_CHARS:
+        note = note[:_CLIP_VOICE_MAX_CHARS].rsplit(" ", 1)[0]
+    return _no_dashes(note)
+
+
+def build_clip_suggestion_prompt(
+    bvp: dict | None,
+    transcript: str,
+    *,
+    window_start: float,
+    window_end: float,
+    min_seconds: float,
+    max_seconds: float,
+    max_candidates: int,
+    title_max: int = 80,
+    hook_max: int = 160,
+) -> str:
+    """Prompt for one transcript window (Story 31.4). ``transcript`` is ``[start-end] text`` lines.
+
+    ``title_max`` and ``hook_max`` are the caps the validator stores
+    (``suggestion_validation.TITLE_MAX_CHARS`` and ``HOOK_MAX_CHARS``).
+    """
+    return _CLIP_SUGGESTION_PROMPT.format(
+        title_max=title_max,
+        hook_max=hook_max,
+        min_seconds=f"{min_seconds:g}",
+        max_seconds=f"{max_seconds:g}",
+        window_start=f"{window_start:.2f}",
+        window_end=f"{window_end:.2f}",
+        voice=build_clip_voice_note(bvp),
+        max_candidates=max_candidates,
+        transcript=_no_dashes(transcript),
+    )
+
+
+def build_clip_suggestion_repair_prompt(previous: str, error: str, *, max_chars: int = 6000) -> str:
+    """One bounded repair request for a reply that was not the required JSON."""
+    return _CLIP_SUGGESTION_REPAIR_PROMPT.format(
+        error=_no_dashes(error)[:200],
+        previous=_no_dashes((previous or "")[:max_chars]),
+    )
+
+
+# ── Clip transcript source mode (Story 31.10) ────────────────────────────────
+#
+# A Campaign made from an exported clip drafts its post texts through the SAME
+# social standalone prompt as a social-only brain dump. The brain dump slot
+# carries ``build_clip_source_text`` (title, hook, and the words spoken inside
+# the clip), and ``apply_source_mode`` appends the directive below so every
+# provider (Anthropic and Gemini) writes posts that accompany the video.
+
+#: ``source_mode`` value for posts drafted from a clip's transcript.
+SOURCE_MODE_CLIP_TRANSCRIPT = "clip_transcript"
+
+#: Longest transcript excerpt placed in the prompt (a 90 second clip is far shorter).
+CLIP_SOURCE_MAX_CHARS = 6000
+
+_CLIP_TRANSCRIPT_DIRECTIVE = """
+SOURCE FOR THESE POSTS (a short video clip):
+- The source above is the transcript of a short video clip, plus its title and hook. Each post is the text published WITH this video.
+- Write from what is actually said in the clip. Do not invent facts, numbers, names, tools, or outcomes that the clip does not contain.
+- Do not quote the transcript at length; restate the point in the brand voice. A short direct quote is fine.
+- Do not describe the video ("in this video", "watch below") more than once per post, and never promise content the clip does not have.
+- Keep each platform's length, hashtag, and mention rules exactly as stated above.
+- Never use an em dash or a double hyphen.
+"""
+
+
+def build_clip_source_text(title: str | None, hook: str | None, transcript: str) -> str:
+    """The brain dump for a clip Campaign: title, hook and transcript, dash free and bounded."""
+    clean = re.sub(r"\s+", " ", transcript or "").strip()
+    if len(clean) > CLIP_SOURCE_MAX_CHARS:
+        clean = clean[:CLIP_SOURCE_MAX_CHARS].rsplit(" ", 1)[0]
+    lines = []
+    if title and title.strip():
+        lines.append(f"Clip title: {title.strip()}")
+    if hook and hook.strip():
+        lines.append(f"Clip hook: {hook.strip()}")
+    lines.append(f"Clip transcript: {clean}")
+    return _no_dashes("\n".join(lines))
+
+
+def apply_source_mode(prompt: str, source_mode: str | None) -> str:
+    """Append the directive for a non-default source; the default brain dump prompt is unchanged."""
+    if source_mode is None:
+        return prompt
+    if source_mode == SOURCE_MODE_CLIP_TRANSCRIPT:
+        return prompt + _CLIP_TRANSCRIPT_DIRECTIVE
+    raise ValueError(f"unknown source_mode {source_mode!r}")
+
+
+def scrub_dashes(text: str) -> str:
+    """Post text never carries an em dash or a double hyphen (clip source mode output)."""
+    text = re.sub(r"\s*(?:—|―|-{2,})\s*", ", ", text)
+    text = re.sub(r"[ \t]+,", ",", text)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()

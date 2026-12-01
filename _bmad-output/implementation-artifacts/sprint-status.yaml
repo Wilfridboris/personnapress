@@ -481,19 +481,19 @@ development_status:
   30-4-contract-migration-to-drop-publishedpost-and-remove-dual-wri: backlog
 
   # Epic 31: Video Clipping Studio (browser-rendered long-to-short clips). Per epics-video-clipping.md
-  epic-31: backlog
-  31-1-browser-media-engine-foundation: backlog
-  31-2-open-a-local-recording-and-extract-its-audio: backlog
-  31-3-word-level-transcription-behind-a-provider-interface: backlog
-  31-4-ai-clip-suggestions: backlog
-  31-5-clip-review-and-trim: backlog
-  31-6-pause-cleanup: backlog
-  31-7-vertical-reframe: backlog
-  31-8-captions-with-editable-words-and-styles: backlog
-  31-9-export-with-local-or-cloud-choice-in-browser-path: backlog
-  31-10-clip-to-campaign-with-voice-matched-copy: backlog
-  31-11-clipping-usage-limits-by-plan: backlog
-  31-12-clips-library-navigation-and-feature-page: backlog
+  epic-31: in-progress
+  31-1-browser-media-engine-foundation: done
+  31-2-open-a-local-recording-and-extract-its-audio: done
+  31-3-word-level-transcription-behind-a-provider-interface: done
+  31-4-ai-clip-suggestions: done
+  31-5-clip-review-and-trim: done
+  31-6-pause-cleanup: done
+  31-7-vertical-reframe: done
+  31-8-captions-with-editable-words-and-styles: done
+  31-9-export-with-local-or-cloud-choice-in-browser-path: done
+  31-10-clip-to-campaign-with-voice-matched-copy: done
+  31-11-clipping-usage-limits-by-plan: done
+  31-12-clips-library-navigation-and-feature-page: done
   31-13-cloud-export-on-modal: backlog
   31-14-hands-off-cloud-mode: backlog
   31-15-import-from-a-youtube-link-optional-off-by-default: backlog

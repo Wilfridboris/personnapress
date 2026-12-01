@@ -619,6 +619,8 @@ async def test_client_deletion_removes_campaign_videos():
     with patch.object(clients, "get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))), patch.object(
         clients, "delete_client", AsyncMock(return_value=[CAMPAIGN_ID])
     ), patch.object(clients, "delete_campaign_documents", AsyncMock()), patch.object(
+        clients, "list_recording_ids_for_client", AsyncMock(return_value=[])
+    ), patch.object(
         clients, "delete_campaign_videos", AsyncMock()
     ) as videos:
         handler = next(

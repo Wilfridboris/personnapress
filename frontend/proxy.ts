@@ -23,6 +23,7 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/headless-blog-api") ||
     pathname.startsWith("/github-publisher") ||
     pathname.startsWith("/brand-voice-generator") ||
+    pathname.startsWith("/ai-video-clip-maker") ||
     pathname.startsWith("/best-ai-blog-writers") ||
     pathname.startsWith("/jasper-alternatives") ||
     pathname.startsWith("/copy-ai-alternatives") ||
@@ -83,5 +84,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|images/|icons/|fonts/|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|woff2?|ttf|eot)).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|images/|icons/|fonts/|vendor/|.*\\.(?:png|jpg|jpeg|gif|svg|ico|webp|woff2?|ttf|eot)).*)"],
 };

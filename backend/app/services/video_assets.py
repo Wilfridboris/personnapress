@@ -76,13 +76,18 @@ STATUS_CANCELLED = "cancelled"
 
 
 class VideoUploadRefused(Exception):
-    """A plain, user-facing refusal; ``code`` is the API error code, ``status`` the HTTP status."""
+    """A plain, user-facing refusal; ``code`` is the API error code, ``status`` the HTTP status.
 
-    def __init__(self, code: str, message: str, status: int = 422):
+    ``retryable`` is True for a temporary storage error: the stored object is
+    kept so the user can confirm again; every other refusal discards it.
+    """
+
+    def __init__(self, code: str, message: str, status: int = 422, *, retryable: bool = False):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
+        self.retryable = retryable
 
 
 def utc_now() -> datetime:
@@ -183,7 +188,12 @@ async def get_video_item(db: AsyncSession, campaign_id: uuid.UUID, item_id: uuid
 
 async def connected_video_formats(db: AsyncSession, campaign: Campaign) -> list[tuple[str, str]]:
     """The ``(platform, post_format)`` video keys whose platform is connected for the Campaign's client."""
-    connections = await get_connections_for_client(db, campaign.client_id)
+    return await connected_video_formats_for_client(db, campaign.client_id)
+
+
+async def connected_video_formats_for_client(db: AsyncSession, client_id: uuid.UUID) -> list[tuple[str, str]]:
+    """The ``(platform, post_format)`` video keys whose platform is connected for a Client (clip exports use it too)."""
+    connections = await get_connections_for_client(db, client_id)
     platforms = {getattr(c.platform, "value", c.platform) for c in connections}
     return [key for key in VIDEO_CONSTRAINTS if key[0] in platforms]
 
@@ -207,7 +217,12 @@ def target_formats_payload(keys: list[tuple[str, str]]) -> list[dict]:
 
 def format_fits(item: MediaItem, keys: list[tuple[str, str]]) -> list[dict]:
     """``validate_video`` for every given format; empty for a video that is not ready."""
-    metadata = video_metadata_from_meta(item.meta)
+    return fits_for_meta(item.meta, keys)
+
+
+def fits_for_meta(meta: Optional[dict], keys: list[tuple[str, str]]) -> list[dict]:
+    """``validate_video`` for every given format from verified facts (``status="ready"``); empty otherwise."""
+    metadata = video_metadata_from_meta(meta)
     if metadata is None:
         return []
     fits = []
@@ -438,84 +453,12 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
         raise VideoUploadRefused("VIDEO_UPLOAD_EXPIRED", EXPIRED_MESSAGE)
 
     try:
-        first = await supabase_storage.read_range(VIDEO_BUCKET, path, 0, _FIRST_RANGE_BYTES)
-    except supabase_storage.StorageObjectMissing:
-        await _discard(db, item)
-        raise VideoUploadRefused("VIDEO_NOT_UPLOADED", NOT_FOUND_MESSAGE)
-    except (httpx.HTTPError, supabase_storage.StorageNotConfigured) as exc:
-        logger.warning("video confirm read failed item=%s: %s", item.id, type(exc).__name__)
-        raise VideoUploadRefused("STORAGE_UNAVAILABLE", CHECK_FAILED_MESSAGE, 503) from exc
-
-    size = first.total_size
-    cap = max_upload_bytes()
-    if size > cap:
-        await _discard(db, item)
-        raise VideoUploadRefused(
-            "VIDEO_TOO_LARGE",
-            f"This video is {format_bytes(size)}. Videos can be at most {format_bytes(cap)}.",
-        )
-    if size != meta.get("declared_bytes"):
-        await _discard(db, item)
-        raise VideoUploadRefused("VIDEO_SIZE_MISMATCH", SIZE_MISMATCH_MESSAGE)
-
-    async def read(offset: int, length: int) -> bytes:
-        if offset + length <= len(first.data):
-            return first.data[offset:offset + length]
-        return (await supabase_storage.read_range(VIDEO_BUCKET, path, offset, length)).data
-
-    try:
-        probe = await probe_mp4(read, size, accepted_containers=VIDEO_UPLOAD_CONTAINERS)
-    except ProbeError as exc:
-        logger.info("video probe refused item=%s: %s", item.id, exc.detail)
-        await _discard(db, item)
-        raise VideoUploadRefused("VIDEO_UNREADABLE", exc.message) from exc
-    except (httpx.HTTPError, supabase_storage.StorageObjectMissing) as exc:
-        logger.warning("video probe read failed item=%s: %s", item.id, type(exc).__name__)
-        raise VideoUploadRefused("STORAGE_UNAVAILABLE", CHECK_FAILED_MESSAGE, 503) from exc
-
-    declared_container = os.path.splitext(path)[1].lstrip(".")
-    if probe.container not in VIDEO_UPLOAD_CONTAINERS:
-        await _discard(db, item)
-        raise VideoUploadRefused(
-            "VIDEO_TYPE_NOT_ALLOWED",
-            f"Upload an {upload_container_summary()} file. Other video types are not accepted yet.",
-        )
-    if probe.container != declared_container:
-        # The stored URL and content type follow the extension; platforms
-        # pulling the URL must get a file that is what its name says.
-        await _discard(db, item)
-        actual = probe.container.upper()
-        raise VideoUploadRefused(
-            "VIDEO_EXTENSION_MISMATCH",
-            f"This file is a {actual} video with a .{declared_container} name. "
-            f"Rename it to .{probe.container} and upload it again.",
-        )
-
-    meta.update(
-        {
-            "status": STATUS_READY,
-            "byte_size": size,
-            "duration_seconds": probe.duration_seconds,
-            "width": probe.width,
-            "height": probe.height,
-            "coded_width": probe.coded_width,
-            "coded_height": probe.coded_height,
-            "rotation": probe.rotation,
-            "container": probe.container,
-            "major_brand": probe.major_brand,
-            "declared_container": declared_container,
-            "video_codec": (probe.to_metadata(size).video_codec),
-            "audio_codec": (probe.to_metadata(size).audio_codec),
-            "video_codec_tag": probe.video_codec,
-            "audio_codec_tag": probe.audio_codec,
-            "frame_rate": probe.frame_rate,
-            "has_audio": probe.has_audio,
-            "moov_at_end": probe.moov_at_end,
-            "etag": first.etag,
-            "probe_bytes_read": probe.bytes_read,
-            "verified_at": utc_now().isoformat(),
-        }
-    )
+        facts = await verify_stored_video(VIDEO_BUCKET, path, declared_bytes=meta.get("declared_bytes"))
+    except VideoUploadRefused as exc:
+        if not exc.retryable:
+            await _discard(db, item)
+        raise
+    meta.update(facts)
     meta.pop("expires_at", None)
     meta.pop("declared_bytes", None)
     replaces_id = meta.pop("replaces_id", None)
@@ -531,6 +474,90 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
     if old_path:
         await delete_video_object(old_path)
     return item
+
+
+async def verify_stored_video(bucket: str, path: str, *, declared_bytes) -> dict:
+    """Read a stored video by ranges and return its verified facts (``status="ready"`` plus the probe facts).
+
+    Shared by Campaign video uploads (29.2) and clip exports (31.9). Checks the
+    real size against the cap and ``declared_bytes``, probes the MP4/MOV boxes
+    within a byte budget, and checks the probed container against the path's
+    extension. Raises ``VideoUploadRefused``: ``retryable`` is True only for a
+    temporary storage error (the caller keeps the object); on any other
+    refusal the caller discards it. Never deletes anything itself.
+    """
+    try:
+        first = await supabase_storage.read_range(bucket, path, 0, _FIRST_RANGE_BYTES)
+    except supabase_storage.StorageObjectMissing:
+        raise VideoUploadRefused("VIDEO_NOT_UPLOADED", NOT_FOUND_MESSAGE)
+    except (httpx.HTTPError, supabase_storage.StorageNotConfigured) as exc:
+        logger.warning("video verify read failed path=%s: %s", path, type(exc).__name__)
+        raise VideoUploadRefused("STORAGE_UNAVAILABLE", CHECK_FAILED_MESSAGE, 503, retryable=True) from exc
+
+    size = first.total_size
+    cap = max_upload_bytes()
+    if size > cap:
+        raise VideoUploadRefused(
+            "VIDEO_TOO_LARGE",
+            f"This video is {format_bytes(size)}. Videos can be at most {format_bytes(cap)}.",
+        )
+    if size != declared_bytes:
+        raise VideoUploadRefused("VIDEO_SIZE_MISMATCH", SIZE_MISMATCH_MESSAGE)
+
+    async def read(offset: int, length: int) -> bytes:
+        if offset + length <= len(first.data):
+            return first.data[offset:offset + length]
+        return (await supabase_storage.read_range(bucket, path, offset, length)).data
+
+    try:
+        probe = await probe_mp4(read, size, accepted_containers=VIDEO_UPLOAD_CONTAINERS)
+    except ProbeError as exc:
+        logger.info("video probe refused path=%s: %s", path, exc.detail)
+        raise VideoUploadRefused("VIDEO_UNREADABLE", exc.message) from exc
+    except (httpx.HTTPError, supabase_storage.StorageObjectMissing) as exc:
+        logger.warning("video probe read failed path=%s: %s", path, type(exc).__name__)
+        raise VideoUploadRefused("STORAGE_UNAVAILABLE", CHECK_FAILED_MESSAGE, 503, retryable=True) from exc
+
+    declared_container = os.path.splitext(path)[1].lstrip(".")
+    if probe.container not in VIDEO_UPLOAD_CONTAINERS:
+        raise VideoUploadRefused(
+            "VIDEO_TYPE_NOT_ALLOWED",
+            f"Upload an {upload_container_summary()} file. Other video types are not accepted yet.",
+        )
+    if probe.container != declared_container:
+        # The stored URL and content type follow the extension; platforms
+        # pulling the URL must get a file that is what its name says.
+        actual = probe.container.upper()
+        raise VideoUploadRefused(
+            "VIDEO_EXTENSION_MISMATCH",
+            f"This file is a {actual} video with a .{declared_container} name. "
+            f"Rename it to .{probe.container} and upload it again.",
+        )
+
+    probed = probe.to_metadata(size)
+    return {
+        "status": STATUS_READY,
+        "byte_size": size,
+        "duration_seconds": probe.duration_seconds,
+        "width": probe.width,
+        "height": probe.height,
+        "coded_width": probe.coded_width,
+        "coded_height": probe.coded_height,
+        "rotation": probe.rotation,
+        "container": probe.container,
+        "major_brand": probe.major_brand,
+        "declared_container": declared_container,
+        "video_codec": probed.video_codec,
+        "audio_codec": probed.audio_codec,
+        "video_codec_tag": probe.video_codec,
+        "audio_codec_tag": probe.audio_codec,
+        "frame_rate": probe.frame_rate,
+        "has_audio": probe.has_audio,
+        "moov_at_end": probe.moov_at_end,
+        "etag": first.etag,
+        "probe_bytes_read": probe.bytes_read,
+        "verified_at": utc_now().isoformat(),
+    }
 
 
 async def _swap_replaced_video(db: AsyncSession, campaign: Campaign, replaces_id: str, new_item: MediaItem):

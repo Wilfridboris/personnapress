@@ -105,8 +105,8 @@ async def upload_file(bucket: str, path: str, file_bytes: bytes, public: bool = 
         resp.raise_for_status()
 
 
-async def list_files(bucket: str, prefix: str) -> list[dict[str, Any]]:
-    """List files in bucket under prefix.
+async def list_files(bucket: str, prefix: str, *, search: Optional[str] = None) -> list[dict[str, Any]]:
+    """List files in bucket under prefix (at most 100; ``search`` filters names by a substring).
 
     Returns list of dicts with at least {"name": str, "metadata": {"size": int}}.
     Returns empty list if storage is not configured.
@@ -116,7 +116,9 @@ async def list_files(bucket: str, prefix: str) -> list[dict[str, Any]]:
         return []
 
     url = _storage_url(f"/object/list/{bucket}")
-    payload = {"prefix": prefix, "limit": 100, "offset": 0}
+    payload: dict[str, Any] = {"prefix": prefix, "limit": 100, "offset": 0}
+    if search:
+        payload["search"] = search
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(url, json=payload, headers=_headers())
         resp.raise_for_status()
@@ -277,6 +279,107 @@ async def delete_file(bucket: str, path: str) -> None:
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.delete(url, headers=_headers())
         resp.raise_for_status()
+
+
+# ── Private direct uploads (Story 31.2) ──────────────────────────────────────
+
+
+class StorageNotConfiguredError(RuntimeError):
+    """Raised when SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing."""
+
+
+def storage_configured() -> bool:
+    return bool(settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY)
+
+
+_ensured_private_buckets: set[tuple] = set()
+
+
+async def ensure_private_bucket(
+    bucket: str, *, file_size_limit: int, allowed_mime_types: list[str]
+) -> None:
+    """Create a private bucket with a size and type allow-list (once per process).
+
+    Storage itself then rejects an oversized or wrongly typed upload, so the
+    limits hold even for a direct browser upload. An existing bucket is
+    updated to the same settings. A refused create or update is logged, not
+    raised (uploads are checked again at confirm and complete); a missing
+    configuration or a network error raises. Cached per process by bucket and
+    settings, so a different limit (plan-aware limits, Story 31.11) updates it.
+    """
+    key = (bucket, file_size_limit, tuple(sorted(allowed_mime_types)))
+    if key in _ensured_private_buckets:
+        return
+    if not storage_configured():
+        raise StorageNotConfiguredError("Supabase storage is not configured")
+    body = {
+        "id": bucket,
+        "name": bucket,
+        "public": False,
+        "file_size_limit": file_size_limit,
+        "allowed_mime_types": allowed_mime_types,
+    }
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(_storage_url("/bucket"), json=body, headers=_headers())
+        if resp.status_code == 409 or (resp.status_code == 400 and "already exists" in resp.text):
+            resp = await client.put(_storage_url(f"/bucket/{bucket}"), json=body, headers=_headers())
+        if resp.is_success:
+            _ensured_private_buckets.add(key)
+        else:
+            logger.warning("ensure_private_bucket: %s -> %d", bucket, resp.status_code)
+
+
+async def create_signed_upload_url(bucket: str, object_path: str, *, upsert: bool = True) -> str:
+    """Return an absolute signed URL the browser can PUT one object to.
+
+    The server chooses ``object_path``; the URL is valid for 2 hours (Supabase
+    default) and only for that path. The browser sends ``PUT <url>`` with the
+    file as the body and its ``Content-Type``.
+    """
+    if not storage_configured():
+        raise StorageNotConfiguredError("Supabase storage is not configured")
+    headers = {**_headers()}
+    if upsert:
+        headers["x-upsert"] = "true"
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            _storage_url(f"/object/upload/sign/{bucket}/{object_path}"), json={}, headers=headers
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    relative = data.get("url") if isinstance(data, dict) else None
+    if not isinstance(relative, str) or "token=" not in relative:
+        raise RuntimeError("Supabase did not return a signed upload URL")
+    if not relative.startswith("/"):
+        relative = "/" + relative
+    return _storage_url(relative)
+
+
+async def object_info(bucket: str, object_path: str) -> dict[str, Any] | None:
+    """Return ``{"size": int | None, "content_type": str | None}`` or None if missing.
+
+    Reads ``GET /object/info/{bucket}/{path}``; accepts both the top-level
+    ``size``/``content_type`` shape and the ``metadata.size``/``metadata.mimetype``
+    shape older storage versions return.
+    """
+    if not storage_configured():
+        raise StorageNotConfiguredError("Supabase storage is not configured")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(_storage_url(f"/object/info/{bucket}/{object_path}"), headers=_headers())
+    if resp.status_code in (400, 404):
+        return None
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict):
+        return None
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    size = data.get("size", metadata.get("size") if metadata else None)
+    content_type = data.get("content_type") or (metadata.get("mimetype") if metadata else None)
+    try:
+        size = int(size) if size is not None else None
+    except (TypeError, ValueError):
+        size = None
+    return {"size": size, "content_type": content_type if isinstance(content_type, str) else None}
 
 
 # ── Direct browser uploads and ranged reads (Story 29.2) ─────────────────────
@@ -452,3 +555,38 @@ async def read_range(bucket: str, object_path: str, offset: int, length: int) ->
             etag = resp.headers.get("etag")
     data = b"".join(chunks)[:length]
     return RangeRead(data=data, total_size=total, etag=etag.strip('"') if etag else None)
+
+
+# ── Server-side copy (Story 31.9, used by 31.10) ─────────────────────────────
+
+
+async def copy_object(bucket: str, from_path: str, to_bucket: str, to_path: str) -> str:
+    """Copy a stored object on the Storage server (no bytes pass through the API).
+
+    ``POST /object/copy`` with ``{bucketId, sourceKey, destinationKey,
+    destinationBucket}``, the call the official storage-js client makes for
+    ``from(bucket).copy(from, to, {destinationBucket})``. The copy is an
+    independent object: deleting the source later leaves it in place. Returns
+    the new key Storage reports (``"{to_bucket}/{to_path}"``). Raises
+    ``StorageObjectMissing`` when the source is gone, ``StorageNotConfigured``
+    without credentials and ``httpx.HTTPStatusError`` for other failures.
+    """
+    _require_configured()
+    body = {
+        "bucketId": bucket,
+        "sourceKey": from_path,
+        "destinationKey": to_path,
+        "destinationBucket": to_bucket,
+    }
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(_storage_url("/object/copy"), json=body, headers=_headers())
+    text = resp.text.lower() if resp.status_code in (400, 404) else ""
+    if "bucket not found" in text:
+        # A missing bucket is a configuration problem, never a missing source.
+        raise httpx.HTTPStatusError("bucket not found", request=resp.request, response=resp)
+    if resp.status_code == 404 or (resp.status_code == 400 and "not found" in text):
+        raise StorageObjectMissing(f"{bucket}/{from_path}")
+    resp.raise_for_status()
+    data = resp.json() if resp.content else {}
+    key = data.get("Key") if isinstance(data, dict) else None
+    return key if isinstance(key, str) and key else f"{to_bucket}/{to_path}"

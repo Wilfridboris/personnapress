@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { subscriptionsApi } from "@/lib/api";
 import type { PlanTier } from "@/lib/types";
+import { clippingFeatureLines } from "@/lib/plans/clippingAllowances";
 
 const PLANS = [
   {
@@ -15,6 +16,7 @@ const PLANS = [
       "2 clients",
       "10 campaigns per month",
       "10 image generations per month",
+      ...clippingFeatureLines("starter"),
       "All publishing platforms",
       "Content calendar",
       "Scheduled publishing",
@@ -31,6 +33,7 @@ const PLANS = [
       "5 clients",
       "30 campaigns per month",
       "30 image generations per month",
+      ...clippingFeatureLines("growth"),
       "Everything in Starter",
     ],
     popular: true,
@@ -44,6 +47,7 @@ const PLANS = [
       "20 clients",
       "Unlimited campaigns",
       "100 image generations per month",
+      ...clippingFeatureLines("agency"),
       "Everything in Growth",
       "Priority support",
     ],

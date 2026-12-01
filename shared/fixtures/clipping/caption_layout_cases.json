@@ -1,0 +1,1587 @@
+{
+  "description": "Story 31.8 caption layout cases. Read by frontend/__tests__/lib/clipping/captionFixture.test.ts and backend/tests/routers/test_clip_caption_routes.py; the 31.13 Python layout mirror must reproduce `expected` exactly. Measurer: every code point is measure_ratio x font px wide, rounded with round2 (floor(v*100+0.5)/100). Output size from getClipOutputSpec(aspect, '1080p'). Times are seconds; pixel values are output pixels.",
+  "measure_ratio": 0.55,
+  "rules": {
+    "maxLines": 2,
+    "maxChars": {
+      "9:16": {
+        "small": 24,
+        "medium": 20,
+        "large": 16
+      },
+      "1:1": {
+        "small": 28,
+        "medium": 24,
+        "large": 19
+      },
+      "16:9": {
+        "small": 42,
+        "medium": 36,
+        "large": 30
+      }
+    },
+    "fontFraction": {
+      "small": 0.052,
+      "medium": 0.064,
+      "large": 0.078
+    },
+    "maxLineWidthFraction": 0.84,
+    "minFontPx": 12,
+    "topFraction": {
+      "9:16": 0.14,
+      "1:1": 0.08,
+      "16:9": 0.08
+    },
+    "bottomFraction": {
+      "9:16": 0.8,
+      "1:1": 0.9,
+      "16:9": 0.9
+    },
+    "gapBreakSeconds": 0.5,
+    "maxCueSeconds": 3.5,
+    "minCueSeconds": 0.6,
+    "holdSeconds": 0.4,
+    "orphanMaxChars": 3
+  },
+  "style_ids": [
+    "clean",
+    "bold_outline",
+    "boxed",
+    "karaoke",
+    "pop_pill",
+    "high_contrast"
+  ],
+  "cases": [
+    {
+      "name": "basic_9x16_medium",
+      "aspect": "9:16",
+      "trim": {
+        "start": 10,
+        "end": 20
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 100,
+          "start": 10.2,
+          "end": 10.5,
+          "text": "So"
+        },
+        {
+          "i": 101,
+          "start": 10.6,
+          "end": 10.9,
+          "text": "here"
+        },
+        {
+          "i": 102,
+          "start": 11,
+          "end": 11.3,
+          "text": "is"
+        },
+        {
+          "i": 103,
+          "start": 11.4,
+          "end": 11.7,
+          "text": "the"
+        },
+        {
+          "i": 104,
+          "start": 11.8,
+          "end": 12.1,
+          "text": "thing,"
+        },
+        {
+          "i": 105,
+          "start": 12.2,
+          "end": 12.5,
+          "text": "most"
+        },
+        {
+          "i": 106,
+          "start": 12.6,
+          "end": 12.9,
+          "text": "people"
+        },
+        {
+          "i": 107,
+          "start": 13,
+          "end": 13.3,
+          "text": "never"
+        },
+        {
+          "i": 108,
+          "start": 13.4,
+          "end": 13.7,
+          "text": "ask"
+        },
+        {
+          "i": 109,
+          "start": 13.8,
+          "end": 14.1,
+          "text": "why"
+        },
+        {
+          "i": 110,
+          "start": 14.2,
+          "end": 14.5,
+          "text": "their"
+        },
+        {
+          "i": 111,
+          "start": 14.6,
+          "end": 14.9,
+          "text": "videos"
+        },
+        {
+          "i": 112,
+          "start": 15,
+          "end": 15.3,
+          "text": "fail."
+        },
+        {
+          "i": 113,
+          "start": 15.4,
+          "end": 15.7,
+          "text": "They"
+        },
+        {
+          "i": 114,
+          "start": 15.8,
+          "end": 16.1,
+          "text": "post"
+        },
+        {
+          "i": 115,
+          "start": 16.2,
+          "end": 16.5,
+          "text": "and"
+        },
+        {
+          "i": 116,
+          "start": 16.6,
+          "end": 16.9,
+          "text": "hope."
+        }
+      ],
+      "segment_starts": [
+        100,
+        113
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "bold_outline",
+        "position": "bottom",
+        "size": "medium",
+        "uppercase": false,
+        "corrections": {}
+      },
+      "output": {
+        "width": 1080,
+        "height": 1920
+      },
+      "expected": {
+        "v": 1,
+        "style": "bold_outline",
+        "weight": 900,
+        "position": "bottom",
+        "output": {
+          "width": 1080,
+          "height": 1920
+        },
+        "cues": [
+          {
+            "start": 0.2,
+            "end": 3,
+            "fontPx": 73,
+            "lineHeight": 86,
+            "lines": [
+              {
+                "text": "So here is the",
+                "x": 258.95,
+                "y": 1407,
+                "width": 562.1,
+                "words": [
+                  {
+                    "i": 100,
+                    "text": "So",
+                    "x": 258.95,
+                    "width": 80.3,
+                    "start": 0.2,
+                    "end": 0.6
+                  },
+                  {
+                    "i": 101,
+                    "text": "here",
+                    "x": 379.4,
+                    "width": 160.6,
+                    "start": 0.6,
+                    "end": 1
+                  },
+                  {
+                    "i": 102,
+                    "text": "is",
+                    "x": 580.15,
+                    "width": 80.3,
+                    "start": 1,
+                    "end": 1.4
+                  },
+                  {
+                    "i": 103,
+                    "text": "the",
+                    "x": 700.6,
+                    "width": 120.45,
+                    "start": 1.4,
+                    "end": 1.8
+                  }
+                ]
+              },
+              {
+                "text": "thing, most people",
+                "x": 178.65,
+                "y": 1493,
+                "width": 722.7,
+                "words": [
+                  {
+                    "i": 104,
+                    "text": "thing,",
+                    "x": 178.65,
+                    "width": 240.9,
+                    "start": 1.8,
+                    "end": 2.2
+                  },
+                  {
+                    "i": 105,
+                    "text": "most",
+                    "x": 459.7,
+                    "width": 160.6,
+                    "start": 2.2,
+                    "end": 2.6
+                  },
+                  {
+                    "i": 106,
+                    "text": "people",
+                    "x": 660.45,
+                    "width": 240.9,
+                    "start": 2.6,
+                    "end": 3
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "start": 3,
+            "end": 5.4,
+            "fontPx": 73,
+            "lineHeight": 86,
+            "lines": [
+              {
+                "text": "never ask why",
+                "x": 279.02,
+                "y": 1407,
+                "width": 521.95,
+                "words": [
+                  {
+                    "i": 107,
+                    "text": "never",
+                    "x": 279.02,
+                    "width": 200.75,
+                    "start": 3,
+                    "end": 3.4
+                  },
+                  {
+                    "i": 108,
+                    "text": "ask",
+                    "x": 519.92,
+                    "width": 120.45,
+                    "start": 3.4,
+                    "end": 3.8
+                  },
+                  {
+                    "i": 109,
+                    "text": "why",
+                    "x": 680.52,
+                    "width": 120.45,
+                    "start": 3.8,
+                    "end": 4.2
+                  }
+                ]
+              },
+              {
+                "text": "their videos fail.",
+                "x": 178.65,
+                "y": 1493,
+                "width": 722.7,
+                "words": [
+                  {
+                    "i": 110,
+                    "text": "their",
+                    "x": 178.65,
+                    "width": 200.75,
+                    "start": 4.2,
+                    "end": 4.6
+                  },
+                  {
+                    "i": 111,
+                    "text": "videos",
+                    "x": 419.55,
+                    "width": 240.9,
+                    "start": 4.6,
+                    "end": 5
+                  },
+                  {
+                    "i": 112,
+                    "text": "fail.",
+                    "x": 700.6,
+                    "width": 200.75,
+                    "start": 5,
+                    "end": 5.4
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "start": 5.4,
+            "end": 7.3,
+            "fontPx": 73,
+            "lineHeight": 86,
+            "lines": [
+              {
+                "text": "They post and hope.",
+                "x": 158.57,
+                "y": 1493,
+                "width": 762.85,
+                "words": [
+                  {
+                    "i": 113,
+                    "text": "They",
+                    "x": 158.57,
+                    "width": 160.6,
+                    "start": 5.4,
+                    "end": 5.8
+                  },
+                  {
+                    "i": 114,
+                    "text": "post",
+                    "x": 359.32,
+                    "width": 160.6,
+                    "start": 5.8,
+                    "end": 6.2
+                  },
+                  {
+                    "i": 115,
+                    "text": "and",
+                    "x": 560.07,
+                    "width": 120.45,
+                    "start": 6.2,
+                    "end": 6.6
+                  },
+                  {
+                    "i": 116,
+                    "text": "hope.",
+                    "x": 720.67,
+                    "width": 200.75,
+                    "start": 6.6,
+                    "end": 7.3
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "pause_cut_drops_and_straddles",
+      "aspect": "9:16",
+      "trim": {
+        "start": 0,
+        "end": 12
+      },
+      "keep_segments": [
+        [
+          0,
+          2.15
+        ],
+        [
+          4,
+          12
+        ]
+      ],
+      "words": [
+        {
+          "i": 0,
+          "start": 0.1,
+          "end": 0.4,
+          "text": "First"
+        },
+        {
+          "i": 1,
+          "start": 0.5,
+          "end": 0.9,
+          "text": "we"
+        },
+        {
+          "i": 2,
+          "start": 1,
+          "end": 1.4,
+          "text": "pause"
+        },
+        {
+          "i": 3,
+          "start": 1.9,
+          "end": 2.4,
+          "text": "here,"
+        },
+        {
+          "i": 4,
+          "start": 2.8,
+          "end": 3.1,
+          "text": "um,"
+        },
+        {
+          "i": 5,
+          "start": 4.2,
+          "end": 4.6,
+          "text": "then"
+        },
+        {
+          "i": 6,
+          "start": 4.7,
+          "end": 5.1,
+          "text": "we"
+        },
+        {
+          "i": 7,
+          "start": 5.2,
+          "end": 5.8,
+          "text": "continue."
+        }
+      ],
+      "segment_starts": [
+        0
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "karaoke",
+        "position": "bottom",
+        "size": "medium",
+        "uppercase": true,
+        "corrections": {}
+      },
+      "output": {
+        "width": 1080,
+        "height": 1920
+      },
+      "expected": {
+        "v": 1,
+        "style": "karaoke",
+        "weight": 900,
+        "position": "bottom",
+        "output": {
+          "width": 1080,
+          "height": 1920
+        },
+        "cues": [
+          {
+            "start": 0.1,
+            "end": 1.8,
+            "fontPx": 73,
+            "lineHeight": 86,
+            "lines": [
+              {
+                "text": "FIRST WE PAUSE",
+                "x": 258.95,
+                "y": 1493,
+                "width": 562.1,
+                "words": [
+                  {
+                    "i": 0,
+                    "text": "FIRST",
+                    "x": 258.95,
+                    "width": 200.75,
+                    "start": 0.1,
+                    "end": 0.5
+                  },
+                  {
+                    "i": 1,
+                    "text": "WE",
+                    "x": 499.85,
+                    "width": 80.3,
+                    "start": 0.5,
+                    "end": 1
+                  },
+                  {
+                    "i": 2,
+                    "text": "PAUSE",
+                    "x": 620.3,
+                    "width": 200.75,
+                    "start": 1,
+                    "end": 1.8
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "start": 1.9,
+            "end": 4.35,
+            "fontPx": 73,
+            "lineHeight": 86,
+            "lines": [
+              {
+                "text": "HERE, THEN",
+                "x": 339.25,
+                "y": 1407,
+                "width": 401.5,
+                "words": [
+                  {
+                    "i": 3,
+                    "text": "HERE,",
+                    "x": 339.25,
+                    "width": 200.75,
+                    "start": 1.9,
+                    "end": 2.35
+                  },
+                  {
+                    "i": 5,
+                    "text": "THEN",
+                    "x": 580.15,
+                    "width": 160.6,
+                    "start": 2.35,
+                    "end": 2.85
+                  }
+                ]
+              },
+              {
+                "text": "WE CONTINUE.",
+                "x": 299.1,
+                "y": 1493,
+                "width": 481.8,
+                "words": [
+                  {
+                    "i": 6,
+                    "text": "WE",
+                    "x": 299.1,
+                    "width": 80.3,
+                    "start": 2.85,
+                    "end": 3.35
+                  },
+                  {
+                    "i": 7,
+                    "text": "CONTINUE.",
+                    "x": 419.55,
+                    "width": 361.35,
+                    "start": 3.35,
+                    "end": 4.35
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "corrections_hidden_and_punctuation",
+      "aspect": "9:16",
+      "trim": {
+        "start": 0,
+        "end": 6
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 10,
+          "start": 0,
+          "end": 0.3,
+          "text": "I"
+        },
+        {
+          "i": 11,
+          "start": 0.35,
+          "end": 0.6,
+          "text": "paid"
+        },
+        {
+          "i": 12,
+          "start": 0.65,
+          "end": 0.9,
+          "text": "uh"
+        },
+        {
+          "i": 13,
+          "start": 0.95,
+          "end": 1.3,
+          "text": "fifty"
+        },
+        {
+          "i": 14,
+          "start": 1.3,
+          "end": 1.4,
+          "text": "%"
+        },
+        {
+          "i": 15,
+          "start": 1.45,
+          "end": 1.8,
+          "text": "for"
+        },
+        {
+          "i": 16,
+          "start": 1.85,
+          "end": 2.3,
+          "text": "personapress"
+        }
+      ],
+      "segment_starts": [
+        10
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "clean",
+        "position": "bottom",
+        "size": "medium",
+        "uppercase": false,
+        "corrections": {
+          "12": "",
+          "13": "50",
+          "16": "PersonnaPress."
+        }
+      },
+      "output": {
+        "width": 1080,
+        "height": 1920
+      },
+      "expected": {
+        "v": 1,
+        "style": "clean",
+        "weight": 700,
+        "position": "bottom",
+        "output": {
+          "width": 1080,
+          "height": 1920
+        },
+        "cues": [
+          {
+            "start": 0,
+            "end": 2.7,
+            "fontPx": 69,
+            "lineHeight": 84,
+            "lines": [
+              {
+                "text": "I paid 50% for",
+                "x": 274.35,
+                "y": 1410,
+                "width": 531.3,
+                "words": [
+                  {
+                    "i": 10,
+                    "text": "I",
+                    "x": 274.35,
+                    "width": 37.95,
+                    "start": 0,
+                    "end": 0.35
+                  },
+                  {
+                    "i": 11,
+                    "text": "paid",
+                    "x": 350.25,
+                    "width": 151.8,
+                    "start": 0.35,
+                    "end": 0.95
+                  },
+                  {
+                    "i": 13,
+                    "text": "50%",
+                    "x": 540,
+                    "width": 113.85,
+                    "start": 0.95,
+                    "end": 1.45
+                  },
+                  {
+                    "i": 15,
+                    "text": "for",
+                    "x": 691.8,
+                    "width": 113.85,
+                    "start": 1.45,
+                    "end": 1.85
+                  }
+                ]
+              },
+              {
+                "text": "PersonnaPress.",
+                "x": 274.35,
+                "y": 1494,
+                "width": 531.3,
+                "words": [
+                  {
+                    "i": 16,
+                    "text": "PersonnaPress.",
+                    "x": 274.35,
+                    "width": 531.3,
+                    "start": 1.85,
+                    "end": 2.7
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "long_word_shrinks_9x16_large",
+      "aspect": "9:16",
+      "trim": {
+        "start": 0,
+        "end": 5
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 0,
+          "start": 0,
+          "end": 0.5,
+          "text": "Supercalifragilisticexpialidocious"
+        },
+        {
+          "i": 1,
+          "start": 0.6,
+          "end": 0.9,
+          "text": "indeed"
+        }
+      ],
+      "segment_starts": [],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "bold_outline",
+        "position": "bottom",
+        "size": "large",
+        "uppercase": false,
+        "corrections": {}
+      },
+      "output": {
+        "width": 1080,
+        "height": 1920
+      },
+      "expected": {
+        "v": 1,
+        "style": "bold_outline",
+        "weight": 900,
+        "position": "bottom",
+        "output": {
+          "width": 1080,
+          "height": 1920
+        },
+        "cues": [
+          {
+            "start": 0,
+            "end": 1.3,
+            "fontPx": 48,
+            "lineHeight": 57,
+            "lines": [
+              {
+                "text": "Supercalifragilisticexpialidocious",
+                "x": 91.2,
+                "y": 1450.5,
+                "width": 897.6,
+                "words": [
+                  {
+                    "i": 0,
+                    "text": "Supercalifragilisticexpialidocious",
+                    "x": 91.2,
+                    "width": 897.6,
+                    "start": 0,
+                    "end": 0.6
+                  }
+                ]
+              },
+              {
+                "text": "indeed",
+                "x": 460.8,
+                "y": 1507.5,
+                "width": 158.4,
+                "words": [
+                  {
+                    "i": 1,
+                    "text": "indeed",
+                    "x": 460.8,
+                    "width": 158.4,
+                    "start": 0.6,
+                    "end": 1.3
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "fast_speech_16x9_small_top",
+      "aspect": "16:9",
+      "trim": {
+        "start": 0,
+        "end": 4
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 0,
+          "start": 0,
+          "end": 0.15,
+          "text": "one"
+        },
+        {
+          "i": 1,
+          "start": 0.18,
+          "end": 0.33,
+          "text": "two"
+        },
+        {
+          "i": 2,
+          "start": 0.36,
+          "end": 0.51,
+          "text": "three"
+        },
+        {
+          "i": 3,
+          "start": 0.54,
+          "end": 0.69,
+          "text": "four"
+        },
+        {
+          "i": 4,
+          "start": 0.72,
+          "end": 0.87,
+          "text": "five"
+        },
+        {
+          "i": 5,
+          "start": 0.9,
+          "end": 1.05,
+          "text": "six"
+        },
+        {
+          "i": 6,
+          "start": 1.08,
+          "end": 1.23,
+          "text": "seven"
+        },
+        {
+          "i": 7,
+          "start": 1.26,
+          "end": 1.41,
+          "text": "eight"
+        },
+        {
+          "i": 8,
+          "start": 1.44,
+          "end": 1.59,
+          "text": "nine"
+        },
+        {
+          "i": 9,
+          "start": 1.62,
+          "end": 1.77,
+          "text": "ten"
+        },
+        {
+          "i": 10,
+          "start": 1.8,
+          "end": 1.95,
+          "text": "eleven"
+        },
+        {
+          "i": 11,
+          "start": 1.98,
+          "end": 2.13,
+          "text": "twelve"
+        },
+        {
+          "i": 12,
+          "start": 2.16,
+          "end": 2.31,
+          "text": "thirteen"
+        },
+        {
+          "i": 13,
+          "start": 2.34,
+          "end": 2.49,
+          "text": "fourteen"
+        },
+        {
+          "i": 14,
+          "start": 2.52,
+          "end": 2.67,
+          "text": "fifteen"
+        },
+        {
+          "i": 15,
+          "start": 2.7,
+          "end": 2.85,
+          "text": "sixteen"
+        }
+      ],
+      "segment_starts": [
+        0
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "boxed",
+        "position": "top",
+        "size": "small",
+        "uppercase": false,
+        "corrections": {}
+      },
+      "output": {
+        "width": 1920,
+        "height": 1080
+      },
+      "expected": {
+        "v": 1,
+        "style": "boxed",
+        "weight": 700,
+        "position": "top",
+        "output": {
+          "width": 1920,
+          "height": 1080
+        },
+        "cues": [
+          {
+            "start": 0,
+            "end": 2.52,
+            "fontPx": 53,
+            "lineHeight": 77,
+            "lines": [
+              {
+                "text": "one two three four five six seven eight",
+                "x": 391.58,
+                "y": 124.5,
+                "width": 1136.85,
+                "words": [
+                  {
+                    "i": 0,
+                    "text": "one",
+                    "x": 391.58,
+                    "width": 87.45,
+                    "start": 0,
+                    "end": 0.18
+                  },
+                  {
+                    "i": 1,
+                    "text": "two",
+                    "x": 508.18,
+                    "width": 87.45,
+                    "start": 0.18,
+                    "end": 0.36
+                  },
+                  {
+                    "i": 2,
+                    "text": "three",
+                    "x": 624.78,
+                    "width": 145.75,
+                    "start": 0.36,
+                    "end": 0.54
+                  },
+                  {
+                    "i": 3,
+                    "text": "four",
+                    "x": 799.68,
+                    "width": 116.6,
+                    "start": 0.54,
+                    "end": 0.72
+                  },
+                  {
+                    "i": 4,
+                    "text": "five",
+                    "x": 945.43,
+                    "width": 116.6,
+                    "start": 0.72,
+                    "end": 0.9
+                  },
+                  {
+                    "i": 5,
+                    "text": "six",
+                    "x": 1091.18,
+                    "width": 87.45,
+                    "start": 0.9,
+                    "end": 1.08
+                  },
+                  {
+                    "i": 6,
+                    "text": "seven",
+                    "x": 1207.78,
+                    "width": 145.75,
+                    "start": 1.08,
+                    "end": 1.26
+                  },
+                  {
+                    "i": 7,
+                    "text": "eight",
+                    "x": 1382.68,
+                    "width": 145.75,
+                    "start": 1.26,
+                    "end": 1.44
+                  }
+                ]
+              },
+              {
+                "text": "nine ten eleven twelve thirteen fourteen",
+                "x": 377,
+                "y": 201.5,
+                "width": 1166,
+                "words": [
+                  {
+                    "i": 8,
+                    "text": "nine",
+                    "x": 377,
+                    "width": 116.6,
+                    "start": 1.44,
+                    "end": 1.62
+                  },
+                  {
+                    "i": 9,
+                    "text": "ten",
+                    "x": 522.75,
+                    "width": 87.45,
+                    "start": 1.62,
+                    "end": 1.8
+                  },
+                  {
+                    "i": 10,
+                    "text": "eleven",
+                    "x": 639.35,
+                    "width": 174.9,
+                    "start": 1.8,
+                    "end": 1.98
+                  },
+                  {
+                    "i": 11,
+                    "text": "twelve",
+                    "x": 843.4,
+                    "width": 174.9,
+                    "start": 1.98,
+                    "end": 2.16
+                  },
+                  {
+                    "i": 12,
+                    "text": "thirteen",
+                    "x": 1047.45,
+                    "width": 233.2,
+                    "start": 2.16,
+                    "end": 2.34
+                  },
+                  {
+                    "i": 13,
+                    "text": "fourteen",
+                    "x": 1309.8,
+                    "width": 233.2,
+                    "start": 2.34,
+                    "end": 2.52
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "start": 2.52,
+            "end": 3.25,
+            "fontPx": 53,
+            "lineHeight": 77,
+            "lines": [
+              {
+                "text": "fifteen sixteen",
+                "x": 741.38,
+                "y": 124.5,
+                "width": 437.25,
+                "words": [
+                  {
+                    "i": 14,
+                    "text": "fifteen",
+                    "x": 741.38,
+                    "width": 204.05,
+                    "start": 2.52,
+                    "end": 2.7
+                  },
+                  {
+                    "i": 15,
+                    "text": "sixteen",
+                    "x": 974.58,
+                    "width": 204.05,
+                    "start": 2.7,
+                    "end": 3.25
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "single_word_1x1_middle",
+      "aspect": "1:1",
+      "trim": {
+        "start": 3,
+        "end": 4
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 7,
+          "start": 3.1,
+          "end": 3.3,
+          "text": "Yes!"
+        }
+      ],
+      "segment_starts": [
+        7
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "pop_pill",
+        "position": "middle",
+        "size": "medium",
+        "uppercase": false,
+        "corrections": {}
+      },
+      "output": {
+        "width": 1080,
+        "height": 1080
+      },
+      "expected": {
+        "v": 1,
+        "style": "pop_pill",
+        "weight": 800,
+        "position": "middle",
+        "output": {
+          "width": 1080,
+          "height": 1080
+        },
+        "cues": [
+          {
+            "start": 0.1,
+            "end": 0.7,
+            "fontPx": 66,
+            "lineHeight": 102,
+            "lines": [
+              {
+                "text": "Yes!",
+                "x": 467.4,
+                "y": 540,
+                "width": 145.2,
+                "words": [
+                  {
+                    "i": 7,
+                    "text": "Yes!",
+                    "x": 467.4,
+                    "width": 145.2,
+                    "start": 0.1,
+                    "end": 0.7
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "orphan_merges_back_1x1_medium",
+      "aspect": "1:1",
+      "trim": {
+        "start": 0,
+        "end": 6
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 0,
+          "start": 0,
+          "end": 0.25,
+          "text": "We"
+        },
+        {
+          "i": 1,
+          "start": 0.3,
+          "end": 0.55,
+          "text": "tried"
+        },
+        {
+          "i": 2,
+          "start": 0.6,
+          "end": 0.85,
+          "text": "this"
+        },
+        {
+          "i": 3,
+          "start": 0.9,
+          "end": 1.15,
+          "text": "for"
+        },
+        {
+          "i": 4,
+          "start": 1.2,
+          "end": 1.45,
+          "text": "years"
+        },
+        {
+          "i": 5,
+          "start": 1.5,
+          "end": 1.75,
+          "text": "and"
+        },
+        {
+          "i": 6,
+          "start": 1.8,
+          "end": 2.05,
+          "text": "it"
+        },
+        {
+          "i": 7,
+          "start": 2.1,
+          "end": 2.35,
+          "text": "never"
+        },
+        {
+          "i": 8,
+          "start": 2.4,
+          "end": 2.65,
+          "text": "ok"
+        },
+        {
+          "i": 9,
+          "start": 2.7,
+          "end": 2.95,
+          "text": "Next"
+        }
+      ],
+      "segment_starts": [
+        0,
+        9
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "high_contrast",
+        "position": "bottom",
+        "size": "medium",
+        "uppercase": false,
+        "corrections": {}
+      },
+      "output": {
+        "width": 1080,
+        "height": 1080
+      },
+      "expected": {
+        "v": 1,
+        "style": "high_contrast",
+        "weight": 800,
+        "position": "bottom",
+        "output": {
+          "width": 1080,
+          "height": 1080
+        },
+        "cues": [
+          {
+            "start": 0,
+            "end": 2.7,
+            "fontPx": 77,
+            "lineHeight": 108,
+            "lines": [
+              {
+                "text": "We tried this for",
+                "x": 180.02,
+                "y": 810,
+                "width": 719.95,
+                "words": [
+                  {
+                    "i": 0,
+                    "text": "We",
+                    "x": 180.02,
+                    "width": 84.7,
+                    "start": 0,
+                    "end": 0.3
+                  },
+                  {
+                    "i": 1,
+                    "text": "tried",
+                    "x": 307.07,
+                    "width": 211.75,
+                    "start": 0.3,
+                    "end": 0.6
+                  },
+                  {
+                    "i": 2,
+                    "text": "this",
+                    "x": 561.17,
+                    "width": 169.4,
+                    "start": 0.6,
+                    "end": 0.9
+                  },
+                  {
+                    "i": 3,
+                    "text": "for",
+                    "x": 772.92,
+                    "width": 127.05,
+                    "start": 0.9,
+                    "end": 1.2
+                  }
+                ]
+              },
+              {
+                "text": "years and it never ok",
+                "x": 95.32,
+                "y": 918,
+                "width": 889.35,
+                "words": [
+                  {
+                    "i": 4,
+                    "text": "years",
+                    "x": 95.32,
+                    "width": 211.75,
+                    "start": 1.2,
+                    "end": 1.5
+                  },
+                  {
+                    "i": 5,
+                    "text": "and",
+                    "x": 349.42,
+                    "width": 127.05,
+                    "start": 1.5,
+                    "end": 1.8
+                  },
+                  {
+                    "i": 6,
+                    "text": "it",
+                    "x": 518.82,
+                    "width": 84.7,
+                    "start": 1.8,
+                    "end": 2.1
+                  },
+                  {
+                    "i": 7,
+                    "text": "never",
+                    "x": 645.87,
+                    "width": 211.75,
+                    "start": 2.1,
+                    "end": 2.4
+                  },
+                  {
+                    "i": 8,
+                    "text": "ok",
+                    "x": 899.97,
+                    "width": 84.7,
+                    "start": 2.4,
+                    "end": 2.7
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "start": 2.7,
+            "end": 3.35,
+            "fontPx": 77,
+            "lineHeight": 108,
+            "lines": [
+              {
+                "text": "Next",
+                "x": 455.3,
+                "y": 918,
+                "width": 169.4,
+                "words": [
+                  {
+                    "i": 9,
+                    "text": "Next",
+                    "x": 455.3,
+                    "width": 169.4,
+                    "start": 2.7,
+                    "end": 3.35
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unicode_uppercase_punctuation_9x16_middle",
+      "aspect": "9:16",
+      "trim": {
+        "start": 0,
+        "end": 6
+      },
+      "keep_segments": null,
+      "words": [
+        {
+          "i": 0,
+          "start": 0,
+          "end": 0.3,
+          "text": "Die"
+        },
+        {
+          "i": 1,
+          "start": 0.35,
+          "end": 0.7,
+          "text": "Straße"
+        },
+        {
+          "i": 2,
+          "start": 0.7,
+          "end": 0.75,
+          "text": "("
+        },
+        {
+          "i": 3,
+          "start": 0.75,
+          "end": 1.1,
+          "text": "café"
+        },
+        {
+          "i": 4,
+          "start": 1.1,
+          "end": 1.15,
+          "text": ")"
+        },
+        {
+          "i": 5,
+          "start": 1.2,
+          "end": 1.4,
+          "text": "&"
+        },
+        {
+          "i": 6,
+          "start": 1.45,
+          "end": 1.8,
+          "text": "naïve"
+        },
+        {
+          "i": 7,
+          "start": 1.85,
+          "end": 2.2,
+          "text": "Привет"
+        },
+        {
+          "i": 8,
+          "start": 2.2,
+          "end": 2.25,
+          "text": "!"
+        }
+      ],
+      "segment_starts": [
+        0
+      ],
+      "captions": {
+        "v": 1,
+        "enabled": true,
+        "style": "karaoke",
+        "position": "middle",
+        "size": "medium",
+        "uppercase": true,
+        "corrections": {
+          "6": "naïve idea"
+        }
+      },
+      "output": {
+        "width": 1080,
+        "height": 1920
+      },
+      "expected": {
+        "v": 1,
+        "style": "karaoke",
+        "weight": 900,
+        "position": "middle",
+        "output": {
+          "width": 1080,
+          "height": 1920
+        },
+        "cues": [
+          {
+            "start": 0,
+            "end": 2.65,
+            "fontPx": 73,
+            "lineHeight": 86,
+            "lines": [
+              {
+                "text": "DIE STRASSE (CAFÉ)",
+                "x": 178.65,
+                "y": 917,
+                "width": 722.7,
+                "words": [
+                  {
+                    "i": 0,
+                    "text": "DIE",
+                    "x": 178.65,
+                    "width": 120.45,
+                    "start": 0,
+                    "end": 0.35
+                  },
+                  {
+                    "i": 1,
+                    "text": "STRASSE",
+                    "x": 339.25,
+                    "width": 281.05,
+                    "start": 0.35,
+                    "end": 0.7
+                  },
+                  {
+                    "i": 2,
+                    "text": "(CAFÉ)",
+                    "x": 660.45,
+                    "width": 240.9,
+                    "start": 0.7,
+                    "end": 1.2
+                  }
+                ]
+              },
+              {
+                "text": "& NAÏVE IDEA ПРИВЕТ!",
+                "x": 138.5,
+                "y": 1003,
+                "width": 803,
+                "words": [
+                  {
+                    "i": 5,
+                    "text": "&",
+                    "x": 138.5,
+                    "width": 40.15,
+                    "start": 1.2,
+                    "end": 1.45
+                  },
+                  {
+                    "i": 6,
+                    "text": "NAÏVE IDEA",
+                    "x": 218.8,
+                    "width": 401.5,
+                    "start": 1.45,
+                    "end": 1.85
+                  },
+                  {
+                    "i": 7,
+                    "text": "ПРИВЕТ!",
+                    "x": 660.45,
+                    "width": 281.05,
+                    "start": 1.85,
+                    "end": 2.65
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

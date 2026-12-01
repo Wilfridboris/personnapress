@@ -214,3 +214,32 @@ backend/app/
 - **Video pricing** (PRD OQ-2): resolved 2026-09-20. Video Campaigns are priced like any other (no render cost); storage/egress is monitored operationally, not billed. No architectural impact.
 - **Pre-phase verifications** (from PRD): OQ-3 LinkedIn multi-image max; OQ-4 Meta `config_id` deprecated scope names; OQ-6 per-platform daily publish-rate limits the scheduler must respect (AD-10 owns enforcement once known).
 - **X paid tier / LinkedIn Community Management Standard tier** provisioning: access gates, not architecture (tracked in PRD dependencies).
+
+
+## Addendum: Epic 31 Video Clipping Studio (recorded by Story 31.1, 2026-11-30)
+
+Appended without changing any section above. Source: `_bmad-output/planning-artifacts/epics-video-clipping.md` (decisions owner-confirmed 2026-11-30). Implementation details live in `_bmad-output/implementation-artifacts/epic-31-context.md`.
+
+**The no-rendering-on-the-API-host invariant is unchanged.** AD-7 and AD-11 still hold for the publish path: the PersonnaPress API host performs no media processing, a video publish has no render job, and a finished clip is an ordinary user-provided Video Asset by the time it reaches publishing. Clip rendering happens before upload, either in the user's browser or on a separate pay-per-second cloud worker (Modal), never on the API host.
+
+Decisions:
+
+- D-1. Rendering never happens on the API host. Each export runs locally in the browser (WebCodecs with one maintained MP4 muxing library, on the user's hardware encoder) or in the cloud on Modal, chosen by the user per export. Default is local when the browser reports a hardware encoder and cloud when it does not; both are offered when available. The publish path stays render-free.
+- D-2. The long recording is never uploaded. The browser reads the local file, extracts only the audio track for transcription, and uploads only finished short clips.
+- D-3. Transcription uses OpenAI (`whisper-1` with word timestamps) behind one provider interface selected by configuration (`TRANSCRIPTION_PROVIDER`, default `openai`); no second provider in Epic 31.
+- D-4. A finished clip is stored as an ordinary Video Asset (Story 29.2) and published by the unchanged Epic 29 steps.
+- D-5. The editor is a desktop feature at launch (Chromium-based browsers first). Unsupported browsers and phones get a clear capability message, never a broken editor. Cloud export covers machines that cannot encode locally.
+- D-6. No import from a YouTube URL. Local file only.
+- D-7. Clips publish to TikTok and YouTube Shorts as well as the Epic 29 video formats (Epic 32).
+
+Architecture rules:
+
+- CA-1. All media processing code lives in `frontend/lib/clipping/` behind small typed modules (probe, audio extraction, timeline mapping, reframe, captions, export). UI components never call WebCodecs directly.
+- CA-2. Heavy work runs in Web Workers; the main thread stays responsive and every long step is cancellable.
+- CA-3. One shared timeline-mapping function converts source time to clip time (trim plus pause cuts). Captions, preview, and export all use it.
+- CA-4. Server responsibilities are limited to receiving the extracted audio, transcription, clip suggestion, persisting clip metadata, usage metering, and the Epic 29 Video Asset path. Each long server step is a durable `jobs` record.
+- CA-5. All output limits (duration, size, aspect, codec) come from the Story 29.1 constraint-map; the export validates against it before upload.
+- CA-6. Third-party model or WASM files are self-hosted with the app and loaded lazily only inside the Clips area; nothing is fetched from a third-party CDN at runtime.
+- CA-7. Tenant isolation on every table, route, and storage path.
+
+Story 31.1 choice: the browser media library is Mediabunny (MPL-2.0), pinned at exactly 1.66.0 in `frontend/package.json`, bundled from npm and loaded only inside the media worker.

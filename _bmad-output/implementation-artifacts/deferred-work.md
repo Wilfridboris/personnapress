@@ -1470,6 +1470,91 @@ Open items:
 - Vitest "file reports 0 tests" flake: not reproduced in 9 full runs (3 of them concurrent). The load-sensitive failure that did reproduce was Testing Library's 1s waitFor budget (MediaItemsManager first test); vitest.setup.ts now sets asyncUtilTimeout to 5000. If a 0-test file shows up again, capture the full vitest output: a worker that fails to start under load is the likely remaining cause, and `maxWorkers` in vitest.config.ts is the knob.
 - Backend test modules still stub app modules through sys.modules.setdefault (tests/routers/test_campaigns.py) and slowapi through tests/routers/conftest.py, so results depend on import order. tests/conftest.py now pre-imports app.workers.generate; a later cleanup could replace the module-level stubs with fixtures.
 
+## Story 31.1 Browser media engine foundation (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.1 review. Decisions and API surface are recorded in `epic-31-context.md` (Decisions and API Surface, Story 31.1).
+
+- Capability probes check H.264 and AAC only (the output codecs and the most common inputs). VP8, VP9, AV1, Opus, and Vorbis inputs from WebM and MKV are not probed, and a browser without AAC decode is blocked even for a WebM/Opus file it could read. Story 31.2 should decide per file using `ProbeResult.videoDecodable` and `audioDecodable` (from Mediabunny `canDecode`) and consider relaxing the global AAC-decode rule. Severity medium.
+- `readProbe` calls `input.computeDuration()`. For a WebM or MKV file without cues or a duration header Mediabunny may read far into the file. Measure on a multi-gigabyte recording in Story 31.2 and bound it (for example use the container duration when present). Severity medium.
+- Not verified on real recordings: multi-gigabyte files (bounded memory, ranged reads), real MOV, WebM, and MKV files, rotated phone video. The 31.1 browser check used a 2 second MP4 generated in the page. Story 31.2 should run its harness on real files. Severity medium.
+- A single Mediabunny read (`adapter.open`, `readProbe`, one decode step) cannot be interrupted; worker ops check the abort signal between steps. Revisit if a probe of a slow or network-backed file is observed to hang. Severity low.
+- The worker chunk in a production build is not yet verified because no route loads `lib/clipping/client` until Story 31.12; the dev server (Turbopack) emitted it as `turbopack-worker-*.js`. Story 31.12 should check `next build` output and load the page once. Severity low.
+- `getClipOutputSpec` is not yet checked against the Story 29.1 video constraint-map (CA-5): add that test in Story 31.9 (export validation) and the Python mirror test in Story 31.13. Severity low.
+- Mediabunny is MPL-2.0 and bundled unmodified. The project has no third-party notices file yet; add Mediabunny to it when one is created. Severity low.
+- The unsupported capability message is not announced by a live region when it replaces the polite "Checking" status line (focus moves to its heading only after "Check again"). Revisit when Story 31.12 mounts the gate in the Clips page. Severity low.
+## Story 31.2 Open a local recording and extract its audio (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.2 review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.2).
+
+- A browser PUT still in flight with a valid signed URL (2 hours) can re-create an object after `abandon` or `DELETE` removed the recording's audio; nothing then references it. Needs an orphan sweep that lists `recording-audio/{client_id}/{recording_id}/` prefixes without a matching row (bounded listing with a cursor). Severity medium.
+- In the WAV fallback (browsers without an Opus encoder) all parts of a long recording are held in the worker until upload: about 460 MB for 4 hours. Streaming each part to the uploader as soon as it is finished (a progress-style worker message carrying the part) would bound it; Opus (the normal path, 1.8 MB per 10 minutes) is unaffected. Severity medium.
+- Live Supabase behaviour is not exercised: signed upload URL shape, a raw-body PUT with `x-upsert`, `GET /object/info` field names (both known shapes are parsed), and bucket `file_size_limit` and `allowed_mime_types` enforcement. Check once against the real project before Story 31.3 relies on it. Severity medium.
+- 31.1 deferrals still open: `computeDuration` cost on cue-less WebM and MKV, and real multi-gigabyte, MOV, WebM, MKV, and rotated phone recordings (the 31.2 browser check used a generated 25 second MP4). Severity medium.
+- Resume after a failed upload re-extracts the audio and keeps confirmed parts only when each part's start, length, and byte size match; if the Opus encoder's output size differs between runs, those parts are uploaded again (correct, but slower). Not measured in a real browser. Severity low.
+- Client deletion removes each recording's audio prefix one at a time inside the request (up to 500 recordings). A background task or a single client-level prefix delete would keep the request short. Severity low.
+- Route and sweep tests call the functions directly with mocked sessions (sweep predicates are checked by compiling the SQL); there is no HTTP-level or PostgreSQL test for the recordings router, `FOR UPDATE SKIP LOCKED`, or `jsonb_array_length`. Severity low.
+- Signed URLs use upsert so a failed part can be re-sent; within their 2 hour validity a confirmed part could be replaced. `complete` re-checks every object's size and type, and Story 31.3 should check size again before sending a part to OpenAI. Severity low.
+## Story 31.3 Word-level transcription behind a provider interface (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.3 review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.3).
+
+- `whisper-1` is marked deprecated by OpenAI (no shutdown date) and it is the only model with word timestamps. When a date is announced, add a second provider behind `TranscriptionProvider` (or a gpt-4o model plus forced alignment). Out of scope by decision D-3. Severity medium.
+- The job runs as an in-process FastAPI BackgroundTask. A restart loses a running job; it is recovered (finished parts kept) only when the user starts again (a pending job older than 5 minutes is replaced) or after the 60 minute stale window (sweep or status read). A scheduler pick-up of `pending` jobs would make it fully durable; that changes the shared job runner, so it is out of scope here. Severity medium.
+- The transcription job lookup filters `jobs.result->>'recording_id'` without an index (every status poll). Fine at today's volume; add an expression index `(job_type, (result->>'recording_id'), created_at DESC)` or a `recording_id` column when jobs grow. Needs a migration on the shared `jobs` table, so not done in this story. Severity medium.
+- The stale window is measured from the recording's `updated_at` at start, not from a per-part heartbeat; it is 60 minutes against a 45 minute run bound (an older run that is reaped can no longer change the recording, it only fails its own job). A heartbeat would let the window shrink. Severity low.
+- Every transcript page decodes the whole words JSON (about 1.3 MB for 4 hours). Acceptable now; if 31.5 or 31.8 read ranges often, cache the decoded transcript or split words into time chunks. Severity low.
+- `align.py`: cutting a token holding several words (`well-known`) uses casefolded indices, which shift for characters whose case fold changes length (ß, ligatures); such tokens fall back to the raw words or slightly offset cuts. A punctuation-only provider word (`%` after `20`) may repeat the punctuation. Rare in speech; revisit with real transcripts. Severity low.
+- Not verified against the live API: the real whisper-1 word list shape (no punctuation is assumed but handled both ways), `language` as a full name, Retry-After on 429, and the multipart repeated `timestamp_granularities[]` field. Run one real part before 31.4 relies on the transcript. Severity medium.
+## Story 31.4 AI clip suggestions (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.4 review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.4).
+
+- The suggestion job lookup filters `jobs.result->>'recording_id'` (now also `client_id`, so `ix_jobs_client_id` narrows it) without an expression index; status polls every 3 seconds per open tab run it. Same shared `jobs` table index as the 31.3 deferral: add `(job_type, (result->>'recording_id'), created_at DESC)` once for both. Needs a migration on the shared table. Severity medium.
+- Like 31.3, the run is an in-process BackgroundTask: a restart fails it (lost after 5 minutes, stale after 20) and the user's retry resumes the finished windows without counting a new run. A scheduler pick-up of `pending` jobs would make it fully durable; that changes the shared job runner. Severity medium.
+- No route cancels an active suggestion run (the run is bounded at 10 minutes and windows commit as they finish). A cancel action belongs with the review UI (Story 31.5) or the Clips area (31.12). Severity low.
+- `clip_suggestion_usage` (like `transcription_usage`) has a nullable `client_id` (set null when a Client is deleted) inside its unique key; Postgres treats NULLs as distinct, so rows of deleted Clients do not merge. Monthly sums stay correct. Fix both tables together with `NULLS NOT DISTINCT` (Postgres 15) when 31.11 reworks usage. Severity low.
+- A reply cut off at the output token limit (Anthropic `stop_reason == "max_tokens"`, a Gemini safety block or empty text) is handled as an unreadable reply: one repair request, then the window counts as answered with no candidates. The integrations do not log the stop reason separately. Revisit if live runs show truncated windows (`SUGGESTION_MAX_OUTPUT_TOKENS` is 4096 for at most 8 candidates). Severity low.
+- Persistence, the worker entry point, and the routes are tested with fake sessions, compiled SQL, and direct route calls; no HTTP-level or PostgreSQL test runs the migration, the CHECK constraints, the advisory lock, or the JSONB lookup. Same gap as 31.2 and 31.3. Severity low.
+- No live LLM run has been made: prompt quality (clip choice, title and hook tone) is unmeasured. Run one real transcript per provider before 31.5 ships. Severity medium.
+## Story 31.6 Pause cleanup (feat/clip-studio, 2026-11-30)
+
+Deferred from the Story 31.6 review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.6).
+
+- A pause cleanup change while `export_state` is `exporting` sets `export_stale`, but the running export (31.9 or 31.13) may finish and clear the flag with a file built from the old segments. 31.9 must snapshot the edit description (or its `updated_at`) at export start and keep `export_stale` true when the clip changed meanwhile; or refuse edits while exporting. Belongs to the export job, which does not exist yet. Severity medium.
+- No route calls `recompute_pause_cleanup_for_trim` yet: the trim route is Story 31.5. Until it ships no trim path exists, so nothing can drift; 31.5 must call it after setting the new range and turn `PauseCleanupError` into a 422 with the plain message (contract and tests are in `backend/tests/services/test_pause_cleanup.py`). Severity medium.
+- Like 31.2 to 31.4, the routes are tested by direct calls with a mocked session; no HTTP-level or PostgreSQL test exercises the row lock, the 422 body validation, or JSONB storage of `keep_segments`. Severity low.
+
+## Story 31.5: Clip review and trim
+
+Deferred from the Story 31.5 build and review. Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.5).
+
+- No real-browser check of the review workspace was run (time budget): real `<video>` seeking over removed pauses, the codec message on a file the element cannot play, pointer dragging of trim handles in Chromium, a screen reader on the handles, and the layout at 375 px. Only jsdom tests with a fake media element ran. Do it with a temporary harness page when 31.12 mounts the workspace. Severity medium.
+- Discarded clips count toward `MAX_CLIPS_PER_RECORDING` (200) and there is no route to delete a clip, so a recording at the cap cannot get another manual clip. A delete route (or not counting discarded clips) belongs with the Clips library (31.12). Severity low.
+- The suggestion run (`replace_suggested_clips`, 31.4) inserts clips without taking the recording row lock that the manual clip route takes, so a manual create racing a run's write can pass the 200 cap by the run's size. The run already caps itself at 20 candidates. Fix in the 31.4 job: lock the recording row before replacing. Severity low.
+- `POST .../clips` has no idempotency key: a double submit makes two identical manual clips (both can be discarded). Severity low.
+- `ReviewTranscript` renders every word of the transcript as one span (content-visibility skips off-screen layout) and re-renders the list on each selection change; very long recordings (40,000 words) may feel slow when selecting by keyboard. Virtualise or memoise lines if measured slow. Severity low.
+- A clip that is exported or linked to a Campaign can still be trimmed or discarded; only `export_stale` is set. 31.9 and 31.10 should decide whether to warn or block. Severity low.
+- `CLIP_MIN_SECONDS`/`CLIP_MAX_SECONDS` (`clipRange.ts`) and `TITLE_MAX`/`HOOK_MAX` (`ClipDetailsForm.tsx`) are hand copies of backend constants with no drift test (the server stays the authority and refuses with a plain message). Severity low.
+- One unidentified flaky failure appeared in a single full vitest run under load (859 tests; the rerun passed 859 of 859). Severity low.
+
+## Story 31.7 (Vertical reframe), deferred 2026-11-30
+
+- Face detection on a real face was not verified in a browser (no permissively licensed face test asset was at hand; only load, inference plumbing and the no-face path were checked). Verify once with a self-recorded clip when 31.12 mounts the editor. Severity medium.
+- The reframe UI is reachable only through `ClipStudioWorkspace`, which no route mounts yet (31.12), and "manual wins at export" is enforced by `cropCentreAt` only; the export itself is 31.9. Severity medium (scope of 31.9 and 31.12).
+- The BlazeFace model licence (Apache-2.0) is recorded from the MediaPipe face detector documentation; the model card PDF was not re-read for this story. Confirm before release. Severity low.
+- Crop routes are tested by direct calls with a mocked session (as 31.2 to 31.6), not over HTTP; body validation is tested through the Pydantic model. Severity low.
+- A trim or pause cleanup change keeps the crop path; if the new range reaches outside the analysed part, that part holds the nearest analysed position until the user analyses again. A stale-path hint could be added. Severity low.
+- The worker guard removes `WebSocket` and refuses cross-origin requests for the life of the media worker; 31.9 must upload exports from the main thread. Severity low (constraint for 31.9).
+- No Content Security Policy exists in the app today; when one is added it needs `worker-src 'self'` and `wasm-unsafe-eval` for the media worker and the detector. Severity low.
+
+## Deferred from Story 31.8 (captions), 2026-11-30
+
+- Right-to-left scripts (Arabic, Hebrew) are laid out word by word left to right, and scripts written without spaces (Chinese, Japanese) get spaces between tokens; uncovered characters draw with the platform fallback font, which the 31.13 ffmpeg renderer will not match exactly. Needs per-script direction and joining rules in `layout.ts` plus fixture cases and a bundled fallback font decision. Reason: product launches English-first; a correct bidi layout is its own story. Severity medium.
+- Manual line breaks inside a cue are not in captions v1 (the data model has no field yet). Reason: not cheap to make deterministic across the three renderers in this story. Severity low.
+- The preview canvas is clipped to the player's video box; for a padded output (vertical source exported at 16:9 or 1:1) captions that sit over the side bars beyond the video box are cut off in the preview only (the export draws them). Reason: letting the canvas overflow would paint over the player controls; needs a player layout that shows the bars. Severity low.
+- The live caption overlay on a real playing video and the editor UI were not looked at in a real browser (nothing mounts the workspace until 31.12); only fonts, the worker font op and every preset on light and dark backgrounds were. Check in 31.12. Severity low.
+- Caption routes are tested by direct calls with a mocked session (as 31.2 to 31.7), not over HTTP. Severity low.
+- The shared caption fixture expectations were generated by the TS engine and spot-checked by hand (font size, line height, block position, widths and highlight windows of two cases), not derived independently. Severity low.
 ## Deferred from: Story 29.1 per-platform video constraint-map (2026-11-30)
 
 ### Needs live account verification (Story 29.1)
@@ -1648,6 +1733,33 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - Each part PUT opens its own HTTP client (one TLS handshake per 4 MB part). Reason: thin single-call integration functions are the project rule (same as 29.8).
 - The 5 second LinkedIn stagger on the new video branch has no separate test. Reason: a Campaign has one LinkedIn leg, so the stagger only spaces LinkedIn from an earlier LinkedIn publish in the same loop, exactly as the tested 28.x branches.
 
+
+## Deferred from: Story 31.9 (Export with local or cloud choice, in-browser path, 2026-11-30)
+
+- Not checked in a real browser: cancel during a render, encoder loss mid-export, a real 4K or 60 fps camera file, rotated sources, a production build of the Clips route, and the full panel flow against real Storage (start, TUS upload, confirm). Reason: the in-browser render was measured in part A with a temporary harness; the panel and server flow were verified with fakes only, within the run's time budget.
+- The finished MP4 is buffered in memory (about 92 MB at 1080p for 90 s) before upload. Reason: fast start needs the index first; streaming to OPFS is a later optimisation.
+- Audio blocks whose sample rate changes mid-stream are read at the first rate, and a timeline piece shorter than one output frame gets no audio written. Reason: neither occurs in the H.264/AAC files the editor accepts; handling needs per-block resampling in `audioMapping.ts`.
+- `sweep_clip_exports` scans `clips` without an index on `export_state` or the JSON keys, holds row locks while it deletes up to 100 objects, and rows whose deletes keep failing can fill every batch. Reason: the table is small (90 clips per recording at most) and an index needs a migration; revisit with Epic 33 scaling.
+- Export objects of a clip deleted by a new suggestion run before 31.9, or whose best-effort delete failed when their recording, Client or account was deleted, are not swept (no bucket scan). Reason: same retention model as 29.2 Campaign videos; a bucket-wide orphan scan is a separate job.
+- `clips.video_media_item_id` still has no foreign key. Reason: 31.10 sets it and decides the delete behaviour.
+- `ClipStudioWorkspace` casts its shared worker loader to the export worker type. Reason: the loader is typed for 31.7's `ReframeWorker`; one typed worker handle for all slots is a refactor across 31.7 to 31.9.
+- Story 31.10: the clip Campaign create path composes the selection rules (video type, one item, ready item, registry-validated content) from the same primitives as `PUT /campaigns/{id}/post-formats/{platform}/media` (`selection_media_types`, `set_post_format`, `set_media_selection`, `validate_content`) instead of calling one shared service. Reason: the PUT keeps its rules inline in the router; extracting them into a service is a refactor of Epic 28 and 29 code outside this story.
+- Story 31.10: create, guarded writes, the clip `FOR UPDATE` lock under two sessions, `ON DELETE SET NULL` of `clips.campaign_id`/`clips.video_media_item_id`, and the `e7b2c4a91d30` upgrade and downgrade are tested with mocked sessions only. Reason: the backend suite has no Postgres-backed test harness; add one (with these cases) when one exists.
+- Story 27.7 `update_campaign_post_content_if_empty` compares `content` with `sa.cast(json.dumps({}), JSONB)`, which the 31.10 review found binds as a JSON string (encoded twice) and may never match. Reason: outside 31.10 (31.10's own guarded write compares with the dict); verify on a real database and fix there.
+- Story 31.10: skipped platforms of a clip Campaign publish as normal text-only feed posts (the confirm step says so); there is no per-platform deselect at creation. Reason: platform choice at approval is the existing Approval Gate behaviour.
+- Story 31.10: approve is refused while the clip copy job runs, but scheduling paths other than approve are not checked separately. Reason: scheduling requires an approved Campaign today.
+
+## Deferred from Story 31.11 (Clipping usage limits by plan, 2026-12-01)
+
+Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface, Story 31.11).
+
+- Run migration `b5d1e8f04a62` (upgrade, then downgrade, then upgrade) on a real Postgres seeded with duplicate null-client rows in `transcription_usage` and `clip_suggestion_usage`; check that one row per (user, month) remains with summed seconds, recordings and runs, that both upserts still merge, and which branch `unique_key_sql` took (`SHOW server_version`). Also run `alembic revision --autogenerate` once afterwards to confirm no drift is generated on that server. Reason: the suite has no Postgres harness; the migration is tested by SQL shape and statement order only. The repo does not state the Postgres version (an autogenerated migration rendering `postgresql_nulls_not_distinct` suggests 15 or later, not proof), so the migration checks `server_version_num` and keeps the plain key below 15.
+- `transcription_usage.client_id` and `clip_suggestion_usage.client_id` stay nullable with no NOT NULL or CHECK; on Postgres below 15 a future write with a null Client would bypass the key. Reason: all current writers pass a Client; making the column NOT NULL needs the old null rows (deleted Clients) given a sentinel, which is a data decision for the owner.
+- The placeholder allowances (trial 60 min, starter 5 h, growth 10 h, agency 40 h; recordings 1, 2, 3, 4 h; runs 3, 10, 20, 80) need the owner's confirmation. They live in `backend/app/core/constants.py`, `frontend/lib/plans/clippingAllowances.ts` and `shared/fixtures/plans/clipping_allowances.json` (tests on both sides compare against the fixture). Reason: pricing decision.
+- `ClippingUsage`, `OpenRecording` and `TranscriptionStatus` are not mounted on any page yet, so usage is not visible in the app until Story 31.12 builds the Clips area (mount `ClippingUsage` there, and pass `refreshKey` after a transcription or suggestion run finishes). Reason: the Clips area is Story 31.12.
+- The clip suggestion status route reports `runs_limit` 0 for both a lapsed plan and a plan that could not be read, so `ClipSuggestionStatus` cannot tell them apart in its at-limit line (it says suggestions are not available right now and links to choosing a plan). Reason: adding `plan` to the status response is a small API change best made with 31.12's library view.
+- A transcription that starts before midnight UTC at a month end and finishes after it is charged to the month in which it finishes. Reason: accepted; charging on success keeps failed minutes free and needs no month split.
+- Clearing a stored limit refusal when a later status read fails (`TranscriptionStatus`, `ClipSuggestionStatus`) has no dedicated test. Reason: the path needs a failing status read without `keepError`, which the fakes reach only through "Check again"; low risk.
 ## Deferred from: Story 29.10 (Publish Threads Video and Carousel, 2026-11-30)
 
 ### Needs live account verification (Story 29.10)
@@ -1696,3 +1808,20 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - A continuation error count lives in the leg's continuation record, which the engine rewrites after every slice; an error raised after the engine saved a fresh record restarts the count. Reason: dispatcher-level errors (the ones counted) happen before the engine writes.
 - Format switch with only legacy progress records (no `posted` flag) keeps every step whose name contains "publish" or "post". Reason: conservative, a kept record can only stop a second post.
 - P1 shared publisher template (beyond the in-flight helper), moving the Epic 28 inline waits onto `processing_wait`, and live verification stay deferred as the retro recorded.
+
+## Story 31.12: Clips library, navigation, and feature page
+
+Deferred from the Story 31.12 build, browser check and review. Decisions are in `epic-31-context.md` (Decisions and API Surface, Story 31.12).
+
+- Resolved here: the 31.7 item about the unsupported capability message not being announced by a live region (the gate keeps one live region mounted).
+- Still deferred: a delete-clip route and action (31.5 item: discarded clips count toward `MAX_CLIPS_PER_RECORDING`). Not small: route, export object and Campaign link rules, list UI and tests. Severity low; revisit when a user reaches the cap.
+- Still deferred: cancelling an active suggestion run from the Clips area (31.4 item). The run is bounded at 10 minutes. Severity low.
+- The browser check used a harness with fake APIs (the worktree has no backend configuration that runs without live services): the real server flow (audio part upload, transcription, suggestions, export upload and confirm, Campaign create) has not been walked end to end in a browser by a signed-in user. Severity medium; walk it on staging before release.
+- Face tracking was checked only on a generated test pattern without faces (`no_faces`); detection on a real face in a production build is unverified (no licensed face video at hand). Severity medium.
+- Gap skipping in the preview jumped about 140 ms after the piece end inside the desktop app pane (animation frames are throttled there); in a normal tab it is about one frame, as documented in 31.5.
+- In the production check the worker's own requests for the MediaPipe WASM and model were inferred from the detector loading, not observed one by one.
+- The library is not paginated (the server returns the newest 100 recordings). Severity low.
+- Review (31.12): selected recording files stay in the tab's memory (`sessionFiles`) until a reload, also after signing out or switching Client. They are the user's own local files in their own browser, and another account cannot reach them (recording ids are tenant scoped), but clearing the map on sign-out would be tidier. Severity low.
+- Review (31.12): the library lists clip counts per recording, not each clip; individual clips with their status are listed on the recording page (desktop editor). On a phone only the counts and the transcript are visible. Revisit if users ask for a read-only clip list on phones. Severity low.
+- Review (31.12): the feature page JSON-LD offer is price 0 with the 14-day trial, as on the other feature pages; an `AggregateOffer` with the plan range would be more exact across all of them. Severity low.
+

@@ -1,15 +1,17 @@
 "use client";
 
-import { HelpCircle, Newspaper, Plug } from "lucide-react";
+import { Clapperboard, HelpCircle, Newspaper, Plug } from "lucide-react";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { ClientSwitcher } from "./ClientSwitcher";
 import { NavItem } from "./NavItem";
-import { NAV_ITEMS, ACCOUNT_NAV_ITEM } from "./nav-items";
+import { NAV_ITEMS, ACCOUNT_NAV_ITEM, clientSectionHrefs } from "./nav-items";
 
 export function Sidebar() {
   const { activeClientId } = useClientStore();
   const calendarIdx = NAV_ITEMS.findIndex((item) => item.label === "Calendar");
   const clientsHref = activeClientId ? `/clients/${activeClientId}` : "/clients";
+  const section = activeClientId ? clientSectionHrefs(activeClientId) : null;
+  const clientsExclude = section ? [section.connections, section.clips] : undefined;
 
   return (
     <aside
@@ -22,7 +24,7 @@ export function Sidebar() {
         className="flex-1 overflow-y-auto py-2"
       >
         {NAV_ITEMS.slice(0, calendarIdx).map((item) => (
-          <NavItem key={item.href} {...item} href={item.href === "/clients" ? clientsHref : item.href} />
+          <NavItem key={item.href} {...item} href={item.href === "/clients" ? clientsHref : item.href} excludePrefixes={item.href === "/clients" ? clientsExclude : undefined} />
         ))}
         {activeClientId && (
           <NavItem
@@ -38,8 +40,15 @@ export function Sidebar() {
             icon={Plug}
           />
         )}
+        {section && (
+          <NavItem
+            href={section.clips}
+            label="Clips"
+            icon={Clapperboard}
+          />
+        )}
         {NAV_ITEMS.slice(calendarIdx).map((item) => (
-          <NavItem key={item.href} {...item} href={item.href === "/clients" ? clientsHref : item.href} />
+          <NavItem key={item.href} {...item} href={item.href === "/clients" ? clientsHref : item.href} excludePrefixes={item.href === "/clients" ? clientsExclude : undefined} />
         ))}
       </nav>
       <div className="border-t border-[#E5E5E5] shrink-0">

@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.workers.analytics import metrics_poll
 from app.workers.cleanup import subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
+from app.workers.recording_cleanup import recording_audio_sweep
 from app.workers.publish_continuation import recover_publish_continuations
 from app.workers.reengagement import trial_reengagement_check
 
@@ -62,6 +63,17 @@ def create_scheduler() -> AsyncIOScheduler:
         replace_existing=True,
         misfire_grace_time=300,
         next_run_time=datetime.now(timezone.utc),
+    )
+
+    # Recording audio sweep (Story 31.2) — hourly: fails stale audio uploads
+    # and deletes untranscribed audio after its retention window.
+    scheduler.add_job(
+        recording_audio_sweep,
+        trigger="interval",
+        hours=1,
+        id="recording_audio_sweep",
+        replace_existing=True,
+        misfire_grace_time=1800,
     )
 
     # Durable video publish (Story 29.3): continue processing waits and

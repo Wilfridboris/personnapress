@@ -1,5 +1,9 @@
+from pydantic import field_validator
 from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+#: Transcription providers that exist (Story 31.3, decision D-3: OpenAI only).
+SUPPORTED_TRANSCRIPTION_PROVIDERS: tuple[str, ...] = ("openai",)
 
 
 class Settings(BaseSettings):
@@ -40,6 +44,10 @@ class Settings(BaseSettings):
     IMAGE_PROVIDER: str = "replicate"  # "replicate" | "gemini"
     IMAGE_MODEL: str = "google/nano-banana-2"
     OPENAI_API_KEY: str = ""
+    # Word-level transcription for the Clipping Studio (Story 31.3). Only
+    # "openai" (whisper-1 with word timestamps) exists; any other value fails
+    # at startup (see the validator below).
+    TRANSCRIPTION_PROVIDER: str = "openai"
 
     SENTRY_DSN: str = ""
     RESEND_API_KEY: str = ""
@@ -95,6 +103,17 @@ class Settings(BaseSettings):
     # ANALYTICS_ENABLED is True. Flip true once users have reconnected LinkedIn to grant the
     # scope; connections lacking it degrade gracefully to the "not available" state.
     LINKEDIN_MEMBER_METRICS_ENABLED: bool = False
+
+    @field_validator("TRANSCRIPTION_PROVIDER")
+    @classmethod
+    def _known_transcription_provider(cls, value: str) -> str:
+        """Fail fast at startup on an unknown provider (Story 31.3)."""
+        name = (value or "").strip().lower()
+        if name not in SUPPORTED_TRANSCRIPTION_PROVIDERS:
+            raise ValueError(
+                f"TRANSCRIPTION_PROVIDER must be one of {', '.join(SUPPORTED_TRANSCRIPTION_PROVIDERS)}"
+            )
+        return name
 
 
 settings = Settings()

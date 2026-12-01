@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Story 31.7: self-hosted face detector files (WASM about 14.7 MB). The
+  // folder name carries the library version, so a day of caching is safe.
+  async headers() {
+    return [
+      {
+        source: "/vendor/mediapipe/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
+      },
+    ];
+  },
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "replicate.delivery" },

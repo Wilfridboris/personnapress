@@ -148,3 +148,96 @@ async def test_public_bucket_is_updated_when_it_exists():
         )
     assert calls == [("POST", "/storage/v1/bucket"), ("PUT", "/storage/v1/bucket/campaign-videos")]
     supabase_storage._bucket_settings_applied.clear()
+
+
+# ── copy_object (Story 31.9, for 31.10) ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_copy_object_posts_the_storage_js_body():
+    import json as _json
+
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["body"] = _json.loads(request.content)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"Key": "campaign-videos/camp/item.mp4"})
+
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(handler)):
+        key = await supabase_storage.copy_object(
+            "campaign-videos", "clip-exports/c/r/x-export-1.mp4", "campaign-videos", "camp/item.mp4"
+        )
+    assert key == "campaign-videos/camp/item.mp4"
+    assert seen["method"] == "POST"
+    assert seen["url"] == "https://proj.supabase.co/storage/v1/object/copy"
+    assert seen["body"] == {
+        "bucketId": "campaign-videos",
+        "sourceKey": "clip-exports/c/r/x-export-1.mp4",
+        "destinationKey": "camp/item.mp4",
+        "destinationBucket": "campaign-videos",
+    }
+    assert seen["auth"] == "Bearer service-key"
+
+
+@pytest.mark.asyncio
+async def test_copy_object_without_key_in_reply_returns_the_destination():
+    with patch.object(
+        supabase_storage.httpx, "AsyncClient", _client_factory(lambda r: httpx.Response(200, json={}))
+    ):
+        assert await supabase_storage.copy_object("a", "x.mp4", "b", "y.mp4") == "b/y.mp4"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(404, json={"error": "not_found"}),
+        httpx.Response(400, json={"statusCode": "404", "error": "not_found", "message": "Object not found"}),
+    ],
+)
+async def test_copy_object_missing_source_raises_missing(response):
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(lambda r: response)):
+        with pytest.raises(supabase_storage.StorageObjectMissing):
+            await supabase_storage.copy_object("a", "x.mp4", "b", "y.mp4")
+
+
+@pytest.mark.asyncio
+async def test_copy_object_other_failures_raise_http_error():
+    with patch.object(
+        supabase_storage.httpx, "AsyncClient", _client_factory(lambda r: httpx.Response(500, text="boom"))
+    ):
+        with pytest.raises(httpx.HTTPStatusError):
+            await supabase_storage.copy_object("a", "x.mp4", "b", "y.mp4")
+
+
+@pytest.mark.asyncio
+async def test_copy_object_requires_configuration():
+    with patch.object(supabase_storage.settings, "SUPABASE_URL", ""):
+        with pytest.raises(supabase_storage.StorageNotConfigured):
+            await supabase_storage.copy_object("a", "x.mp4", "b", "y.mp4")
+
+
+@pytest.mark.asyncio
+async def test_copy_object_missing_bucket_is_not_a_missing_source():
+    response = httpx.Response(400, json={"statusCode": "404", "error": "Bucket not found", "message": "Bucket not found"})
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(lambda r: response)):
+        with pytest.raises(httpx.HTTPStatusError):
+            await supabase_storage.copy_object("a", "x.mp4", "nope", "y.mp4")
+
+
+@pytest.mark.asyncio
+async def test_list_files_passes_search():
+    import json as _json
+
+    seen = {}
+
+    def handler(request):
+        seen["body"] = _json.loads(request.content)
+        return httpx.Response(200, json=[])
+
+    with patch.object(supabase_storage.httpx, "AsyncClient", _client_factory(handler)):
+        await supabase_storage.list_files("b", "p", search="c1-export-")
+    assert seen["body"] == {"prefix": "p", "limit": 100, "offset": 0, "search": "c1-export-"}

@@ -272,3 +272,27 @@ async def test_subscription_cleanup_calls_both_phases():
 
     mock_p1.assert_awaited_once_with(mock_db)
     mock_p2.assert_awaited_once_with(mock_db)
+
+
+@pytest.mark.asyncio
+async def test_phase2_deletes_recording_audio_after_commit():
+    """Story 31.2: each recording's stored audio goes after the account rows commit."""
+    user_id = uuid.uuid4()
+    sub = _make_sub(user_id=user_id, deletion_scheduled_at=_utcnow_naive() - timedelta(days=1))
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=MagicMock(**{"scalars.return_value.all.return_value": [sub]}))
+    order = []
+    db.commit = AsyncMock(side_effect=lambda: order.append("commit"))
+    cid, rid = uuid.uuid4(), uuid.uuid4()
+
+    with patch("app.workers.cleanup._delete_user_data", new_callable=AsyncMock, return_value=[]), \
+         patch("app.workers.cleanup._anonymize_user", new_callable=AsyncMock), \
+         patch("app.workers.cleanup._recording_audio_keys", new_callable=AsyncMock, return_value=[(cid, rid)]), \
+         patch("app.workers.cleanup.delete_campaign_documents", new_callable=AsyncMock), \
+         patch("app.workers.cleanup.delete_audio_objects", new_callable=AsyncMock) as mock_audio, \
+         patch("app.workers.cleanup.sentry_sdk"):
+        mock_audio.side_effect = lambda *a: order.append("audio")
+        await _phase2_delete(db)
+
+    mock_audio.assert_awaited_once_with(cid, rid)
+    assert order == ["commit", "audio"]

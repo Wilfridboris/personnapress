@@ -29,13 +29,14 @@ from app.db.repositories.models import (
     PostMetric,
     PublishedPost,
     Roadmap,
+    SourceRecording,
     User,
     utcnow,
 )
 
 _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
-    PublishedPost, PostMetric, CampaignPost, MediaItem,
+    PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording,
 ]
 
 
@@ -83,6 +84,10 @@ async def _seed(session) -> tuple[uuid.UUID, uuid.UUID]:
                              post_format="document", content={}, status="pending", meta={}, media_refs=[]))
     session.add(MediaItem(campaign_id=campaign.id, client_id=client.id, url="https://a/1.pdf",
                           media_type="document", position=0))
+    session.add(SourceRecording(
+        client_id=client.id, user_id=user.id, file_name="talk.mp4", byte_size=10, duration_seconds=60.0,
+        width=1920, height=1080, container="mp4", has_audio=True, fingerprint="v1:10:" + "a" * 64,
+    ))
     await session.commit()
     return client.id, campaign.id
 
@@ -98,7 +103,7 @@ async def test_delete_client_removes_campaign_children_in_fk_order(session_facto
         deleted = await delete_client(session, client_id)
         await session.commit()
         assert deleted == [campaign_id]
-        for model in (Campaign, CampaignPost, MediaItem, PublishedPost, PostMetric):
+        for model in (Campaign, CampaignPost, MediaItem, PublishedPost, PostMetric, SourceRecording):
             assert await _count(session, model) == 0, model.__tablename__
 
 
@@ -123,5 +128,18 @@ async def test_account_deletion_removes_campaign_children_and_returns_ids(sessio
         ids = await _delete_user_data(session, user_id)
         await session.commit()
         assert ids == [campaign_id]
-        for model in (Campaign, CampaignPost, MediaItem, PublishedPost, PostMetric):
+        for model in (Campaign, CampaignPost, MediaItem, PublishedPost, PostMetric, SourceRecording):
             assert await _count(session, model) == 0, model.__tablename__
+
+
+@pytest.mark.asyncio
+async def test_account_deletion_lists_recording_audio_keys(session_factory):
+    """Story 31.2: the keys whose stored audio account deletion removes after commit."""
+    from app.workers.cleanup import _recording_audio_keys
+
+    async with session_factory() as session:
+        client_id, _ = await _seed(session)
+        user_id = (await session.execute(select(Client.user_id).where(Client.id == client_id))).scalar_one()
+        rec_id = (await session.execute(select(SourceRecording.id))).scalar_one()
+        assert await _recording_audio_keys(session, user_id) == [(client_id, rec_id)]
+        assert await _recording_audio_keys(session, uuid.uuid4()) == []

@@ -1,0 +1,79 @@
+{
+  "description": "Stored clip crop (Epic 31, Story 31.7) and how renderers read it. Read by frontend/__tests__/lib/clipping/reframeFixture.test.ts and, from Story 31.13, by the Python mirror of cropCentreAt / cropRectAt. Expectations are hand-checked; edit deliberately.",
+  "rules": {
+    "time_base": "path keyframe t and every evaluation time are SOURCE seconds (same clock as clips.start_seconds), microsecond precision, strictly ascending",
+    "x_units": "crop window centre as a fraction of the DISPLAYED source width (rotation applied), 0 left edge to 1 right edge",
+    "evaluation": "linear between keyframes; before the first keyframe the first x, after the last the last x; empty path 0.5; manual mode with manual_x uses manual_x; fit other than crop uses 0.5; the result is rounded to six decimals half up (floor(x * 1e6 + 0.5) / 1e6) before and after clamping",
+    "clamp": "centre clamped to [w/2, 1 - w/2] where w = window width / source width",
+    "window": "crop fit: height = evenFloor(source height), width = min(evenFloor(source width), evenFloor(source height * aspect ratio)); evenFloor(n) = max(2, floor(n / 2) * 2)",
+    "rect_x": "x = min(evenFloor(source width) - width, max(0, roundHalfUp((centre * source width - width / 2) / 2) * 2)); roundHalfUp(v) = floor(v + 0.5), NOT Python round()",
+    "fit": "none when |source ratio - target ratio| / target ratio <= 0.01; crop when the target is narrower; pad when wider (whole frame scaled to fit the output, centred with bars; offsets floor((out - size) / 4) * 2)",
+    "aspect_ratios": {"9:16": 0.5625, "1:1": 1.0, "16:9": 1.7777777777777777}
+  },
+  "cases": [
+    {
+      "name": "landscape to 9:16, auto path",
+      "crop": {"v": 1, "aspect": "9:16", "fit": "crop", "mode": "auto", "source": {"width": 1920, "height": 1080}, "path": [[10.0, 0.3], [12.0, 0.7]], "manual_x": null, "analysis": {"status": "faces", "detector": "mediapipe-blazeface-short-range@1.2.3"}},
+      "evaluations": [
+        {"t": 9.0, "centre": 0.3, "rect": {"x": 274, "y": 0, "width": 606, "height": 1080}},
+        {"t": 10.5, "centre": 0.4, "rect": {"x": 466, "y": 0, "width": 606, "height": 1080}},
+        {"t": 11.0, "centre": 0.5, "rect": {"x": 658, "y": 0, "width": 606, "height": 1080}},
+        {"t": 13.0, "centre": 0.7, "rect": {"x": 1042, "y": 0, "width": 606, "height": 1080}}
+      ]
+    },
+    {
+      "name": "manual position wins and is clamped to the frame",
+      "crop": {"v": 1, "aspect": "9:16", "fit": "crop", "mode": "manual", "source": {"width": 1920, "height": 1080}, "path": [[10.0, 0.3]], "manual_x": 0.95, "analysis": null},
+      "evaluations": [
+        {"t": 10.0, "centre": 0.842188, "rect": {"x": 1314, "y": 0, "width": 606, "height": 1080}}
+      ]
+    },
+    {
+      "name": "auto with an empty path is a centre crop, 1:1",
+      "crop": {"v": 1, "aspect": "1:1", "fit": "crop", "mode": "auto", "source": {"width": 1920, "height": 1080}, "path": [], "manual_x": null, "analysis": {"status": "no_faces", "detector": "mediapipe-blazeface-short-range@1.2.3"}},
+      "evaluations": [
+        {"t": 0.0, "centre": 0.5, "rect": {"x": 420, "y": 0, "width": 1080, "height": 1080}}
+      ]
+    },
+    {
+      "name": "odd source size keeps even sizes",
+      "crop": {"v": 1, "aspect": "9:16", "fit": "crop", "mode": "auto", "source": {"width": 1279, "height": 719}, "path": [], "manual_x": null, "analysis": null},
+      "evaluations": [
+        {"t": 5.0, "centre": 0.5, "rect": {"x": 438, "y": 0, "width": 404, "height": 718}}
+      ]
+    },
+    {
+      "name": "vertical source to 16:9 pads, never crops",
+      "crop": {"v": 1, "aspect": "16:9", "fit": "pad", "mode": "auto", "source": {"width": 1080, "height": 1920}, "path": [], "manual_x": null, "analysis": {"status": "not_needed", "detector": null}},
+      "evaluations": [
+        {"t": 1.0, "centre": 0.5, "rect": {"x": 0, "y": 0, "width": 1080, "height": 1920}}
+      ],
+      "placement": {"output": {"width": 1920, "height": 1080}, "rect": {"x": 656, "y": 0, "width": 606, "height": 1080}}
+    },
+    {
+      "name": "vertical source to 1:1 pads",
+      "crop": {"v": 1, "aspect": "1:1", "fit": "pad", "mode": "auto", "source": {"width": 1080, "height": 1920}, "path": [], "manual_x": null, "analysis": {"status": "not_needed", "detector": null}},
+      "evaluations": [
+        {"t": 0.0, "centre": 0.5, "rect": {"x": 0, "y": 0, "width": 1080, "height": 1920}}
+      ],
+      "placement": {"output": {"width": 1080, "height": 1080}, "rect": {"x": 236, "y": 0, "width": 606, "height": 1080}}
+    },
+    {
+      "name": "source already at the target aspect: no crop",
+      "crop": {"v": 1, "aspect": "16:9", "fit": "none", "mode": "auto", "source": {"width": 1920, "height": 1080}, "path": [], "manual_x": null, "analysis": {"status": "not_needed", "detector": null}},
+      "evaluations": [
+        {"t": 1.0, "centre": 0.5, "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}}
+      ],
+      "placement": {"output": {"width": 1280, "height": 720}, "rect": {"x": 0, "y": 0, "width": 1280, "height": 720}}
+    }
+  ],
+  "fit_cases": [
+    {"source": {"width": 1920, "height": 1080}, "aspect": "9:16", "fit": "crop"},
+    {"source": {"width": 1920, "height": 1080}, "aspect": "16:9", "fit": "none"},
+    {"source": {"width": 1080, "height": 1920}, "aspect": "9:16", "fit": "none"},
+    {"source": {"width": 1080, "height": 1920}, "aspect": "1:1", "fit": "pad"},
+    {"source": {"width": 1080, "height": 1080}, "aspect": "16:9", "fit": "pad"},
+    {"source": {"width": 1080, "height": 1080}, "aspect": "9:16", "fit": "crop"},
+    {"source": {"width": 1916, "height": 1080}, "aspect": "16:9", "fit": "none"}
+  ]
+}

@@ -27,3 +27,12 @@ export const MOBILE_NAV_DRAWER_ID = "mobile-nav-drawer";
 
 /** Matches the client switcher's mobile bottom sheet while it is open. */
 export const OPEN_CLIENT_SHEET_SELECTOR = '[data-client-sheet="open"]';
+
+/**
+ * Client-scoped entries that live under `/clients/{id}/...` (Connections, and
+ * Clips since Story 31.12). The Clients entry is not marked current on them.
+ */
+export function clientSectionHrefs(clientId: string): { connections: string; clips: string } {
+  const base = `/clients/${encodeURIComponent(clientId)}`;
+  return { connections: `${base}/connections`, clips: `${base}/clips` };
+}

@@ -140,7 +140,8 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
           {campaigns.map((campaign: Campaign) => {
             const title = campaign.blog_html
               ? extractTitle(campaign.blog_html)
-              : (campaign.x_post ? campaign.x_post.slice(0, 60) + (campaign.x_post.length > 60 ? "…" : "") : null) ??
+              : (campaign.origin?.title || null) ??
+                (campaign.x_post ? campaign.x_post.slice(0, 60) + (campaign.x_post.length > 60 ? "…" : "") : null) ??
                 (campaign.linkedin_post ? campaign.linkedin_post.slice(0, 60) + (campaign.linkedin_post.length > 60 ? "…" : "") : null) ??
                 "Untitled post";
             return (

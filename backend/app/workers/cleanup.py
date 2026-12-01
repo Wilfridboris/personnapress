@@ -9,11 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.connection import async_session_factory
 from app.db.repositories.campaigns import delete_campaign_children
+from app.db.repositories.source_recordings import delete_recordings_for_clients
 from app.db.repositories.models import (
-    Campaign, Client, GenerationLog, Job, PlatformConnection, Subscription, User,
+    Campaign, Client, GenerationLog, Job, PlatformConnection, SourceRecording, Subscription, User,
 )
 from app.integrations.email import send_deletion_warning_email
 from app.services.document_render import delete_campaign_documents
+from app.services.recordings import delete_audio_objects
+from app.services.clipping.clip_export import delete_recording_exports, sweep_clip_exports
 from app.services.video_assets import (
     delete_campaign_videos,
     sweep_expired_video_uploads,
@@ -51,6 +54,15 @@ async def video_upload_cleanup() -> None:
             await db.rollback()
             sentry_sdk.capture_exception(exc)
             logger.error("Video upload sweep failed: %s", type(exc).__name__)
+        # Clip exports (Story 31.9): never left exporting; retry failed object deletes.
+        try:
+            failed, cleaned = await sweep_clip_exports(db)
+            if failed or cleaned:
+                logger.info("Clip export sweep: %d expired, %d objects cleaned", failed, cleaned)
+        except Exception as exc:
+            await db.rollback()
+            sentry_sdk.capture_exception(exc)
+            logger.error("Clip export sweep failed: %s", type(exc).__name__)
 
 
 async def _phase1_warn(db: AsyncSession) -> None:
@@ -112,12 +124,18 @@ async def _phase2_delete(db: AsyncSession) -> None:
     for sub in subs:
         try:
             user_id = sub.user_id
+            audio_keys = await _recording_audio_keys(db, user_id)
             campaign_ids = await _delete_user_data(db, user_id)
             await _anonymize_user(db, user_id)
             await db.commit()
             # Rendered LinkedIn Document PDFs go with their Campaigns
             # (Story 28.9), best effort and only after the rows are gone.
             await delete_campaign_documents(campaign_ids or [])
+            # Extracted recording audio (Story 31.2), best effort.
+            for client_id, recording_id in audio_keys:
+                await delete_audio_objects(client_id, recording_id)
+                # Clip exports (Story 31.9) go with their recording.
+                await delete_recording_exports(client_id, recording_id)
             # Uploaded videos (Story 29.2) go the same way.
             await delete_campaign_videos(campaign_ids or [])
             user_id_str = str(user_id)
@@ -130,6 +148,16 @@ async def _phase2_delete(db: AsyncSession) -> None:
             await db.rollback()
             sentry_sdk.capture_exception(exc)
             logger.error("Phase2 delete failed for subscription %s: %s", str(sub.id), exc)
+
+
+async def _recording_audio_keys(db: AsyncSession, user_id) -> list[tuple]:
+    """(client_id, recording_id) of every source recording of the user's Clients."""
+    result = await db.execute(
+        select(SourceRecording.client_id, SourceRecording.id)
+        .join(Client, Client.id == SourceRecording.client_id)
+        .where(Client.user_id == user_id)
+    )
+    return [(row[0], row[1]) for row in result.all()]
 
 
 async def _delete_user_data(db: AsyncSession, user_id) -> list:
@@ -165,6 +193,9 @@ async def _delete_user_data(db: AsyncSession, user_id) -> list:
             PlatformConnection.__table__.delete().where(PlatformConnection.client_id.in_(client_ids))
         )
 
+    # Source recordings (Story 31.2); their stored audio is removed by the
+    # caller after commit.
+    await delete_recordings_for_clients(db, client_ids)
     await db.execute(
         Client.__table__.delete().where(Client.user_id == user_id)
     )

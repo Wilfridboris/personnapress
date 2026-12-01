@@ -325,9 +325,11 @@ async def test_delete_client_wrong_owner_returns_403(mock_get_client):
     assert exc_info.value.status_code == 403
 
 
+@patch("app.routers.clients.delete_audio_objects", new_callable=AsyncMock)
+@patch("app.routers.clients.list_recording_ids_for_client", new_callable=AsyncMock)
 @patch("app.routers.clients.delete_client")
 @patch("app.routers.clients.get_client")
-async def test_delete_client_success_returns_204(mock_get_client, mock_delete):
+async def test_delete_client_success_returns_204(mock_get_client, mock_delete, mock_rec_ids, mock_del_audio):
     from app.routers.clients import delete_client_detail
 
     user_id = uuid.uuid4()
@@ -342,6 +344,34 @@ async def test_delete_client_success_returns_204(mock_get_client, mock_delete):
     assert response.status_code == 204
     mock_delete.assert_called_once_with(db, client.id)
     db.commit.assert_called_once()
+
+
+@patch("app.routers.clients.delete_campaign_documents", new_callable=AsyncMock)
+@patch("app.routers.clients.delete_audio_objects", new_callable=AsyncMock)
+@patch("app.routers.clients.list_recording_ids_for_client", new_callable=AsyncMock)
+@patch("app.routers.clients.delete_client", new_callable=AsyncMock)
+@patch("app.routers.clients.get_client")
+async def test_delete_client_removes_recording_audio_after_commit(
+    mock_get_client, mock_delete, mock_rec_ids, mock_del_audio, _mock_docs
+):
+    """Story 31.2: each recording's stored audio is deleted after the rows go."""
+    from app.routers.clients import delete_client_detail
+
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    mock_get_client.return_value = client
+    mock_delete.return_value = []
+    rec_a, rec_b = uuid.uuid4(), uuid.uuid4()
+    mock_rec_ids.return_value = [rec_a, rec_b]
+    db = AsyncMock()
+    order = []
+    db.commit = AsyncMock(side_effect=lambda: order.append("commit"))
+    mock_del_audio.side_effect = lambda *a: order.append("audio")
+
+    await delete_client_detail(client.id, {"user_id": str(user_id)}, db)
+
+    assert [c.args for c in mock_del_audio.await_args_list] == [(client.id, rec_a), (client.id, rec_b)]
+    assert order == ["commit", "audio", "audio"]
 
 
 @patch("app.routers.clients.get_client")

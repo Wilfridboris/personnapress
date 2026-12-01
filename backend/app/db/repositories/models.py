@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Enum as SAEnum, ForeignKey, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Enum as SAEnum, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy import false as sa_false
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.dialects.postgresql import JSONB
@@ -242,6 +242,10 @@ class Campaign(SQLModel, table=True):
             index=True,
         ),
     )
+    # Where the Campaign came from (Story 31.10): null for a normal Campaign,
+    # ``{"type": "clip", "clip_id", "recording_id", "title", "copy_job_id"}``
+    # for one made from an exported clip.
+    origin: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -501,3 +505,308 @@ class ArticleRevision(SQLModel, table=True):
     author: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
     source: str = Field(sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class SourceRecordingStatus(str, Enum):
+    """Lifecycle of a source recording's extracted audio (Story 31.2).
+
+    created -> audio_uploading -> audio_ready; any state but audio_ready can
+    move to failed (cancel, stale upload sweep); failed, created, and
+    audio_expired can restart the upload (audio_uploading). audio_ready moves
+    to audio_expired when the retention window deletes unused audio. Story 31.3
+    adds the transcription states after audio_ready (see
+    ``app/services/recordings.py`` for every transition).
+    """
+
+    created = "created"
+    audio_uploading = "audio_uploading"
+    audio_ready = "audio_ready"
+    audio_expired = "audio_expired"
+    failed = "failed"
+    # Story 31.3: audio_ready -> transcribing -> transcribed | transcription_failed.
+    transcribing = "transcribing"
+    transcribed = "transcribed"
+    transcription_failed = "transcription_failed"
+
+
+class SourceRecording(SQLModel, table=True):
+    """A long local recording opened for a Client (Epic 31, Story 31.2).
+
+    Only metadata is stored: the video never leaves the browser (D-2). The
+    extracted audio parts live in the private ``recording-audio`` bucket under
+    ``{client_id}/{recording_id}/``; ``audio_parts`` is their bookkeeping (index,
+    start and duration in seconds, byte size, content type, object path,
+    confirmed time). ``fingerprint`` identifies the same local file on return.
+    """
+
+    __tablename__ = "source_recordings"
+    __table_args__ = (
+        UniqueConstraint("client_id", "fingerprint", name="uq_source_recordings_client_fingerprint"),
+        Index("ix_source_recordings_status_updated", "status", "updated_at"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    client_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    )
+    file_name: str = Field(sa_column=Column(Text, nullable=False))
+    byte_size: int = Field(sa_column=Column(BigInteger, nullable=False))
+    duration_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    width: int = Field(sa_column=Column(Integer, nullable=False))
+    height: int = Field(sa_column=Column(Integer, nullable=False))
+    frame_rate: Optional[float] = Field(default=None, sa_column=Column(Float, nullable=True))
+    container: str = Field(sa_column=Column(Text, nullable=False))
+    video_codec: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    audio_codec: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    has_audio: bool = Field(sa_column=Column(Boolean, nullable=False))
+    fingerprint: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(
+        default=SourceRecordingStatus.created.value,
+        sa_column=Column(Text, nullable=False, server_default=SourceRecordingStatus.created.value),
+    )
+    failure_reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    audio_format: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    audio_sample_rate: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    audio_part_count: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    audio_parts: list = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
+    audio_ready_at: Optional[datetime] = Field(default=None, nullable=True)
+    audio_deleted_at: Optional[datetime] = Field(default=None, nullable=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SourceTranscript(SQLModel, table=True):
+    """The word-level transcript of one source recording (Epic 31, Story 31.3).
+
+    ``words`` and ``segments`` are columnar JSON (see
+    ``app/services/transcription/store.py``): times are source seconds,
+    ascending and non-overlapping. One row per recording.
+    """
+
+    __tablename__ = "source_transcripts"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    recording_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True),
+            ForeignKey("source_recordings.id", ondelete="CASCADE"),
+            nullable=False,
+            unique=True,
+        )
+    )
+    client_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
+    provider: str = Field(sa_column=Column(Text, nullable=False))
+    model: str = Field(sa_column=Column(Text, nullable=False))
+    language: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    duration_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    word_count: int = Field(sa_column=Column(Integer, nullable=False))
+    words: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    segments: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SourceTranscriptPart(SQLModel, table=True):
+    """One audio part's finished transcription, kept until the merge (Story 31.3).
+
+    Written as each part finishes so a retried or resumed job never sends a
+    finished part again; deleted once ``source_transcripts`` is written.
+    Times are relative to the part.
+    """
+
+    __tablename__ = "source_transcript_parts"
+    __table_args__ = (
+        UniqueConstraint("recording_id", "part_index", name="uq_source_transcript_parts_recording_part"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    recording_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True),
+            ForeignKey("source_recordings.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    part_index: int = Field(sa_column=Column(Integer, nullable=False))
+    #: Fingerprint of the part this result belongs to (object path, size, start);
+    #: a re-uploaded plan with other parts never reuses a stale result.
+    part_key: str = Field(sa_column=Column(Text, nullable=False))
+    language: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    duration_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    words: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    segments: dict = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    text: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class TranscriptionUsage(SQLModel, table=True):
+    """Transcribed seconds per user, Client and calendar month (Story 31.3 hook for 31.11).
+
+    Only successful transcriptions are added (failed parts and failed jobs
+    are never charged). ``month`` is the first day of the UTC month.
+    """
+
+    __tablename__ = "transcription_usage"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "client_id", "month", name="uq_transcription_usage_user_client_month",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    )
+    client_id: Optional[uuid.UUID] = Field(
+        default=None,
+        # Story 31.11: no foreign key, so deleting a Client keeps its id here
+        # and the (user, client, month) key stays unique; see the 31.11 migration.
+        sa_column=Column(PGUUID(as_uuid=True), nullable=True),
+    )
+    month: date = Field(sa_column=Column(Date, nullable=False))
+    seconds: float = Field(default=0.0, sa_column=Column(Float, nullable=False, server_default="0"))
+    recordings: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ClipStatus(str, Enum):
+    """Review state of a clip (Story 31.4; 31.5 moves it)."""
+
+    suggested = "suggested"
+    accepted = "accepted"
+    discarded = "discarded"
+
+
+class ClipOrigin(str, Enum):
+    """Where a clip came from: the suggestion job (31.4) or a manual selection (31.5)."""
+
+    suggested = "suggested"
+    manual = "manual"
+
+
+class Clip(SQLModel, table=True):
+    """A short clip of a source recording (Epic 31, Story 31.4 onward).
+
+    ``start_seconds``/``end_seconds`` are the trim range in source seconds,
+    snapped to word boundaries. The edit description that both renderers read
+    (31.9 local, 31.13 cloud) lives on the row:
+
+    - ``keep_segments`` (31.6): ``[[start, end], ...]`` source seconds inside the
+      trim, or null for continuous; ``pause_threshold`` the gap in seconds used.
+    - ``crop`` (31.7): ``{"aspect", "mode": "auto" | "manual", "path": [...],
+      "manual_x"}``; the manual override wins at export.
+    - ``captions`` (31.8): ``{"enabled", "style", "corrections": {word index:
+      text}}``; the source transcript is never changed.
+    - ``export_state`` (31.9/31.13): null, ``exporting``, ``exported``,
+      ``failed``; ``export_stale`` is set when an edit follows an export;
+      ``export`` holds details (target, job id, error code, finished time).
+    - ``video_media_item_id`` (31.9): the exported Video Asset. A plain UUID
+      until the Epic 29 Video Asset table is on this branch (31.9 adds the FK).
+    - ``campaign_id`` (31.10): the Campaign made from this clip.
+    """
+
+    __tablename__ = "clips"
+    __table_args__ = (
+        Index("ix_clips_recording_score", "recording_id", "score"),
+        CheckConstraint("status IN ('suggested', 'accepted', 'discarded')", name="ck_clips_status"),
+        CheckConstraint("origin IN ('suggested', 'manual')", name="ck_clips_origin"),
+        CheckConstraint("start_seconds >= 0 AND end_seconds > start_seconds", name="ck_clips_range"),
+        CheckConstraint("score IS NULL OR (score >= 0 AND score <= 100)", name="ck_clips_score"),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    recording_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("source_recordings.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
+    client_id: uuid.UUID = Field(
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    )
+    status: str = Field(
+        default=ClipStatus.suggested.value,
+        sa_column=Column(Text, nullable=False, server_default=ClipStatus.suggested.value),
+    )
+    origin: str = Field(
+        default=ClipOrigin.suggested.value,
+        sa_column=Column(Text, nullable=False, server_default=ClipOrigin.suggested.value),
+    )
+    start_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    end_seconds: float = Field(sa_column=Column(Float, nullable=False))
+    title: str = Field(sa_column=Column(Text, nullable=False))
+    hook: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    score: Optional[int] = Field(default=None, sa_column=Column(Integer, nullable=True))
+    reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    suggestion_job_id: Optional[uuid.UUID] = Field(
+        default=None, sa_column=Column(PGUUID(as_uuid=True), nullable=True)
+    )
+    keep_segments: Optional[list] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    pause_threshold: Optional[float] = Field(default=None, sa_column=Column(Float, nullable=True))
+    crop: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    captions: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    export_state: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    export_stale: bool = Field(
+        default=False, sa_column=Column(Boolean, nullable=False, server_default=sa_false())
+    )
+    export: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    video_media_item_id: Optional[uuid.UUID] = Field(
+        default=None,
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("media_items.id", ondelete="SET NULL"), nullable=True
+        ),
+    )
+    campaign_id: Optional[uuid.UUID] = Field(
+        default=None,
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("campaigns.id", ondelete="SET NULL"), nullable=True),
+    )
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ClipSuggestionUsage(SQLModel, table=True):
+    """Clip suggestion runs per user, Client and UTC month (Story 31.4 cost guard; 31.11 limits by plan).
+
+    A run is counted when it starts (it spends LLM tokens even when it fails).
+    """
+
+    __tablename__ = "clip_suggestion_usage"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "client_id", "month", name="uq_clip_suggestion_usage_user_client_month",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    )
+    client_id: Optional[uuid.UUID] = Field(
+        default=None,
+        # Story 31.11: no foreign key, so deleting a Client keeps its id here
+        # and the (user, client, month) key stays unique; see the 31.11 migration.
+        sa_column=Column(PGUUID(as_uuid=True), nullable=True),
+    )
+    month: date = Field(sa_column=Column(Date, nullable=False))
+    runs: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    updated_at: datetime = Field(default_factory=utcnow)

@@ -556,6 +556,8 @@ export interface Campaign {
   github_pr_url: string | null;
   roadmap_id: string | null;
   generation_mode?: CampaignGenerationMode | null;
+  /** Where the Campaign came from (Story 31.10); null for a normal Campaign. */
+  origin?: CampaignOrigin | null;
   created_at: string;
   updated_at: string;
   publish_job?: PublishJobInfo | null;
@@ -586,6 +588,15 @@ export interface VoiceScore {
 }
 
 export type CampaignGenerationMode = "generate" | "assist";
+
+/** A Campaign made from an exported clip (Story 31.10). */
+export interface CampaignOrigin {
+  type: "clip";
+  clip_id: string | null;
+  recording_id: string | null;
+  title: string | null;
+  copy_job_id: string | null;
+}
 
 export interface CampaignCreate {
   client_id: string;

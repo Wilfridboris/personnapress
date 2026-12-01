@@ -12,11 +12,19 @@ interface NavItemProps {
   onClick?: () => void;
   forceLabel?: boolean;
   labelClassName?: string;
+  /** Sub-paths that have their own nav entry, so this item is not also marked current there. */
+  excludePrefixes?: string[];
 }
 
-export function NavItem({ href, label, icon: Icon, onClick, forceLabel, labelClassName }: NavItemProps) {
-  const pathname = usePathname();
-  const active = pathname === href || pathname.startsWith(href + "/");
+/** Whether `pathname` is `href` or below it, and not below one of `excludePrefixes`. */
+export function isNavActive(pathname: string, href: string, excludePrefixes: string[] = []): boolean {
+  const within = (base: string) => pathname === base || pathname.startsWith(base + "/");
+  return within(href) && !excludePrefixes.some(within);
+}
+
+export function NavItem({ href, label, icon: Icon, onClick, forceLabel, labelClassName, excludePrefixes }: NavItemProps) {
+  const pathname = usePathname() ?? "";
+  const active = isNavActive(pathname, href, excludePrefixes);
 
   return (
     <Link
