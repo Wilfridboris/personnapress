@@ -502,6 +502,12 @@ development_status:
   32-4-connect-a-youtube-channel: backlog
   32-5-publish-a-youtube-short: backlog
   32-6-approval-gate-preview-and-clip-pre-selection-for-tiktok-and-youtube: backlog
+
+  # Epic 33: Platform Scaling (phase 2). Per epics-video-clipping.md
+  epic-33: backlog
+  33-1-separate-worker-process-with-a-durable-job-queue: backlog
+  33-2-cloudflare-r2-for-video-and-recording-files: backlog
+  33-3-per-plan-concurrency-limits-for-cloud-jobs: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27

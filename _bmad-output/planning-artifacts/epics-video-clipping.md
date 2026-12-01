@@ -576,3 +576,75 @@ So that clips flow to them without extra steps.
 - TikTok: a TikTok for Developers app with Content Posting API access and its audit for public posting.
 - YouTube: a Google Cloud project with the YouTube Data API enabled, OAuth consent screen verification, and quota.
 - Live end-to-end check of exported clips against real platform accounts.
+
+## Epic 33: Platform Scaling (phase 2)
+
+Planned 2026-11-30 at the owner's request, after comparing the architecture with queue-and-worker designs used by scheduling and clipping products. Not part of the first release. Build before the product has many concurrent users.
+
+### Story 33.1: Separate worker process with a durable job queue
+
+As the operator,
+I want background jobs to run in their own process from a durable queue,
+So that a restart of the API never loses a running job and the scheduler runs in exactly one place.
+
+**Acceptance Criteria:**
+
+**Given** jobs that run inside the API process today (transcription, clip suggestions, format generation, publish, continuations, sweeps)
+**When** this story lands
+**Then** they are enqueued durably and executed by a separate worker process (its own systemd unit), the API process runs no scheduler, and a job interrupted by a restart is picked up again without user action
+
+**Given** the choice of queue
+**When** decided
+**Then** a Postgres-backed queue is preferred over adding Redis unless measured load requires otherwise, the decision is recorded with reasons, and existing engine guarantees (run-level claim, attempt marker, continuation recovery) keep working unchanged
+
+**Given** more than one API process or worker
+**When** they run together
+**Then** no sweep or scheduled job runs twice, proven by a test
+
+**Given** deployment
+**When** `deploy.sh` and `backend/deploy` are updated
+**Then** the worker unit is installed and restarted with the API, and a health check reports queue depth and oldest job age
+
+### Story 33.2: Cloudflare R2 for video and recording files
+
+As the business,
+I want large media stored where downloads are not billed,
+So that cloud processing and platform fetches of video do not drive storage cost.
+
+**Acceptance Criteria:**
+
+**Given** the storage integration
+**When** this story lands
+**Then** video assets, cloud-mode source recordings and rendered clips are stored through one storage interface with an R2 implementation selected by configuration, while images and documents may stay on Supabase
+
+**Given** direct browser uploads, ranged reads, signed URLs and public URLs that platforms fetch
+**When** R2 is selected
+**Then** each works against R2 (multipart or resumable upload, Range reads, public or signed delivery on an allowed host), and the media URL allowlist and safe-fetch rules accept the configured R2 host only
+
+**Given** files already stored on Supabase
+**When** R2 is enabled
+**Then** existing files keep working from their current location and a documented, resumable migration script can move them
+
+**Given** R2 is not configured
+**When** the app runs
+**Then** everything keeps using Supabase
+
+### Story 33.3: Per-plan concurrency limits for cloud jobs
+
+As the business,
+I want each plan to have a limit on simultaneous cloud jobs,
+So that a few users cannot queue unbounded cloud work.
+
+**Acceptance Criteria:**
+
+**Given** the subscription tiers
+**When** limits are defined
+**Then** each tier has a maximum number of simultaneous cloud exports and cloud-mode pipelines in one configuration, enforced when a job is enqueued
+
+**Given** a user at the limit
+**When** they start another cloud job
+**Then** it is queued with a visible position or refused with a plain message, by configuration, and never silently dropped
+
+**Given** a global safety cap
+**When** total running cloud jobs reach it
+**Then** new jobs wait in the queue and the operator-facing health check shows it
