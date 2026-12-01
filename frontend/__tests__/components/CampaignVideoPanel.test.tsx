@@ -183,7 +183,7 @@ describe("CampaignVideoPanel", () => {
     vi.mocked(campaignVideosApi.startUpload).mockResolvedValue({
       item: { ...ready(), status: "pending", metadata: null, fits: [] },
       upload: {
-        endpoint: "https://proj.supabase.co/storage/v1/upload/resumable", bucket: "campaign-videos",
+        endpoint: "https://proj.supabase.co/storage/v1/upload/resumable/sign", bucket: "campaign-videos",
         object_name: "camp-1/v1.mp4", token: "t", content_type: "video/mp4", chunk_size: 6291456,
         expires_at: "2026-12-01T00:00:00Z", api_key: null,
       },
@@ -217,7 +217,7 @@ describe("CampaignVideoPanel", () => {
     return {
       item: { ...ready(), id, status: "pending" as const, metadata: null, fits: [] },
       upload: {
-        endpoint: "https://proj.supabase.co/storage/v1/upload/resumable", bucket: "campaign-videos",
+        endpoint: "https://proj.supabase.co/storage/v1/upload/resumable/sign", bucket: "campaign-videos",
         object_name: "camp-1/" + id + ".mp4", token: "t", content_type: "video/mp4", chunk_size: 6291456,
         expires_at: "2026-12-01T00:00:00Z", api_key: null,
       },

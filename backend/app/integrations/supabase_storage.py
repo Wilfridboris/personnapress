@@ -407,8 +407,12 @@ def _require_configured() -> None:
 
 
 def resumable_upload_endpoint() -> str:
-    """The TUS endpoint a browser uploads to."""
-    return _storage_url("/upload/resumable")
+    """The TUS endpoint a browser uploads to with a signed token.
+
+    The plain ``/upload/resumable`` path ignores ``x-signature`` and authorizes
+    by the caller's own role, so it answers 403 to a signed upload.
+    """
+    return _storage_url("/upload/resumable/sign")
 
 
 _bucket_settings_applied: dict[str, tuple] = {}

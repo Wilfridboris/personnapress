@@ -3,7 +3,7 @@ import { tusMetadata, uploadVideoResumable, VideoUploadError } from "@/lib/video
 import type { VideoUploadTicket } from "@/lib/types";
 
 const ticket: VideoUploadTicket = {
-  endpoint: "https://proj.supabase.co/storage/v1/upload/resumable",
+  endpoint: "https://proj.supabase.co/storage/v1/upload/resumable/sign",
   bucket: "campaign-videos",
   object_name: "camp/item.mp4",
   token: "signed-token",
@@ -32,7 +32,7 @@ describe("uploadVideoResumable", () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       const headers = init?.headers as Record<string, string>;
       calls.push({ method: init?.method ?? "GET", headers });
-      if (init?.method === "POST") return response(201, { Location: "/storage/v1/upload/resumable/abc" });
+      if (init?.method === "POST") return response(201, { Location: "/storage/v1/upload/resumable/sign/abc" });
       const offset = Number(headers["Upload-Offset"]);
       const size = (init?.body as Blob).size;
       return response(204, { "Upload-Offset": String(offset + size) });
@@ -46,7 +46,7 @@ describe("uploadVideoResumable", () => {
     expect(calls[0].headers["Upload-Length"]).toBe("10");
     expect(calls.every((c) => c.headers["x-signature"] === "signed-token")).toBe(true);
     expect(progress).toEqual([0, 4, 8, 10]);
-    expect(String(fetchImpl.mock.calls[1][0])).toBe("https://proj.supabase.co/storage/v1/upload/resumable/abc");
+    expect(String(fetchImpl.mock.calls[1][0])).toBe("https://proj.supabase.co/storage/v1/upload/resumable/sign/abc");
   });
 
   it("resumes from the server offset after a dropped connection", async () => {

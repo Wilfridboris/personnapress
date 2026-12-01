@@ -210,7 +210,7 @@ async def test_sign_creates_pending_row_and_signs_the_server_chosen_path():
     assert ticket["object_name"] == path
     assert ticket["token"] == "tok-1"
     assert ticket["chunk_size"] == 6 * 1024 * 1024
-    assert ticket["endpoint"].endswith("/storage/v1/upload/resumable")
+    assert ticket["endpoint"].endswith("/storage/v1/upload/resumable/sign")
     db.commit.assert_awaited()
 
 

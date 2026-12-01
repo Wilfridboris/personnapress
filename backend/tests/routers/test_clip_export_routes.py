@@ -84,7 +84,7 @@ async def test_start_sets_exporting_and_returns_a_signed_upload_for_a_server_pat
     assert path == f"clip-exports/{client.id}/{rec.id}/{clip.id}-export-{res.export_id}.mp4"
     assert res.upload.object_name == path and res.upload.bucket == "campaign-videos"
     assert res.upload.token == "tok" and res.upload.content_type == "video/mp4"
-    assert res.upload.endpoint.endswith("/storage/v1/upload/resumable")
+    assert res.upload.endpoint.endswith("/storage/v1/upload/resumable/sign")
     assert clip.export["declared_bytes"] == 5000 and clip.export["fingerprint"].startswith("v1:")
     assert clip.export["render"]["encoder"] == "hardware" and clip.export["quality"] == "1080p"
     # Storage paths never reach the browser.
