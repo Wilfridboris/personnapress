@@ -137,7 +137,7 @@ async def _suggestion_status(
             db, recording.client_id, recording.id, statuses=[ClipStatus.suggested.value]
         ),
         failure_code=failure_code,
-        failure_message=plain_failure_message(failure_code),
+        failure_message=plain_failure_message(failure_code, refunded=bool(result.get("refunded"))),
         runs_used=allowance.used_runs,
         runs_limit=allowance.limit_runs,
     )

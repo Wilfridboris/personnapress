@@ -189,14 +189,14 @@ Found and fixed in the third session (2026-12-01, tested with a 47 s 1080p60 gam
 Found, not fixed:
 
 15. After pause removal above 0.6 s, gaps of about 0.9 s can remain: Whisper stretches word starts and ends into silence. A fix needs the sound itself (silence detection), not word times, or it would cut speech.
-16. The game stream gave no suggestions in four runs: the prompt asks for a complete thought that stands alone, and reactions are not. A run with no result still uses one of the month's suggestion runs.
+16. The game stream gave no suggestions in four runs: the prompt asks for a complete thought that stands alone, and reactions are not. A run that finds nothing is now given back (up to three in a row per recording, then it counts, so paid model calls stay bounded) and says "This run was not counted."; checked live (2, then 3 while running, then 2). Tests: `tests/db/test_suggestion_usage_postgres.py` (2, opt-in like the other Postgres file).
 
 Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
 
 ### Not done yet (in order)
 
 1. Findings 2 and 3 are fixed.
-2. The local walk is done except the items under "Not walked" above. Decide on findings 15 and 16.
+2. The local walk is done except the items under "Not walked" above. Decide on finding 15, and on reaction videos (16).
 3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
    - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.
    - Local Supabase uses its well-known default keys and this CLI version offers no supported way to change them. Before exposing it: restrict the storage hostname so that only public file reads are open to the internet and everything else is limited to the owner's IP.

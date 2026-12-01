@@ -2,7 +2,9 @@
 
 A run is counted when it starts, per user, Client and UTC calendar month, in
 ``clip_suggestion_usage``: every run spends LLM tokens, also one that fails
-later. Joining a run that is already active is not a new run. The monthly
+later. A run that finds no clip is given back when it ends (a few in a row per
+recording, see ``suggestion_job.FREE_EMPTY_RUNS``). Joining a run that is
+already active is not a new run. The monthly
 limit is ``ClippingLimits.monthly_suggestion_runs`` from
 :func:`app.services.clipping_limits.get_clipping_limits` (None is unlimited),
 so 31.11 changes the value per plan without touching any caller.
@@ -11,10 +13,10 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,3 +84,21 @@ async def record_suggestion_run(
         },
     )
     await db.execute(stmt)
+
+
+async def refund_suggestion_run(
+    db: AsyncSession, *, user_id: uuid.UUID, client_id: Optional[uuid.UUID], month: date
+) -> bool:
+    """Give back one run counted in ``month`` (caller commits). Never goes below zero."""
+    table = ClipSuggestionUsage.__table__
+    result = await db.execute(
+        update(table)
+        .where(
+            table.c.user_id == user_id,
+            table.c.client_id.is_(None) if client_id is None else table.c.client_id == client_id,
+            table.c.month == month,
+            table.c.runs > 0,
+        )
+        .values(runs=table.c.runs - 1, updated_at=utcnow())
+    )
+    return bool(result.rowcount)

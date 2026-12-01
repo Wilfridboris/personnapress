@@ -33,7 +33,7 @@ import hashlib
 import logging
 import uuid
 from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Optional
 
 import sentry_sdk
@@ -54,6 +54,7 @@ from app.services.clipping.suggestion_usage import (
     check_suggestion_allowance,
     lock_user_allowance,
     record_suggestion_run,
+    refund_suggestion_run,
 )
 from app.services.clipping.suggestion_validation import (
     HOOK_MAX_CHARS,
@@ -91,6 +92,7 @@ from app.services.clipping_limits import (
     get_clipping_limits,
 )
 from app.services.transcription.store import StoredTranscript
+from app.services.transcription.usage import month_start
 
 logger = logging.getLogger(__name__)
 
@@ -113,16 +115,20 @@ FAILURE_MESSAGES: dict[str, str] = {
 }
 
 
-def plain_failure_message(code: Optional[str]) -> Optional[str]:
+def plain_failure_message(code: Optional[str], *, refunded: bool = False) -> Optional[str]:
     if not code:
         return None
-    return FAILURE_MESSAGES.get(code, FAILURE_MESSAGES["internal"])
+    message = FAILURE_MESSAGES.get(code, FAILURE_MESSAGES["internal"])
+    return f"{message} This run was not counted." if refunded else message
 
 
 #: Failures on our side: a retry resumes the finished windows.
 RESUMABLE_FAILURES = frozenset({"provider_unavailable", "timed_out", "interrupted", "internal"})
 #: Resuming retries in a row that are not counted as new runs.
 FREE_RETRIES = 3
+#: Runs in a row on one recording that find no clip and are given back; later ones
+#: count, so an unlimited number of paid model calls is never free.
+FREE_EMPTY_RUNS = 3
 
 
 class SuggestionStartError(Exception):
@@ -275,6 +281,14 @@ async def start_suggestions(
         carried = {k: v for k, v in previous["windows"].items() if isinstance(v, list)}
     free_retries = int(previous.get("free_retries") or 0) if resumable else 0
     free = resumable and free_retries < FREE_RETRIES
+    # What this run was counted as (a resumed run carries the count of the run
+    # it continues), and how many runs in a row found nothing before it.
+    charges = [c for c in (previous.get("charges") or []) if isinstance(c, str)] if resumable else []
+    empty_runs = (
+        int(previous.get("empty_runs") or 0)
+        if resumable or previous.get("failure_code") == "no_valid_candidates"
+        else 0
+    )
 
     if not free:
         await lock_user_allowance(db, user_id)  # parallel starts cannot both pass the check
@@ -304,6 +318,9 @@ async def start_suggestions(
             "resumed_from": str(latest.id) if resumable and latest is not None else None,
             "free_retries": free_retries + 1 if free else 0,
             "counted": not free,
+            "charges": charges if free else [*charges, month_start().isoformat()],
+            "empty_runs": empty_runs,
+            "refunded": False,
         },
     )
     db.add(job)
@@ -572,7 +589,7 @@ async def _finish_complete(
     )
     if not chosen:
         await db.rollback()
-        return await _finish_failed(db, job_id, "no_valid_candidates")
+        return await _finish_empty(db, job_id)
     chosen.sort(key=lambda c: (-c.score, c.start))
     await replace_suggested_clips(
         db,
@@ -589,6 +606,37 @@ async def _finish_complete(
     await db.commit()
     logger.info("clip suggestions complete recording=%s clips=%d", recording_id, len(chosen))
     return "complete"
+
+
+async def _finish_empty(db: AsyncSession, job_id: uuid.UUID) -> str:
+    """End a run that found no clip, and give its count back (see :data:`FREE_EMPTY_RUNS`).
+
+    The count and the job's final state are one transaction under the job's row
+    lock, so a run is never given back twice or after it was ended elsewhere.
+    """
+    try:
+        job = await _load_job(db, job_id, for_update=True)
+        if job is not None and job.status in ACTIVE_JOB_STATUSES:
+            result = dict(job.result or {})
+            empty_runs = int(result.get("empty_runs") or 0)
+            refunded = False
+            if empty_runs < FREE_EMPTY_RUNS and job.user_id is not None:
+                for month in result.get("charges") or []:
+                    refunded = (
+                        await refund_suggestion_run(
+                            db, user_id=job.user_id, client_id=job.client_id, month=date.fromisoformat(month)
+                        )
+                        or refunded
+                    )
+            fail_job(job, "no_valid_candidates")
+            job.result = {**(job.result or {}), "empty_runs": empty_runs + 1, "refunded": refunded}
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001 - the run must still end
+        logger.error("clip suggestion job %s could not give its run back (%s)", job_id, type(exc).__name__)
+        sentry_sdk.capture_exception(exc)
+        return await _finish_failed(db, job_id, "no_valid_candidates")
+    logger.info("clip suggestions found nothing job=%s", job_id)
+    return "failed"
 
 
 async def _finish_failed(db: AsyncSession, job_id: uuid.UUID, code: str) -> str:

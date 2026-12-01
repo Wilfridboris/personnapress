@@ -786,7 +786,8 @@ class Clip(SQLModel, table=True):
 class ClipSuggestionUsage(SQLModel, table=True):
     """Clip suggestion runs per user, Client and UTC month (Story 31.4 cost guard; 31.11 limits by plan).
 
-    A run is counted when it starts (it spends LLM tokens even when it fails).
+    A run is counted when it starts (it spends LLM tokens even when it fails);
+    one that finds no clip is given back when it ends.
     """
 
     __tablename__ = "clip_suggestion_usage"

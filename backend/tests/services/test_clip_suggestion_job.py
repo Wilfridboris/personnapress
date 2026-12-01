@@ -11,7 +11,7 @@ import json
 import re
 import uuid
 from contextlib import ExitStack
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -239,6 +239,88 @@ async def test_all_invalid_candidates_fail_the_run():
         job, outcome = await _start_and_run(db, rec, llm)
     assert outcome == "failed" and job.result["failure_code"] == "no_valid_candidates"
     replace.assert_not_awaited()
+
+
+EMPTY = json.dumps({"clips": []})
+
+
+async def test_a_run_that_finds_nothing_is_given_back():
+    rec = _recording()
+    db = FakeSession(rec, _client(rec))
+    with ExitStack() as stack:
+        _, record = _patches(stack, make_transcript(10))
+        refund = stack.enter_context(patch(f"{M}.refund_suggestion_run", AsyncMock(return_value=True)))
+        job, outcome = await _start_and_run(db, rec, FakeLLM(lambda p, n: EMPTY))
+    assert outcome == "failed" and job.error_details == "no_valid_candidates" and job.completed_at
+    record.assert_awaited_once()
+    refund.assert_awaited_once()
+    assert refund.call_args.kwargs == {
+        "user_id": rec.user_id, "client_id": rec.client_id, "month": date.fromisoformat(job.result["charges"][0]),
+    }
+    assert job.result["refunded"] is True and job.result["empty_runs"] == 1
+    assert sj.plain_failure_message("no_valid_candidates", refunded=True).endswith("This run was not counted.")
+
+
+async def test_empty_runs_in_a_row_are_given_back_only_a_few_times():
+    rec = _recording()
+    db = FakeSession(rec, _client(rec))
+    refunded = []
+    with ExitStack() as stack:
+        _, record = _patches(stack, make_transcript(10))
+        refund = stack.enter_context(patch(f"{M}.refund_suggestion_run", AsyncMock(return_value=True)))
+        for i in range(sj.FREE_EMPTY_RUNS + 2):
+            job, _ = await _start_and_run(db, rec, FakeLLM(lambda p, n: EMPTY))
+            job.created_at = utcnow() - timedelta(minutes=10 - i)
+            refunded.append(job.result["refunded"])
+    assert refunded == [True] * sj.FREE_EMPTY_RUNS + [False, False]
+    assert record.await_count == sj.FREE_EMPTY_RUNS + 2 and refund.await_count == sj.FREE_EMPTY_RUNS
+
+
+async def test_a_run_with_clips_or_a_failure_of_the_service_is_not_given_back():
+    for llm in (FakeLLM(), FakeLLM(lambda p, n: RuntimeError("down"))):
+        rec = _recording()
+        db = FakeSession(rec, _client(rec))
+        with ExitStack() as stack:
+            _patches(stack, make_transcript(10))
+            refund = stack.enter_context(patch(f"{M}.refund_suggestion_run", AsyncMock(return_value=True)))
+            job, _ = await _start_and_run(db, rec, llm)
+        refund.assert_not_awaited()
+        assert job.result["refunded"] is False
+
+
+async def test_a_resumed_run_that_finds_nothing_gives_back_the_count_of_the_run_it_continues():
+    rec = _recording()
+    db = FakeSession(rec, _client(rec))
+    with ExitStack() as stack:
+        _, record = _patches(stack, make_transcript(10))
+        refund = stack.enter_context(patch(f"{M}.refund_suggestion_run", AsyncMock(return_value=True)))
+        first, _ = await _start_and_run(db, rec, FakeLLM(lambda p, n: RuntimeError("down")))
+        first.created_at = utcnow() - timedelta(minutes=1)
+        second, _ = await _start_and_run(db, rec, FakeLLM(lambda p, n: EMPTY))
+    assert record.await_count == 1 and second.result["counted"] is False
+    refund.assert_awaited_once()
+    assert second.result["refunded"] is True
+
+
+async def test_a_run_ended_elsewhere_is_not_given_back():
+    rec = _recording()
+    db = FakeSession(rec, _client(rec))
+    job = _job(rec, status="failed", failure_code="timed_out", charges=["2026-12-01"], empty_runs=0)
+    db.jobs.append(job)
+    with patch(f"{M}.refund_suggestion_run", AsyncMock(return_value=True)) as refund:
+        await sj._finish_empty(db, job.id)
+    refund.assert_not_awaited()
+    assert job.result["failure_code"] == "timed_out"
+
+
+async def test_a_refund_that_fails_still_ends_the_run():
+    rec = _recording()
+    db = FakeSession(rec, _client(rec))
+    with ExitStack() as stack:
+        _patches(stack, make_transcript(10))
+        stack.enter_context(patch(f"{M}.refund_suggestion_run", AsyncMock(side_effect=RuntimeError("db"))))
+        job, outcome = await _start_and_run(db, rec, FakeLLM(lambda p, n: EMPTY))
+    assert outcome == "failed" and job.status == "failed" and job.result["refunded"] is False
 
 
 async def test_new_suggestions_never_overlap_kept_clips():
