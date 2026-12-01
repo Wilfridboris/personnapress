@@ -31,7 +31,9 @@ Checked from outside with the tunnel stopped: `app` (page, API, callback, forged
 - Media: video range 206, video HEAD, image and PDF 200. Refused: every Storage API, REST and auth path and every write, also with the local service key; path tricks 403; double slashes 404 at the tunnel.
 - App: every page, API route, callback, documentation path, forged login header and forged cookie goes to the Cloudflare login; nothing reached the API log.
 - `cloudflared` runs by hand, not as a service; two connections. Windows Firewall is on, the network is Public, and no inbound rule named for Docker exists.
-- Not checked yet: the owner's login, the app and uploads behind it, and a real recording-audio object (none is stored; its path is refused).
+- The owner's Cloudflare login and the test login work; dashboard, campaigns, campaign review (image, video, 8 fit checks, PDF) and connections load through the tunnel with no API error.
+- Upload from `https://app.personpress.com` to `localhost:54321`: the desktop app's browser pane denies local network access, so it fails there. Not tried in Chrome, which asks first. The local test media was pointed at `media.personpress.com` in the local database instead (`campaigns.image_url`, `media_items.url`, `campaign_posts.meta`, `clips.export`), so it only loads while the tunnel runs; replace the address back for localhost mode.
+- Not checked: a real recording-audio object (none is stored; its path is refused).
 
 ## Design
 
