@@ -462,3 +462,48 @@ class ClipExportResponse(BaseModel):
 
     clip: ClipResponse
     fits: list[ClipExportFit] = []
+
+
+# ── Clip to Campaign (Story 31.10) ───────────────────────────────────────────
+
+
+class ClipCampaignPlatform(BaseModel):
+    """A connected platform that gets the clip's video, and the format chosen for it."""
+
+    platform: str
+    post_format: str
+    label: str
+
+
+class ClipCampaignSkipped(BaseModel):
+    """A connected platform that does not get the video, with the plain reason."""
+
+    platform: str
+    label: str
+    reason: str
+
+
+class ClipCampaignRefusal(BaseModel):
+    code: str
+    message: str
+
+
+class ClipCampaignPreviewResponse(BaseModel):
+    """What "Create Campaign" would do now (``GET .../campaign``)."""
+
+    campaign_id: Optional[uuid.UUID] = None
+    can_create: bool
+    refusal: Optional[ClipCampaignRefusal] = None
+    platforms: list[ClipCampaignPlatform] = []
+    skipped: list[ClipCampaignSkipped] = []
+    clip: Optional[ClipResponse] = None
+
+
+class ClipCampaignCreateResponse(BaseModel):
+    """The new Campaign, its post text job, and which platforms got the video."""
+
+    campaign_id: uuid.UUID
+    job_id: uuid.UUID
+    platforms: list[ClipCampaignPlatform] = []
+    skipped: list[ClipCampaignSkipped] = []
+    clip: ClipResponse

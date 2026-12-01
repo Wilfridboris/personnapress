@@ -152,6 +152,9 @@ export const campaignsApi = {
     }),
   regenerate: (id: string) =>
     apiFetch<{ campaign_id: string; job_id: string }>(`/campaigns/${id}/regenerate`, { method: "POST" }),
+  /** Draft (again) the post text of a Campaign made from a clip (Story 31.10); joins a running draft. */
+  retryClipCopy: (id: string) =>
+    apiFetch<{ campaign_id: string; job_id: string }>(`/campaigns/${id}/clip-copy`, { method: "POST" }),
   publishNow: (id: string, platforms?: string[]) =>
     apiFetch<{ job_id: string }>(`/campaigns/${id}/publish`, {
       method: "POST",

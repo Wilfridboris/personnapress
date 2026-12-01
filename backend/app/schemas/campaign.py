@@ -82,8 +82,35 @@ class CampaignResponse(BaseModel):
     target_word_count: Optional[str] = None
     article_template: Optional[str] = None
     generation_mode: Optional[str] = None
+    origin: Optional["CampaignOrigin"] = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def _origin_or_none(cls, value):
+        # Only a stored origin object is shown; anything else (an unknown type,
+        # a legacy value) reads as a normal Campaign.
+        if isinstance(value, dict) and value.get("type") == "clip":
+            return value
+        if isinstance(value, BaseModel):
+            return value
+        return None
+
+
+class CampaignOrigin(BaseModel):
+    """Where a Campaign came from (Story 31.10). Today only ``type="clip"``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: Literal["clip"]
+    clip_id: Optional[uuid.UUID] = None
+    recording_id: Optional[uuid.UUID] = None
+    title: Optional[str] = None
+    copy_job_id: Optional[uuid.UUID] = None
+
+
+CampaignResponse.model_rebuild()
 
 
 class CampaignDetailResponse(CampaignResponse):

@@ -1,0 +1,359 @@
+"""Clip to Campaign service (Story 31.10): platform plan derived from data, preference order,
+fit skipping with reasons, clip checks, source text, and every failure point of the create."""
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from app.db.repositories.models import Campaign, Clip, MediaItem, PostFormat, utcnow
+from app.integrations import supabase_storage
+from app.services.clipping import clip_campaign as cc
+from app.services.clipping.clip_campaign import ClipCampaignRefused, PlatformPlan
+from app.services.post_formats import (
+    PUBLISHABLE_FORMATS_BY_PLATFORM,
+    SINGLE_VIDEO_PAIRS,
+    VIDEO_OR_IMAGE_PAIRS,
+)
+
+S = "app.services.clipping.clip_campaign"
+
+FACTS = {
+    "status": "ready", "byte_size": 5000, "duration_seconds": 30.0, "width": 1080, "height": 1920,
+    "coded_width": 1080, "coded_height": 1920, "rotation": 0, "container": "mp4", "major_brand": "isom",
+    "declared_container": "mp4", "video_codec": "h264", "audio_codec": "aac", "video_codec_tag": "avc1",
+    "audio_codec_tag": "mp4a", "frame_rate": 30.0, "has_audio": True, "moov_at_end": False, "etag": "e1",
+    "probe_bytes_read": 9000, "verified_at": "2026-11-30T12:00:00+00:00",
+}
+
+ALL = ["x", "linkedin", "instagram", "facebook_page", "threads"]
+
+
+def _exported_clip(**kw):
+    clip_id, rec_id, client_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    path = f"clip-exports/{client_id}/{rec_id}/{clip_id}-export-e1.mp4"
+    clip = Clip(
+        id=clip_id, recording_id=rec_id, client_id=client_id, user_id=uuid.uuid4(), status="accepted",
+        origin="suggested", start_seconds=10.0, end_seconds=40.0, title="Why pricing fails", hook="Most teams guess",
+        export_state="exported", export_stale=False,
+        export={"id": "e1", "storage_path": path, "url": "https://s/x.mp4", "video": dict(FACTS)},
+        created_at=utcnow(), updated_at=utcnow(),
+    )
+    for k, v in kw.items():
+        setattr(clip, k, v)
+    return clip
+
+
+# ── Plan ─────────────────────────────────────────────────────────────────────
+
+
+def test_candidates_are_derived_from_the_registered_pairs_and_publishable_map():
+    for platform in ALL:
+        expected = {
+            fmt for (p, fmt) in SINGLE_VIDEO_PAIRS | VIDEO_OR_IMAGE_PAIRS
+            if p == platform and any(f.value == fmt for f in PUBLISHABLE_FORMATS_BY_PLATFORM[platform])
+        }
+        assert set(cc.video_format_candidates(platform)) == expected
+
+
+def test_reel_is_preferred_over_story_on_instagram_and_facebook():
+    assert cc.video_format_candidates("instagram")[:2] == ["reel", "story"]
+    assert cc.video_format_candidates("facebook_page")[:2] == ["reel", "story"]
+    assert cc.CLIP_FORMAT_PREFERENCE == ("reel", "video", "story")
+
+
+def test_adding_a_pair_makes_the_platform_appear(monkeypatch):
+    # Threads has no video format on this branch; registering one (as 29.10
+    # does) makes it a target with no code change here.
+    assert "threads" not in cc.video_capable_platforms()
+    pairs = set(SINGLE_VIDEO_PAIRS) | {("threads", PostFormat.video.value)}
+    publishable = dict(PUBLISHABLE_FORMATS_BY_PLATFORM)
+    publishable["threads"] = frozenset({PostFormat.feed, PostFormat.video})
+    monkeypatch.setattr("app.services.post_formats.PUBLISHABLE_FORMATS_BY_PLATFORM", publishable)
+    assert cc.video_format_candidates("threads", single_video_pairs=pairs) == ["video"]
+    assert "threads" in cc.video_capable_platforms(single_video_pairs=pairs)
+
+
+def test_a_new_platform_pair_is_planned_when_its_constraints_exist(monkeypatch):
+    pairs = set(SINGLE_VIDEO_PAIRS) | {("threads", PostFormat.video.value)}
+    publishable = dict(PUBLISHABLE_FORMATS_BY_PLATFORM)
+    publishable["threads"] = frozenset({PostFormat.feed, PostFormat.video})
+    monkeypatch.setattr("app.services.post_formats.PUBLISHABLE_FORMATS_BY_PLATFORM", publishable)
+    plan = cc.plan_platforms(["threads"], FACTS, single_video_pairs=pairs)
+    # No constraint entry yet on this branch: skipped with a plain reason, never crashes.
+    if ("threads", "video") in cc.VIDEO_CONSTRAINTS:
+        assert plan.selected and plan.selected[0]["platform"] == "threads"
+    else:
+        assert plan.skipped[0]["platform"] == "threads" and "not recorded" in plan.skipped[0]["reason"]
+
+
+def test_plan_selects_one_fitting_format_per_connected_platform():
+    plan = cc.plan_platforms(ALL, FACTS)
+    chosen = {s["platform"]: s["post_format"] for s in plan.selected}
+    assert chosen.get("instagram") == "reel" and chosen.get("facebook_page") == "reel"
+    assert set(chosen) | {s["platform"] for s in plan.skipped} == set(ALL)
+    threads = next(s for s in plan.skipped if s["platform"] == "threads")
+    assert threads["reason"] == "Threads does not take a video post yet."
+
+
+def test_unconnected_platforms_are_ignored():
+    plan = cc.plan_platforms(["instagram"], FACTS)
+    assert [s["platform"] for s in plan.selected] == ["instagram"] and plan.skipped == []
+
+
+def test_a_clip_too_long_for_every_format_is_skipped_with_the_validator_reason():
+    long_video = {**FACTS, "duration_seconds": 4 * 3600.0}
+    plan = cc.plan_platforms(["instagram"], long_video)
+    assert plan.selected == []
+    assert plan.skipped[0]["platform"] == "instagram" and plan.skipped[0]["reason"]
+
+
+def test_falls_back_to_the_next_format_when_the_preferred_one_does_not_fit(monkeypatch):
+    real = cc.fits_for_meta
+
+    def fake(meta, keys):
+        out = real(meta, keys)
+        if keys == [("instagram", "reel")]:
+            out = [{**out[0], "fits": False, "messages": ["Too short."]}]
+        return out
+
+    monkeypatch.setattr(f"{S}.fits_for_meta", fake)
+    plan = cc.plan_platforms(["instagram"], FACTS)
+    assert plan.selected[0]["post_format"] == "story"
+
+
+def test_a_blocked_format_is_never_selected(monkeypatch):
+    real = cc.fits_for_meta
+
+    def fake(meta, keys):
+        return [{**f, "blocker": "Rules incomplete."} for f in real(meta, keys)]
+
+    monkeypatch.setattr(f"{S}.fits_for_meta", fake)
+    plan = cc.plan_platforms(["instagram", "x"], FACTS)
+    assert plan.selected == []
+    assert all(s["reason"] == "Rules incomplete." for s in plan.skipped)
+
+
+# ── Clip checks ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "changes, code",
+    [
+        ({"campaign_id": uuid.uuid4()}, "CLIP_ALREADY_IN_CAMPAIGN"),
+        ({"status": "discarded"}, "CLIP_DISCARDED"),
+        ({"export_state": None}, "CLIP_NOT_EXPORTED"),
+        ({"export_state": "exporting"}, "CLIP_NOT_EXPORTED"),
+        ({"export_stale": True}, "EXPORT_STALE"),
+        ({"export": {"id": "e1", "storage_path": "elsewhere/x.mp4", "video": FACTS}}, "CLIP_NOT_EXPORTED"),
+    ],
+)
+def test_check_clip_refusals(changes, code):
+    clip = _exported_clip(**changes)
+    with pytest.raises(ClipCampaignRefused) as exc:
+        cc.check_clip(clip)
+    assert exc.value.code == code and exc.value.status == 409 and exc.value.message
+    if code == "CLIP_ALREADY_IN_CAMPAIGN":
+        assert exc.value.campaign_id == changes["campaign_id"]
+
+
+def test_check_clip_returns_the_export_source():
+    clip = _exported_clip()
+    src = cc.check_clip(clip)
+    assert src["bucket"] == "campaign-videos" and src["path"].startswith("clip-exports/") and src["video"]["width"] == 1080
+
+
+async def test_preview_reports_refusal_or_plan():
+    clip = _exported_clip(export_stale=True)
+    out = await cc.preview(AsyncMock(), clip)
+    assert out["can_create"] is False and out["refusal"]["code"] == "EXPORT_STALE" and out["platforms"] == []
+    clip = _exported_clip()
+    with patch(f"{S}.connected_platforms", AsyncMock(return_value=["instagram", "threads"])):
+        out = await cc.preview(AsyncMock(), clip)
+    assert out["can_create"] is True and out["platforms"][0]["post_format"] == "reel"
+    assert out["skipped"][0]["platform"] == "threads"
+
+
+# ── Source text ──────────────────────────────────────────────────────────────
+
+
+class _Transcript:
+    def __init__(self, text):
+        self.text = text
+
+    def word_range(self, start, end):
+        return 1, 4
+
+
+async def test_source_text_uses_words_in_range_with_corrections_and_hidden_words():
+    clip = _exported_clip(captions={"corrections": {"2": "PersonnaPress", "3": ""}})
+    t = _Transcript(["before", "Pricing", "personapress", "um", "after"])
+    with patch(f"{S}.load_transcript", AsyncMock(return_value=t)):
+        text = await cc.clip_source_text(AsyncMock(), clip)
+    assert "Clip transcript: Pricing PersonnaPress" in text
+    assert "before" not in text and "um" not in text and "after" not in text
+    assert "Clip title: Why pricing fails" in text and "Clip hook: Most teams guess" in text
+
+
+# ── Create: success and failure points ───────────────────────────────────────
+
+
+def _db():
+    db = AsyncMock()
+    db.add = MagicMock()
+    return db
+
+
+def _create_patches(copy=None, set_format=None, job=None):
+    job = job or MagicMock(id=uuid.uuid4())
+    row = MagicMock()
+    return (
+        patch(f"{S}.load_transcript", AsyncMock(return_value=None)),
+        patch(f"{S}.supabase_storage.copy_object", copy or AsyncMock(return_value="k")),
+        patch(f"{S}.video_assets.delete_video_object", AsyncMock()),
+        patch(f"{S}.lock_campaign_media", AsyncMock()),
+        patch(f"{S}.set_post_format", set_format or AsyncMock(return_value=row)),
+        patch(f"{S}.create_job", AsyncMock(return_value=job)),
+    )
+
+
+async def _create(clip, db, plan, reserve=None, **kw):
+    p = _create_patches(**kw)
+    with p[0], p[1] as copy, p[2] as delete, p[3], p[4] as set_format, p[5]:
+        try:
+            result = await cc.create_campaign_from_clip(
+                db, clip, source=cc.check_clip(clip), plan=plan, reserve=reserve
+            )
+        except BaseException as exc:  # noqa: BLE001
+            return exc, copy, delete, set_format
+        return result, copy, delete, set_format
+
+
+async def test_create_copies_the_export_and_commits_campaign_video_legs_and_link_once():
+    clip = _exported_clip(status="suggested")
+    db = _db()
+    plan = cc.plan_platforms(["instagram", "x"], FACTS)
+    result, copy, delete, set_format = await _create(clip, db, plan)
+    campaign = result.campaign
+    assert isinstance(campaign, Campaign) and campaign.status == "pending_approval"
+    assert campaign.campaign_type == "social_only" and campaign.skip_image is True
+    assert campaign.origin["type"] == "clip" and campaign.origin["clip_id"] == str(clip.id)
+    assert campaign.origin["title"] == "Why pricing fails" and campaign.origin["copy_job_id"] == str(result.job_id)
+    src, dest = copy.await_args.args[1], copy.await_args.args[3]
+    assert copy.await_args.args[0] == "campaign-videos" and src.startswith("clip-exports/")
+    assert dest.startswith(f"{campaign.id}/") and dest.endswith(".mp4")
+    items = [c.args[0] for c in db.add.call_args_list if isinstance(c.args[0], MediaItem)]
+    assert len(items) == 1 and items[0].media_type == "video" and items[0].meta["status"] == "ready"
+    assert items[0].meta["storage_path"] == dest and items[0].meta["width"] == 1080
+    assert items[0].meta["mime_type"] == "video/mp4" and "etag" not in items[0].meta
+    assert clip.campaign_id == campaign.id and clip.video_media_item_id == items[0].id
+    assert clip.status == "accepted"
+    assert {c.kwargs["platform"] for c in set_format.await_args_list} == {s["platform"] for s in plan.selected}
+    db.commit.assert_awaited_once()
+    delete.assert_not_awaited()
+
+
+async def test_failure_point_copy_missing_source_creates_nothing():
+    clip = _exported_clip()
+    db = _db()
+    exc, _, delete, _ = await _create(
+        clip, db, cc.plan_platforms(["instagram"], FACTS),
+        copy=AsyncMock(side_effect=supabase_storage.StorageObjectMissing("x")),
+    )
+    assert isinstance(exc, ClipCampaignRefused) and exc.code == "EXPORT_MISSING"
+    db.add.assert_not_called()
+    db.commit.assert_not_awaited()
+    assert clip.campaign_id is None
+
+
+async def test_failure_point_copy_http_error_is_503_and_cleans_a_partial_copy():
+    clip = _exported_clip()
+    db = _db()
+    exc, _, delete, _ = await _create(
+        clip, db, cc.plan_platforms(["instagram"], FACTS), copy=AsyncMock(side_effect=httpx.ConnectTimeout("t"))
+    )
+    assert isinstance(exc, ClipCampaignRefused) and exc.code == "STORAGE_UNAVAILABLE" and exc.status == 503
+    delete.assert_awaited_once()
+    db.commit.assert_not_awaited()
+
+
+async def test_failure_point_storage_not_configured_is_503():
+    clip = _exported_clip()
+    exc, *_ = await _create(
+        clip, _db(), cc.plan_platforms(["instagram"], FACTS),
+        copy=AsyncMock(side_effect=supabase_storage.StorageNotConfigured("no")),
+    )
+    assert isinstance(exc, ClipCampaignRefused) and exc.status == 503
+
+
+async def test_failure_point_leg_write_rolls_back_and_deletes_the_copied_object():
+    clip = _exported_clip()
+    db = _db()
+    plan = cc.plan_platforms(["instagram"], FACTS)
+    exc, copy, delete, _ = await _create(clip, db, plan, set_format=AsyncMock(side_effect=RuntimeError("db")))
+    assert isinstance(exc, RuntimeError)
+    db.rollback.assert_awaited()
+    db.commit.assert_not_awaited()
+    delete.assert_awaited_once_with(copy.await_args.args[3])
+
+
+async def test_failure_point_commit_rolls_back_and_deletes_the_copied_object():
+    clip = _exported_clip()
+    db = _db()
+    db.commit = AsyncMock(side_effect=RuntimeError("commit"))
+    exc, copy, delete, _ = await _create(clip, db, cc.plan_platforms(["instagram"], FACTS))
+    assert isinstance(exc, RuntimeError)
+    db.rollback.assert_awaited()
+    delete.assert_awaited_once_with(copy.await_args.args[3])
+
+
+async def test_seed_content_matches_the_registry_shapes():
+    from app.schemas.content_schemas import validate_content
+
+    reel = validate_content(PostFormat.reel, cc._seed_content("instagram", "reel"))
+    story = validate_content(PostFormat.story, cc._seed_content("instagram", "story"))
+    video = validate_content(PostFormat.video, cc._seed_content("x", "video"))
+    assert reel["caption"] == "" and reel["share_to_feed"] is True
+    assert story["slides"] == [{"caption": ""}] or story["slides"] == [{}] or len(story["slides"]) == 1
+    assert video["caption"] == ""
+
+
+async def test_no_platform_for_the_video_is_refused_before_any_copy():
+    clip = _exported_clip()
+    db = _db()
+    exc, copy, delete, _ = await _create(clip, db, PlatformPlan())
+    assert isinstance(exc, ClipCampaignRefused) and exc.code == "NO_VIDEO_PLATFORM"
+    copy.assert_not_awaited()
+    db.commit.assert_not_awaited()
+
+
+async def test_preview_refuses_when_no_platform_takes_the_video():
+    clip = _exported_clip()
+    with patch(f"{S}.connected_platforms", AsyncMock(return_value=["threads"])):
+        out = await cc.preview(AsyncMock(), clip)
+    assert out["can_create"] is False and out["refusal"]["code"] == "NO_VIDEO_PLATFORM"
+
+
+async def test_failure_point_campaign_limit_after_copy_deletes_the_copied_object():
+    from fastapi import HTTPException
+
+    clip = _exported_clip()
+    db = _db()
+    reserve = AsyncMock(side_effect=HTTPException(status_code=400, detail={}))
+    exc, copy, delete, _ = await _create(clip, db, cc.plan_platforms(["instagram"], FACTS), reserve=reserve)
+    assert isinstance(exc, HTTPException) and exc.status_code == 400
+    # The locking gate runs after the network copy, never before it.
+    copy.assert_awaited_once()
+    delete.assert_awaited_once_with(copy.await_args.args[3])
+    db.commit.assert_not_awaited()
+
+
+async def test_failure_point_cancelled_request_deletes_the_copied_object():
+    import asyncio
+
+    clip = _exported_clip()
+    db = _db()
+    db.commit = AsyncMock(side_effect=asyncio.CancelledError())
+    exc, copy, delete, _ = await _create(clip, db, cc.plan_platforms(["instagram"], FACTS))
+    assert isinstance(exc, asyncio.CancelledError)
+    delete.assert_awaited_once_with(copy.await_args.args[3])

@@ -21,6 +21,8 @@ POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export      
 POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export/confirm   verify the stored file, store its facts (31.9)
 POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export/fail      record a plain failure reason (31.9)
 POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export/cancel    cancel the export in flight (31.9)
+GET  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/campaign         what "Create Campaign" would do (31.10)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/campaign         make a Campaign from the export (31.10)
 
 Same prefix as ``app/routers/recordings.py`` and the same ownership helpers:
 every route returns 404 for a Client, recording or clip the caller does not
@@ -46,6 +48,8 @@ from app.db.repositories.source_transcripts import load_transcript
 from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecordingStatus
 from app.routers.recordings import _error, _get_owned_recording, _user_id
 from app.schemas.clip import (
+    ClipCampaignCreateResponse,
+    ClipCampaignPreviewResponse,
     ClipCaptionsRequest,
     ClipExportFailRequest,
     ClipExportRef,
@@ -62,7 +66,10 @@ from app.schemas.clip import (
     PauseCleanupRequest,
     SuggestionStatusResponse,
 )
-from app.services.clipping import clip_export, clip_review
+from app.services.clipping import clip_campaign, clip_export, clip_review
+from app.services.clipping.clip_campaign import ClipCampaignRefused
+from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
+from app.workers.clip_copy import run_clip_copy_generation
 from app.services.clipping.clip_export import ExportRefused
 from app.services.video_assets import VideoUploadRefused
 from app.services.clipping.clip_review import ClipReviewError
@@ -733,3 +740,88 @@ async def cancel_clip_export(
 
 
 __all__ = ["router"]
+
+
+# ── Clip to Campaign (Story 31.10) ───────────────────────────────────────────
+
+
+def _campaign_http(exc: ClipCampaignRefused) -> HTTPException:
+    detail = _error(exc.code, exc.message)
+    if exc.campaign_id is not None:
+        detail["error"]["detail"] = {"campaign_id": str(exc.campaign_id)}
+    return HTTPException(status_code=exc.status, detail=detail)
+
+
+@router.get("/{recording_id}/clips/{clip_id}/campaign", response_model=ClipCampaignPreviewResponse)
+async def get_clip_campaign(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipCampaignPreviewResponse:
+    """The linked Campaign, or which platforms would get the video and which are skipped and why."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    clip = await get_clip(db, client_id, recording_id, clip_id)
+    if clip is None:
+        raise HTTPException(status_code=404, detail=_CLIP_NOT_FOUND)
+    return ClipCampaignPreviewResponse.model_validate(
+        {**(await clip_campaign.preview(db, clip)), "clip": ClipResponse.model_validate(clip)}
+    )
+
+
+@router.post(
+    "/{recording_id}/clips/{clip_id}/campaign",
+    response_model=ClipCampaignCreateResponse,
+    status_code=http_status.HTTP_201_CREATED,
+)
+async def create_clip_campaign(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipCampaignCreateResponse:
+    """Make a pending social-only Campaign from an exported, fresh clip; draft its text in the background.
+
+    The clip row lock makes concurrent clicks safe: the second waits, then sees
+    the link and gets 409 ``CLIP_ALREADY_IN_CAMPAIGN`` with the Campaign id. A
+    deleted Campaign clears ``clips.campaign_id`` (``ON DELETE SET NULL``), so a
+    new one may then be made.
+    """
+    user_id = _user_id(current_user)
+    clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
+    try:
+        source = clip_campaign.check_clip(clip)
+    except ClipCampaignRefused as exc:
+        await db.rollback()
+        raise _campaign_http(exc)
+    await check_trial_not_expired(user_id, db, "create campaigns")
+    plan = clip_campaign.plan_platforms(
+        await clip_campaign.connected_platforms(db, client_id), source["video"]
+    )
+
+    async def reserve() -> None:
+        # Locks the subscription row; runs after the storage copy (see the service).
+        await check_campaign_limit(db, user_id)
+
+    try:
+        created = await clip_campaign.create_campaign_from_clip(
+            db, clip, source=source, plan=plan, reserve=reserve
+        )
+    except ClipCampaignRefused as exc:
+        await db.rollback()
+        raise _campaign_http(exc)
+    logger.info(
+        "clip campaign created clip=%s campaign=%s platforms=%d skipped=%d",
+        clip_id, created.campaign.id, len(plan.selected), len(plan.skipped),
+    )
+    background_tasks.add_task(run_clip_copy_generation, created.job_id)
+    return ClipCampaignCreateResponse(
+        campaign_id=created.campaign.id,
+        job_id=created.job_id,
+        platforms=plan.selected,
+        skipped=plan.skipped,
+        clip=ClipResponse.model_validate(clip),
+    )

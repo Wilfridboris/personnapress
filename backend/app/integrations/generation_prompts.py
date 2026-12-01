@@ -1632,3 +1632,58 @@ def build_clip_suggestion_repair_prompt(previous: str, error: str, *, max_chars:
         error=_no_dashes(error)[:200],
         previous=_no_dashes((previous or "")[:max_chars]),
     )
+
+
+# ── Clip transcript source mode (Story 31.10) ────────────────────────────────
+#
+# A Campaign made from an exported clip drafts its post texts through the SAME
+# social standalone prompt as a social-only brain dump. The brain dump slot
+# carries ``build_clip_source_text`` (title, hook, and the words spoken inside
+# the clip), and ``apply_source_mode`` appends the directive below so every
+# provider (Anthropic and Gemini) writes posts that accompany the video.
+
+#: ``source_mode`` value for posts drafted from a clip's transcript.
+SOURCE_MODE_CLIP_TRANSCRIPT = "clip_transcript"
+
+#: Longest transcript excerpt placed in the prompt (a 90 second clip is far shorter).
+CLIP_SOURCE_MAX_CHARS = 6000
+
+_CLIP_TRANSCRIPT_DIRECTIVE = """
+SOURCE FOR THESE POSTS (a short video clip):
+- The source above is the transcript of a short video clip, plus its title and hook. Each post is the text published WITH this video.
+- Write from what is actually said in the clip. Do not invent facts, numbers, names, tools, or outcomes that the clip does not contain.
+- Do not quote the transcript at length; restate the point in the brand voice. A short direct quote is fine.
+- Do not describe the video ("in this video", "watch below") more than once per post, and never promise content the clip does not have.
+- Keep each platform's length, hashtag, and mention rules exactly as stated above.
+- Never use an em dash or a double hyphen.
+"""
+
+
+def build_clip_source_text(title: str | None, hook: str | None, transcript: str) -> str:
+    """The brain dump for a clip Campaign: title, hook and transcript, dash free and bounded."""
+    clean = re.sub(r"\s+", " ", transcript or "").strip()
+    if len(clean) > CLIP_SOURCE_MAX_CHARS:
+        clean = clean[:CLIP_SOURCE_MAX_CHARS].rsplit(" ", 1)[0]
+    lines = []
+    if title and title.strip():
+        lines.append(f"Clip title: {title.strip()}")
+    if hook and hook.strip():
+        lines.append(f"Clip hook: {hook.strip()}")
+    lines.append(f"Clip transcript: {clean}")
+    return _no_dashes("\n".join(lines))
+
+
+def apply_source_mode(prompt: str, source_mode: str | None) -> str:
+    """Append the directive for a non-default source; the default brain dump prompt is unchanged."""
+    if source_mode is None:
+        return prompt
+    if source_mode == SOURCE_MODE_CLIP_TRANSCRIPT:
+        return prompt + _CLIP_TRANSCRIPT_DIRECTIVE
+    raise ValueError(f"unknown source_mode {source_mode!r}")
+
+
+def scrub_dashes(text: str) -> str:
+    """Post text never carries an em dash or a double hyphen (clip source mode output)."""
+    text = re.sub(r"\s*(?:—|―|-{2,})\s*", ", ", text)
+    text = re.sub(r"[ \t]+,", ",", text)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()

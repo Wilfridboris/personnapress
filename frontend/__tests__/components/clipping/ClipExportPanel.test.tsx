@@ -252,3 +252,19 @@ describe("ClipExportPanel review fixes", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The export did not finish. Try again.");
   });
 });
+
+describe("Clip to Campaign in the panel (Story 31.10)", () => {
+  const campaignApi = {
+    preview: vi.fn(async () => ({ campaign_id: null, can_create: true, refusal: null, platforms: [], skipped: [] })),
+    create: vi.fn(),
+  };
+
+  it("offers Create Campaign only for an exported clip", () => {
+    const first = setup({ campaignApi });
+    expect(screen.queryByRole("button", { name: "Create Campaign" })).toBeNull();
+    first.unmount();
+    setup({ campaignApi, clip: clip({ export_state: "exported", export: { id: "e1", url: "https://s/x.mp4" } }) });
+    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    expect(campaignApi.preview).toHaveBeenCalledWith("cl", "r1", "c1");
+  });
+});

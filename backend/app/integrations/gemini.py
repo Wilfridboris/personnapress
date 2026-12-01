@@ -22,6 +22,8 @@ from app.integrations.generation_prompts import (
     _SOCIAL_PROMPT,
     _SOCIAL_STANDALONE_ASSIST_PROMPT,
     _SOCIAL_STANDALONE_PROMPT,
+    apply_source_mode,
+    scrub_dashes,
     _WEEK_PLAN_PROMPT,
     build_document_prompt,
     build_poll_prompt,
@@ -705,6 +707,7 @@ async def generate_social_standalone(
     hook: str | None = None,
     generation_mode: str | None = None,
     voice_samples: list[dict] | None = None,
+    source_mode: str | None = None,
 ) -> dict:
     """Generate standalone social posts for Plan My Week (no blog exists).
 
@@ -719,6 +722,10 @@ async def generate_social_standalone(
 
     When generation_mode='assist', uses _SOCIAL_STANDALONE_ASSIST_PROMPT to preserve
     the author's own wording and only adapt it to each platform's format.
+
+    ``source_mode`` (Story 31.10) names a non-default source for the brain
+    dump: ``"clip_transcript"`` appends the clip directive from
+    ``generation_prompts.apply_source_mode`` and scrubs dashes from the output.
     """
     is_assist = (generation_mode or "generate") == "assist"
 
@@ -780,6 +787,8 @@ async def generate_social_standalone(
             brain_dump=brain_dump,
         )
 
+    prompt = apply_source_mode(prompt, source_mode)
+
     if angle:
         display_label = ANGLE_LABELS.get(angle, angle)
         hook_line = f"- Opening thesis / hook to build from: {hook}\n" if hook else ""
@@ -813,6 +822,8 @@ async def generate_social_standalone(
 
     for key in ("x_post", "linkedin_post", "instagram_caption", "facebook_post", "threads_post"):
         data[key] = data[key].replace("—", ", ")
+        if source_mode is not None:
+            data[key] = scrub_dashes(data[key])
 
     if over_limit("x", data["x_post"]) > 0:
         logger.warning(

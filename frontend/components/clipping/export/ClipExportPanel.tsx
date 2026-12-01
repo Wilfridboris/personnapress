@@ -7,6 +7,8 @@ import type { Clip } from "@/lib/clipping/clipsApi";
 import type { ClipQuality } from "@/lib/clipping/outputSpec";
 import type { TranscriptSegment, TranscriptWord } from "@/lib/clipping/transcriptionApi";
 import { clipExportApi, type ClipExportApi, type ClipExportFit } from "@/lib/clipping/export/exportApi";
+import type { ClipCampaignApi } from "@/lib/clipping/campaignApi";
+import { ClipCampaignAction } from "./ClipCampaignAction";
 import {
   ClipExportRunError,
   PHASE_LABELS,
@@ -43,6 +45,8 @@ export interface ClipExportPanelProps {
   /** From `ClippingCapabilityGate`; null when not known (Local at 1080p). */
   support?: ClippingSupport | null;
   api?: ClipExportApi;
+  /** Clip to Campaign routes (Story 31.10); injected in tests. */
+  campaignApi?: ClipCampaignApi;
   /** The shared media worker of the workspace. */
   loadWorker: () => Promise<ExportWorker>;
   /** Injected in tests. */
@@ -89,6 +93,7 @@ export function ClipExportPanel({
   onClipChange,
   support = null,
   api = clipExportApi,
+  campaignApi,
   loadWorker,
   upload,
   createObjectUrl = (b) => URL.createObjectURL(b),
@@ -386,6 +391,16 @@ export function ClipExportPanel({
             ))}
           </ul>
         </div>
+      )}
+
+      {exported && !running && (
+        <ClipCampaignAction
+          clientId={clientId}
+          recordingId={recordingId}
+          clip={clip}
+          onClipChange={onClipChange}
+          api={campaignApi}
+        />
       )}
     </section>
   );

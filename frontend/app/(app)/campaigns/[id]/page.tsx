@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { ArrowLeft } from "lucide-react";
 import { ApprovalGateClient } from "./ApprovalGateClient";
 import { GenerationGate } from "./GenerationGate";
+import { CampaignOriginNote } from "@/components/campaigns/CampaignOriginNote";
 import type { Campaign, Job } from "@/lib/types";
 
 const BACKEND = process.env.BACKEND_URL || "http://localhost:8000";
@@ -105,6 +106,8 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
             Content generation failed. You can delete this campaign and start a new one.
           </div>
         )}
+
+        <CampaignOriginNote campaign={campaign} />
 
         {/* Interactive approval gate — client component owns header, content grid, and sticky footer */}
         <ApprovalGateClient campaign={campaign} jobErrorDetails={jobErrorDetails} jobIsActive={!!effectiveJobId} />

@@ -1,0 +1,28 @@
+/**
+ * Shared app route helpers.
+ *
+ * A helper returns null for a route that does not exist yet, so a link is
+ * rendered only when its page is there (nothing 404s meanwhile).
+ */
+
+/** The Campaign page; `jobId` opens it with the generation overlay for that job. */
+export function campaignHref(campaignId: string, jobId?: string | null): string {
+  const base = `/campaigns/${encodeURIComponent(campaignId)}`;
+  return jobId ? `${base}?job_id=${encodeURIComponent(jobId)}` : base;
+}
+
+/**
+ * True once the Clips area pages exist (Story 31.12 builds them and flips this).
+ * Until then every clips link helper returns null.
+ */
+export const CLIPS_ROUTES_AVAILABLE = false;
+
+/** A recording in the Clips area, or null while that page does not exist. */
+export function clipsRecordingHref(
+  clientId: string,
+  recordingId: string,
+  available: boolean = CLIPS_ROUTES_AVAILABLE,
+): string | null {
+  if (!available) return null;
+  return `/clients/${encodeURIComponent(clientId)}/clips/${encodeURIComponent(recordingId)}`;
+}

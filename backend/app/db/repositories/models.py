@@ -242,6 +242,10 @@ class Campaign(SQLModel, table=True):
             index=True,
         ),
     )
+    # Where the Campaign came from (Story 31.10): null for a normal Campaign,
+    # ``{"type": "clip", "clip_id", "recording_id", "title", "copy_job_id"}``
+    # for one made from an exported clip.
+    origin: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -761,7 +765,10 @@ class Clip(SQLModel, table=True):
     )
     export: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     video_media_item_id: Optional[uuid.UUID] = Field(
-        default=None, sa_column=Column(PGUUID(as_uuid=True), nullable=True)
+        default=None,
+        sa_column=Column(
+            PGUUID(as_uuid=True), ForeignKey("media_items.id", ondelete="SET NULL"), nullable=True
+        ),
     )
     campaign_id: Optional[uuid.UUID] = Field(
         default=None,

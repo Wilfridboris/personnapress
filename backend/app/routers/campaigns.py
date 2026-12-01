@@ -97,6 +97,8 @@ _logger = logging.getLogger(__name__)
 from app.services.publishing import resolve_platform_text
 from app.services.subscription_service import check_campaign_limit, check_trial_not_expired
 from app.workers.generate import run_format_generation, run_generation
+from app.workers.clip_copy import run_clip_copy_generation
+from app.services.clipping import clip_copy
 
 
 _ALLOWED_HTML_TAGS = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "a", "br", "blockquote", "code", "pre", "img", "figure", "figcaption"}
@@ -184,6 +186,20 @@ router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 _INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}}
 _NOT_FOUND = {"error": {"code": "CAMPAIGN_NOT_FOUND", "message": "Campaign not found.", "detail": {}}}
+_CLIP_COPY_RUNNING = {
+    "error": {
+        "code": "CLIP_COPY_RUNNING",
+        "message": "The post text is still being written. Approve once it is ready.",
+        "detail": {},
+    }
+}
+_CLIP_CAMPAIGN_NO_REGENERATE = {
+    "error": {
+        "code": "CLIP_CAMPAIGN_USE_RETRY",
+        "message": "This Campaign was made from a clip. Use Write the post text, or make a new Campaign from the clip.",
+        "detail": {},
+    }
+}
 
 
 @router.post("", response_model=CampaignCreateResponse, status_code=202)
@@ -224,6 +240,46 @@ async def create_new_campaign(
 
     background_tasks.add_task(run_generation, job.id)
 
+    return CampaignCreateResponse(campaign_id=campaign.id, job_id=job.id)
+
+
+@router.post("/{campaign_id}/clip-copy", response_model=CampaignCreateResponse, status_code=202)
+async def retry_clip_copy(
+    campaign_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> CampaignCreateResponse:
+    """Draft (again) the post text of a Campaign made from a clip (Story 31.10).
+
+    Joins the copy job already running; otherwise starts one. The job only fills
+    text that is still empty, so nothing the user wrote is replaced.
+    """
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+    campaign = await get_campaign(db, campaign_id)
+    if not campaign or not clip_copy.is_clip_campaign(campaign):
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    client = await get_client(db, campaign.client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    status = campaign.status.value if hasattr(campaign.status, "value") else campaign.status
+    if status not in ("pending_approval", "approved", "failed"):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"code": "CAMPAIGN_NOT_EDITABLE", "message": "This campaign can no longer change.", "detail": {}}},
+        )
+    if all(getattr(campaign, f, None) for f in clip_copy.PLATFORM_TEXT_COLUMNS.values()):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {"code": "NOTHING_TO_DRAFT", "message": "Every post already has text.", "detail": {}}},
+        )
+    await check_trial_not_expired(user_id, db, "generate content")
+    job, created = await clip_copy.ensure_copy_job(db, campaign)
+    if created:
+        background_tasks.add_task(run_clip_copy_generation, job.id)
     return CampaignCreateResponse(campaign_id=campaign.id, job_id=job.id)
 
 
@@ -480,6 +536,10 @@ async def approve_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
+    if clip_copy.is_clip_campaign(campaign) and await clip_copy.active_copy_job(db, campaign.id) is not None:
+        # Story 31.10: approve after the clip's post text is drafted (or failed).
+        raise HTTPException(status_code=409, detail=_CLIP_COPY_RUNNING)
+
     if campaign.status != "pending_approval":
         raise HTTPException(status_code=400, detail=_INVALID_TRANSITION)
 
@@ -549,6 +609,10 @@ async def regenerate_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
+    if clip_copy.is_clip_campaign(campaign):
+        # Story 31.10: a clip Campaign drafts its text from the clip; never as a brain dump.
+        raise HTTPException(status_code=409, detail=_CLIP_CAMPAIGN_NO_REGENERATE)
+
     if campaign.status != "rejected":
         raise HTTPException(
             status_code=400,
@@ -599,6 +663,10 @@ async def revoice_campaign(
     client = await get_client(db, campaign.client_id)
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=403, detail={"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}})
+
+    if clip_copy.is_clip_campaign(campaign):
+        # Story 31.10: a clip Campaign drafts its text from the clip; never as a brain dump.
+        raise HTTPException(status_code=409, detail=_CLIP_CAMPAIGN_NO_REGENERATE)
 
     if campaign.status not in ("approved", "published"):
         raise HTTPException(
