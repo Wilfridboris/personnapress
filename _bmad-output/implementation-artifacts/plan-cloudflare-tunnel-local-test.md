@@ -1,6 +1,6 @@
 # Plan: Cloudflare Tunnel for local publishing tests
 
-Date: 2026-12-01. Status: Cloudflare items created on 2026-12-01 with the owner's approval (see "Created" below). The tunnel has not been run; local settings, callback addresses and test accounts are still to do.
+Date: 2026-12-01. Status: Cloudflare items created on 2026-12-01 with the owner's approval (see "Created" below). Local settings are done. The tunnel has not been run; the owner's token, callback addresses and test accounts are still to do.
 
 ## Goal
 
@@ -108,18 +108,40 @@ Cost: none on the current plans.
 
 Still to do by hand when switching: links stored so far start with `http://localhost:54321`. Upload new test media, or rewrite the local rows once.
 
-## Local settings (git-ignored override files only)
+## Local settings (done 2026-12-01, git-ignored files only)
 
-Backend, added to `.env.test.local`:
+| File | Used when | Holds |
+|---|---|---|
+| `backend/.env.test.local` | Always, locally | Local database and storage, plus new local-only `JWT_SECRET` and `CREDENTIAL_ENCRYPTION_KEY`, blank Stripe keys |
+| `backend/.env.tunnel.local` | Loaded after it, tunnel mode only | `APP_URL`, `SUPABASE_PUBLIC_URL` |
+| `frontend/.env.development.local` | `next dev` | The same `JWT_SECRET`; disabled Stripe and Resend keys |
+| `frontend/.env.production.local` | Any local `next build` and `next start` | The same, plus the tunnel addresses |
 
-- `APP_URL=https://app.personpress.com`
-- `SUPABASE_PUBLIC_URL=https://media.personpress.com`
-- `SUPABASE_URL=http://localhost:54321` (unchanged)
-- `COOKIE_DOMAIN` unset or empty (cookie for this host only)
-- A new `JWT_SECRET` and `CREDENTIAL_ENCRYPTION_KEY` used only here, so a local session or stored token is never valid in production. The frontend needs the same `JWT_SECRET`. Existing placeholder connections must be seeded again.
-- Blank `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`, unless they are confirmed test keys.
+While `frontend/.env.production.local` exists, every local production build uses the tunnel addresses. Remove or rename it for other local builds. If `JWT_SECRET` changes, change it in all three files that hold it. The placeholder connections were seeded again (5 of 5 readable with the new key).
 
-Frontend, at build time: `NEXT_PUBLIC_APP_URL` and `NEXT_PUBLIC_API_URL` set to `https://app.personpress.com`; `BACKEND_URL=http://localhost:8000`; `SUPABASE_PUBLIC_URL=https://media.personpress.com`.
+Checked: login, API and frontend accept the same session in both modes; public links use `media.personpress.com` while Storage calls stay on localhost; X, LinkedIn, Meta and Threads sign-in return to `https://app.personpress.com/api/auth/<platform>/callback`; no localhost address or key in the browser files of the tunnel build.
+
+### Start in tunnel mode
+
+Stop the localhost backend and dev server first (same ports).
+
+```
+cd backend
+set -a && . ./.env.test.local && . ./.env.tunnel.local && set +a
+.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+```
+cd frontend
+npx next build
+npx next start -H 127.0.0.1 -p 3000
+```
+
+```
+cloudflared tunnel run
+```
+
+`cloudflared` reads the token from the `TUNNEL_TOKEN` user variable. Run it only during tests.
 
 ## Callback addresses the owner adds in each developer portal
 
