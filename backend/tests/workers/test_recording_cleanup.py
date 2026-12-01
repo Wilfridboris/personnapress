@@ -121,8 +121,11 @@ async def test_delete_audio_objects_reports_listing_errors():
 
 @pytest.mark.asyncio
 async def test_default_limits_hook_and_margin():
+    # Story 31.11: a db that cannot be read fails closed to the "unverified"
+    # tier; the audio part sizing is the same for every tier.
     limits = await get_clipping_limits(AsyncMock(), uuid.uuid4())
-    assert limits == DEFAULT_CLIPPING_LIMITS
+    assert limits.plan_key == "unverified" and limits.monthly_transcription_seconds == 0
+    assert limits.max_audio_part_bytes == DEFAULT_CLIPPING_LIMITS.max_audio_part_bytes
     assert limits.max_audio_part_bytes <= OPENAI_TRANSCRIPTION_FILE_LIMIT_BYTES * 0.85
     # A 600 s WAV part (16 kHz mono 16-bit) fits under the part cap.
     assert 600 * 16000 * 2 + 44 < limits.max_audio_part_bytes

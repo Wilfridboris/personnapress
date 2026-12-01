@@ -84,6 +84,9 @@ class RecordingResponse(BaseModel):
     audio_deleted_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+    #: Story 31.11: set on create when the recording needs more transcription
+    #: than is left this month (a warning; the upload is not blocked).
+    usage_notice: Optional[str] = None
 
     @field_validator("audio_parts", mode="before")
     @classmethod

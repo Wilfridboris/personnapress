@@ -662,7 +662,10 @@ class TranscriptionUsage(SQLModel, table=True):
 
     __tablename__ = "transcription_usage"
     __table_args__ = (
-        UniqueConstraint("user_id", "client_id", "month", name="uq_transcription_usage_user_client_month"),
+        UniqueConstraint(
+            "user_id", "client_id", "month", name="uq_transcription_usage_user_client_month",
+            postgresql_nulls_not_distinct=True,
+        ),
     )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
@@ -671,7 +674,9 @@ class TranscriptionUsage(SQLModel, table=True):
     )
     client_id: Optional[uuid.UUID] = Field(
         default=None,
-        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="SET NULL"), nullable=True),
+        # Story 31.11: no foreign key, so deleting a Client keeps its id here
+        # and the (user, client, month) key stays unique; see the 31.11 migration.
+        sa_column=Column(PGUUID(as_uuid=True), nullable=True),
     )
     month: date = Field(sa_column=Column(Date, nullable=False))
     seconds: float = Field(default=0.0, sa_column=Column(Float, nullable=False, server_default="0"))
@@ -786,7 +791,10 @@ class ClipSuggestionUsage(SQLModel, table=True):
 
     __tablename__ = "clip_suggestion_usage"
     __table_args__ = (
-        UniqueConstraint("user_id", "client_id", "month", name="uq_clip_suggestion_usage_user_client_month"),
+        UniqueConstraint(
+            "user_id", "client_id", "month", name="uq_clip_suggestion_usage_user_client_month",
+            postgresql_nulls_not_distinct=True,
+        ),
     )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
@@ -795,7 +803,9 @@ class ClipSuggestionUsage(SQLModel, table=True):
     )
     client_id: Optional[uuid.UUID] = Field(
         default=None,
-        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("clients.id", ondelete="SET NULL"), nullable=True),
+        # Story 31.11: no foreign key, so deleting a Client keeps its id here
+        # and the (user, client, month) key stays unique; see the 31.11 migration.
+        sa_column=Column(PGUUID(as_uuid=True), nullable=True),
     )
     month: date = Field(sa_column=Column(Date, nullable=False))
     runs: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))

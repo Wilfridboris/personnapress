@@ -66,7 +66,14 @@ from app.services.transcription import get_transcription_provider
 from app.services.transcription.base import TranscriptionProvider, TranscriptionProviderError
 from app.services.transcription.merge import PartWords, merge_parts
 from app.services.transcription.store import decode_segments, decode_words, encode_segments, encode_words
-from app.services.transcription.usage import check_transcription_allowance, record_transcription_usage
+from app.services.clipping.suggestion_usage import lock_user_allowance
+from app.services.clipping.usage_limits import transcription_limit_detail, transcription_limit_message
+from app.services.clipping_limits import get_clipping_limits
+from app.services.transcription.usage import (
+    RESERVED_SECONDS_KEY,
+    check_transcription_allowance,
+    record_transcription_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +113,11 @@ def plain_failure_message(code: Optional[str]) -> Optional[str]:
 class TranscriptionStartError(Exception):
     """A start was refused. ``code`` maps to an HTTP answer in the router."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, detail: Optional[dict] = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.detail = detail or {}
 
 
 class PartFailure(Exception):
@@ -231,12 +239,19 @@ async def start_transcription(
         raise TranscriptionStartError("TRANSCRIPTION_UNAVAILABLE", FAILURE_MESSAGES["not_configured"])
 
     needed = min(recording.duration_seconds, sum(float(p.get("duration_seconds", 0.0)) for p in parts))
+    # Story 31.11: check and reserve under the per-user lock, so two starts
+    # (two recordings, two tabs) cannot both pass when only one fits. The
+    # reservation is the job's ``reserved_seconds``, created below in this
+    # same transaction; it ends when the job completes (charged) or fails
+    # (not charged).
+    await lock_user_allowance(db, user_id)
     allowance = await check_transcription_allowance(db, user_id, needed)
     if not allowance.allowed:
+        limits = await get_clipping_limits(db, user_id)
         raise TranscriptionStartError(
             "TRANSCRIPTION_LIMIT",
-            "This recording would go over this month's transcription allowance. "
-            "Try a shorter recording or wait until next month.",
+            transcription_limit_message(limits, allowance),
+            transcription_limit_detail(limits, allowance),
         )
 
     done = await count_done_parts(db, recording)
@@ -251,6 +266,7 @@ async def start_transcription(
             "parts_done": done,
             "language": language,
             "provider": provider.name,
+            RESERVED_SECONDS_KEY: round(needed, 3),
         },
     )
     db.add(job)

@@ -16,7 +16,7 @@ webm. ``whisper-1`` word timestamps need ``response_format=verbose_json`` with
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +52,12 @@ class ClippingLimits:
     #: Clip suggestion runs allowed per calendar month (UTC) across the
     #: user's Clients; None means no limit. Placeholder until Story 31.11.
     monthly_suggestion_runs: int | None = None
+    #: The ``CLIPPING_PLAN_LIMITS`` key these limits came from (Story 31.11).
+    plan_key: str = "default"
+    #: Reserved for Stories 31.13 and 31.14 (None means not available).
+    monthly_cloud_export_seconds: int | None = None
+    monthly_cloud_mode_seconds: int | None = None
+    cloud_mode_max_recording_seconds: int | None = None
 
 
 DEFAULT_CLIPPING_LIMITS = ClippingLimits(
@@ -158,12 +164,37 @@ MAX_RECORDINGS_PER_CLIENT = 500
 assert DEFAULT_CLIPPING_LIMITS.max_audio_part_bytes < OPENAI_TRANSCRIPTION_FILE_LIMIT_BYTES
 
 
-async def get_clipping_limits(db: AsyncSession, user_id: uuid.UUID) -> ClippingLimits:
-    """Return the clipping limits for ``user_id``.
+def _minutes(value: int | None) -> int | None:
+    return None if value is None else int(value) * 60
 
-    Plan-aware limits are Story 31.11; until then every user gets the default.
-    ``db`` is accepted now so 31.11 can read the subscription without changing
-    any caller.
+
+def clipping_limits_for_tier(plan_key: str) -> ClippingLimits:
+    """The limits for one ``CLIPPING_PLAN_LIMITS`` key (pure; unknown keys fail closed)."""
+    from app.core.constants import CLIPPING_PLAN_LIMITS
+
+    if plan_key not in CLIPPING_PLAN_LIMITS:
+        plan_key = "unverified"
+    plan = CLIPPING_PLAN_LIMITS[plan_key]
+    max_recording = min(int(plan["max_recording_minutes"] or 0) * 60, DEFAULT_CLIPPING_LIMITS.max_recording_seconds)
+    return replace(
+        DEFAULT_CLIPPING_LIMITS,
+        max_recording_seconds=max_recording,
+        monthly_transcription_seconds=_minutes(plan["transcription_minutes"]),
+        monthly_suggestion_runs=plan["suggestion_runs"],
+        plan_key=plan_key,
+        monthly_cloud_export_seconds=_minutes(plan.get("cloud_export_minutes")),
+        monthly_cloud_mode_seconds=_minutes(plan.get("cloud_mode_minutes")),
+        cloud_mode_max_recording_seconds=_minutes(plan.get("cloud_mode_max_recording_minutes")),
+    )
+
+
+async def get_clipping_limits(db: AsyncSession, user_id: uuid.UUID) -> ClippingLimits:
+    """Return the clipping limits for ``user_id``'s plan (Story 31.11).
+
+    The tier comes from :func:`app.services.subscription_service.get_clipping_tier`
+    (read live, so a plan change applies at once); a failed lookup gives the
+    ``unverified`` tier, which allows no new metered work.
     """
-    del db, user_id
-    return DEFAULT_CLIPPING_LIMITS
+    from app.services.subscription_service import get_clipping_tier
+
+    return clipping_limits_for_tier(await get_clipping_tier(db, user_id))

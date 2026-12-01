@@ -22,7 +22,6 @@ Every route returns 404 for a Client or recording the caller does not own
 """
 import asyncio
 import logging
-import math
 import uuid
 from typing import Optional
 
@@ -60,7 +59,9 @@ from app.schemas.recording import (
     UploadTarget,
     UploadTargetsResponse,
 )
+from app.core.constants import CHOOSE_PLAN_PATH
 from app.services.clipping.clip_export import delete_recording_exports
+from app.services.clipping.usage_limits import duration_limit_message, recording_usage_notice
 from app.services.clipping_limits import (
     AUDIO_FORMATS,
     AUDIO_SAMPLE_RATE,
@@ -103,8 +104,8 @@ DURATION_TOLERANCE_SECONDS = 5.0
 OFFSET_TOLERANCE_SECONDS = 1e-6
 
 
-def _error(code: str, message: str) -> dict:
-    return {"error": {"code": code, "message": message, "detail": {}}}
+def _error(code: str, message: str, detail: Optional[dict] = None) -> dict:
+    return {"error": {"code": code, "message": message, "detail": detail or {}}}
 
 
 _INVALID_SESSION = _error("INVALID_SESSION", "Invalid session.")
@@ -147,12 +148,16 @@ async def _get_owned_recording(
 
 
 def _duration_limit_message(limits: ClippingLimits) -> str:
-    hours = limits.max_recording_seconds / 3600
-    if hours >= 1 and hours == int(hours):
-        span = f"{int(hours)} hour" + ("" if hours == 1 else "s")
-    else:
-        span = f"{math.floor(limits.max_recording_seconds / 60)} minutes"
-    return f"This recording is longer than the {span} limit. Choose a recording up to {span} long."
+    """Story 31.11: names the plan and points to choosing one."""
+    return duration_limit_message(limits)
+
+
+def _duration_limit_detail(limits: ClippingLimits) -> dict:
+    return {
+        "plan": limits.plan_key,
+        "max_recording_seconds": limits.max_recording_seconds,
+        "upgrade_url": CHOOSE_PLAN_PATH,
+    }
 
 
 def _transition(recording: SourceRecording, target: str, *, reason: Optional[str] = None) -> None:
@@ -257,7 +262,10 @@ async def create_recording(
         )
     limits = await get_clipping_limits(db, user_id)
     if body.duration_seconds > limits.max_recording_seconds:
-        raise HTTPException(status_code=422, detail=_error("DURATION_LIMIT", _duration_limit_message(limits)))
+        raise HTTPException(
+            status_code=422,
+            detail=_error("DURATION_LIMIT", _duration_limit_message(limits), _duration_limit_detail(limits)),
+        )
     if body.fingerprint.split(":")[1] != str(body.byte_size):
         raise HTTPException(
             status_code=422,
@@ -267,7 +275,7 @@ async def create_recording(
     existing = await get_recording_by_fingerprint(db, client.id, body.fingerprint)
     if existing is not None:
         response.status_code = http_status.HTTP_200_OK
-        return _response(existing)
+        return await _with_usage_notice(db, user_id, existing)
 
     if await count_recordings(db, client.id) >= MAX_RECORDINGS_PER_CLIENT:
         raise HTTPException(
@@ -293,9 +301,21 @@ async def create_recording(
         if existing is None:
             raise
         response.status_code = http_status.HTTP_200_OK
-        return _response(existing)
+        return await _with_usage_notice(db, user_id, existing)
     await db.refresh(recording)
-    return _response(recording)
+    return await _with_usage_notice(db, user_id, recording)
+
+
+async def _with_usage_notice(db: AsyncSession, user_id: uuid.UUID, recording: SourceRecording) -> RecordingResponse:
+    """Story 31.11: warn (never block) when the recording needs more transcription than is left."""
+    payload = _response(recording)
+    if recording.status == SourceRecordingStatus.transcribed.value:
+        return payload
+    try:
+        payload.usage_notice = await recording_usage_notice(db, user_id, float(recording.duration_seconds))
+    except Exception:  # noqa: BLE001 - a warning must never break opening a recording
+        logger.exception("usage notice failed recording=%s", recording.id)
+    return payload
 
 
 # ── Audio upload ─────────────────────────────────────────────────────────────
@@ -325,7 +345,10 @@ def _validate_plan(plan: AudioUploadPlan, recording: SourceRecording, limits: Cl
     if expected_start < recording.duration_seconds - DURATION_TOLERANCE_SECONDS:
         raise bad("AUDIO_PLAN_INVALID", "The prepared audio does not cover the whole recording.")
     if expected_start > limits.max_recording_seconds + DURATION_TOLERANCE_SECONDS:
-        raise bad("DURATION_LIMIT", _duration_limit_message(limits))
+        raise HTTPException(
+            status_code=422,
+            detail=_error("DURATION_LIMIT", _duration_limit_message(limits), _duration_limit_detail(limits)),
+        )
 
 
 def _same_plan(recording: SourceRecording, plan: AudioUploadPlan) -> bool:
@@ -654,7 +677,7 @@ async def start_recording_transcription(
     except TranscriptionStartError as exc:
         await db.commit()  # keeps a stale run that was reaped on the way
         raise HTTPException(
-            status_code=_START_ERROR_STATUS.get(exc.code, 409), detail=_error(exc.code, exc.message)
+            status_code=_START_ERROR_STATUS.get(exc.code, 409), detail=_error(exc.code, exc.message, exc.detail)
         )
     except UnknownTranscriptionProviderError:
         await db.rollback()

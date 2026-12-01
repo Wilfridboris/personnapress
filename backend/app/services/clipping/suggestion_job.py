@@ -89,6 +89,8 @@ from app.services.clipping_limits import (
     SUGGESTION_WINDOW_TOKENS,
 )
 from app.services.transcription.store import StoredTranscript
+from app.services.clipping.usage_limits import suggestion_limit_detail, suggestion_limit_message
+from app.services.clipping_limits import get_clipping_limits
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +131,11 @@ LIMIT_MESSAGE = (
 class SuggestionStartError(Exception):
     """A start was refused. ``code`` maps to an HTTP answer in the router."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, detail: Optional[dict] = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.detail = detail or {}
 
 
 class WindowFailure(Exception):
@@ -280,7 +283,12 @@ async def start_suggestions(
         await lock_user_allowance(db, user_id)  # parallel starts cannot both pass the check
         allowance = await check_suggestion_allowance(db, user_id)
         if not allowance.allowed:
-            raise SuggestionStartError("SUGGESTION_LIMIT", LIMIT_MESSAGE)
+            limits = await get_clipping_limits(db, user_id)
+            raise SuggestionStartError(
+                "SUGGESTION_LIMIT",
+                suggestion_limit_message(limits, allowance.used_runs),
+                suggestion_limit_detail(limits, allowance.used_runs),
+            )
 
     job = Job(
         job_type=JOB_TYPE,

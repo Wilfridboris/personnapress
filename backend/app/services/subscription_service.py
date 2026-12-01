@@ -329,6 +329,68 @@ async def get_user_plan_info(user_id: uuid.UUID, db: AsyncSession) -> tuple[str,
     return plan_tier, client_limit
 
 
+# ── Clipping tier (Story 31.11) ──────────────────────────────────────────────
+
+#: Statuses that end paid access to metered clipping work (transcription and
+#: suggestion runs cost real money per use, so these do not fall back to the
+#: starter allowance the way client and campaign limits do).
+CLIPPING_LAPSED_STATUSES = frozenset({"canceled", "expired", "trial_expired", "unpaid", "incomplete_expired"})
+
+
+def resolve_clipping_tier(sub: Subscription | None, *, now: datetime | None = None) -> str:
+    """The ``CLIPPING_PLAN_LIMITS`` key for a subscription row (pure).
+
+    * no row: ``starter`` (the fallback every other plan limit uses);
+    * ``trialing``: ``trial``, or ``lapsed`` once the trial end has passed
+      (the row may not have been flipped to ``trial_expired`` yet);
+    * cancelled, expired, unpaid or an ended trial: ``lapsed``;
+    * ``past_due``: ``starter`` (matches the other plan limits);
+    * otherwise the row's ``plan_tier``; an unknown tier is ``starter``.
+    """
+    if sub is None:
+        return "starter"
+    status = (sub.status or "").lower()
+    if status == "trialing":
+        end = sub.billing_cycle_end
+        now = now or datetime.now(timezone.utc)
+        if end is not None:
+            end_aware = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+            if now > end_aware:
+                return "lapsed"
+        return "trial"
+    if status in CLIPPING_LAPSED_STATUSES:
+        return "lapsed"
+    if status == "past_due":
+        return "starter"
+    tier = (sub.plan_tier or "").lower()
+    if tier in PLAN_LIMITS:
+        return tier
+    logger.warning("unknown plan tier %r for clipping limits; using starter", sub.plan_tier)
+    return "starter"
+
+
+async def _load_subscription(db: AsyncSession, user_id: uuid.UUID) -> Subscription | None:
+    result = await db.execute(select(Subscription).where(Subscription.user_id == user_id))
+    return result.scalars().first()
+
+
+async def get_clipping_tier(db: AsyncSession, user_id: uuid.UUID) -> str:
+    """The clipping tier for ``user_id``; ``unverified`` when the plan cannot be read.
+
+    The lookup runs in a savepoint so a failed query does not poison the
+    caller's transaction (which may already hold the per-user allowance lock).
+    Failing closed means no new transcription or suggestion run starts until
+    the plan can be read again; reads and edits of existing work still work.
+    """
+    try:
+        async with db.begin_nested():
+            sub = await _load_subscription(db, user_id)
+    except Exception:  # noqa: BLE001 - any lookup failure fails closed
+        logger.exception("clipping plan lookup failed user=%s", user_id)
+        return "unverified"
+    return resolve_clipping_tier(sub)
+
+
 async def get_subscription(user_id: str, db: AsyncSession) -> SubscriptionResponse:
     uid = uuid.UUID(user_id)
     result = await db.execute(select(Subscription).where(Subscription.user_id == uid))

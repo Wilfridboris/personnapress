@@ -5,6 +5,7 @@ A small in-memory fake stands in for the SQLAlchemy session (dispatching on
 each statement's entity); storage and the provider are fakes.
 """
 import asyncio
+import contextlib
 import logging
 import uuid
 from contextlib import ExitStack
@@ -379,11 +380,21 @@ async def test_job_for_a_recording_no_longer_transcribing_is_failed_not_run():
 # ── Start: dedup, states, limit hook ──────────────────────────────────────────
 
 
+@contextlib.contextmanager
 def _allow(allowed=True):
-    return patch.object(
-        job_mod, "check_transcription_allowance",
-        AsyncMock(return_value=TranscriptionAllowance(allowed, 0.0, 72000 if not allowed else None, 1300.0)),
-    )
+    # Story 31.11: the start takes the per-user allowance lock first and, on a
+    # refusal, reads the plan limits for the message.
+    from app.services.clipping_limits import clipping_limits_for_tier
+
+    with (
+        patch.object(job_mod, "lock_user_allowance", AsyncMock()),
+        patch.object(job_mod, "get_clipping_limits", AsyncMock(return_value=clipping_limits_for_tier("growth"))),
+        patch.object(
+            job_mod, "check_transcription_allowance",
+            AsyncMock(return_value=TranscriptionAllowance(allowed, 0.0, 72000 if not allowed else None, 1300.0)),
+        ),
+    ):
+        yield
 
 
 async def test_start_creates_one_job_and_moves_to_transcribing():
@@ -451,8 +462,14 @@ async def test_retry_after_failure_is_allowed():
 async def test_usage_allowance_uses_clipping_limits():
     from app.services.transcription import usage
 
+    from app.services.clipping_limits import DEFAULT_CLIPPING_LIMITS
+
     db = AsyncMock()
-    with patch.object(usage, "transcribed_seconds_this_month", AsyncMock(return_value=71000.0)):
+    with (
+        patch.object(usage, "get_clipping_limits", AsyncMock(return_value=DEFAULT_CLIPPING_LIMITS)),
+        patch.object(usage, "reserved_seconds_in_flight", AsyncMock(return_value=0.0)),
+        patch.object(usage, "transcribed_seconds_this_month", AsyncMock(return_value=71000.0)),
+    ):
         assert not (await usage.check_transcription_allowance(db, uuid.uuid4(), 1300.0)).allowed
         assert (await usage.check_transcription_allowance(db, uuid.uuid4(), 900.0)).allowed
 

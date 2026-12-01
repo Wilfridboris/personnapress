@@ -165,7 +165,7 @@ async def start_clip_suggestions(
     except SuggestionStartError as exc:
         await db.commit()  # keeps a stale or lost run that was failed on the way
         raise HTTPException(
-            status_code=_START_ERROR_STATUS.get(exc.code, 409), detail=_error(exc.code, exc.message)
+            status_code=_START_ERROR_STATUS.get(exc.code, 409), detail=_error(exc.code, exc.message, exc.detail)
         )
     await db.commit()
     if created:

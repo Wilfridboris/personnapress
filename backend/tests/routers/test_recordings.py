@@ -130,10 +130,16 @@ async def test_recording_of_another_client_is_404(owner, db):
 async def test_limits_come_from_the_config_module(owner, db):
     from app.routers.recordings import get_recording_limits
 
+    from app.services.clipping_limits import clipping_limits_for_tier
+
     user_id, client = owner
-    with patch(f"{R}.get_client", AsyncMock(return_value=client)):
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch("app.services.subscription_service.get_clipping_tier", AsyncMock(return_value="starter")),
+    ):
         res = await get_recording_limits(client.id, _user(user_id), db)
-    assert res.max_recording_seconds == DEFAULT_CLIPPING_LIMITS.max_recording_seconds
+    # Story 31.11: the plan sets the duration (starter: 2 hours).
+    assert res.max_recording_seconds == clipping_limits_for_tier("starter").max_recording_seconds == 7200
     assert res.max_audio_part_bytes == DEFAULT_CLIPPING_LIMITS.max_audio_part_bytes
     assert res.sample_rate == 16000
 
@@ -194,15 +200,20 @@ async def test_create_rejects_over_duration_limit(owner, db):
 
     user_id, client = owner
     too_long = DEFAULT_CLIPPING_LIMITS.max_recording_seconds + 1
-    with patch(f"{R}.get_client", AsyncMock(return_value=client)):
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch("app.services.subscription_service.get_clipping_tier", AsyncMock(return_value="agency")),
+    ):
         with pytest.raises(HTTPException) as exc:
             await create_recording(
                 client.id, _create_body(duration_seconds=too_long), Response(), _user(user_id), db
             )
     assert exc.value.status_code == 422
-    assert exc.value.detail["error"]["code"] == "DURATION_LIMIT"
-    assert "4 hours" in exc.value.detail["error"]["message"]
-    assert "plan" not in exc.value.detail["error"]["message"]
+    error = exc.value.detail["error"]
+    assert error["code"] == "DURATION_LIMIT"
+    # Story 31.11: plan-aware wording with an upgrade path.
+    assert "4 hours" in error["message"] and "Agency plan" in error["message"]
+    assert error["detail"] == {"plan": "agency", "max_recording_seconds": 14400, "upgrade_url": "/account#choose-plan"}
 
 
 @pytest.mark.asyncio
