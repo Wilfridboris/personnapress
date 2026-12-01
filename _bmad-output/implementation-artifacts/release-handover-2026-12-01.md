@@ -110,3 +110,52 @@ The full lists are in `epic-28-retro-2026-11-30.md`, `epic-29-retro-2026-11-30.m
 5. Epic 30 (analytics repoint, drop `PublishedPost`, Meta API version).
 6. Story 33.1 (worker process and durable queue), Story 33.2 (R2).
 7. Story 31.15 (YouTube link import), only if the owner accepts the recorded risks.
+
+## 10. Local test environment and where the work stopped (2026-12-01)
+
+A local environment now exists so the app can be tested without touching production data. Work stopped right after it was brought up and logged in. Everything below this line is the resume point for the next session.
+
+### What exists
+
+- `supabase/config.jsonc`: local Supabase stack (Postgres 17 and Storage; file size limit raised to 1 GiB). Started without auth, realtime, studio and the other services the app does not use.
+- `backend/.env.test.local` (git-ignored): overrides loaded on top of `backend/.env`: local `DATABASE_URL`, `SUPABASE_URL=http://localhost:54321`, the local storage keys, blank `SENTRY_DSN` and `RESEND_API_KEY`, `ANALYTICS_ENABLED=false`, plus `LOCAL_TEST_EMAIL` and `LOCAL_TEST_PASSWORD` for the test login. API keys for the AI providers and OpenAI come from the existing `backend/.env`.
+- `backend/scripts/seed_local_connections.py`: adds placeholder connections (fake tokens) for X, LinkedIn, Instagram, Facebook and Threads to every Client; refuses to run on a non-local database.
+- `.claude/launch.json`: starts the frontend dev server on port 3000.
+- Local data (kept in Docker volumes across `supabase stop`): one verified test user on a growth trial, one Client "Local Test Co" with a real voice profile, one generated campaign, five placeholder connections.
+
+### How to start it again
+
+```
+npx supabase start -x gotrue,realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+cd backend
+set -a && . ./.env.test.local && set +a
+.venv/Scripts/python -m alembic upgrade head
+.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal: `npm --prefix frontend run dev`, then open `http://localhost:3000/login`. Use `SUPABASE_URL` with `localhost`, not `127.0.0.1`: the frontend image settings only trust `http://localhost`. To stop: `npx supabase stop` (keeps data; add `--no-backup` to wipe).
+
+### Findings from the first run on a real database
+
+1. All migrations apply on PostgreSQL 17 and `alembic check` reports no drift. Two older migrations (`4317d2f4b9b7`, `5c08a8909153`) failed on a fresh database because they dropped the `apscheduler_jobs` table unconditionally; both now use `DROP ... IF EXISTS`. Backfill migrations ran on an empty database only, so their data handling is still unproven.
+2. CONFIRMED DEFECT, NOT FIXED: selecting Thread for the X post runs the `format_generation` job to `complete`, but `campaign_posts.content` stays `{}`. The UI says "Thread content is drafted automatically" and shows no draft. Suspected cause: the guarded update `update_campaign_post_content_if_empty` compares against a doubly encoded JSON value and never matches (the same pattern was found and fixed in the clip Campaign code in Story 31.10). Polls and the LinkedIn document very likely share it. Fix this first.
+3. The onboarding voice preview shows the model's preamble ("Here's the rewritten version in that voice:") as part of the sample. Strip it.
+4. The recovery sweep's new SQL (`recover_publish_continuations`) runs without error on Postgres.
+5. Onboarding, voice ingestion and campaign generation work end to end against the real AI provider.
+
+### Not done yet (in order)
+
+1. Fix finding 2, then finding 3.
+2. Walk the rest of section 4 and section 5 locally: video upload to local Storage (resume, overwrite probe), poll and document drafting, scheduled publish validation, deletion; then the clipping studio with a real recording (transcription, suggestions, trim, pause removal, reframe on a real face, captions, export, Create Campaign).
+3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
+   - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.
+   - Local Supabase uses its well-known default keys and this CLI version offers no supported way to change them. Before exposing it: restrict the storage hostname so that only public file reads are open to the internet and everything else is limited to the owner's IP.
+   - Show the owner the exact tunnel and DNS records before creating them.
+   - Register the dev callback addresses in the X, LinkedIn and Meta developer apps.
+4. Real test accounts on each platform for the publish step, then section 6.
+5. Phase 2 as listed in section 9.
+
+### Housekeeping left
+
+- Eight old worktree folders under `.claude/worktrees/` and seven merged working branches are still on disk.
+- While listing variable names in `backend/.env`, a command printed the first characters of eight lines of `GITHUB_APP_PRIVATE_KEY` into the session. Nothing left the machine. Rotate the key if strict handling is wanted.
