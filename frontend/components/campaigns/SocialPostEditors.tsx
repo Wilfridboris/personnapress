@@ -235,6 +235,13 @@ export const SocialPostEditors = forwardRef<
   // Facebook Reel (Story 29.6): one of the Campaign's videos, chosen in the
   // same leg video picker as the Instagram Reel, with no Feed choice.
   const facebookIsVideo = isSingleVideoPostFormat(facebookFormatState?.post_format);
+  // Threads Video (Story 29.10): one of the Campaign's videos plus the post
+  // text, in the same leg video picker, with no Feed choice.
+  const threadsFormatState = formatStateFor("threads");
+  const threadsIsVideo = isSingleVideoPostFormat(threadsFormatState?.post_format);
+  // Threads Carousel (Story 29.10): an ordered mix of the Campaign's images and
+  // ready videos, in the Media Items manager with its video list.
+  const threadsIsMedia = isMediaPostFormat(threadsFormatState?.post_format);
 
   // Clear local X feed state when the X format switches away from feed so stale
   // feed text is never re-patched to the legacy `x_post` column on approve
@@ -830,36 +837,70 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="threads">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor="threads-post"
+              htmlFor={threadsIsVideo || threadsIsMedia ? undefined : "threads-post"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="threads" className="size-3" color="mono" aria-hidden="true" />
               Threads
             </label>
           </div>
-          <textarea
-            id="threads-post"
-            value={threadsPost}
-            onChange={(e) => {
-              setThreadsPost(e.target.value);
-              setIsDirty(true);
-            }}
-            onInput={(e) => autoResize(e.currentTarget)}
-            disabled={readOnly}
-            aria-label="Threads post content"
-            aria-describedby={!readOnly ? "threads-post-counter" : undefined}
-            className={textareaBase}
-            placeholder="Threads post..."
-          />
-          {!readOnly && (
-            <span
-              id="threads-post-counter"
-              className={`text-xs font-mono mt-1 block ${threadsOverLimit ? "text-[#8B0000]" : threadsAtDanger ? "text-danger" : "text-graphite"}`}
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              {threadsCount} / {THREADS_LIMIT}
-            </span>
+          {!readOnly && threadsFormatState && (
+            <FormatSelector
+              platform="threads"
+              platformLabel="Threads"
+              value={threadsFormatState.post_format}
+              availableFormats={threadsFormatState.available_formats}
+              publishableFormats={threadsFormatState.publishable_formats}
+              locked={threadsFormatState.locked}
+              disabled={setPostFormatMutation.isPending}
+              onSelect={(format) => handleSelectFormat("threads", format)}
+            />
+          )}
+          {threadsIsVideo && threadsFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="threads"
+              platformLabel="Threads"
+              formatState={threadsFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+              captionLabel="Post text"
+            />
+          ) : threadsIsMedia && threadsFormatState ? (
+            <MediaPostSection
+              campaignId={campaignId}
+              platform="threads"
+              platformLabel="Threads"
+              formatState={threadsFormatState}
+              readOnly={readOnly}
+            />
+          ) : (
+            <>
+              <textarea
+                id="threads-post"
+                value={threadsPost}
+                onChange={(e) => {
+                  setThreadsPost(e.target.value);
+                  setIsDirty(true);
+                }}
+                onInput={(e) => autoResize(e.currentTarget)}
+                disabled={readOnly}
+                aria-label="Threads post content"
+                aria-describedby={!readOnly ? "threads-post-counter" : undefined}
+                className={textareaBase}
+                placeholder="Threads post..."
+              />
+              {!readOnly && (
+                <span
+                  id="threads-post-counter"
+                  className={`text-xs font-mono mt-1 block ${threadsOverLimit ? "text-[#8B0000]" : threadsAtDanger ? "text-danger" : "text-graphite"}`}
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {threadsCount} / {THREADS_LIMIT}
+                </span>
+              )}
+            </>
           )}
         </div>
       )}

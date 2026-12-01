@@ -7,8 +7,8 @@ hardcodes its own list but fetches it via ``GET /campaigns/{id}/post-formats``.
 Scope: X offers Feed, Poll, Thread, Multi-image, and Video (Story 29.8); LinkedIn offers Feed,
 Multi-image, Poll (Story 28.8), Document (28.10), and Video (Story 29.9); Instagram offers Feed, Carousel, Story
 (Story 28.6), and Reel (Story 29.4); Facebook Page offers
-Feed, Story (Story 28.7), and Reel (Story 29.6); every other social platform is
-Feed-only; non-social platforms (blog/site destinations) have no selectable
+Feed, Story (Story 28.7), and Reel (Story 29.6); Threads offers Feed, Carousel,
+and Video (Story 29.10); every other social platform is Feed-only; non-social platforms (blog/site destinations) have no selectable
 Post Format at all and return an empty list.
 
 A selectable format is not necessarily publishable yet: ``carousel`` and
@@ -16,7 +16,7 @@ A selectable format is not necessarily publishable yet: ``carousel`` and
 media selection; carousel publishes from Story 28.3, X multi_image from 28.4,
 LinkedIn multi_image from 28.5, Instagram story from 28.6, and Facebook Page
 story from 28.7, Instagram reel from 29.4, Facebook Page reel from 29.6, X
-video from 29.8, and LinkedIn video from 29.9. Until a future format is listed in
+video from 29.8, LinkedIn video from 29.9, and Threads carousel and video from 29.10. Until a future format is listed in
 ``PUBLISHABLE_FORMATS_BY_PLATFORM``, the publish and schedule gate rejects it
 and the dispatcher marks the leg failed, so it is never silently published as
 a feed post.
@@ -34,7 +34,7 @@ VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
     ],
     Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story, PostFormat.reel],
     Platform.facebook_page.value: [PostFormat.feed, PostFormat.story, PostFormat.reel],
-    Platform.threads.value: [PostFormat.feed],
+    Platform.threads.value: [PostFormat.feed, PostFormat.carousel, PostFormat.video],
 }
 
 # Formats whose post holds an ordered media selection (``campaign_posts.media_refs``)
@@ -57,6 +57,7 @@ SINGLE_VIDEO_PAIRS: frozenset[tuple[str, str]] = frozenset(
         (Platform.facebook_page.value, PostFormat.reel.value),
         (Platform.x.value, PostFormat.video.value),
         (Platform.linkedin.value, PostFormat.video.value),
+        (Platform.threads.value, PostFormat.video.value),
     }
 )
 # Pairs whose one selected item may be an image OR a video (a Story). Story
@@ -68,6 +69,19 @@ VIDEO_OR_IMAGE_PAIRS: frozenset[tuple[str, str]] = frozenset(
         (Platform.facebook_page.value, PostFormat.story.value),
     }
 )
+
+
+# Pairs whose ORDERED selection may mix images and videos (a carousel). Story
+# 29.10 adds the Threads Carousel: 2 to 20 items, each an image or a ready
+# video, published in ``media_refs`` order.
+MIXED_MEDIA_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {(Platform.threads.value, PostFormat.carousel.value)}
+)
+
+
+def is_mixed_media_format(platform: str, post_format) -> bool:
+    """True when the leg's ordered selection may mix images and videos (Threads Carousel, 29.10)."""
+    return (platform, _format_value(post_format)) in MIXED_MEDIA_PAIRS
 
 
 def is_video_or_image_format(platform: str, post_format) -> bool:
@@ -92,7 +106,7 @@ PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
         {PostFormat.feed, PostFormat.carousel, PostFormat.story, PostFormat.reel}
     ),
     Platform.facebook_page.value: frozenset({PostFormat.feed, PostFormat.story, PostFormat.reel}),
-    Platform.threads.value: frozenset({PostFormat.feed}),
+    Platform.threads.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.video}),
 }
 
 
@@ -129,6 +143,8 @@ _MEDIA_POST_SUBJECTS: dict[tuple[str, str], str] = {
     (Platform.facebook_page.value, PostFormat.reel.value): "A Facebook Reel",
     (Platform.x.value, PostFormat.video.value): "An X Video post",
     (Platform.linkedin.value, PostFormat.video.value): "A LinkedIn Video post",
+    (Platform.threads.value, PostFormat.video.value): "A Threads Video post",
+    (Platform.threads.value, PostFormat.carousel.value): "A Threads Carousel",
 }
 
 
@@ -211,7 +227,7 @@ def selection_media_types(platform: str, post_format) -> frozenset[str]:
     key = (platform, _format_value(post_format))
     if key in SINGLE_VIDEO_PAIRS:
         return frozenset({"video"})
-    if key in VIDEO_OR_IMAGE_PAIRS:
+    if key in VIDEO_OR_IMAGE_PAIRS or key in MIXED_MEDIA_PAIRS:
         return frozenset({"image", "video"})
     return frozenset({"image"})
 

@@ -702,6 +702,269 @@ register_reconcile(Platform.instagram.value, PostFormat.story)(_reconcile_instag
 register_reconcile(Platform.instagram.value, PostFormat.reel)(_reconcile_instagram_container_publish)
 
 
+# Threads video (Story 29.10). Container states from the Threads troubleshooting
+# guide: IN_PROGRESS, FINISHED, PUBLISHED, ERROR, EXPIRED, with ``error_message``.
+_THREADS_FAILED_STATUS_MESSAGES: dict[str, str] = {
+    "ERROR": (
+        "Threads could not process the video, so it was not posted. "
+        "Check that the video fits the Threads rules and publish again."
+    ),
+    "EXPIRED": "The Threads post expired before it was published. Publish it again.",
+    "PUBLISHED": "This Threads post was already published. Check your Threads profile before publishing again.",
+}
+
+
+class ThreadsContainerError(video_publish.ProcessingFailedError):
+    """Threads reported a container (video, carousel item or carousel) it will never publish (Story 29.10).
+
+    Carries ``container_status`` so the publisher drops the recorded containers
+    (ERROR, EXPIRED, PUBLISHED, or GONE when the container can no longer be
+    read) and a deliberate retry builds new ones.
+    """
+
+    def __init__(self, message: str, *, container_status: str):
+        super().__init__("threads", message)
+        self.container_status = container_status
+
+
+# A container read that answers 400, 404 or 410 means the container is gone.
+_THREADS_GONE_STATUS = "GONE"
+_THREADS_GONE_MESSAGE = "Threads no longer has this post ready to publish. Publish it again."
+_THREADS_DETAIL_MAX_CHARS = 160
+
+
+def _threads_detail_suffix(status: str, error_message: str) -> str:
+    """`` Threads said: <reason>.`` for an ERROR with a short, clean reason, else "".
+
+    One helper for the video, the carousel items and the carousel: no URL, no
+    em-dash or double-dash, at most 160 characters.
+    """
+    detail = " ".join((error_message or "").split())
+    if status != "ERROR" or not detail or len(detail) > _THREADS_DETAIL_MAX_CHARS or "http" in detail.lower():
+        return ""
+    detail = detail.replace("\u2014", ",").replace("--", ",").rstrip(".")
+    return f" Threads said: {detail}."
+
+
+def _threads_failure_message(status: str, error_message: str) -> str:
+    """Plain failure line; Threads' own reason is appended when it is short and clean."""
+    return _THREADS_FAILED_STATUS_MESSAGES[status] + _threads_detail_suffix(status, error_message)
+
+
+def _threads_gone(exc: PlatformError) -> bool:
+    """True for a container read refused as missing (400, 404, 410), not for auth or throttling."""
+    return exc.status_code in (400, 404, 410) and not isinstance(exc, meta_integration.ThreadsRefusedError)
+
+
+async def threads_container_status(creation_id: str, access_token: str) -> PublishStepResult:
+    """ONE status read of a Threads container for the durable wait (Story 29.10).
+
+    FINISHED is ready; IN_PROGRESS, empty or unknown is pending; a 5xx, 429 or
+    transport failure of the read keeps waiting (bounded by the policy's
+    maximum wait); ERROR, EXPIRED, PUBLISHED raise ``ThreadsContainerError``.
+    """
+    try:
+        status, error_message = await meta_integration.get_threads_container_status(creation_id, access_token)
+    except PlatformError as exc:
+        if (exc.status_code or 0) >= 500 or exc.status_code == 429:
+            logger.warning("Threads container status read failed with %s; still waiting", exc.status_code)
+            return video_publish.processing_pending(creation_id)
+        if _threads_gone(exc):
+            raise ThreadsContainerError(_THREADS_GONE_MESSAGE, container_status=_THREADS_GONE_STATUS) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("Threads container status read did not complete; still waiting")
+        return video_publish.processing_pending(creation_id)
+    if status == "FINISHED":
+        return video_publish.processing_ready(creation_id, status_code=status)
+    if status in _THREADS_FAILED_STATUS_MESSAGES:
+        raise ThreadsContainerError(
+            _threads_failure_message(status, error_message), container_status=status
+        )
+    if status and status != "IN_PROGRESS":
+        logger.warning("Threads container status unknown: %s", status)
+    return video_publish.processing_pending(creation_id)
+
+
+@register_step(Platform.threads.value, PostFormat.video)
+async def threads_video_step(
+    action: str,
+    access_token: str,
+    threads_user_id: str,
+    video_url: Optional[str] = None,
+    text: str = "",
+    creation_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of a Threads video publish (Story 29.10, PULL recipe of 29.3).
+
+    - ``container``: create the ``media_type=VIDEO`` container from the public
+      ``video_url`` with the post text.
+    - ``status``: one container status read (``processing_wait`` step).
+    - ``publish``: ``threads_publish`` with ``creation_id``; the ref is the
+      Threads media id.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "container":
+        if not video_url:
+            raise ValueError("threads video container step needs a video_url")
+        ref = await meta_integration.create_threads_video_container(
+            threads_user_id, access_token, video_url, text
+        )
+        return PublishStepResult(ref=ref)
+    if action == "status":
+        if not creation_id:
+            raise ValueError("threads video status step needs a creation_id")
+        return await threads_container_status(creation_id, access_token)
+    if action == "publish":
+        if not creation_id:
+            raise ValueError("threads video publish step needs a creation_id")
+        ref = await meta_integration.publish_threads_container(threads_user_id, access_token, creation_id)
+        return PublishStepResult(ref=ref)
+    raise ValueError(f"unknown threads video step action: {action}")
+
+
+async def _reconcile_threads_container_publish(
+    action: str = "", access_token: str = "", creation_id: Optional[str] = None, **_ignored
+) -> Optional[ReconcileResult]:
+    """Settle a lost ``threads_publish`` answer: FINISHED means it was never published."""
+    if action != "publish" or not creation_id:
+        return None
+    try:
+        status, _ = await meta_integration.get_threads_container_status(creation_id, access_token)
+    except Exception as exc:
+        # Type only: an httpx error can carry the request URL (and its token).
+        logger.warning("Threads reconcile: container status read failed (%s)", type(exc).__name__)
+        return None
+    if status == "FINISHED":
+        return ReconcileResult.not_created()
+    # PUBLISHED: the post is live, but the container read does not return the
+    # media id, so the outcome stays unknown and the user is asked to check.
+    return None
+
+
+register_reconcile(Platform.threads.value, PostFormat.video)(_reconcile_threads_container_publish)
+
+
+# Threads Carousel (Story 29.10). Item failures name the item, in order.
+_THREADS_CAROUSEL_ITEM_FAILED = (
+    "Threads could not process item {index} of the carousel, so it was not posted. "
+    "Check that it fits the Threads rules and publish again."
+)
+_THREADS_CAROUSEL_PARENT_FAILED: dict[str, str] = {
+    "ERROR": (
+        "Threads could not process the carousel, so it was not posted. "
+        "Check that every item fits the Threads rules and publish again."
+    ),
+    "EXPIRED": "The Threads carousel expired before it was published. Publish it again.",
+    "PUBLISHED": _THREADS_FAILED_STATUS_MESSAGES["PUBLISHED"],
+    _THREADS_GONE_STATUS: _THREADS_GONE_MESSAGE,
+}
+# At most this many carousel item reads run at once (20 items, one burst of 5).
+_THREADS_ITEM_READ_CONCURRENCY = 5
+
+
+async def threads_carousel_items_status(children: list[str], access_token: str) -> PublishStepResult:
+    """ONE readiness check over every carousel item container (Story 29.10).
+
+    Decision: a single ``processing_wait`` step checks all items (their status
+    reads run concurrently, at most 5 at once, so one check stays within
+    seconds even at 20 items)
+    and reports the slowest: pending while any item is IN_PROGRESS or unread,
+    ready only when every item is FINISHED, and a plain failure naming the
+    first item Threads reported ERROR, EXPIRED or PUBLISHED. The parent is
+    created only after this step, as Threads requires finished children.
+    """
+    if not children:
+        raise ValueError("threads carousel readiness step needs the item containers")
+
+    gate = asyncio.Semaphore(_THREADS_ITEM_READ_CONCURRENCY)
+
+    async def _read(container_id: str):
+        async with gate:
+            try:
+                return await meta_integration.get_threads_container_status(container_id, access_token)
+            except PlatformError as exc:
+                if (exc.status_code or 0) >= 500 or exc.status_code == 429:
+                    return ("", "")
+                if _threads_gone(exc):
+                    return (_THREADS_GONE_STATUS, "")
+                raise
+            except httpx.TransportError:
+                return ("", "")
+
+    results = await asyncio.gather(*(_read(child) for child in children))
+    pending = 0
+    for index, (status, error_message) in enumerate(results, start=1):
+        if status in _THREADS_FAILED_STATUS_MESSAGES or status == _THREADS_GONE_STATUS:
+            message = _THREADS_CAROUSEL_ITEM_FAILED.format(index=index) + _threads_detail_suffix(status, error_message)
+            raise ThreadsContainerError(message, container_status=status)
+        if status != "FINISHED":
+            pending += 1
+    ref = ",".join(children)
+    if pending:
+        return video_publish.processing_pending(ref)
+    return video_publish.processing_ready(ref, status_code="FINISHED")
+
+
+@register_step(Platform.threads.value, PostFormat.carousel)
+async def threads_carousel_step(
+    action: str,
+    access_token: str,
+    threads_user_id: str,
+    media_type: Optional[str] = None,
+    media_url: Optional[str] = None,
+    text: str = "",
+    children: Optional[list] = None,
+    creation_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of a Threads Carousel publish (Story 29.10).
+
+    - ``item``: one ``is_carousel_item`` container (IMAGE or VIDEO) from a public URL.
+    - ``items_status``: the readiness check over every item (``processing_wait``).
+    - ``container``: the ``media_type=CAROUSEL`` parent with the ordered children and the post text.
+    - ``status``: the parent's status read (``processing_wait``).
+    - ``publish``: ``threads_publish``; the ref is the Threads media id.
+    """
+    if action == "item":
+        if media_type not in ("IMAGE", "VIDEO") or not media_url:
+            raise ValueError("threads carousel item step needs a media_type and a media_url")
+        ref = await meta_integration.create_threads_carousel_item(
+            threads_user_id, access_token, media_type=media_type, media_url=media_url
+        )
+        return PublishStepResult(ref=ref)
+    if action == "items_status":
+        return await threads_carousel_items_status([str(c) for c in (children or [])], access_token)
+    if action == "container":
+        if not children:
+            raise ValueError("threads carousel container step needs the item containers")
+        ref = await meta_integration.create_threads_carousel_container(
+            threads_user_id, access_token, [str(c) for c in children], text
+        )
+        return PublishStepResult(ref=ref)
+    if action == "status":
+        if not creation_id:
+            raise ValueError("threads carousel status step needs a creation_id")
+        try:
+            return await threads_container_status(creation_id, access_token)
+        except ThreadsContainerError as exc:
+            # The carousel wording, keeping Threads' own reason when it gave one.
+            base = _THREADS_CAROUSEL_PARENT_FAILED[exc.container_status]
+            detail = exc.message[len(_THREADS_FAILED_STATUS_MESSAGES.get(exc.container_status, "")):]
+            if not detail.startswith(" Threads said: "):
+                detail = ""
+            raise ThreadsContainerError(base + detail, container_status=exc.container_status) from exc
+    if action == "publish":
+        if not creation_id:
+            raise ValueError("threads carousel publish step needs a creation_id")
+        ref = await meta_integration.publish_threads_container(threads_user_id, access_token, creation_id)
+        return PublishStepResult(ref=ref)
+    raise ValueError(f"unknown threads carousel step action: {action}")
+
+
+register_reconcile(Platform.threads.value, PostFormat.carousel)(_reconcile_threads_container_publish)
+
+
 @register_step(Platform.facebook_page.value, PostFormat.story)
 async def facebook_story_step(
     action: str,

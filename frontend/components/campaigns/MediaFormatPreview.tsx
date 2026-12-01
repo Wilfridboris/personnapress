@@ -1,11 +1,14 @@
 "use client";
 
-import { Info } from "lucide-react";
+import { Film, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
+import { useCampaignVideos } from "@/hooks/useCampaignVideos";
+import { formatLength } from "@/components/campaigns/CampaignVideoPanel";
+import { takesMixedMedia } from "@/lib/types";
 import { SlideViewer } from "@/components/campaigns/SlideViewer";
 import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
-import type { CampaignPostFormatState, CarouselContent, MediaItem } from "@/lib/types";
+import type { CampaignPostFormatState, CarouselContent, MediaItem, VideoAsset } from "@/lib/types";
 
 const FORMAT_NAMES: Record<string, string> = {
   carousel: "Carousel",
@@ -60,6 +63,30 @@ function Missing({ className, pool }: { className?: string; pool: PoolState }) {
   );
 }
 
+/**
+ * A neutral tile for a video item (Story 29.10): file name and length only.
+ * The playable video preview is Story 29.11.
+ */
+function VideoTile({ video, label, className }: { video: VideoAsset; label: string; className?: string }) {
+  const length = video.metadata?.duration_seconds ? formatLength(video.metadata.duration_seconds) : null;
+  const name = video.filename || "Video";
+  return (
+    <span
+      role="img"
+      aria-label={`${label}: video ${name}${length ? `, ${length}` : ""}`}
+      className={cn(
+        "flex flex-col items-center justify-center gap-2 border border-border bg-paper text-center p-3",
+        className,
+      )}
+      data-preview-video={video.id}
+    >
+      <Film className="size-6 text-ink" aria-hidden="true" />
+      <span className="text-sm font-medium text-ink break-all">{video.filename || "Video"}</span>
+      <span className="text-xs font-mono text-graphite">{length ? `Video, ${length}` : "Video"}</span>
+    </span>
+  );
+}
+
 function CaptionBlock({ label, text, empty }: { label: string; text: string; empty: string }) {
   return (
     <div className="min-w-0">
@@ -91,6 +118,16 @@ export function MediaFormatPreview({
   const { data: poolData, isLoading, isError } = useCampaignMediaItems(campaignId);
   const pool: PoolState = isLoading ? "loading" : isError ? "error" : "ready";
   const poolById = new Map((poolData?.items ?? []).map((item) => [item.id, item]));
+  // Story 29.10: a Threads Carousel mixes images and videos. A video item shows
+  // a neutral tile (name and length) until the playable preview of Story 29.11.
+  const mixed = takesMixedMedia(platform, formatState.post_format);
+  const { data: videoData, isLoading: isVideosLoading, isError: isVideosError } = useCampaignVideos(
+    campaignId,
+    mixed,
+  );
+  // A selected id found in neither list is unknown until both lists have loaded.
+  const mixedPool: PoolState = isLoading || isVideosLoading ? "loading" : isError || isVideosError ? "error" : "ready";
+  const videoById = new Map((mixed ? (videoData?.items ?? []) : []).map((video) => [video.id, video]));
 
   const format = formatState.post_format;
   const formatTitle = `${platformLabel} ${FORMAT_NAMES[format] ?? "post"}`;
@@ -108,7 +145,55 @@ export function MediaFormatPreview({
 
   let body;
   if (total === 0) {
-    body = <p className="text-sm text-graphite">No images are selected for this post yet.</p>;
+    body = (
+      <p className="text-sm text-graphite">
+        {mixed ? "No images or videos are selected for this post yet." : "No images are selected for this post yet."}
+      </p>
+    );
+  } else if (mixed) {
+    // Threads Carousel: ordered items; per-item text is never sent (a note).
+    body = (
+      <div className="space-y-4">
+        <SlideViewer
+          key={refs.join(",")}
+          label={`${formatTitle} items`}
+          itemNoun="Item"
+          count={total}
+          renderSlide={(i) => {
+            const image = images[i];
+            const video = image.item ? undefined : videoById.get(image.id);
+            return (
+              <figure className="border border-ink bg-white shadow-[4px_4px_0px_#111111]">
+                {video ? (
+                  <VideoTile video={video} label={`Item ${i + 1} of ${total}`} className="w-full aspect-square" />
+                ) : image.item ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={image.item.url}
+                    alt={image.item.alt?.trim() || `Item ${i + 1} of ${total}`}
+                    className="block w-full h-auto max-h-[24rem] object-contain bg-paper"
+                  />
+                ) : (
+                  <Missing className="w-full aspect-square" pool={mixedPool} />
+                )}
+                {image.text.trim() && (
+                  <figcaption className="border-t border-border p-3">
+                    <CaptionBlock label="Note (not published)" text={image.text} empty="" />
+                  </figcaption>
+                )}
+              </figure>
+            );
+          }}
+        />
+        <CaptionBlock label="Post text" text={content.caption} empty="No post text." />
+        {limits?.slide_caption_hint && (
+          <p className="flex items-start gap-1.5 text-sm text-graphite text-pretty">
+            <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            {limits.slide_caption_hint}
+          </p>
+        )}
+      </div>
+    );
   } else if (format === "story") {
     const image = images[0];
     body = (

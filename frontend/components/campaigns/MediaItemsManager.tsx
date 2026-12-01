@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
-import { ArrowDown, ArrowUp, ImagePlus, Info, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Film, ImagePlus, Info, Plus, Trash2, X } from "lucide-react";
 import { APIError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/stores/useUIStore";
@@ -14,13 +14,17 @@ import {
   useSetMediaSelection,
   useUploadCampaignMedia,
 } from "@/hooks/useCampaignMedia";
+import { useCampaignVideos } from "@/hooks/useCampaignVideos";
+import { FitLine, fitFor, videoFacts } from "@/components/campaigns/videoFit";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 import type {
   CampaignPostFormatState,
   CarouselContent,
   MediaItem,
   MediaSelectionItem,
+  VideoAsset,
 } from "@/lib/types";
+import { takesMixedMedia } from "@/lib/types";
 
 const FORMAT_NAMES: Record<string, string> = {
   carousel: "Carousel",
@@ -105,6 +109,20 @@ export function MediaItemsManager({
 
   const pool: MediaItem[] = poolData?.items ?? [];
   const poolById = new Map(pool.map((item) => [item.id, item]));
+
+  // Story 29.10: a mixed carousel (Threads) also takes the Campaign's ready
+  // videos, from the Campaign video panel's data. Every label then says
+  // "item" instead of "image".
+  const mixed = takesMixedMedia(platform, formatState.post_format);
+  const { data: videoData, isLoading: isVideosLoading, isError: isVideosError } = useCampaignVideos(
+    campaignId,
+    mixed,
+  );
+  const videos: VideoAsset[] = mixed ? (videoData?.items ?? []) : [];
+  const readyVideos = videos.filter((video) => video.status === "ready");
+  const videoById = new Map(videos.map((video) => [video.id, video]));
+  const noun = mixed ? "item" : "image";
+  const Noun = mixed ? "Item" : "Image";
 
   // Server truth for this post.
   const refs = formatState.media_refs ?? [];
@@ -239,7 +257,7 @@ export function MediaItemsManager({
     next.splice(target, 0, entry);
     save(
       next,
-      `Image moved to position ${target + 1} of ${next.length}.`,
+      `${Noun} moved to position ${target + 1} of ${next.length}.`,
       { id: entry.id, action: delta === -1 ? "up" : "down" },
     );
   }
@@ -249,15 +267,15 @@ export function MediaItemsManager({
     const neighbour = selected[index + 1] ?? selected[index - 1];
     save(
       next,
-      `Image removed from the post. ${plural(next.length, "image")} selected.`,
+      `${Noun} removed from the post. ${plural(next.length, noun)} selected.`,
       neighbour ? { id: neighbour.id, action: "remove" } : { id: null, action: "remove" },
     );
   }
 
-  function add(item: MediaItem) {
+  function add(item: { id: string }) {
     if (refs.includes(item.id) || atMax) return;
     const next = [...selected, { id: item.id, caption: "" }];
-    save(next, `Image added as number ${next.length}. ${plural(next.length, "image")} selected.`, {
+    save(next, `${Noun} added as number ${next.length}. ${plural(next.length, noun)} selected.`, {
       id: item.id,
       action: "up",
     });
@@ -320,17 +338,17 @@ export function MediaItemsManager({
 
   const takes = limits
     ? limits.min_items === limits.max_items
-      ? `exactly ${plural(limits.max_items, "image")}`
-      : `${limits.min_items} to ${limits.max_items} images`
+      ? `exactly ${plural(limits.max_items, noun)}`
+      : `${limits.min_items} to ${limits.max_items} ${mixed ? "images or videos" : "images"}`
     : "";
   const countText = limits
-    ? `${plural(count, "image")} selected. ${formatTitle} takes ${takes}.`
-    : `${plural(count, "image")} selected.`;
+    ? `${plural(count, noun)} selected. ${formatTitle} takes ${takes}.`
+    : `${plural(count, noun)} selected.`;
   let countStatus = "";
   if (limits && count < limits.min_items) {
-    countStatus = `Add ${plural(limits.min_items - count, "more image")} to reach the minimum.`;
+    countStatus = `Add ${plural(limits.min_items - count, `more ${noun}`)} to reach the minimum.`;
   } else if (limits && count > limits.max_items) {
-    countStatus = `Remove ${plural(count - limits.max_items, "image")} to stay within the limit.`;
+    countStatus = `Remove ${plural(count - limits.max_items, noun)} to stay within the limit.`;
   } else if (limits && count === limits.max_items) {
     countStatus = "Maximum reached.";
   }
@@ -433,7 +451,7 @@ export function MediaItemsManager({
             tabIndex={-1}
             className="text-xs font-mono uppercase tracking-widest text-graphite focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
           >
-            Images in this post
+            {mixed ? "Items in this post" : "Images in this post"}
           </h4>
           <p className="text-xs font-mono text-graphite" data-testid="media-count">
             {countText}
@@ -453,12 +471,17 @@ export function MediaItemsManager({
 
         {selected.length === 0 ? (
           <p className="text-sm text-graphite py-2">
-            {isReadOnly ? "No images selected." : "No images selected yet. Add images from the campaign images below."}
+            {isReadOnly
+              ? `No ${noun}s selected.`
+              : mixed
+                ? "No items selected yet. Add images or videos from the campaign media below."
+                : "No images selected yet. Add images from the campaign images below."}
           </p>
         ) : (
-          <ol className="space-y-3" aria-label={`Ordered images for ${platformLabel}`}>
+          <ol className="space-y-3" aria-label={`Ordered ${noun}s for ${platformLabel}`}>
             {selected.map((entry, index) => {
               const item = poolById.get(entry.id);
+              const video = item ? undefined : videoById.get(entry.id);
               const position = index + 1;
               return (
                 <li
@@ -467,9 +490,27 @@ export function MediaItemsManager({
                 >
                   <div className="flex items-start gap-3 flex-1 min-w-0">
                     <span className="text-xs font-mono text-graphite pt-1 w-14 shrink-0">
-                      Image {position}
+                      {Noun} {position}
                     </span>
-                    {item ? (
+                    {video ? (
+                      <div className="w-40 shrink-0 space-y-1" data-media-video={video.id}>
+                        <span className="flex items-center gap-1.5 text-sm font-medium text-ink break-all">
+                          <Film className="size-4 shrink-0" aria-hidden="true" />
+                          {video.filename || "Video"}
+                        </span>
+                        {videoFacts(video) && (
+                          <span className="block text-xs font-mono text-graphite">{videoFacts(video)}</span>
+                        )}
+                        {video.status !== "ready" ? (
+                          <p className="text-xs text-ink">This video is not ready yet.</p>
+                        ) : (
+                          <FitLine
+                            fit={fitFor(video, platform, formatState.post_format)}
+                            formatLabel={formatName}
+                          />
+                        )}
+                      </div>
+                    ) : item ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={item.url}
@@ -478,13 +519,17 @@ export function MediaItemsManager({
                       />
                     ) : (
                       <span className="size-20 shrink-0 border border-dashed border-border flex items-center justify-center text-[10px] font-mono text-graphite text-center px-1">
-                        Image unavailable
+                        {mixed && isVideosLoading
+                          ? "Loading item"
+                          : mixed && isVideosError
+                            ? "Videos could not load"
+                            : `${Noun} unavailable`}
                       </span>
                     )}
                     <div className="flex-1 min-w-0">
                       {!showSlideField(entry) ? null : isReadOnly ? (
                         <p className="text-sm text-ink whitespace-pre-wrap">
-                          {entry.caption || <span className="text-graphite">No caption for this image.</span>}
+                          {entry.caption || <span className="text-graphite">No caption for this {noun}.</span>}
                         </p>
                       ) : (
                         <>
@@ -492,7 +537,7 @@ export function MediaItemsManager({
                             htmlFor={`${uid}-slide-${entry.id}`}
                             className="block text-[11px] font-mono uppercase tracking-widest text-graphite mb-1"
                           >
-                            Caption for image {position} (optional)
+                            {mixed ? `Note for item ${position} (optional)` : `Caption for image ${position} (optional)`}
                           </label>
                           <input
                             id={`${uid}-slide-${entry.id}`}
@@ -543,7 +588,7 @@ export function MediaItemsManager({
                         data-media-action="up"
                         onClick={() => move(index, -1)}
                         disabled={busy || index === 0}
-                        aria-label={`Move image ${position} up`}
+                        aria-label={`Move ${noun} ${position} up`}
                         className={iconButton}
                       >
                         <ArrowUp className="size-4" aria-hidden="true" />
@@ -555,7 +600,7 @@ export function MediaItemsManager({
                         data-media-action="down"
                         onClick={() => move(index, 1)}
                         disabled={busy || index === selected.length - 1}
-                        aria-label={`Move image ${position} down`}
+                        aria-label={`Move ${noun} ${position} down`}
                         className={iconButton}
                       >
                         <ArrowDown className="size-4" aria-hidden="true" />
@@ -567,7 +612,7 @@ export function MediaItemsManager({
                         data-media-action="remove"
                         onClick={() => removeAt(index)}
                         disabled={busy}
-                        aria-label={`Remove image ${position} from the post`}
+                        aria-label={`Remove ${noun} ${position} from the post`}
                         className={iconButton}
                       >
                         <X className="size-4" aria-hidden="true" />
@@ -659,7 +704,7 @@ export function MediaItemsManager({
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={item.url} alt={label} className="w-full aspect-square object-cover" />
                     <p className="text-[11px] font-mono text-graphite">
-                      {inPost ? `In this post as image ${refs.indexOf(item.id) + 1}` : "Not in this post"}
+                      {inPost ? `In this post as ${noun} ${refs.indexOf(item.id) + 1}` : "Not in this post"}
                     </p>
                     <div className="flex gap-2">
                       <button
@@ -684,6 +729,67 @@ export function MediaItemsManager({
                         <Trash2 className="size-4" aria-hidden="true" />
                       </button>
                     </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* Campaign videos (Story 29.10): ready videos can join a mixed carousel.
+          Uploading and removing videos stays in the campaign video panel. */}
+      {!isReadOnly && mixed && (
+        <section aria-labelledby={`${uid}-video-pool-heading`} data-testid="media-video-pool">
+          <h4
+            id={`${uid}-video-pool-heading`}
+            className="text-xs font-mono uppercase tracking-widest text-graphite mb-2"
+          >
+            Campaign videos
+          </h4>
+          {isVideosLoading ? (
+            <p role="status" className="text-sm text-graphite">Loading campaign videos.</p>
+          ) : isVideosError ? (
+            <p role="status" className="text-sm text-graphite">Campaign videos could not load.</p>
+          ) : readyVideos.length === 0 ? (
+            <p className="text-sm text-graphite">
+              No ready campaign videos. Upload a video in the campaign video panel to add it here.
+            </p>
+          ) : (
+            <ul className="space-y-3" aria-label="Campaign videos">
+              {readyVideos.map((video) => {
+                const inPost = refs.includes(video.id);
+                const label = video.filename || "Campaign video";
+                return (
+                  <li
+                    key={video.id}
+                    className="border border-border bg-white p-3 flex flex-col sm:flex-row sm:items-start gap-3"
+                  >
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <span className="flex items-center gap-1.5 text-sm font-medium text-ink break-all">
+                        <Film className="size-4 shrink-0" aria-hidden="true" />
+                        {label}
+                      </span>
+                      {videoFacts(video) && (
+                        <span className="block text-xs font-mono text-graphite">{videoFacts(video)}</span>
+                      )}
+                      <FitLine fit={fitFor(video, platform, formatState.post_format)} formatLabel={formatName} />
+                      <p className="text-[11px] font-mono text-graphite">
+                        {inPost ? `In this post as item ${refs.indexOf(video.id) + 1}` : "Not in this post"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-media-id={video.id}
+                      data-media-action="add"
+                      onClick={() => add(video)}
+                      disabled={busy || inPost || atMax}
+                      aria-label={`Add ${label} to the post`}
+                      className={cn(iconButton, "shrink-0")}
+                    >
+                      <Plus className="size-4" aria-hidden="true" />
+                      <span>Add</span>
+                    </button>
                   </li>
                 );
               })}

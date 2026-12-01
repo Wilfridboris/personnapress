@@ -109,6 +109,16 @@ export function takesImageOrVideo(platform: string, format: string | null | unde
   return IMAGE_OR_VIDEO_LEGS.some(([p, f]) => p === platform && f === format);
 }
 
+/**
+ * Legs whose ORDERED selection mixes the Campaign's images and ready videos:
+ * the Threads Carousel (Story 29.10). Mirrors `MIXED_MEDIA_PAIRS` in the backend.
+ */
+export const MIXED_MEDIA_LEGS: readonly (readonly [string, PostFormat])[] = [["threads", "carousel"]];
+
+export function takesMixedMedia(platform: string, format: string | null | undefined): boolean {
+  return MIXED_MEDIA_LEGS.some(([p, f]) => p === platform && f === format);
+}
+
 /** Reel content (Story 29.4): the caption and whether the Reel also shows in the Feed. */
 export interface ReelContent {
   caption: string;

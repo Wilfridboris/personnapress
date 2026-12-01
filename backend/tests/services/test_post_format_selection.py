@@ -42,7 +42,8 @@ def test_available_formats_media_platforms():
 def test_available_formats_other_social_feed_only():
     from app.services.post_formats import available_formats
 
-    assert [f.value for f in available_formats("threads")] == ["feed"]
+    # Story 29.10: Threads offers Carousel and Video too.
+    assert [f.value for f in available_formats("threads")] == ["feed", "carousel", "video"]
     # Facebook Page gained the image Story (Story 28.7).
     assert [f.value for f in available_formats("facebook_page")] == ["feed", "story", "reel"]
 

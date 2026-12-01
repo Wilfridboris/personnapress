@@ -674,9 +674,50 @@ describe("SocialPostEditors", () => {
             locked: false,
             media_refs: [],
           },
+          {
+            platform: "threads",
+            post_format: overrides.threads ?? "feed",
+            available_formats: ["feed", "carousel", "video"],
+            publishable_formats: ["feed", "carousel", "video"],
+            locked: false,
+            media_refs: [],
+          },
         ],
       };
     }
+
+    it("offers Carousel and Video for Threads (Story 29.10)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(mediaStates() as never);
+      renderEditors({ metaContext: { threads: true } });
+      const th = await screen.findByRole("radiogroup", { name: "Post format for Threads" });
+      expect(within(th).getByRole("radio", { name: "Carousel" })).toBeInTheDocument();
+      expect(within(th).getByRole("radio", { name: "Video" })).toBeInTheDocument();
+      expect(screen.getByLabelText("Threads post content")).toBeInTheDocument();
+    });
+
+    it("renders the leg video picker for a Threads Video post with post text and no Feed choice (Story 29.10)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ threads: "video" }) as never);
+      const { unmount } = renderEditors({ metaContext: { threads: true } });
+      const picker = await screen.findByTestId("leg-video-threads");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker).toHaveTextContent("label:Post text");
+      expect(picker.closest("[data-social-section='threads']")).not.toBeNull();
+      expect(screen.queryByLabelText("Threads post content")).toBeNull();
+      unmount();
+
+      renderEditors({ readOnly: true, metaContext: { threads: true } });
+      expect(await screen.findByTestId("leg-video-threads")).toHaveTextContent("read-only");
+    });
+
+    it("renders the media section for a Threads Carousel (Story 29.10)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ threads: "carousel" }) as never);
+      renderEditors({ metaContext: { threads: true } });
+      const manager = await screen.findByTestId("media-manager-threads");
+      expect(manager.closest("[data-social-section='threads']")).not.toBeNull();
+      expect(screen.getByTestId("media-preview-threads")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Threads post content")).toBeNull();
+    });
 
     it("offers Carousel for Instagram and Multi-image for LinkedIn and X", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(mediaStates() as never);

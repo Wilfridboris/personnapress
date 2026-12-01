@@ -1647,3 +1647,21 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - The sealed init ref grows with the file (one upload URL per 4 MB part, compressed and encrypted; about 125 URLs for 500 MB) and is rewritten with `publish_progress`. Reason: acceptable in JSONB; a separate session store would be an engine change.
 - Each part PUT opens its own HTTP client (one TLS handshake per 4 MB part). Reason: thin single-call integration functions are the project rule (same as 29.8).
 - The 5 second LinkedIn stagger on the new video branch has no separate test. Reason: a Campaign has one LinkedIn leg, so the stagger only spaces LinkedIn from an earlier LinkedIn publish in the same loop, exactly as the tested 28.x branches.
+
+## Deferred from: Story 29.10 (Publish Threads Video and Carousel, 2026-11-30)
+
+### Needs live account verification (Story 29.10)
+
+- Whether graph.threads.com accepts the token in an `Authorization: Bearer` header (undocumented, so the documented `access_token` parameter is used: form body for POSTs, query for the status GET).
+- Real processing times of video and carousel containers against the 300 s maximum, and whether image item containers report FINISHED at once.
+- The error bodies Threads returns for an unsupported file, a refused publish and the 250 posts a day limit (the mapping reads codes 190, 4, 17, 32, 613, 10, 200 and media wording).
+- That a mixed image and video carousel publishes in the selected order, and that `permalink` reads back for a carousel and a video.
+- What a container status read returns once a container is gone (400, 404 or 410 are treated as gone).
+
+### Other deferred items (Story 29.10)
+
+- Threads image items are checked for type only (JPG or PNG by URL extension); the 10:1 shape and 320 pixel minimum width are not checked. Reason: the media pool stores no image dimensions; Threads scales small images up itself.
+- A lost `threads_publish` answer whose container then reads PUBLISHED stays unknown and the user is asked to check the profile. Reason: the container read returns no media id, so the engine cannot stamp the post.
+- An image-only Threads Carousel waits for the 30 second first check twice (items, then the carousel). Reason: Threads requires finished children and recommends about 30 seconds before publishing; the wait policy is per pair.
+- Each Threads call opens its own HTTP client (the item readiness check now runs at most 5 at once). Reason: thin single-call integration functions are the project rule (same as 29.8 and 29.9).
+

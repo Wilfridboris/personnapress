@@ -5,7 +5,7 @@ import { render, screen, waitFor, within, fireEvent } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
-import { campaignMediaApi, campaignsApi } from "@/lib/api";
+import { campaignMediaApi, campaignsApi, campaignVideosApi } from "@/lib/api";
 import type { CampaignPostFormatState, MediaItem } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
@@ -17,6 +17,9 @@ vi.mock("@/lib/api", () => ({
     upload: vi.fn(),
     remove: vi.fn(),
     setSelection: vi.fn(),
+  },
+  campaignVideosApi: {
+    list: vi.fn(),
   },
   APIError: class APIError extends Error {},
 }));
@@ -480,5 +483,116 @@ describe("MediaItemsManager", () => {
       expect(screen.queryByText("No caption.")).not.toBeInTheDocument();
       expect(screen.queryByText("No caption for this image.")).not.toBeInTheDocument();
     });
+  });
+});
+
+
+// Story 29.10: the Threads Carousel mixes the Campaign's images and ready videos.
+describe("MediaItemsManager, Threads Carousel (images and videos)", () => {
+  let refs: string[];
+
+  function threadsState(): CampaignPostFormatState {
+    return {
+      platform: "threads",
+      post_format: "carousel",
+      available_formats: ["feed", "carousel", "video"],
+      locked: false,
+      status: "pending",
+      content: { caption: "Post text", slides: refs.map(() => ({ caption: null })) },
+      validation: { valid: true, messages: [] },
+      media_refs: refs,
+      media_limits: {
+        min_items: 2,
+        max_items: 20,
+        slide_caption_hint: "Threads does not show a caption on each item.",
+      },
+      publish_ready: true,
+    } as CampaignPostFormatState;
+  }
+
+  function video(id: string, status: "ready" | "pending", fits = true) {
+    return {
+      id,
+      status,
+      url: `https://store.example/${id}.mp4`,
+      filename: `${id}.mp4`,
+      created_at: "2026-11-30T00:00:00",
+      expires_at: null,
+      metadata: status === "ready"
+        ? { duration_seconds: 75, width: 1080, height: 1920, rotation: 0, container: "mp4",
+            video_codec: "h264", audio_codec: "aac", frame_rate: 30, byte_size: 2_000_000, has_audio: true }
+        : null,
+      fits: [{ platform: "threads", post_format: "carousel", label: "Threads carousel", fits,
+               messages: fits ? [] : ["This video is 6 minutes long."], blocker: null }],
+    };
+  }
+
+  function ThreadsHarness() {
+    const { data } = useCampaignPostFormats("camp-1");
+    const state = data?.posts.find((p) => p.platform === "threads");
+    if (!state) return <p>loading</p>;
+    return <MediaItemsManager campaignId="camp-1" platform="threads" platformLabel="Threads" formatState={state} />;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    refs = ["a", "v1"];
+    vi.mocked(campaignsApi.getPostFormats).mockImplementation(async () => ({ posts: [threadsState()] }));
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: pool("a", "b") });
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({
+      items: [video("v1", "ready"), video("v2", "ready", false), video("v3", "pending")],
+      upload_limits: {} as never,
+      formats: [],
+    } as never);
+    vi.mocked(campaignMediaApi.setSelection).mockImplementation(async (_id, _platform, body) => {
+      refs = body.items.map((i) => i.media_item_id);
+      return threadsState();
+    });
+  });
+
+  it("shows a video item with its name, length and fit, counted as items", async () => {
+    renderHarness(<ThreadsHarness />);
+    const list = await screen.findByRole("list", { name: "Ordered items for Threads" });
+    await waitFor(() => expect(within(list).getByText("v1.mp4")).toBeInTheDocument());
+    expect(within(list).getByText(/1 minute/)).toBeInTheDocument();
+    expect(within(list).getByText("Fits this Carousel.")).toBeInTheDocument();
+    expect(screen.getByTestId("media-count")).toHaveTextContent(
+      "2 items selected. Threads Carousel takes 2 to 20 images or videos.",
+    );
+    expect(screen.getByRole("button", { name: "Move item 2 up" })).toBeInTheDocument();
+  });
+
+  it("lists only ready videos and adds one to the end of the order", async () => {
+    const user = userEvent.setup();
+    renderHarness(<ThreadsHarness />);
+    const videos = await screen.findByRole("list", { name: "Campaign videos" });
+    await waitFor(() => expect(within(videos).getByText("v2.mp4")).toBeInTheDocument());
+    expect(within(videos).queryByText("v3.mp4")).toBeNull();
+    expect(within(videos).getByText("Does not fit this Carousel.")).toBeInTheDocument();
+    await user.click(within(videos).getByRole("button", { name: "Add v2.mp4 to the post" }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith(
+        "camp-1",
+        "threads",
+        expect.objectContaining({ items: [{ media_item_id: "a" }, { media_item_id: "v1" }, { media_item_id: "v2" }] }),
+      ),
+    );
+  });
+
+  it("says the videos are loading or could not load, never that a video item is unavailable", async () => {
+    vi.mocked(campaignVideosApi.list).mockRejectedValue(new Error("down"));
+    renderHarness(<ThreadsHarness />);
+    expect(await screen.findByText("Campaign videos could not load.")).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Ordered items for Threads" });
+    expect(within(list).getByText("Videos could not load")).toBeInTheDocument();
+    expect(within(list).queryByText("Item unavailable")).toBeNull();
+  });
+
+  it("an Instagram Carousel never loads or lists videos", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockImplementation(async () => ({ posts: [igState(["a", "b"])] }));
+    renderHarness();
+    await screen.findByRole("list", { name: "Ordered images for Instagram" });
+    expect(screen.queryByTestId("media-video-pool")).toBeNull();
+    expect(campaignVideosApi.list).not.toHaveBeenCalled();
   });
 });

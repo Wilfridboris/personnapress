@@ -989,6 +989,153 @@ async def publish_threads_post(
     return post_id
 
 
+# Threads video and carousel (Story 29.10). Verified 2026-11-30 against
+# https://developers.facebook.com/docs/threads/posts (no page date): a video
+# container is ``media_type=VIDEO`` with a public ``video_url`` and optional
+# ``text``; carousel items add ``is_carousel_item=true``; the carousel is
+# ``media_type=CAROUSEL`` with comma-separated ``children`` (2 to 20); publish
+# is ``threads_publish`` with ``creation_id``; 250 published posts per profile
+# per 24 hours (a carousel counts as one). The docs pass ``access_token`` as a
+# parameter and document no Authorization header for graph.threads.com, so the
+# token stays a parameter: in the form BODY for every POST (never the URL) and
+# in the query of the one status GET, whose URL httpx logs only at DEBUG (the
+# app keeps the httpx logger at WARNING). Error messages never include a URL.
+THREADS_EXPIRED_MESSAGE = "The Threads connection has expired. Reconnect Threads in Connections, then publish again."
+THREADS_REFUSED_MESSAGE = (
+    "Threads refused this post. Check that the account can publish through the API, then publish again."
+)
+THREADS_RATE_LIMIT_MESSAGE = (
+    "Threads is limiting requests from this account right now. Threads also allows at most "
+    "250 posts a day. Try again later."
+)
+THREADS_GENERIC_ERROR_MESSAGE = "Threads returned an error it did not explain."
+# Words in a Threads 400 answer that name a problem with the media file itself
+# (never a bare "url" or "media", which also appear in parameter errors).
+_THREADS_MEDIA_PROBLEM_WORDS = (
+    "unsupported", "not supported", "could not download", "failed to download", "unable to download",
+    "could not fetch", "failed to fetch", "aspect ratio", "resolution", "duration", "file size",
+    "too large", "too long", "codec", "frame rate",
+)
+THREADS_UNSUPPORTED_MEDIA_MESSAGE = (
+    "Threads could not use this media. Check that it fits the Threads rules and publish again."
+)
+
+
+class ThreadsRefusedError(PlatformError):
+    """Threads refused a call with a known reason; ``message`` is already plain (Story 29.10)."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__("threads", status_code, message)
+
+
+def _threads_error(resp: httpx.Response) -> PlatformError:
+    """Map a Threads error answer to a plain ``ThreadsRefusedError`` where the reason is clear.
+
+    401 or an OAuth error (Graph code 190): expired connection; 429 or the Graph
+    throttling codes (4, 17, 32, 613): rate limit (the HTTP status is kept); 403
+    or permission codes (10, 200): refused; a 400 whose message names a media
+    file problem (``_THREADS_MEDIA_PROBLEM_WORDS``): unsupported media.
+    Anything else keeps Threads' own message, unless it is not plain text or
+    carries a URL, which is replaced by a generic line.
+    """
+    body = _json_dict(resp)
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    code = error.get("code")
+    raw = " ".join(str(error.get("message") or "").split())
+    # A non-JSON body (an HTML error page) or a message carrying a URL is never shown.
+    message = raw[:200] if raw and "http" not in raw.lower() and "<" not in raw else THREADS_GENERIC_ERROR_MESSAGE
+    if resp.status_code == 401 or code == 190:
+        return ThreadsRefusedError(resp.status_code, THREADS_EXPIRED_MESSAGE)
+    if resp.status_code == 429 or code in (4, 17, 32, 613):
+        return ThreadsRefusedError(resp.status_code, THREADS_RATE_LIMIT_MESSAGE)
+    if resp.status_code == 403 or code in (10, 200):
+        return ThreadsRefusedError(resp.status_code, THREADS_REFUSED_MESSAGE)
+    lowered = raw.lower()
+    if resp.status_code == 400 and any(word in lowered for word in _THREADS_MEDIA_PROBLEM_WORDS):
+        return ThreadsRefusedError(resp.status_code, THREADS_UNSUPPORTED_MEDIA_MESSAGE)
+    return PlatformError("threads", resp.status_code, message)
+
+
+async def _threads_create_container(threads_user_id: str, access_token: str, data: dict) -> str:
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{THREADS_GRAPH_BASE}/{threads_user_id}/threads",
+            data={**data, "access_token": access_token},
+        )
+    if resp.status_code != 200:
+        raise _threads_error(resp)
+    container_id = str(_json_dict(resp).get("id") or "")
+    if not container_id:
+        raise PlatformError("threads", 200, "threads container creation returned no id")
+    return container_id
+
+
+async def create_threads_video_container(
+    threads_user_id: str, access_token: str, video_url: str, text: str
+) -> str:
+    """Create a Threads ``media_type=VIDEO`` container from a public URL. ONE call.
+
+    Threads pulls ``video_url`` itself. Returns the container id.
+    """
+    data = {"media_type": "VIDEO", "video_url": video_url}
+    if text:
+        data["text"] = text
+    return await _threads_create_container(threads_user_id, access_token, data)
+
+
+async def create_threads_carousel_item(
+    threads_user_id: str, access_token: str, *, media_type: str, media_url: str
+) -> str:
+    """Create ONE carousel item container (``is_carousel_item=true``, IMAGE or VIDEO). ONE call."""
+    if media_type not in ("IMAGE", "VIDEO"):
+        raise ValueError("a Threads carousel item is IMAGE or VIDEO")
+    data = {"media_type": media_type, "is_carousel_item": "true"}
+    data["image_url" if media_type == "IMAGE" else "video_url"] = media_url
+    return await _threads_create_container(threads_user_id, access_token, data)
+
+
+async def create_threads_carousel_container(
+    threads_user_id: str, access_token: str, children: list[str], text: str
+) -> str:
+    """Create the ``media_type=CAROUSEL`` parent from the item container ids, in order. ONE call."""
+    data = {"media_type": "CAROUSEL", "children": ",".join(children)}
+    if text:
+        data["text"] = text
+    return await _threads_create_container(threads_user_id, access_token, data)
+
+
+async def get_threads_container_status(container_id: str, access_token: str) -> tuple[str, str]:
+    """Read a Threads container's ``status`` and ``error_message``. ONE call.
+
+    Returns ``(status, error_message)`` (IN_PROGRESS, FINISHED, PUBLISHED,
+    ERROR, EXPIRED; empty strings when absent).
+    """
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(
+            f"{THREADS_GRAPH_BASE}/{container_id}",
+            params={"fields": "status,error_message", "access_token": access_token},
+        )
+    if resp.status_code != 200:
+        raise _threads_error(resp)
+    body = _json_dict(resp)
+    return str(body.get("status") or ""), str(body.get("error_message") or "")
+
+
+async def publish_threads_container(threads_user_id: str, access_token: str, creation_id: str) -> str:
+    """Publish a finished Threads container (``threads_publish``). ONE call; returns the media id."""
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{THREADS_GRAPH_BASE}/{threads_user_id}/threads_publish",
+            data={"creation_id": creation_id, "access_token": access_token},
+        )
+    if resp.status_code != 200:
+        raise _threads_error(resp)
+    post_id = str(_json_dict(resp).get("id") or "")
+    if not post_id:
+        raise PlatformError("threads", 200, "threads_publish returned no id")
+    return post_id
+
+
 async def fetch_facebook_permalink(post_id: str, page_access_token: str) -> Optional[str]:
     """Best-effort fetch of the permalink_url for a Facebook Page post. Returns None on any failure."""
     try:
