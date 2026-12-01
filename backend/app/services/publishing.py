@@ -692,8 +692,14 @@ async def _run_claimed_steps(
             )
             raise PublishAlreadyRunningError()
 
+    post_steps = {step_call["name"] for step_call in step_calls if step_call.get("non_idempotent")}
+
     async def _record(name: str, ref: str) -> None:
         record = {"step": name, "ref": ref, "done_at": utcnow().isoformat()}
+        if name in post_steps:
+            # Epic 29 retro FN-2: a format switch keeps only the records of
+            # steps that created a post.
+            record["posted"] = True
         progress.append(record)
         done_by_name[name] = record
         # Persist immediately after each success so a crash is recoverable.
@@ -902,6 +908,7 @@ async def _run_claimed_steps(
 def _continuation_record(
     *, kind: str, step: str, started_at: float, next_run_at: float, polls: int = 0,
     continuations: int = 0, deadline_at: Optional[float] = None, percent: Optional[int] = None,
+    platform: Optional[str] = None, post_format: Optional[str] = None,
 ) -> dict:
     """The ``meta.publish_continuation`` value: no token, credential or URL."""
     record = {
@@ -914,6 +921,12 @@ def _continuation_record(
         "job_id": vp.current_publish_job_id(),
         "updated_at": vp.wall_now(),
     }
+    if platform is not None:
+        # Epic 29 retro FN-2: the continuation runs only while the leg still
+        # has this platform and format.
+        record["platform"] = platform
+    if post_format is not None:
+        record["post_format"] = post_format
     if deadline_at is not None:
         record["deadline_at"] = deadline_at
     if percent is not None:
@@ -956,6 +969,7 @@ async def _run_processing_wait(
     )
 
     async def _save(record: dict) -> None:
+        record = {**record, "platform": platform_value, "post_format": post_format_value}
         await set_publish_meta(db, **leg_keys, key=PUBLISH_CONTINUATION_KEY, value=record)
 
     if state is None:
@@ -1070,6 +1084,7 @@ async def _run_chunked_step(
             value=_continuation_record(
                 kind="uploading", step=name, started_at=started_at, next_run_at=next_run_at,
                 continuations=count, percent=vp.upload_percent(ctx.checkpoint),
+                platform=leg_keys["platform"], post_format=leg_keys["post_format"],
             ),
         )
 

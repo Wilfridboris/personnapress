@@ -158,6 +158,48 @@ async def get_campaign_post(
     return result.scalar_one_or_none()
 
 
+# Meta keys of one format's publish plan, dropped when the format really
+# changes (Epic 29 retro FN-2). ``publish_failure`` stays: it is the leg's
+# last plain result, not plan state.
+FORMAT_PLAN_META_KEYS = (
+    "publish_continuation", "publish_checkpoint", "publish_claim", "publish_attempt", "publish_timeout",
+)
+# Step-name fragments of a recorded post (legacy records carry no "posted"
+# flag): such a record may describe a live post, so it is kept.
+_POSTED_STEP_FRAGMENTS = ("publish", "post")
+
+
+def _record_is_post(record) -> bool:
+    if not isinstance(record, dict):
+        return False
+    if record.get("posted"):
+        return True
+    step = str(record.get("step", ""))
+    return any(fragment in step for fragment in _POSTED_STEP_FRAGMENTS)
+
+
+def drop_format_publish_state(meta) -> dict:
+    """A copy of ``meta`` without the old format's plan state (Epic 29 retro FN-2).
+
+    Drops the continuation, checkpoint, claim, attempt marker and timeout, and
+    every recorded step that did not create a post (containers, uploads,
+    status waits). Recorded posts are kept so the engine and publishers can
+    still see that something went live. A new dict is assigned (``meta`` has
+    no mutation tracking).
+    """
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    for key in FORMAT_PLAN_META_KEYS:
+        meta.pop(key, None)
+    progress = meta.get("publish_progress")
+    if isinstance(progress, list):
+        kept = [record for record in progress if _record_is_post(record)]
+        if kept:
+            meta["publish_progress"] = kept
+        else:
+            meta.pop("publish_progress", None)
+    return meta
+
+
 async def set_post_format(
     session: AsyncSession,
     *,
@@ -237,6 +279,11 @@ async def set_post_format(
             if current_format != post_format:
                 row.post_format = post_format
                 row.content = {}
+                # Epic 29 retro FN-2: the durable publish state belongs to the
+                # old format's plan; a continuation left here would publish the
+                # NEW format with no click. The route refuses while a publish
+                # is in flight, so this only clears leftovers.
+                row.meta = drop_format_publish_state(row.meta)
             row.updated_at = utcnow()
             session.add(row)
 
@@ -637,6 +684,36 @@ async def list_legs_with_continuation(
             ).bindparams(overdue_before=overdue_before),
         )
         .order_by(next_run)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def list_stranded_publish_legs(
+    session: AsyncSession, *, idle_before, now_epoch: float, limit: int = 50
+) -> list[CampaignPost]:
+    """Pending legs a durable publish started and nobody will finish (Epic 29 retro FN-1).
+
+    No ``publish_continuation``, but a recorded step or an upload checkpoint,
+    no unexpired claim, and untouched since ``idle_before`` (naive UTC). The
+    recovery sweep then checks the campaign's publish job before failing one.
+    """
+    stmt = (
+        sa.select(CampaignPost)
+        .where(
+            CampaignPost.status == CampaignPostStatus.pending.value,
+            CampaignPost.updated_at < idle_before,
+            text("coalesce(campaign_posts.meta, '{}'::jsonb) -> 'publish_continuation' IS NULL"),
+            text(
+                "(jsonb_array_length(coalesce(campaign_posts.meta -> 'publish_progress', '[]'::jsonb)) > 0"
+                " OR coalesce(campaign_posts.meta, '{}'::jsonb) -> 'publish_checkpoint' IS NOT NULL)"
+            ),
+            text(
+                "coalesce((campaign_posts.meta #>> '{publish_claim,expires_at}')::float8, 0) < :stranded_now"
+            ).bindparams(stranded_now=now_epoch),
+        )
+        .order_by(CampaignPost.updated_at)
         .limit(limit)
     )
     result = await session.execute(stmt)

@@ -14,7 +14,11 @@ def _trial_gate_open():
     It locks the Subscription row through the DB session, which these mocks do
     not model; the trial gate has its own tests, so it is opened here.
     """
-    with patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)):
+    with (
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
+        # Epic 29 retro FN-1: the route checks the legs for a publish in flight.
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+    ):
         yield
 
 def _make_campaign(client_id=None, status="failed"):

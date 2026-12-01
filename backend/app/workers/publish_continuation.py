@@ -30,12 +30,17 @@ from uuid import UUID
 
 from app.db.connection import get_session_context
 from app.db.repositories.campaign_posts import (
+    PUBLISH_CHECKPOINT_KEY,
     PUBLISH_CONTINUATION_KEY,
     clear_publish_meta,
     list_campaign_posts_for_campaign,
     list_legs_with_continuation,
+    list_stranded_publish_legs,
+    set_publish_failure,
+    set_publish_meta,
 )
-from app.db.repositories.jobs import get_job, update_job
+from app.db.repositories.campaigns import get_campaign, update_campaign_status
+from app.db.repositories.jobs import get_job, get_publish_job_for_campaign, update_job
 from app.services import video_publish as vp
 from app.services.publish_dispatch import PUBLISH_IN_PROGRESS_RESULT, PUBLISH_PROCESSING_RESULT
 
@@ -53,6 +58,26 @@ CONTINUATION_BATCH_WINDOW_SECONDS = 5
 # revoked, a bug) gives up after this many errors and closes the job failed.
 CONTINUATION_MAX_ERRORS = 5
 CONTINUATION_GAVE_UP = "Publishing stopped after repeated errors. Try publishing again."
+# FN-4: the continuation's own error count, in the leg's continuation record.
+CONTINUATION_ERRORS_FIELD = "errors"
+# FN-1: a leg in flight whose job was closed under it.
+CONTINUATION_STRANDED = "Publishing stopped before the video finished, so it was not posted. Try publishing again."
+# FN-2: the leg's format changed while its video was publishing.
+CONTINUATION_FORMAT_CHANGED = (
+    "The post format changed while the video was publishing, so it was not posted. Publish again to post it."
+)
+# FN-2 (C5): the campaign was deleted or moved out of a publishable state.
+CONTINUATION_CAMPAIGN_CHANGED = (
+    "Publishing stopped because the campaign changed while the video was publishing. Publish again when it is approved."
+)
+# A job a continuation may still run under: ``pending`` while a retry is queued.
+_OPEN_JOB_STATUSES = frozenset({"in_progress", "pending"})
+# Campaign states a continuation may publish in: approved (first publish),
+# published (a re-publish), partially_published and failed (a retry).
+_PUBLISHABLE_CAMPAIGN_STATUSES = frozenset({"approved", "published", "partially_published", "failed"})
+# A pending leg with recorded steps and no continuation, untouched this long,
+# was stranded by a closed job (FN-1 recovery).
+STRANDED_IDLE_SECONDS = 30 * 60
 RECOVERY_BATCH_LIMIT = 50
 
 # Job ids whose continuation is running in this process (APScheduler removes a
@@ -119,15 +144,38 @@ async def schedule_publish_continuation(db, job_id, campaign_id, *, delay_second
     return run_at
 
 
-async def _clear_job_continuations(db, legs) -> None:
+async def _clear_job_continuations(db, legs, keys=(PUBLISH_CONTINUATION_KEY,)) -> None:
     for leg in legs:
         try:
             await clear_publish_meta(
                 db, campaign_id=leg.campaign_id, platform=_value(leg.platform),
-                post_format=_value(leg.post_format), keys=(PUBLISH_CONTINUATION_KEY,),
+                post_format=_value(leg.post_format), keys=keys,
             )
         except Exception:
             logger.warning("could not clear a stale publish continuation", exc_info=True)
+
+
+def _error_count(leg) -> int:
+    try:
+        return int((_continuation(leg) or {}).get(CONTINUATION_ERRORS_FIELD) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _record_errors(db, legs, errors: int) -> None:
+    """Write the continuation error count into each due leg's record (FN-4)."""
+    for leg in legs:
+        record = _continuation(leg)
+        if record is None:
+            continue
+        try:
+            await set_publish_meta(
+                db, campaign_id=leg.campaign_id, platform=_value(leg.platform),
+                post_format=_value(leg.post_format), key=PUBLISH_CONTINUATION_KEY,
+                value={**record, CONTINUATION_ERRORS_FIELD: errors},
+            )
+        except Exception:
+            logger.warning("could not record a continuation error count", exc_info=True)
 
 
 async def run_publish_continuation(job_id_str: str, campaign_id_str: str) -> None:
@@ -149,6 +197,60 @@ async def run_publish_continuation(job_id_str: str, campaign_id_str: str) -> Non
         _RUNNING.discard(key)
 
 
+def _format_changed(leg) -> bool:
+    """True when the leg's platform or format no longer matches its continuation (FN-2).
+
+    A record written before the fix carries neither field and cannot be checked.
+    """
+    record = _continuation(leg) or {}
+    recorded_format = record.get("post_format")
+    recorded_platform = record.get("platform")
+    if recorded_format is not None and str(recorded_format) != _value(leg.post_format):
+        return True
+    return recorded_platform is not None and str(recorded_platform) != _value(leg.platform)
+
+
+def _results_of(job) -> dict:
+    try:
+        results = json.loads(getattr(job, "error_details", None) or "{}")
+    except (TypeError, ValueError):
+        results = {}
+    return results if isinstance(results, dict) else {}
+
+
+async def _fail_stranded_legs(db, job, campaign_id, legs, reason: str = None) -> None:
+    """Fail legs whose job closed while they were in flight, and fold that into the job (FN-1).
+
+    Each leg is marked failed with a plain reason (so the retry surface offers
+    it), its durable state is cleared, the job's results record the reason, and
+    the Campaign status is derived again from those results.
+    """
+    from app.services.publishing import derive_campaign_status
+
+    reason = reason or CONTINUATION_STRANDED
+    results = _results_of(job)
+    for leg in legs:
+        platform = _value(leg.platform)
+        try:
+            await set_publish_failure(
+                db, campaign_id=leg.campaign_id, platform=platform, post_format=_value(leg.post_format),
+                reason=reason,
+            )
+            await clear_publish_meta(
+                db, campaign_id=leg.campaign_id, platform=platform, post_format=_value(leg.post_format),
+                keys=(PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY),
+            )
+        except Exception:
+            logger.warning("could not fail a stranded publish leg platform=%s", platform, exc_info=True)
+            continue
+        results[platform] = reason
+    if job is not None and legs:
+        await update_job(db, job.id, error_details=json.dumps(results))
+        await update_campaign_status(db, campaign_id, derive_campaign_status(results).value)
+        await db.commit()
+    logger.warning("publish continuation: failed %d stranded leg(s) campaign=%s", len(legs), campaign_id)
+
+
 async def _continue(job_id: UUID, campaign_id: UUID) -> None:
     from app.services.publishing import dispatch_publish_for_platform, has_publish_continuation
     from app.workers.publish import finalize_publish_results
@@ -156,15 +258,45 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
     async with get_session_context() as db:
         job = await get_job(db, job_id)
         legs = _job_legs(await list_campaign_posts_for_campaign(db, campaign_id), job_id)
-        if job is None or job.status != "in_progress":
-            # The job is closed (or gone): its legs are not in flight any more.
-            logger.info("run_publish_continuation: job=%s is not in progress, clearing its continuations", job_id)
+        if job is None:
+            logger.info("run_publish_continuation: job=%s is gone, clearing its continuations", job_id)
             await _clear_job_continuations(db, legs)
             return
-        try:
-            results: dict = json.loads(job.error_details or "{}")
-        except (TypeError, ValueError):
-            results = {}
+        if job.status not in _OPEN_JOB_STATUSES:
+            # FN-1: the job was closed (by a retry finalizing merged results,
+            # say) while these legs were still in flight. Never leave them
+            # pending forever: fail them plainly so a retry is offered.
+            logger.warning("run_publish_continuation: job=%s is %s with legs in flight", job_id, job.status)
+            await _fail_stranded_legs(db, job, campaign_id, legs)
+            return
+        campaign = await get_campaign(db, campaign_id)
+        campaign_status = _value(getattr(campaign, "status", "")) if campaign is not None else None
+        if campaign_status not in _PUBLISHABLE_CAMPAIGN_STATUSES:
+            # FN-2 (C5): the campaign was deleted or moved back to an editable
+            # or closed state. Dispatch nothing; close the job without
+            # touching the Campaign status the user set.
+            logger.warning("run_publish_continuation: campaign=%s is %s, stopping job=%s",
+                           campaign_id, campaign_status, job_id)
+            await _clear_job_continuations(db, legs)
+            results = _results_of(job)
+            for leg in legs:
+                results[_value(leg.platform)] = CONTINUATION_CAMPAIGN_CHANGED
+            await update_job(db, job_id, status="failed", error_details=json.dumps(results))
+            await db.commit()
+            return
+        results = _results_of(job)
+        # FN-2: a leg whose format changed since its continuation was written
+        # is not this job's leg any more; never dispatch the new format here.
+        changed = [leg for leg in legs if _format_changed(leg)]
+        if changed:
+            for leg in changed:
+                logger.warning(
+                    "run_publish_continuation: format changed, dropping continuation job=%s platform=%s",
+                    job_id, _value(leg.platform),
+                )
+                results[_value(leg.platform)] = CONTINUATION_FORMAT_CHANGED
+            await _clear_job_continuations(db, changed, keys=(PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY))
+            legs = [leg for leg in legs if leg not in changed]
         now = vp.wall_now()
         in_flight = {_value(leg.platform): _continuation(leg) for leg in legs}
         # Platforms the job reports as processing, plus legs of this job in
@@ -191,19 +323,26 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
                         continue
                     results.update(result)
         except Exception as exc:
-            errors = int(getattr(job, "attempt_count", 0) or 0) + 1
+            # FN-4: continuation errors are counted in the legs' continuation
+            # records, never in ``jobs.attempt_count`` (the manual retry cap).
+            # The engine writes a fresh record (no count) after a good slice.
+            target_legs = [leg for leg in legs if _value(leg.platform) in targets]
+            errors = max((_error_count(leg) for leg in target_legs), default=0) + 1
             logger.error("run_publish_continuation failed job=%s error=%d: %s", job_id, errors, type(exc).__name__,
                          exc_info=True)
             if errors >= CONTINUATION_MAX_ERRORS:
                 for platform in targets:
                     if results.get(platform) == PUBLISH_PROCESSING_RESULT:
                         results[platform] = CONTINUATION_GAVE_UP
-                await _clear_job_continuations(db, legs)
+                # FN-10: only the legs that were due give up; the others keep
+                # their own wait and deadline.
+                await _clear_job_continuations(db, target_legs)
                 if not has_publish_continuation(results):
                     await finalize_publish_results(db, job_id, campaign_id, results)
                     return
-            await update_job(db, job_id, status="in_progress", error_details=json.dumps(results),
-                             attempt_count=errors)
+            else:
+                await _record_errors(db, target_legs, errors)
+            await update_job(db, job_id, status="in_progress", error_details=json.dumps(results))
             await db.commit()
             await schedule_publish_continuation(db, job_id, campaign_id, delay_seconds=CONTINUATION_CLAIMED_RETRY_SECONDS)
             return
@@ -216,6 +355,47 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
             )
             return
         await finalize_publish_results(db, job_id, campaign_id, results)
+
+
+async def _recover_stranded_legs(db, now: float) -> int:
+    """Fail pending legs left without a continuation by a closed job (FN-1 recovery rule).
+
+    Before the fix a retry could close the job while a video leg was still
+    processing; the leg's continuation then found the job closed, cleared
+    itself and left the leg pending forever. Such a leg has recorded steps or
+    an upload checkpoint, no continuation, no live claim, and has not moved for
+    ``STRANDED_IDLE_SECONDS``. It is failed with a plain reason only when the
+    campaign's latest publish job is closed and either reports the platform as
+    ``processing`` or closed as complete without results (the retry path).
+    Never raises; returns the number of legs failed.
+    """
+    try:
+        idle_before = datetime.fromtimestamp(now - STRANDED_IDLE_SECONDS, tz=timezone.utc).replace(tzinfo=None)
+        legs = await list_stranded_publish_legs(db, idle_before=idle_before, now_epoch=now, limit=RECOVERY_BATCH_LIMIT)
+    except Exception:
+        logger.error("publish continuation recovery: stranded leg lookup failed", exc_info=True)
+        return 0
+    by_campaign: dict = {}
+    for leg in legs:
+        by_campaign.setdefault(leg.campaign_id, []).append(leg)
+    failed = 0
+    for campaign_id, campaign_legs in by_campaign.items():
+        try:
+            job = await get_publish_job_for_campaign(db, campaign_id)
+            if job is None or job.status in _OPEN_JOB_STATUSES or job.status == "scheduled":
+                continue
+            results = _results_of(job)
+            stranded = [
+                leg for leg in campaign_legs
+                if results.get(_value(leg.platform)) == PUBLISH_PROCESSING_RESULT
+                or (job.status == "complete" and not getattr(job, "error_details", None))
+            ]
+            if stranded:
+                await _fail_stranded_legs(db, job, campaign_id, stranded)
+                failed += len(stranded)
+        except Exception:
+            logger.error("publish continuation recovery: could not settle campaign=%s", campaign_id, exc_info=True)
+    return failed
 
 
 async def recover_publish_continuations() -> int:
@@ -256,6 +436,7 @@ async def recover_publish_continuations() -> int:
             if orphans:
                 logger.warning("publish continuation recovery: clearing %d continuation(s) without a job", len(orphans))
                 await _clear_job_continuations(db, orphans)
+            await _recover_stranded_legs(db, now)
         for job_id, campaign_id in due.items():
             try:
                 _add_scheduler_job(job_id, campaign_id, vp.wall_now() + 1)

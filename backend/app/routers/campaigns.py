@@ -50,6 +50,7 @@ from app.schemas.campaign import (
 from app.services import image as image_service
 from app.services.video_constraints import video_limits_payload
 from app.services.video_publish import publish_activity
+from app.routers.leg_guard import refuse_if_leg_in_flight
 from app.services.document_pdf import content_fingerprint
 from app.services.document_render import (
     RENDER_FAILED,
@@ -1006,6 +1007,12 @@ async def set_campaign_post_format(
                 }
             },
         )
+
+    # Epic 29 retro FN-2: a leg uploading, processing, held by a claim or an
+    # attempt marker, or waiting on a continuation keeps its format until the
+    # publish settles; a switch now would let the continuation post the new
+    # format with no click and no gate.
+    refuse_if_leg_in_flight(platform_posts, include_attempt=True)
 
     previous_format = None
     if platform_posts:

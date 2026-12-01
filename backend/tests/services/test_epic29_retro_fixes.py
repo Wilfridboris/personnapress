@@ -1,0 +1,353 @@
+"""Epic 29 retrospective FIX-NOW items (2026-11-30).
+
+Each test here was written to reproduce the defect the retro found by reading
+code (FN-1, FN-2) before the fix landed. They drive the real routes and
+workers over mocked repositories and the fake video platform; nothing here
+runs against Postgres, APScheduler or a platform API.
+"""
+
+import json
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app.services import video_publish as vp
+from tests.services.fake_video_platform import PULL, FakeServer, Harness, publish_once, pull_plan
+
+
+def _session_ctx(db):
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=db)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    return ctx
+
+
+def _job_obj(details, status="in_progress", attempt_count=0):
+    return SimpleNamespace(id=uuid.uuid4(), status=status, error_details=json.dumps(details),
+                           attempt_count=attempt_count)
+
+
+def _leg(job_id, platform="instagram", post_format="reel", next_run_at=0.0, record_format="reel",
+         status="pending", extra=None):
+    record = {"next_run_at": next_run_at, "job_id": str(job_id), "kind": "processing", "step": "ready"}
+    if record_format is not None:
+        record["platform"] = platform
+        record["post_format"] = record_format
+    meta = {"publish_continuation": record}
+    meta.update(extra or {})
+    return SimpleNamespace(platform=platform, status=status, post_format=post_format,
+                           campaign_id=uuid.uuid4(), meta=meta)
+
+
+async def _continue(job, legs, dispatch_result=None, dispatch_error=None, now=1_800_000_000.0,
+                    campaign_status="approved"):
+    from app.workers import publish_continuation as cont
+
+    schedule, finalize, update, clear, fail = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    dispatch = AsyncMock(return_value=dispatch_result, side_effect=dispatch_error)
+    campaign = None if campaign_status is None else SimpleNamespace(status=campaign_status)
+    with (
+        patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
+        patch.object(cont, "get_job", AsyncMock(return_value=job)),
+        patch.object(cont, "get_campaign", AsyncMock(return_value=campaign)),
+        patch.object(cont, "list_campaign_posts_for_campaign", AsyncMock(return_value=legs)),
+        patch.object(cont, "update_job", update),
+        patch.object(cont, "update_campaign_status", AsyncMock()),
+        patch.object(cont, "clear_publish_meta", clear),
+        patch.object(cont, "set_publish_failure", fail),
+        patch.object(cont, "schedule_publish_continuation", schedule),
+        patch.object(vp, "wall_now", lambda: now),
+        patch("app.services.publishing.dispatch_publish_for_platform", dispatch),
+        patch("app.workers.publish.finalize_publish_results", finalize),
+    ):
+        await cont.run_publish_continuation(str(job.id), str(uuid.uuid4()))
+    return SimpleNamespace(schedule=schedule, finalize=finalize, update=update, clear=clear,
+                           dispatch=dispatch, fail=fail)
+
+
+# --- FN-2: format switch while a leg is in flight ------------------------------
+
+
+async def _switch(leg, new_format="feed", set_post_format=None):
+    from app.routers.campaigns import set_campaign_post_format
+    from app.schemas.campaign import SetPostFormatRequest
+
+    user_id = uuid.uuid4()
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="approved",
+                               scheduled_at=None, instagram_caption="hi")
+    db = AsyncMock()
+    db.add = MagicMock()
+    spf = set_post_format or AsyncMock(return_value=leg)
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))),
+        patch("app.routers.campaigns.get_connections_for_client",
+              AsyncMock(return_value=[SimpleNamespace(platform="instagram")])),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[leg])),
+        patch("app.routers.campaigns.set_post_format", spf),
+    ):
+        await set_campaign_post_format(
+            campaign_id=campaign.id, platform="instagram",
+            body=SetPostFormatRequest(post_format=new_format),
+            background_tasks=MagicMock(), current_user={"user_id": str(user_id)}, db=db,
+        )
+    return spf
+
+
+@pytest.mark.asyncio
+async def test_fn2_format_switch_is_refused_while_the_leg_is_processing():
+    spf = AsyncMock()
+    leg = _leg(uuid.uuid4(), next_run_at=vp.wall_now() + 60)
+    with pytest.raises(HTTPException) as exc:
+        await _switch(leg, set_post_format=spf)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["code"] == "MEDIA_PUBLISH_IN_PROGRESS"
+    spf.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meta", [
+    {"publish_claim": {"token": "t", "expires_at": 9_999_999_999}},
+    {"publish_attempt": {"step": "publish", "started_at": "x"}},
+])
+async def test_fn2_format_switch_is_refused_while_a_claim_or_attempt_marker_is_held(meta):
+    spf = AsyncMock()
+    leg = SimpleNamespace(platform="instagram", status="pending", post_format="reel", meta=meta)
+    with pytest.raises(HTTPException) as exc:
+        await _switch(leg, set_post_format=spf)
+    assert exc.value.status_code == 409
+    spf.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn2_set_post_format_drops_the_durable_publish_meta_on_a_real_change():
+    from app.db.repositories.campaign_posts import set_post_format
+    from app.db.repositories.models import CampaignPostStatus
+
+    row = SimpleNamespace(
+        status=CampaignPostStatus.pending, post_format="reel", content={"caption": "c"},
+        meta={
+            "publish_continuation": {"job_id": "j"}, "publish_checkpoint": {"step": "u"},
+            "publish_claim": {"token": "t"}, "publish_attempt": {"step": "p"}, "publish_timeout": {"x": 1},
+            "publish_progress": [
+                {"step": "ig_container_abc", "ref": "c1"},
+                {"step": "ig_publish_abc", "ref": "m1", "posted": True},
+            ],
+            "publish_failure": {"reason": "kept"},
+        },
+    )
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [row]
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.add = MagicMock()
+    await set_post_format(session, campaign_id=uuid.uuid4(), client_id=uuid.uuid4(),
+                          platform="instagram", post_format="feed", commit=False)
+    for key in ("publish_continuation", "publish_checkpoint", "publish_claim", "publish_attempt", "publish_timeout"):
+        assert key not in row.meta
+    # A recorded post is kept (it may be live); a recorded container is not.
+    assert row.meta["publish_progress"] == [{"step": "ig_publish_abc", "ref": "m1", "posted": True}]
+    assert row.meta["publish_failure"] == {"reason": "kept"}
+
+
+@pytest.mark.asyncio
+async def test_fn2_set_post_format_keeps_meta_when_the_format_is_unchanged():
+    from app.db.repositories.campaign_posts import set_post_format
+    from app.db.repositories.models import CampaignPostStatus
+
+    meta = {"publish_continuation": {"job_id": "j"}}
+    row = SimpleNamespace(status=CampaignPostStatus.pending, post_format="reel", content={}, meta=dict(meta))
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [row]
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.add = MagicMock()
+    await set_post_format(session, campaign_id=uuid.uuid4(), client_id=uuid.uuid4(),
+                          platform="instagram", post_format="reel", commit=False)
+    assert row.meta == meta
+
+
+@pytest.mark.asyncio
+async def test_fn2_engine_records_the_platform_and_format_in_the_continuation():
+    with Harness(PULL, server=FakeServer(processing_polls=10)) as h:
+        with vp.publish_job_context("job-1"):
+            assert await publish_once(h.store, pull_plan()) == "processing"
+        cont = h.store.meta["publish_continuation"]
+        assert cont["platform"] == PULL
+        assert cont["post_format"] == "video"
+
+
+@pytest.mark.asyncio
+async def test_fn2_continuation_skips_and_clears_a_leg_whose_format_changed():
+    job = _job_obj({"instagram": "processing", "x": "success"})
+    leg = _leg(job.id, post_format="feed", record_format="reel")
+    out = await _continue(job, [leg], {"instagram": "success"})
+    out.dispatch.assert_not_awaited()
+    out.clear.assert_awaited()
+    # The leg is no longer part of this job; its result never stays "processing".
+    assert out.finalize.await_args.args[3]["instagram"] != "processing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["pending_approval", "rejected", None])
+async def test_fn2_continuation_dispatches_nothing_when_the_campaign_is_not_publishable(status):
+    job = _job_obj({"instagram": "processing"})
+    out = await _continue(job, [_leg(job.id)], {"instagram": "success"}, campaign_status=status)
+    out.dispatch.assert_not_awaited()
+    out.schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fn2_continuation_still_dispatches_for_a_failed_campaign_retry():
+    job = _job_obj({"instagram": "processing"})
+    out = await _continue(job, [_leg(job.id)], {"instagram": "success"}, campaign_status="failed")
+    out.dispatch.assert_awaited_once()
+
+
+# --- FN-1: retry while another leg of the job is processing ---------------------
+
+
+async def _retry(job, legs, platform="x"):
+    from app.routers.publishing import RetryRequest, retry_platform_publish
+
+    user_id = uuid.uuid4()
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="failed")
+    db = AsyncMock()
+    db.add = MagicMock()
+    bg = MagicMock()
+    with (
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))),
+        patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=job)),
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=legs)),
+    ):
+        await retry_platform_publish(
+            campaign_id=campaign.id, body=RetryRequest(platform=platform), background_tasks=bg,
+            current_user={"user_id": str(user_id)}, db=db,
+        )
+    return bg
+
+
+@pytest.mark.asyncio
+async def test_fn1_retry_is_refused_while_another_leg_of_the_job_is_processing():
+    job = _job_obj({"instagram": "processing", "x": "X returned 500"})
+    with pytest.raises(HTTPException) as exc:
+        await _retry(job, [_leg(job.id, next_run_at=vp.wall_now() + 60)])
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["code"] == "PUBLISH_IN_PROGRESS"
+    assert "still being processed" in exc.value.detail["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_fn1_retry_is_refused_when_only_the_leg_shows_the_continuation():
+    job = _job_obj({"instagram": "boom", "x": "X returned 500"}, status="failed")
+    with pytest.raises(HTTPException) as exc:
+        await _retry(job, [_leg(job.id, next_run_at=vp.wall_now() + 60)])
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_fn1_retry_is_allowed_when_nothing_is_in_flight():
+    job = _job_obj({"instagram": "boom", "x": "X returned 500"}, status="failed")
+    leg = SimpleNamespace(platform="instagram", status="failed", post_format="reel", meta={})
+    bg = await _retry(job, [leg])
+    bg.add_task.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_fn1_retry_worker_holds_the_job_while_another_leg_still_processes():
+    from app.workers import publish_retry as retry
+
+    hold, status, update = AsyncMock(), AsyncMock(), AsyncMock()
+    with (
+        patch.object(retry, "get_session_context", return_value=_session_ctx(AsyncMock())),
+        patch.object(retry, "update_job", update),
+        patch.object(retry, "get_job",
+                     AsyncMock(return_value=_job_obj({"instagram": "processing", "x": "retrying"}))),
+        patch.object(retry, "dispatch_publish_for_platform", AsyncMock(return_value={"x": "success"})),
+        patch.object(retry, "hold_publish_for_continuation", hold),
+        patch.object(retry, "update_campaign_status", status),
+    ):
+        await retry.run_publish_retry(uuid.uuid4(), uuid.uuid4(), "x")
+    status.assert_not_awaited()
+    hold.assert_awaited_once()
+    assert hold.await_args.args[3] == {"instagram": "processing", "x": "success"}
+    assert all(c.kwargs.get("status") != "complete" for c in update.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_fn1_continuation_of_a_pending_job_keeps_and_dispatches_its_legs():
+    job = _job_obj({"instagram": "processing", "x": "retrying"}, status="pending")
+    out = await _continue(job, [_leg(job.id)], {"instagram": "processing"})
+    out.dispatch.assert_awaited_once()
+    out.clear.assert_not_awaited()
+    out.schedule.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_fn1_continuation_of_a_closed_job_fails_its_stranded_leg_plainly():
+    from app.workers import publish_continuation as cont
+
+    job = _job_obj({"x": "success"}, status="complete")
+    out = await _continue(job, [_leg(job.id)], {"instagram": "success"})
+    out.dispatch.assert_not_awaited()
+    out.fail.assert_awaited_once()
+    assert out.fail.await_args.kwargs["reason"] == cont.CONTINUATION_STRANDED
+    out.clear.assert_awaited()
+    details = json.loads(out.update.await_args.kwargs["error_details"])
+    assert details == {"x": "success", "instagram": cont.CONTINUATION_STRANDED}
+
+
+@pytest.mark.asyncio
+async def test_fn1_recovery_sweep_fails_a_leg_stranded_without_a_continuation():
+    from app.workers import publish_continuation as cont
+
+    campaign_id = uuid.uuid4()
+    stranded = SimpleNamespace(platform="instagram", status="pending", post_format="reel", campaign_id=campaign_id,
+                               meta={"publish_progress": [{"step": "ig_container_x", "ref": "c"}]})
+    job = _job_obj({"x": "success", "instagram": "processing"}, status="complete")
+    fail, update, status = AsyncMock(), AsyncMock(), AsyncMock()
+    scheduler = MagicMock()
+    scheduler.get_job.return_value = None
+    with (
+        patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
+        patch.object(cont, "list_legs_with_continuation", AsyncMock(return_value=[])),
+        patch.object(cont, "list_stranded_publish_legs", AsyncMock(return_value=[stranded])),
+        patch.object(cont, "get_publish_job_for_campaign", AsyncMock(return_value=job)),
+        patch.object(cont, "set_publish_failure", fail),
+        patch.object(cont, "update_job", update),
+        patch.object(cont, "update_campaign_status", status),
+        patch("app.scheduler.scheduler.scheduler", scheduler),
+    ):
+        await cont.recover_publish_continuations()
+    fail.assert_awaited_once()
+    assert fail.await_args.kwargs["reason"] == cont.CONTINUATION_STRANDED
+    details = json.loads(update.await_args.kwargs["error_details"])
+    assert details["instagram"] == cont.CONTINUATION_STRANDED
+    assert status.await_args.args[2] == "partially_published"
+
+
+@pytest.mark.asyncio
+async def test_fn1_recovery_sweep_leaves_a_leg_of_a_job_still_in_progress():
+    from app.workers import publish_continuation as cont
+
+    stranded = SimpleNamespace(platform="instagram", status="pending", post_format="reel", campaign_id=uuid.uuid4(),
+                               meta={"publish_progress": [{"step": "ig_container_x", "ref": "c"}]})
+    fail = AsyncMock()
+    scheduler = MagicMock()
+    scheduler.get_job.return_value = None
+    with (
+        patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
+        patch.object(cont, "list_legs_with_continuation", AsyncMock(return_value=[])),
+        patch.object(cont, "list_stranded_publish_legs", AsyncMock(return_value=[stranded])),
+        patch.object(cont, "get_publish_job_for_campaign",
+                     AsyncMock(return_value=_job_obj({"instagram": "processing"}))),
+        patch.object(cont, "set_publish_failure", fail),
+        patch("app.scheduler.scheduler.scheduler", scheduler),
+    ):
+        await cont.recover_publish_continuations()
+    fail.assert_not_awaited()

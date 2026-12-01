@@ -446,7 +446,7 @@ async def test_happy_path_uploads_in_media_refs_order_and_stamps_published():
 
     final = repo.progress_writes[-1]
     assert [r["ref"] for r in final] == ["m1", "m2", "m3", "tweet-1"]
-    assert all(set(r) == {"step", "ref", "done_at"} for r in final)
+    assert all(set(r) - {"posted"} == {"step", "ref", "done_at"} for r in final)
     assert "secret-token" not in json.dumps(repo.progress_writes)
 
     stamp = [u for u in repo.upserts if u["status"] == "published"]

@@ -11,7 +11,9 @@ logger = logging.getLogger(__name__)
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.triggers.date import DateTrigger
-from app.db.repositories.campaign_posts import clear_publish_attempt
+from app.db.repositories.campaign_posts import clear_publish_attempt, list_campaign_posts_for_campaign
+from app.services.publishing import has_publish_continuation
+from app.services.video_publish import leg_publish_in_flight
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -1770,6 +1772,23 @@ async def retry_platform_publish(
                 "error": {
                     "code": "PLATFORM_ALREADY_PUBLISHED",
                     "message": f"{body.platform.capitalize()} has already published successfully.",
+                    "detail": {},
+                }
+            },
+        )
+
+    # Epic 29 retro FN-1: while ANY leg of the campaign is still uploading or
+    # processing, the job is held for its continuation. A retry of any
+    # platform (not only the same one) would merge into and close that job,
+    # stranding the processing leg; refuse until it settles.
+    legs = await list_campaign_posts_for_campaign(db, campaign_id)
+    if has_publish_continuation(error_details) or any(leg_publish_in_flight(leg) for leg in legs):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": {
+                    "code": "PUBLISH_IN_PROGRESS",
+                    "message": "A video is still being processed. Try again when it finishes.",
                     "detail": {},
                 }
             },
