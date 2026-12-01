@@ -334,7 +334,10 @@ async def get_user_plan_info(user_id: uuid.UUID, db: AsyncSession) -> tuple[str,
 #: Statuses that end paid access to metered clipping work (transcription and
 #: suggestion runs cost real money per use, so these do not fall back to the
 #: starter allowance the way client and campaign limits do).
-CLIPPING_LAPSED_STATUSES = frozenset({"canceled", "expired", "trial_expired", "unpaid", "incomplete_expired"})
+#: ``incomplete`` (first payment not made yet) and ``paused`` are included too.
+CLIPPING_LAPSED_STATUSES = frozenset(
+    {"canceled", "expired", "trial_expired", "unpaid", "incomplete", "incomplete_expired", "paused"}
+)
 
 
 def resolve_clipping_tier(sub: Subscription | None, *, now: datetime | None = None) -> str:
@@ -342,7 +345,8 @@ def resolve_clipping_tier(sub: Subscription | None, *, now: datetime | None = No
 
     * no row: ``starter`` (the fallback every other plan limit uses);
     * ``trialing``: ``trial``, or ``lapsed`` once the trial end has passed
-      (the row may not have been flipped to ``trial_expired`` yet);
+      (the row may not have been flipped to ``trial_expired`` yet) or when the
+      row has no end date (fail closed: a trial must end);
     * cancelled, expired, unpaid or an ended trial: ``lapsed``;
     * ``past_due``: ``starter`` (matches the other plan limits);
     * otherwise the row's ``plan_tier``; an unknown tier is ``starter``.
@@ -353,11 +357,11 @@ def resolve_clipping_tier(sub: Subscription | None, *, now: datetime | None = No
     if status == "trialing":
         end = sub.billing_cycle_end
         now = now or datetime.now(timezone.utc)
-        if end is not None:
-            end_aware = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
-            if now > end_aware:
-                return "lapsed"
-        return "trial"
+        if end is None:
+            logger.warning("trialing subscription without an end date; clipping treats it as lapsed")
+            return "lapsed"
+        end_aware = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+        return "lapsed" if now > end_aware else "trial"
     if status in CLIPPING_LAPSED_STATUSES:
         return "lapsed"
     if status == "past_due":

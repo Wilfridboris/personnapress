@@ -7,18 +7,28 @@ Clients are named; usage of deleted Clients is one unnamed entry). Read only.
 """
 from __future__ import annotations
 
+import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
-from app.routers.recordings import _user_id
 from app.services.clipping.usage_limits import NEAR_LIMIT_SHARE, clipping_usage_summary
 
 router = APIRouter(prefix="/clipping", tags=["clipping"])
+
+
+def _user_id(current_user: dict) -> uuid.UUID:
+    try:
+        return uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(
+            status_code=401,
+            detail={"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}},
+        )
 
 
 class TranscriptionUsageOut(BaseModel):

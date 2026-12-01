@@ -91,12 +91,21 @@ export async function openRecording(options: OpenRecordingOptions): Promise<Open
     maxRecordingSeconds: limits.max_recording_seconds,
     maxAudioPartBytes: limits.max_audio_part_bytes,
   });
-  if (!decision.ok) throw new ClippingError(decision.code, decision.message);
+  const fileName = recordingFileName(file.name);
+  let early: Awaited<ReturnType<RecordingsApi["match"]>> | null = null;
+  if (!decision.ok) {
+    // Story 31.11: the plan's maximum applies to new recordings only; one that
+    // was accepted before a plan change still reopens.
+    if (decision.code !== "too_long") throw new ClippingError(decision.code, decision.message);
+    throwIfAborted(signal);
+    onStage?.({ stage: "matching" });
+    early = await api.match(clientId, fingerprint, fileName);
+    if (!early.recording) throw new ClippingError(decision.code, decision.message);
+  }
   throwIfAborted(signal);
 
   onStage?.({ stage: "matching" });
-  const fileName = recordingFileName(file.name);
-  const match = await api.match(clientId, fingerprint, fileName);
+  const match = early ?? (await api.match(clientId, fingerprint, fileName));
   let recording = match.recording;
   const reopened = recording !== null;
   let notice: string | null = null;

@@ -153,12 +153,16 @@ async def test_start_refusals_map_to_http(owner, db, code, status):
     with (
         patch(f"{R}.get_client", AsyncMock(return_value=client)),
         patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
-        patch(f"{C}.start_suggestions", AsyncMock(side_effect=SuggestionStartError(code, "Plain message."))),
+        patch(
+            f"{C}.start_suggestions",
+            AsyncMock(side_effect=SuggestionStartError(code, "Plain message.", {"upgrade_url": "/account#choose-plan"})),
+        ),
     ):
         tasks = BackgroundTasks()
         with pytest.raises(HTTPException) as exc:
             await start_clip_suggestions(client.id, rec.id, tasks, _user(user_id), db)
     assert exc.value.status_code == status and exc.value.detail["error"]["code"] == code
+    assert exc.value.detail["error"]["detail"] == {"upgrade_url": "/account#choose-plan"}
     assert tasks.tasks == []
     db.commit.assert_awaited()  # a dead run failed on the way is kept
 

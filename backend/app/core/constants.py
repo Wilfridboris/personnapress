@@ -11,7 +11,7 @@ PLAN_LIMITS: dict[str, dict[str, int]] = {
 # PLACEHOLDER NUMBERS FOR THE OWNER TO CONFIRM. Reasoning (2026-12-01):
 # transcription costs 0.006 USD per audio minute (whisper-1), so 10 hours is
 # 3.60 USD; a suggestion run spends LLM tokens (about 0.10 to 0.20 USD for a
-# one hour recording, about 0.60 USD at worst for a 4 hour one: 6 windows of
+# one hour recording, about 0.58 USD at worst for a 4 hour one: 6 windows of
 # 12k input tokens plus up to 4k output each). Allowances scale with plan
 # price (starter 29, growth 49, agency 149 USD a month) so that even the worst
 # case (every minute transcribed, every run at the worst cost) stays well

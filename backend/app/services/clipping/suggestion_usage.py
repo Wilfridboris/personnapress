@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.models import ClipSuggestionUsage, utcnow
-from app.services.clipping_limits import get_clipping_limits
+from app.services.clipping_limits import ClippingLimits, get_clipping_limits
 from app.services.transcription.usage import month_start
 
 
@@ -28,6 +28,8 @@ class SuggestionAllowance:
     allowed: bool
     used_runs: int
     limit_runs: Optional[int]
+    #: The plan limits the check used (the refusal message names the same plan).
+    limits: Optional[ClippingLimits] = None
 
 
 def _lock_key(user_id: uuid.UUID) -> int:
@@ -60,7 +62,9 @@ async def check_suggestion_allowance(
     limits = await get_clipping_limits(db, user_id)
     limit = limits.monthly_suggestion_runs
     used = await suggestion_runs_this_month(db, user_id, now=now)
-    return SuggestionAllowance(allowed=limit is None or used < limit, used_runs=used, limit_runs=limit)
+    return SuggestionAllowance(
+        allowed=limit is None or used < limit, used_runs=used, limit_runs=limit, limits=limits
+    )
 
 
 async def record_suggestion_run(

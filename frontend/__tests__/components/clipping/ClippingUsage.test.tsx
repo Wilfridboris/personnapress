@@ -60,6 +60,7 @@ describe("usage helpers", () => {
       code: "SUGGESTION_LIMIT",
       message: "Over.",
       resetsOn: "2027-01-01",
+      plan: null,
       upgradeHref: "/account#choose-plan",
     });
     expect(limitRefusal(new APIError("x", "TRANSCRIPTION_LIMIT", 422, { upgrade_url: "https://evil.example" }))?.upgradeHref).toBe(
@@ -83,6 +84,7 @@ describe("ClippingUsage", () => {
     expect(screen.getByText("4 of 20 runs used, 16 left.")).toBeInTheDocument();
     expect(screen.getByText("Recordings can be up to 3 hours long on your plan.")).toBeInTheDocument();
     expect(screen.getByText("Acme")).toBeInTheDocument();
+    expect(screen.getByText(/2 recordings, 2 hours transcribed/)).toBeInTheDocument();
     expect(screen.getByText("Deleted Clients")).toBeInTheDocument();
     // Comfortable usage on a paid plan: no upgrade push.
     expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();

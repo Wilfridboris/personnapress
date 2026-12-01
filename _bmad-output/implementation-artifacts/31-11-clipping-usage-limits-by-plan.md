@@ -2,9 +2,10 @@
 title: 'Story 31.11: Clipping usage limits by plan'
 type: 'feature'
 created: '2026-12-01'
-status: 'in-progress'
+status: 'done'
 review_loop_iteration: 0
 followup_review_recommended: false
+baseline_revision: '14b2b35'
 context: ['{project-root}/_bmad-output/implementation-artifacts/epic-31-context.md']
 warnings: ['oversized']
 deferred: []
@@ -75,6 +76,13 @@ deferred: []
 
 ## Review Triage Log
 
+Pass 1 (2026-12-01; blind hunter, edge case hunter, verification gap, run together on `git diff 14b2b35..HEAD`). intent_gap 0; bad_spec 0; patch 27 (high 4, medium 12, low 11); defer 7 (medium 3, low 4); reject 4 (low 4).
+- Patched (high): migration DELETE could keep a different row than the UPDATE summed into (keeper now by id only); upload plan and reopen of an existing recording were blocked by a later downgrade or failed lookup (plan maximum now applies to new recordings only, server and browser); `incomplete` and `paused` statuses got paid allowances (now lapsed); refusal detail and its parser were untested end to end (router, job and `apiErrorFromBody` tests added).
+- Patched (medium): usage notice counted a running recording's own reservation; misleading "did not start" wording on create for unverified plans; DURATION_LIMIT on an unread plan said to upgrade; reset date shown for lapsed and unverified refusals; second plan lookup on refusal could name another plan (limits carried on the allowance); stale refusal kept beside a load error; reset date shown twice; upgrade link on an unread plan; "used all 0 runs" and "all 1 runs" wording; trialing row without an end date treated as a trial; usage notice route tests; starter-tier duration test.
+- Patched (low): tz conversion of a non-UTC `now`; `max_recording_minutes` None meant 0; meter thresholds ignored `near_limit_share`; allowance line stale after opening and silent for lapsed; usage notice outside a live region; trial wording implied one recording; truncated status line; per-Client recordings not shown; unused `LIMIT_MESSAGE`, import order, pass-through `_span`, untyped `now`; private `_user_id` import across routers; route auth test now checks the dependency; cost note 0.60 vs 0.58 and a test including suggestion cost.
+- Deferred (see `deferred-work.md`): real Postgres run of the migration; nullable `client_id` enforcement; owner confirmation of the numbers; mounting in 31.12; lapsed vs unverified in the suggestion status route; month-end charge timing; a test for clearing a refusal on a load error.
+- Rejected: reservation cutoff keyed on job creation (a healthy run ends inside the 60 minute window: 5 minutes pending plus 45 minutes run bound, now asserted by a test); "no row is starter" (matches every other plan limit and signup always creates a row); re-chain note on `down_revision` (branch convention used by every Epic 31 migration); model and migration disagreeing below Postgres 15 (autogenerate does not compare that dialect option; added to the live verification item instead).
+
 ## Design Notes
 
 See "Decisions and API Surface (Story 31.11)" in `epic-31-context.md`.
@@ -92,3 +100,4 @@ Status: in-progress (part 1 committed: backend complete and green).
 Done in part 1: per-tier config `CLIPPING_PLAN_LIMITS` (placeholders, reasoning in `epic-31-context.md`), tier resolution and fail-closed lookup in `subscription_service`, plan-aware `get_clipping_limits`, race-safe check and reservation at transcription start (per-user lock, `jobs.result.reserved_seconds`, released on success or failure or by the stale sweep), plan suggestion caps, plain refusals with `detail.upgrade_url`, `usage_notice` on recording create, `GET /api/v1/clipping/usage`, migration `b5d1e8f04a62` (usage keys), 38 new backend tests. Backend suite 3494 passed, 0 failed. Frontend untouched (suites unchanged).
 
 Remaining (part 2): `frontend/lib/clipping/usageApi.ts`; `frontend/components/clipping/ClippingUsage.tsx` (text plus native meter with accessible name, near-limit and at-limit states, upgrade link to `/account#choose-plan`); remaining allowance and `usage_notice` in `OpenRecording`; refusal message, reset and upgrade link in `TranscriptionStatus` (and `ClipSuggestionStatus`) from `error.detail`; clipping allowances on the account plan picker and pricing page from one shared config; frontend tests; full suites, `tsc`, `npm run build`; the review step; deferred-work entries.
+Final (part 2 and review, 2026-12-01): status done. Frontend usage API and component, OpenRecording, TranscriptionStatus and ClipSuggestionStatus surfacing, plan picker and pricing lines from one config checked against `shared/fixtures/plans/clipping_allowances.json`, migration safe below Postgres 15, review fixes. Backend 3505 passed, frontend 1178 passed, `tsc` clean, `npm run build` passes. Commits: `def6c07` (part 1), `719cb7a` (part 2), final commit on top.

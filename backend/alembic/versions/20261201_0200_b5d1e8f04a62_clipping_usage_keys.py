@@ -19,7 +19,8 @@ every read is scoped by ``user_id``, and the usage route names only the
 user's existing Clients (others are one "deleted Clients" entry).
 
 Upgrade (data preserving): merge duplicate null rows per (user, month) into
-the oldest row (seconds, recordings and runs summed, latest ``updated_at``),
+one kept row, the one with the smallest id (seconds, recordings and runs
+summed, latest ``updated_at``),
 then swap the constraint and drop the foreign key.
 
 Downgrade: null the ids of Clients that no longer exist, merge rows that now
@@ -47,12 +48,17 @@ TABLES: dict[str, tuple[str, ...]] = {
 
 
 def merge_null_rows_sql(table: str, columns: Sequence[str]) -> list[str]:
-    """SQL that folds rows sharing (user_id, NULL client, month) into the oldest one."""
+    """SQL that folds rows sharing (user_id, NULL client, month) into one kept row.
+
+    The kept row is chosen by id only, so the DELETE picks the same row the
+    UPDATE wrote to (ordering by ``updated_at`` would change once the UPDATE
+    sets it to the latest value).
+    """
     sums = ", ".join(f"{c} = agg.{c}" for c in columns)
     selects = ", ".join(f"SUM({c}) AS {c}" for c in columns)
     keep = (
         f"SELECT DISTINCT ON (user_id, month) id, user_id, month FROM {table} "
-        "WHERE client_id IS NULL ORDER BY user_id, month, updated_at ASC, id ASC"
+        "WHERE client_id IS NULL ORDER BY user_id, month, id ASC"
     )
     return [
         (

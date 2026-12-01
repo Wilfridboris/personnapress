@@ -175,7 +175,10 @@ def clipping_limits_for_tier(plan_key: str) -> ClippingLimits:
     if plan_key not in CLIPPING_PLAN_LIMITS:
         plan_key = "unverified"
     plan = CLIPPING_PLAN_LIMITS[plan_key]
-    max_recording = min(int(plan["max_recording_minutes"] or 0) * 60, DEFAULT_CLIPPING_LIMITS.max_recording_seconds)
+    # None means "no plan cap": the technical cap of the audio pipeline applies.
+    cap = DEFAULT_CLIPPING_LIMITS.max_recording_seconds
+    minutes = plan["max_recording_minutes"]
+    max_recording = cap if minutes is None else min(int(minutes) * 60, cap)
     return replace(
         DEFAULT_CLIPPING_LIMITS,
         max_recording_seconds=max_recording,

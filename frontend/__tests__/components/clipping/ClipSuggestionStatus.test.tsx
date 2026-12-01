@@ -170,6 +170,16 @@ describe("ClipSuggestionStatus", () => {
     expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/account#choose-plan");
   });
 
+  it("words the at-limit line for one run and for no runs", async () => {
+    const one = fakeApi({ suggestionStatus: vi.fn(async () => status({ runs_used: 1, runs_limit: 1 })) });
+    const { unmount } = render(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={one} />);
+    expect(await screen.findByText("You have used all 1 clip suggestion run on your plan this month.")).toBeTruthy();
+    unmount();
+    const none = fakeApi({ suggestionStatus: vi.fn(async () => status({ runs_used: 0, runs_limit: 0 })) });
+    render(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={none} />);
+    expect(await screen.findByText("Clip suggestions are not available on your account right now.")).toBeTruthy();
+  });
+
   it("shows the reset date and upgrade link from a plan-limit refusal", async () => {
     const api = fakeApi({
       startSuggestions: vi.fn(() =>

@@ -64,7 +64,16 @@ def _closed_message(limits: ClippingLimits, what: str) -> Optional[str]:
     return None
 
 
-def transcription_limit_message(limits: ClippingLimits, allowance: TranscriptionAllowance, *, now=None) -> str:
+def _resets_on(limits: ClippingLimits, now: Optional[datetime]) -> Optional[str]:
+    """No reset date for a lapsed or unread plan: waiting for the reset would not help."""
+    if limits.plan_key in ("lapsed", "unverified"):
+        return None
+    return next_month_start(now).isoformat()
+
+
+def transcription_limit_message(
+    limits: ClippingLimits, allowance: TranscriptionAllowance, *, now: Optional[datetime] = None
+) -> str:
     closed = _closed_message(limits, "this transcription")
     if closed:
         return closed
@@ -85,7 +94,9 @@ def transcription_limit_message(limits: ClippingLimits, allowance: Transcription
     )
 
 
-def transcription_limit_detail(limits: ClippingLimits, allowance: TranscriptionAllowance, *, now=None) -> dict[str, Any]:
+def transcription_limit_detail(
+    limits: ClippingLimits, allowance: TranscriptionAllowance, *, now: Optional[datetime] = None
+) -> dict[str, Any]:
     return {
         "plan": limits.plan_key,
         "limit_seconds": allowance.limit_seconds,
@@ -93,12 +104,12 @@ def transcription_limit_detail(limits: ClippingLimits, allowance: TranscriptionA
         "reserved_seconds": round(allowance.reserved_seconds, 3),
         "needed_seconds": round(allowance.needed_seconds, 3),
         "remaining_seconds": None if allowance.remaining_seconds is None else round(allowance.remaining_seconds, 3),
-        "resets_on": next_month_start(now).isoformat(),
+        "resets_on": _resets_on(limits, now),
         "upgrade_url": CHOOSE_PLAN_PATH,
     }
 
 
-def suggestion_limit_message(limits: ClippingLimits, used_runs: int, *, now=None) -> str:
+def suggestion_limit_message(limits: ClippingLimits, used_runs: int, *, now: Optional[datetime] = None) -> str:
     closed = _closed_message(limits, "finding clips")
     if closed:
         return closed
@@ -111,22 +122,25 @@ def suggestion_limit_message(limits: ClippingLimits, used_runs: int, *, now=None
     )
 
 
-def suggestion_limit_detail(limits: ClippingLimits, used_runs: int, *, now=None) -> dict[str, Any]:
+def suggestion_limit_detail(
+    limits: ClippingLimits, used_runs: int, *, now: Optional[datetime] = None
+) -> dict[str, Any]:
     return {
         "plan": limits.plan_key,
         "limit_runs": limits.monthly_suggestion_runs,
         "used_runs": used_runs,
-        "resets_on": next_month_start(now).isoformat(),
+        "resets_on": _resets_on(limits, now),
         "upgrade_url": CHOOSE_PLAN_PATH,
     }
 
 
-def _span(seconds: int) -> str:
-    return format_duration(seconds)
-
-
 def duration_limit_message(limits: ClippingLimits) -> str:
-    span = _span(limits.max_recording_seconds)
+    span = format_duration(limits.max_recording_seconds)
+    if limits.plan_key == "unverified":
+        return (
+            f"We could not check your plan just now, so only recordings up to {span} can be opened. "
+            "Try again in a few minutes."
+        )
     return (
         f"This recording is longer than the {span} limit on your {plan_label(limits)}. "
         f"Choose a recording up to {span} long, or choose a plan that allows longer recordings."
@@ -134,16 +148,23 @@ def duration_limit_message(limits: ClippingLimits) -> str:
 
 
 async def recording_usage_notice(
-    db: AsyncSession, user_id: uuid.UUID, duration_seconds: float, *, now=None
+    db: AsyncSession, user_id: uuid.UUID, duration_seconds: float, *, now: Optional[datetime] = None
 ) -> Optional[str]:
     """A warning when a new recording needs more transcription than is left (never blocks)."""
     limits = await get_clipping_limits(db, user_id)
     limit = limits.monthly_transcription_seconds
     if limit is None:
         return None
-    closed = _closed_message(limits, "transcription")
-    if closed:
-        return closed
+    if limits.plan_key == "unverified":
+        return (
+            "We could not check your plan just now, so we cannot say how much transcription is left. "
+            "You can prepare this recording now and try transcribing it in a few minutes."
+        )
+    if limits.plan_key == "lapsed":
+        return (
+            "Your subscription is not active, so this recording cannot be transcribed until you choose a plan. "
+            "You can still prepare it now."
+        )
     used = await transcribed_seconds_this_month(db, user_id, now=now)
     reserved = await reserved_seconds_in_flight(db, user_id, now=now)
     left = max(0.0, limit - used - reserved)

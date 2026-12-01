@@ -100,6 +100,22 @@ describe("OpenRecording plan allowance (Story 31.11)", () => {
     expect(document.body.textContent).not.toMatch(BANNED);
   });
 
+  it("explains a lapsed plan with a link, and reads the allowance again after opening", async () => {
+    const lapsed = {
+      ...usage,
+      plan: "lapsed",
+      transcription: { limit_seconds: 0, used_seconds: 0, reserved_seconds: 0, remaining_seconds: 0 },
+    };
+    const read = vi.fn(async () => lapsed);
+    const { input, onOpened } = setup({ usageApi: { usage: read } });
+    const line = await screen.findByTestId("clipping-allowance");
+    expect(line).toHaveTextContent("Your subscription is not active");
+    expect(screen.getByRole("link", { name: "Choose a plan" })).toHaveAttribute("href", "/account#choose-plan");
+    await userEvent.upload(input, file());
+    await waitFor(() => expect(onOpened).toHaveBeenCalled());
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  });
+
   it("says nothing about the allowance when it cannot be read", async () => {
     setup();
     await waitFor(() => expect(screen.queryByTestId("clipping-allowance")).toBeNull());

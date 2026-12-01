@@ -247,7 +247,7 @@ async def start_transcription(
     await lock_user_allowance(db, user_id)
     allowance = await check_transcription_allowance(db, user_id, needed)
     if not allowance.allowed:
-        limits = await get_clipping_limits(db, user_id)
+        limits = allowance.limits or await get_clipping_limits(db, user_id)
         raise TranscriptionStartError(
             "TRANSCRIPTION_LIMIT",
             transcription_limit_message(limits, allowance),

@@ -44,6 +44,12 @@ interface OpenRecordingProps {
 
 /** One line about the plan before a long recording is chosen (Story 31.11). */
 export function allowanceLine(usage: ClippingUsage): string {
+  if (usage.plan === "lapsed") {
+    return "Your subscription is not active, so new recordings cannot be transcribed until you choose a plan.";
+  }
+  if (usage.plan === "unverified") {
+    return "We could not check your plan just now. You can still prepare a recording and transcribe it in a few minutes.";
+  }
   const longest = `Recordings can be up to ${formatMinutes(usage.max_recording_seconds)} long on your plan.`;
   const left = usage.transcription.remaining_seconds;
   if (left === null) return longest;
@@ -106,6 +112,8 @@ export function OpenRecording({
   const runnerRef = useRef<(MediaRunner & { terminate?: () => void }) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [usage, setUsage] = useState<ClippingUsage | null>(null);
+  /** Bumped after each opened recording so the allowance line is read again. */
+  const [usageTick, setUsageTick] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -119,7 +127,11 @@ export function OpenRecording({
     return () => {
       live = false;
     };
-  }, [usageApi]);
+  }, [usageApi, usageTick]);
+
+  const outOfTime =
+    !!usage &&
+    (usage.plan === "lapsed" || (usage.transcription.remaining_seconds !== null && usage.transcription.remaining_seconds <= 0));
 
   useEffect(
     () => () => {
@@ -151,6 +163,7 @@ export function OpenRecording({
       });
       // Finished, even if Cancel was pressed at the very last moment.
       setView({ phase: "done", result, fileName: file.name });
+      setUsageTick((n) => n + 1);
       onOpened?.(result, file);
     } catch (error) {
       if (controllerRef.current !== controller) return;
@@ -198,6 +211,17 @@ export function OpenRecording({
           {usage && (
             <p className="mt-2 text-sm text-graphite text-pretty" data-testid="clipping-allowance">
               {allowanceLine(usage)}
+              {outOfTime && (
+                <>
+                  {" "}
+                  <Link
+                    href={CHOOSE_PLAN_HREF}
+                    className="inline-flex min-h-11 items-center font-medium text-ink underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                  >
+                    Choose a plan
+                  </Link>
+                </>
+              )}
             </p>
           )}
 
@@ -277,7 +301,7 @@ export function OpenRecording({
           )}
 
           {view.phase === "done" && view.result.usageNotice && (
-            <div className="mt-3">
+            <div className="mt-3" role="status" aria-live="polite">
               <p className="text-sm text-ink text-pretty">{view.result.usageNotice}</p>
               <Link
                 href={CHOOSE_PLAN_HREF}

@@ -45,5 +45,5 @@ export function clippingFeatureLines(tier: Exclude<ClippingTier, "trial">): stri
 /** One sentence about what the free trial includes for clipping. */
 export function trialClippingLine(): string {
   const a = CLIPPING_ALLOWANCES.trial;
-  return `The free trial includes ${span(a.transcriptionMinutes)} of video transcription (one recording up to ${span(a.maxRecordingMinutes)}) and ${a.suggestionRuns} clip suggestion runs.`;
+  return `The free trial includes ${span(a.transcriptionMinutes)} of video transcription (recordings up to ${span(a.maxRecordingMinutes)} long) and ${a.suggestionRuns} clip suggestion runs.`;
 }

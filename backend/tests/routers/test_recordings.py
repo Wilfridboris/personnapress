@@ -202,6 +202,7 @@ async def test_create_rejects_over_duration_limit(owner, db):
     too_long = DEFAULT_CLIPPING_LIMITS.max_recording_seconds + 1
     with (
         patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording_by_fingerprint", AsyncMock(return_value=None)),
         patch("app.services.subscription_service.get_clipping_tier", AsyncMock(return_value="agency")),
     ):
         with pytest.raises(HTTPException) as exc:
@@ -214,6 +215,79 @@ async def test_create_rejects_over_duration_limit(owner, db):
     # Story 31.11: plan-aware wording with an upgrade path.
     assert "4 hours" in error["message"] and "Agency plan" in error["message"]
     assert error["detail"] == {"plan": "agency", "max_recording_seconds": 14400, "upgrade_url": "/account#choose-plan"}
+
+
+@pytest.mark.asyncio
+async def test_create_holds_a_new_recording_to_the_plan_maximum(owner, db):
+    """Story 31.11: a starter plan takes 2 hours, below the 4 hour pipeline cap."""
+    from app.routers.recordings import create_recording
+
+    user_id, client = owner
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording_by_fingerprint", AsyncMock(return_value=None)),
+        patch("app.services.subscription_service.get_clipping_tier", AsyncMock(return_value="starter")),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await create_recording(client.id, _create_body(duration_seconds=3 * 3600), Response(), _user(user_id), db)
+    error = exc.value.detail["error"]
+    assert error["code"] == "DURATION_LIMIT" and "2 hours" in error["message"] and "Starter plan" in error["message"]
+    assert error["detail"]["max_recording_seconds"] == 7200
+
+
+@pytest.mark.asyncio
+async def test_create_reopens_an_existing_recording_longer_than_the_plan_now_allows(owner, db):
+    from app.routers.recordings import create_recording
+
+    user_id, client = owner
+    existing = _recording(client.id, user_id, status="audio_ready")
+    existing.duration_seconds = 3 * 3600
+    response = Response()
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording_by_fingerprint", AsyncMock(return_value=existing)),
+        patch("app.services.subscription_service.get_clipping_tier", AsyncMock(return_value="lapsed")),
+        patch(f"{R}.recording_usage_notice", AsyncMock(return_value="Choose a plan.")),
+    ):
+        res = await create_recording(
+            client.id, _create_body(duration_seconds=3 * 3600), response, _user(user_id), db
+        )
+    assert res.id == existing.id and response.status_code == 200 and res.usage_notice == "Choose a plan."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, expected", [("created", "Warn."), ("transcribing", None), ("transcribed", None)])
+async def test_create_attaches_the_usage_notice_only_when_transcription_is_still_ahead(owner, db, status, expected):
+    from app.routers.recordings import create_recording
+
+    user_id, client = owner
+    existing = _recording(client.id, user_id, status=status)
+    notice = AsyncMock(return_value="Warn.")
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording_by_fingerprint", AsyncMock(return_value=existing)),
+        patch(f"{R}.recording_usage_notice", notice),
+    ):
+        res = await create_recording(client.id, _create_body(), Response(), _user(user_id), db)
+    assert res.usage_notice == expected
+    assert notice.await_count == (1 if expected else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_usage_notice_never_breaks_create(owner, db):
+    from app.routers.recordings import create_recording
+
+    user_id, client = owner
+    db.refresh = AsyncMock()
+    with (
+        patch(f"{R}.get_client", AsyncMock(return_value=client)),
+        patch(f"{R}.get_recording_by_fingerprint", AsyncMock(return_value=None)),
+        patch(f"{R}.count_recordings", AsyncMock(return_value=0)),
+        patch("app.services.subscription_service.get_clipping_tier", AsyncMock(return_value="growth")),
+        patch(f"{R}.recording_usage_notice", AsyncMock(side_effect=RuntimeError("db"))),
+    ):
+        res = await create_recording(client.id, _create_body(), Response(), _user(user_id), db)
+    assert res.status == "created" and res.usage_notice is None
 
 
 @pytest.mark.asyncio

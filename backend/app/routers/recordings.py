@@ -23,6 +23,7 @@ Every route returns 404 for a Client or recording the caller does not own
 import asyncio
 import logging
 import uuid
+from dataclasses import replace
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
@@ -30,6 +31,7 @@ from fastapi import status as http_status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import CHOOSE_PLAN_PATH
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clients import get_client
@@ -59,13 +61,13 @@ from app.schemas.recording import (
     UploadTarget,
     UploadTargetsResponse,
 )
-from app.core.constants import CHOOSE_PLAN_PATH
 from app.services.clipping.clip_export import delete_recording_exports
 from app.services.clipping.usage_limits import duration_limit_message, recording_usage_notice
 from app.services.clipping_limits import (
     AUDIO_FORMATS,
     AUDIO_SAMPLE_RATE,
     MAX_RECORDINGS_PER_CLIENT,
+    DEFAULT_CLIPPING_LIMITS,
     ClippingLimits,
     get_clipping_limits,
 )
@@ -260,22 +262,26 @@ async def create_recording(
             status_code=422,
             detail=_error("NO_AUDIO_TRACK", "This recording has no sound, so it cannot be transcribed."),
         )
-    limits = await get_clipping_limits(db, user_id)
-    if body.duration_seconds > limits.max_recording_seconds:
-        raise HTTPException(
-            status_code=422,
-            detail=_error("DURATION_LIMIT", _duration_limit_message(limits), _duration_limit_detail(limits)),
-        )
     if body.fingerprint.split(":")[1] != str(body.byte_size):
         raise HTTPException(
             status_code=422,
             detail=_error("FINGERPRINT_MISMATCH", "The file details do not match. Select the file again."),
         )
 
+    # Story 31.11: a recording that already exists reopens whatever the plan
+    # says today (a downgrade or a failed plan lookup never locks out work
+    # that was accepted); only a new recording is held to the plan's maximum.
     existing = await get_recording_by_fingerprint(db, client.id, body.fingerprint)
     if existing is not None:
         response.status_code = http_status.HTTP_200_OK
         return await _with_usage_notice(db, user_id, existing)
+
+    limits = await get_clipping_limits(db, user_id)
+    if body.duration_seconds > limits.max_recording_seconds:
+        raise HTTPException(
+            status_code=422,
+            detail=_error("DURATION_LIMIT", _duration_limit_message(limits), _duration_limit_detail(limits)),
+        )
 
     if await count_recordings(db, client.id) >= MAX_RECORDINGS_PER_CLIENT:
         raise HTTPException(
@@ -306,10 +312,15 @@ async def create_recording(
     return await _with_usage_notice(db, user_id, recording)
 
 
+_NO_NOTICE_STATUSES = frozenset({SourceRecordingStatus.transcribed.value, SourceRecordingStatus.transcribing.value})
+
+
 async def _with_usage_notice(db: AsyncSession, user_id: uuid.UUID, recording: SourceRecording) -> RecordingResponse:
     """Story 31.11: warn (never block) when the recording needs more transcription than is left."""
     payload = _response(recording)
-    if recording.status == SourceRecordingStatus.transcribed.value:
+    # A finished or running transcription needs nothing more (a running one
+    # already holds its own reservation, which must not count against itself).
+    if recording.status in _NO_NOTICE_STATUSES:
         return payload
     try:
         payload.usage_notice = await recording_usage_notice(db, user_id, float(recording.duration_seconds))
@@ -344,7 +355,11 @@ def _validate_plan(plan: AudioUploadPlan, recording: SourceRecording, limits: Cl
         raise bad("AUDIO_PLAN_INVALID", "The prepared audio is longer than the recording.")
     if expected_start < recording.duration_seconds - DURATION_TOLERANCE_SECONDS:
         raise bad("AUDIO_PLAN_INVALID", "The prepared audio does not cover the whole recording.")
-    if expected_start > limits.max_recording_seconds + DURATION_TOLERANCE_SECONDS:
+    # The plan's maximum was checked when the recording was created; here only
+    # the pipeline's technical cap applies, so a later downgrade or a failed
+    # plan lookup never blocks finishing the upload of an accepted recording.
+    if expected_start > DEFAULT_CLIPPING_LIMITS.max_recording_seconds + DURATION_TOLERANCE_SECONDS:
+        limits = replace(limits, max_recording_seconds=DEFAULT_CLIPPING_LIMITS.max_recording_seconds)
         raise HTTPException(
             status_code=422,
             detail=_error("DURATION_LIMIT", _duration_limit_message(limits), _duration_limit_detail(limits)),

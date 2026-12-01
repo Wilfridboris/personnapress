@@ -38,7 +38,9 @@ function Allowance({
   summary,
   extra,
   state,
+  share,
 }: {
+  share: number;
   label: string;
   meterLabel: string;
   used: number;
@@ -57,7 +59,7 @@ function Allowance({
           aria-label={meterLabel}
           min={0}
           max={limit}
-          low={limit * 0.8}
+          low={limit * share}
           high={limit * 0.999}
           optimum={0}
           value={Math.min(used, limit)}
@@ -141,7 +143,7 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
           <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
             Clipping this month
           </h2>
-          <p role="status" aria-live="polite" className="mt-3 max-w-full truncate font-mono text-sm text-graphite">
+          <p role="status" aria-live="polite" className="mt-3 max-w-full font-mono text-sm text-pretty text-graphite">
             {line}
           </p>
 
@@ -172,6 +174,7 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
                 </p>
               )}
               <Allowance
+                share={share}
                 label="Transcription"
                 meterLabel="Transcription time used this month"
                 used={tHeld}
@@ -189,6 +192,7 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
                 }
               />
               <Allowance
+                share={share}
                 label="Clip suggestions"
                 meterLabel="Clip suggestion runs used this month"
                 used={s.used_runs}
@@ -214,6 +218,7 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
                       <li key={c.client_id ?? "deleted"} className="text-sm text-graphite">
                         <span className="font-medium text-ink">{c.client_name ?? "Deleted Clients"}</span>
                         {": "}
+                        {c.recordings} {c.recordings === 1 ? "recording" : "recordings"},{" "}
                         {formatMinutes(c.transcribed_seconds, true)} transcribed,{" "}
                         {c.suggestion_runs} suggestion {c.suggestion_runs === 1 ? "run" : "runs"}
                       </li>

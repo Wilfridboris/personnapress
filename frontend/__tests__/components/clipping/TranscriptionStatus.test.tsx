@@ -182,6 +182,40 @@ describe("TranscriptionStatus plan limits (Story 31.11)", () => {
     expect(link.className).toContain("min-h-11");
   });
 
+  it("does not repeat a reset date the message already gives, and offers no upgrade when the plan could not be read", async () => {
+    const dated = fakeApi({
+      start: vi.fn(async () =>
+        Promise.reject(
+          new APIError("Over. Your allowance resets on 1 January 2027.", "TRANSCRIPTION_LIMIT", 422, {
+            plan: "starter",
+            resets_on: "2027-01-01",
+          }),
+        ),
+      ),
+    });
+    const { unmount } = render(<TranscriptionStatus clientId="c1" recordingId="r1" api={dated} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    await screen.findByRole("alert");
+    expect(screen.getAllByText(/1 January 2027/)).toHaveLength(1);
+    unmount();
+
+    const unread = fakeApi({
+      start: vi.fn(async () =>
+        Promise.reject(
+          new APIError("We could not check your plan just now. Try again in a few minutes.", "TRANSCRIPTION_LIMIT", 422, {
+            plan: "unverified",
+            resets_on: null,
+          }),
+        ),
+      ),
+    });
+    render(<TranscriptionStatus clientId="c1" recordingId="r2" api={unread} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not check your plan");
+    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
+    expect(screen.queryByText(/resets on/)).toBeNull();
+  });
+
   it("never follows an off-site upgrade link and shows no link for other errors", async () => {
     const api = fakeApi({
       start: vi.fn(async () =>

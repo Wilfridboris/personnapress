@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.models import Job, TranscriptionUsage, utcnow
-from app.services.clipping_limits import get_clipping_limits
+from app.services.clipping_limits import ClippingLimits, get_clipping_limits
 
 
 def month_start(now: Optional[datetime] = None) -> date:
@@ -54,6 +54,8 @@ class TranscriptionAllowance:
     needed_seconds: float
     #: Seconds held by this user's transcriptions that are still running.
     reserved_seconds: float = 0.0
+    #: The plan limits the check used (the refusal message names the same plan).
+    limits: Optional[ClippingLimits] = None
 
     @property
     def remaining_seconds(self) -> Optional[float]:
@@ -81,6 +83,10 @@ async def reserved_seconds_in_flight(
     from app.services.clipping_limits import TRANSCRIPTION_STALE_MINUTES
 
     current = now or datetime.now(timezone.utc)
+    if current.tzinfo is not None:
+        current = current.astimezone(timezone.utc)
+    # A healthy run ends well inside this window (run bound 45 minutes plus at
+    # most 5 minutes pending), so the cutoff only drops runs that died.
     cutoff = current.replace(tzinfo=None) - timedelta(minutes=TRANSCRIPTION_STALE_MINUTES)
     result = await db.execute(
         select(Job.result).where(
@@ -142,6 +148,7 @@ async def check_transcription_allowance(
         limit_seconds=limit,
         needed_seconds=needed_seconds,
         reserved_seconds=reserved,
+        limits=limits,
     )
 
 

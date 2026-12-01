@@ -149,11 +149,16 @@ async def test_start_refusals_map_to_http(owner, db, code, status):
     with (
         patch(f"{R}.get_client", AsyncMock(return_value=client)),
         patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
-        patch(f"{R}.start_transcription", AsyncMock(side_effect=TranscriptionStartError(code, "Plain message."))),
+        patch(
+            f"{R}.start_transcription",
+            AsyncMock(side_effect=TranscriptionStartError(code, "Plain message.", {"resets_on": "2027-01-01"})),
+        ),
     ):
         with pytest.raises(HTTPException) as exc:
             await start_recording_transcription(client.id, rec.id, BackgroundTasks(), None, _user(user_id), db)
     assert exc.value.status_code == status and exc.value.detail["error"]["code"] == code
+    # Story 31.11: the refusal detail (reset date, upgrade link) reaches the client.
+    assert exc.value.detail["error"]["detail"] == {"resets_on": "2027-01-01"}
 
 
 async def test_status_reports_plain_failure_and_progress(owner, db):

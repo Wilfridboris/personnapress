@@ -32,7 +32,7 @@ describe("clipping allowances (Story 31.11)", () => {
       "20 AI clip suggestion runs per month",
     ]);
     expect(trialClippingLine()).toBe(
-      "The free trial includes 1 hour of video transcription (one recording up to 1 hour) and 3 clip suggestion runs.",
+      "The free trial includes 1 hour of video transcription (recordings up to 1 hour long) and 3 clip suggestion runs.",
     );
     const all = [trialClippingLine(), ...clippingFeatureLines("starter"), ...clippingFeatureLines("agency")].join(" ");
     expect(all).not.toMatch(/[—]|--|!/);

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, RotateCcw, Scissors } from "lucide-react";
 import { APIError } from "@/lib/api";
-import { CHOOSE_PLAN_HREF, formatResetDate, limitRefusal, type LimitRefusal } from "@/lib/clipping/usageApi";
+import { CHOOSE_PLAN_HREF, limitRefusal, resetSentence, type LimitRefusal } from "@/lib/clipping/usageApi";
 import {
   clipsApi,
   isSuggestionRunning,
@@ -110,7 +110,10 @@ export function ClipSuggestionStatus({
         if (isSuggestionRunning(next)) schedule(gen, pollMs);
       } catch {
         if (gen !== genRef.current) return;
-        if (!keepError) setError(LOAD_ERROR);
+        if (!keepError) {
+          setError(LOAD_ERROR);
+          setRefusal(null);
+        }
         // Keep following a run through a network blip, backing off up to 30 seconds.
         if (isSuggestionRunning(statusRef.current)) {
           failuresRef.current += 1;
@@ -176,6 +179,9 @@ export function ClipSuggestionStatus({
     running && status && status.windows_total > 1
       ? Math.round((status.windows_done / status.windows_total) * 100)
       : null;
+  // Story 31.11: a refusal decides the link (none when the plan could not be
+  // read); otherwise the at-limit line links to choosing a plan.
+  const planHref = error && refusal ? refusal.upgradeHref : atLimit && ready ? CHOOSE_PLAN_HREF : null;
   const startLabel = failed ? "Try again" : status?.job_status === "complete" ? "Find clips again" : "Find clips";
   const StartIcon = failed ? RotateCcw : Scissors;
 
@@ -236,21 +242,23 @@ export function ClipSuggestionStatus({
             </p>
           )}
 
-          {error && refusal?.resetsOn && (
-            <p className="mt-3 text-sm text-graphite">Your runs reset on {formatResetDate(refusal.resetsOn)}.</p>
+          {error && refusal && resetSentence(refusal, "Your runs reset on") && (
+            <p className="mt-3 text-sm text-graphite">{resetSentence(refusal, "Your runs reset on")}</p>
           )}
 
           {status && status.runs_limit != null && ready && (
             <p className="mt-3 text-sm text-pretty text-graphite">
               {atLimit
-                ? `You have used all ${status.runs_limit} clip suggestion runs on your plan this month.`
+                ? status.runs_limit === 0
+                  ? "Clip suggestions are not available on your account right now."
+                  : `You have used all ${status.runs_limit} clip suggestion ${status.runs_limit === 1 ? "run" : "runs"} on your plan this month.`
                 : `${status.runs_used} of ${status.runs_limit} suggestion runs used this month.`}
             </p>
           )}
 
-          {((error && refusal) || (atLimit && ready)) && (
+          {planHref && (
             <Link
-              href={refusal?.upgradeHref ?? CHOOSE_PLAN_HREF}
+              href={planHref}
               className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
             >
               Choose a plan

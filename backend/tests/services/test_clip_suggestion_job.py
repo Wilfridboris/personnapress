@@ -342,6 +342,8 @@ async def test_free_resumes_are_bounded_and_then_need_the_allowance():
         with pytest.raises(sj.SuggestionStartError) as exc:
             await sj.start_suggestions(db, rec, rec.user_id, llm=FakeLLM())
     assert exc.value.code == "SUGGESTION_LIMIT"
+    # Story 31.11: the refusal carries the upgrade path for the UI.
+    assert exc.value.detail["upgrade_url"] == "/account#choose-plan" and "plan" in exc.value.detail
     record.assert_not_awaited()
 
 

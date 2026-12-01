@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, FileText, RotateCcw } from "lucide-react";
 import { APIError } from "@/lib/api";
-import { formatResetDate, limitRefusal, type LimitRefusal } from "@/lib/clipping/usageApi";
+import { limitRefusal, resetSentence, type LimitRefusal } from "@/lib/clipping/usageApi";
 import {
   isTranscriptionRunning,
   transcriptionApi,
@@ -106,7 +106,10 @@ export function TranscriptionStatus({
         if (isTranscriptionRunning(next)) schedule(gen, pollMs, (g) => void pollRef.current(g));
       } catch {
         if (gen !== genRef.current) return;
-        if (!keepError) setError(LOAD_ERROR);
+        if (!keepError) {
+          setError(LOAD_ERROR);
+          setRefusal(null);
+        }
         // Keep following a run through a network blip, backing off up to 30 seconds.
         if (isTranscriptionRunning(statusRef.current)) {
           failuresRef.current += 1;
@@ -227,16 +230,18 @@ export function TranscriptionStatus({
 
           {error && refusal && (
             <div className="mt-3">
-              {refusal.resetsOn && (
-                <p className="text-sm text-graphite">Your allowance resets on {formatResetDate(refusal.resetsOn)}.</p>
+              {resetSentence(refusal, "Your allowance resets on") && (
+                <p className="text-sm text-graphite">{resetSentence(refusal, "Your allowance resets on")}</p>
               )}
-              <Link
-                href={refusal.upgradeHref}
-                className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
-              >
-                Choose a plan
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </Link>
+              {refusal.upgradeHref && (
+                <Link
+                  href={refusal.upgradeHref}
+                  className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
+                >
+                  Choose a plan
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </Link>
+              )}
             </div>
           )}
 

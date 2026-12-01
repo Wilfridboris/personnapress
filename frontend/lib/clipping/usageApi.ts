@@ -92,8 +92,12 @@ export interface LimitRefusal {
   code: "TRANSCRIPTION_LIMIT" | "SUGGESTION_LIMIT" | "DURATION_LIMIT";
   /** The server's plain message: limit, usage, reset and what to do. */
   message: string;
+  /** Null for a lapsed or unread plan (waiting for the reset would not help). */
   resetsOn: string | null;
-  upgradeHref: string;
+  /** The plan the server checked (`detail.plan`), when it said. */
+  plan: string | null;
+  /** Null when the plan could not be read (a temporary failure: try again, no upgrade). */
+  upgradeHref: string | null;
 }
 
 const LIMIT_CODES = new Set(["TRANSCRIPTION_LIMIT", "SUGGESTION_LIMIT", "DURATION_LIMIT"]);
@@ -106,10 +110,19 @@ export function limitRefusal(err: unknown): LimitRefusal | null {
   // Only a same-site path is followed; anything else falls back to the plan picker.
   const raw = detail.upgrade_url;
   const url = typeof raw === "string" && /^\/(?![/\\])/.test(raw) ? raw : CHOOSE_PLAN_HREF;
+  const plan = typeof detail.plan === "string" ? detail.plan : null;
   return {
     code: err.code as LimitRefusal["code"],
     message: err.message,
     resetsOn: resets,
-    upgradeHref: url,
+    plan,
+    upgradeHref: plan === "unverified" ? null : url,
   };
+}
+
+/** The reset sentence, unless the server's message already says the date. */
+export function resetSentence(refusal: LimitRefusal, lead: string): string | null {
+  if (!refusal.resetsOn) return null;
+  const date = formatResetDate(refusal.resetsOn);
+  return refusal.message.includes(date) ? null : `${lead} ${date}.`;
 }

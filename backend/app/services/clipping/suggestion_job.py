@@ -71,6 +71,7 @@ from app.services.clipping.suggestion_windows import (
     plan_windows,
     transcript_lines,
 )
+from app.services.clipping.usage_limits import suggestion_limit_detail, suggestion_limit_message
 from app.services.clipping_limits import (
     CLIP_MAX_SECONDS,
     CLIP_MIN_SECONDS,
@@ -87,10 +88,9 @@ from app.services.clipping_limits import (
     SUGGESTION_STALE_MINUTES,
     SUGGESTION_WINDOW_OVERLAP_SECONDS,
     SUGGESTION_WINDOW_TOKENS,
+    get_clipping_limits,
 )
 from app.services.transcription.store import StoredTranscript
-from app.services.clipping.usage_limits import suggestion_limit_detail, suggestion_limit_message
-from app.services.clipping_limits import get_clipping_limits
 
 logger = logging.getLogger(__name__)
 
@@ -123,9 +123,6 @@ def plain_failure_message(code: Optional[str]) -> Optional[str]:
 RESUMABLE_FAILURES = frozenset({"provider_unavailable", "timed_out", "interrupted", "internal"})
 #: Resuming retries in a row that are not counted as new runs.
 FREE_RETRIES = 3
-LIMIT_MESSAGE = (
-    "You have used this month's clip suggestions. Make clips from the transcript, or wait until next month."
-)
 
 
 class SuggestionStartError(Exception):
@@ -283,7 +280,7 @@ async def start_suggestions(
         await lock_user_allowance(db, user_id)  # parallel starts cannot both pass the check
         allowance = await check_suggestion_allowance(db, user_id)
         if not allowance.allowed:
-            limits = await get_clipping_limits(db, user_id)
+            limits = allowance.limits or await get_clipping_limits(db, user_id)
             raise SuggestionStartError(
                 "SUGGESTION_LIMIT",
                 suggestion_limit_message(limits, allowance.used_runs),

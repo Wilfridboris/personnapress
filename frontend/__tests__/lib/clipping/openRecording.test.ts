@@ -342,7 +342,6 @@ describe("openRecording", () => {
   it.each([
     [{ hasAudio: false }, "no_audio_track"],
     [{ audioDecodable: false }, "cannot_decode"],
-    [{ duration: 5 * 3600 }, "too_long"],
   ])("rejects %o before anything is created", async (over, code) => {
     const api = fakeApi();
     await expect(
@@ -350,6 +349,32 @@ describe("openRecording", () => {
     ).rejects.toMatchObject({ code });
     expect(api.match).not.toHaveBeenCalled();
     expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a new recording over the plan maximum without creating it", async () => {
+    const api = fakeApi();
+    await expect(
+      openRecording({ file, clientId: "c1", worker: runner(probe({ duration: 5 * 3600 })), api, fingerprint }),
+    ).rejects.toMatchObject({ code: "too_long" });
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("reopens a recording accepted before a plan change, even over today's maximum (Story 31.11)", async () => {
+    const existing = recording({ id: "old", status: "audio_ready", duration_seconds: 5 * 3600 });
+    const api = fakeApi({ match: vi.fn(async () => ({ recording: existing, same_name: [] })) });
+    const result = await openRecording({
+      file, clientId: "c1", worker: runner(probe({ duration: 5 * 3600 })), api, fingerprint,
+    });
+    expect(result.reopened).toBe(true);
+    expect(result.recording.id).toBe("old");
+    expect(api.match).toHaveBeenCalledTimes(1);
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
+  it("passes the server's usage warning through from create", async () => {
+    const api = fakeApi({ create: vi.fn(async () => ({ ...recording(), usage_notice: "Not enough left." })) });
+    const result = await openRecording({ file, clientId: "c1", worker: runner(), api, fingerprint, put: async () => {} });
+    expect(result.usageNotice).toBe("Not enough left.");
   });
 
   it("abandons the recording on cancel during extraction", async () => {

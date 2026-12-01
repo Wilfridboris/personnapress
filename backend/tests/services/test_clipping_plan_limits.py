@@ -62,11 +62,14 @@ def test_config_matches_the_shared_fixture_the_frontend_lists():
         assert {k: plan[k] for k in row} == row, tier
 
 
-def test_allowances_scale_with_price_and_never_lose_money_on_transcription():
+def test_allowances_scale_with_price_and_never_lose_money():
     price = {"starter": 29, "growth": 49, "agency": 149}
+    worst_run_usd = 0.58  # 6 windows of 12k input and up to 4k output tokens
     for tier, usd in price.items():
         cost = CLIPPING_PLAN_LIMITS[tier]["transcription_minutes"] * 0.006
         assert cost < usd * 0.15, tier
+        worst = cost + CLIPPING_PLAN_LIMITS[tier]["suggestion_runs"] * worst_run_usd
+        assert worst < usd * 0.5, tier
     order = ["trial", "starter", "growth", "agency"]
     minutes = [CLIPPING_PLAN_LIMITS[t]["transcription_minutes"] for t in order]
     assert minutes == sorted(minutes) and minutes[0] > 0  # a trial gets a taste
@@ -82,6 +85,8 @@ def test_limits_for_tier_converts_and_fails_closed_for_unknown_keys():
     assert growth.monthly_cloud_export_seconds is None
     trial = clipping_limits_for_tier("trial")
     assert trial.max_recording_seconds == 3600 and trial.monthly_transcription_seconds == 3600
+    with patch.dict(CLIPPING_PLAN_LIMITS, {"open": {**CLIPPING_PLAN_LIMITS["agency"], "max_recording_minutes": None}}):
+        assert clipping_limits_for_tier("open").max_recording_seconds == DEFAULT_CLIPPING_LIMITS.max_recording_seconds
     nope = clipping_limits_for_tier("platinum")
     assert nope.plan_key == "unverified" and nope.monthly_transcription_seconds == 0 and nope.monthly_suggestion_runs == 0
     # Never above the technical cap of the audio pipeline.
@@ -103,12 +108,14 @@ def test_limits_for_tier_converts_and_fails_closed_for_unknown_keys():
         (_sub("active", None), "starter"),
         (_sub("trialing", "growth", datetime(2026, 12, 20)), "trial"),
         (_sub("trialing", "growth", datetime(2026, 12, 10)), "lapsed"),
-        (_sub("trialing", "growth", None), "trial"),
+        (_sub("trialing", "growth", None), "lapsed"),  # fail closed: a trial must end
         (_sub("trial_expired", "growth"), "lapsed"),
         (_sub("canceled", "agency"), "lapsed"),
         (_sub("expired", "agency"), "lapsed"),
         (_sub("unpaid", "agency"), "lapsed"),
         (_sub("incomplete_expired", "agency"), "lapsed"),
+        (_sub("incomplete", "agency"), "lapsed"),
+        (_sub("paused", "growth"), "lapsed"),
         (_sub("past_due", "agency"), "starter"),
     ],
 )
@@ -199,6 +206,42 @@ async def test_reservation_query_counts_only_active_recent_transcription_jobs():
     cutoff = (NOW - timedelta(minutes=TRANSCRIPTION_STALE_MINUTES)).replace(tzinfo=None)
     assert cutoff.isoformat(sep=" ") in sql
     assert str(uid).replace("-", "") in sql.replace("-", "")
+
+
+@pytest.mark.asyncio
+async def test_reservation_cutoff_converts_a_non_utc_now_and_outlasts_a_healthy_run():
+    from app.services.clipping_limits import TRANSCRIPTION_JOB_TIMEOUT_SECONDS, TRANSCRIPTION_LOST_PENDING_MINUTES
+
+    # A healthy run (pending at most 5 minutes, then at most 45) ends inside the window.
+    assert TRANSCRIPTION_JOB_TIMEOUT_SECONDS / 60 + TRANSCRIPTION_LOST_PENDING_MINUTES < TRANSCRIPTION_STALE_MINUTES
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = []
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=result)
+    paris = timezone(timedelta(hours=1))
+    await usage.reserved_seconds_in_flight(db, uuid.uuid4(), now=NOW.astimezone(paris))
+    cutoff = (NOW - timedelta(minutes=TRANSCRIPTION_STALE_MINUTES)).replace(tzinfo=None)
+    assert cutoff.isoformat(sep=" ") in _sql(db.execute.await_args.args[0])
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_names_the_plan_the_check_used_without_a_second_lookup():
+    from app.services.transcription import job as job_mod
+    from tests.services.test_transcription_job import FakeProvider, FakeSession, _recording
+
+    rec = _recording(status="audio_ready")
+    limits = clipping_limits_for_tier("starter")
+    second = AsyncMock(return_value=clipping_limits_for_tier("agency"))
+    allowance = TranscriptionAllowance(False, 18_000.0, 18_000, 600.0, limits=limits)
+    with (
+        patch.object(job_mod, "lock_user_allowance", AsyncMock()),
+        patch.object(job_mod, "check_transcription_allowance", AsyncMock(return_value=allowance)),
+        patch.object(job_mod, "get_clipping_limits", second),
+    ):
+        with pytest.raises(job_mod.TranscriptionStartError) as exc:
+            await job_mod.start_transcription(FakeSession(rec), rec, rec.user_id, provider=FakeProvider())
+    assert "Starter plan" in exc.value.message and exc.value.detail["plan"] == "starter"
+    second.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -332,6 +375,15 @@ def test_suggestion_and_lapsed_and_duration_messages():
     lapsed = ul.transcription_limit_message(clipping_limits_for_tier("lapsed"), TranscriptionAllowance(False, 0, 0, 60))
     _clean(lapsed)
     assert "not active" in lapsed and "Choose a plan" in lapsed
+    # No reset date for a lapsed or unread plan: waiting would not help.
+    for key in ("lapsed", "unverified"):
+        limits = clipping_limits_for_tier(key)
+        assert ul.transcription_limit_detail(limits, TranscriptionAllowance(False, 0, 0, 60))["resets_on"] is None
+        assert ul.suggestion_limit_detail(limits, 0)["resets_on"] is None
+    assert ul.suggestion_limit_detail(clipping_limits_for_tier("growth"), 3, now=NOW)["resets_on"] == "2027-01-01"
+    unread = ul.duration_limit_message(clipping_limits_for_tier("unverified"))
+    _clean(unread)
+    assert "could not check your plan" in unread and "Try again" in unread
     duration = ul.duration_limit_message(clipping_limits_for_tier("trial"))
     _clean(duration)
     assert "1 hour" in duration and "free trial" in duration
@@ -357,6 +409,11 @@ async def test_recording_notice_warns_without_blocking():
         notice = await ul.recording_usage_notice(AsyncMock(), uid, 30 * 60.0, now=NOW)
     _clean(notice)
     assert "20 minutes" in notice and "30 minutes" in notice and "1 January 2027" in notice
+    for key, words in (("lapsed", "not active"), ("unverified", "could not check your plan")):
+        with patch.object(ul, "get_clipping_limits", AsyncMock(return_value=clipping_limits_for_tier(key))):
+            text = await ul.recording_usage_notice(AsyncMock(), uid, 60.0, now=NOW)
+        _clean(text)
+        assert words in text and "did not start" not in text
 
 
 # ── Suggestion cap ────────────────────────────────────────────────────────────
@@ -432,10 +489,12 @@ async def test_usage_route_requires_a_valid_session_and_is_scoped_to_the_user():
 
 
 def test_usage_route_is_mounted_behind_auth():
+    from app.core.dependencies import get_current_user
     from app.main import app
 
-    paths = {getattr(r, "path", "") for r in app.routes}
-    assert any(p.endswith("/clipping/usage") for p in paths)
+    (route,) = [r for r in app.routes if getattr(r, "path", "").endswith("/clipping/usage")]
+    calls = {d.call for d in route.dependant.dependencies}
+    assert get_current_user in calls
 
 
 # ── Migration ─────────────────────────────────────────────────────────────────
@@ -454,6 +513,9 @@ def test_usage_key_migration_merges_duplicates_and_keeps_data():
     assert "SUM(seconds)" in update and "SUM(recordings)" in update and "HAVING COUNT(*) > 1" in update
     assert "DISTINCT ON (user_id, month)" in update and "client_id IS NULL" in update
     assert "DELETE FROM transcription_usage" in delete and "t.id <> k.id" in delete
+    # The kept row is chosen by id alone, so the DELETE keeps the row the UPDATE summed into.
+    assert "ORDER BY user_id, month, id ASC" in update and "ORDER BY user_id, month, id ASC" in delete
+    assert "updated_at ASC" not in update + delete
     runs_update, _ = mig.merge_null_rows_sql("clip_suggestion_usage", ("runs",))
     assert "SUM(runs)" in runs_update
 
