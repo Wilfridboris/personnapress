@@ -1825,3 +1825,13 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - Review (31.12): the library lists clip counts per recording, not each clip; individual clips with their status are listed on the recording page (desktop editor). On a phone only the counts and the transcript are visible. Revisit if users ask for a read-only clip list on phones. Severity low.
 - Review (31.12): the feature page JSON-LD offer is price 0 with the 14-day trial, as on the other feature pages; an `AggregateOffer` with the plan range would be more exact across all of them. Severity low.
 
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-jsonb-double-encoding.md`
+  summary: A format drafting job that writes 0 rows still completes, and the UI then promises a draft that does not exist.
+  evidence: `run_format_generation` treats 0 rows as "superseded" without checking that the leg was really filled or switched, which is why the double-encoding defect was invisible.
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-jsonb-double-encoding.md`
+  summary: The Campaigns page shows "No campaigns yet" before the active Client has loaded.
+  evidence: `useCampaigns` is disabled until `activeClientId` is set and `CampaignList` shows the empty state on `!isLoading` (false for a disabled query); seen twice in the local app with one campaign present, which appeared moments later.
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-jsonb-double-encoding.md`
+  summary: No CI job runs the backend tests, including the Postgres repository tests.
+  evidence: `.github/workflows` holds only `frontend-deploy.yml`; nothing automated sets `TEST_POSTGRES_URL`.

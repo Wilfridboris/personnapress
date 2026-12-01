@@ -1,4 +1,3 @@
-import json
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -10,6 +9,36 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, PostFormat, PublishedPost, utcnow
+
+
+def _storable(value):
+    """A copy of ``value`` whose strings Postgres accepts inside jsonb.
+
+    jsonb refuses U+0000 and unpaired surrogates. Text from a platform or an
+    exception can contain either, and losing the publish record because of it
+    is worse than losing the character: NUL is dropped and an unpaired
+    surrogate becomes U+FFFD. Dict keys are cleaned too.
+    """
+    if isinstance(value, str):
+        cleaned = value.replace("\x00", "")
+        return cleaned.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    if isinstance(value, dict):
+        return {_storable(key): _storable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_storable(item) for item in value]
+    return value
+
+
+def _as_jsonb(value: dict | list):
+    """``value`` as a JSONB expression, for comparisons and ``jsonb_set``.
+
+    Takes the Python dict or list itself, never ``json.dumps(value)``: the JSONB
+    type serializes its bound value, so a pre-serialized string is encoded twice
+    and Postgres stores a JSON string instead of an object or array.
+    """
+    if not isinstance(value, (dict, list)):
+        raise TypeError(f"expected a dict or list, got {type(value).__name__}")
+    return sa.cast(_storable(value), JSONB)
 
 
 async def upsert_campaign_post(
@@ -110,7 +139,7 @@ async def update_campaign_post_content_if_empty(
             CampaignPost.post_format == post_format,
             sa.or_(
                 CampaignPost.content.is_(None),
-                CampaignPost.content == sa.cast(json.dumps({}), JSONB),
+                CampaignPost.content == _as_jsonb({}),
             ),
         )
         .values(content=content, status=status, updated_at=utcnow())
@@ -315,8 +344,8 @@ async def set_publish_progress(
     never re-assigned). ``updated_at`` is bumped to ``utcnow()``.
 
     ``progress`` is the full ordered list of ``{step, ref, done_at}`` records;
-    it is serialized to a JSON string and cast to ``jsonb`` so the value is a
-    real JSON array, not a Postgres text scalar.
+    it is bound as JSONB directly (see ``_as_jsonb``), so it is encoded once and
+    stored as a JSON array, not a JSON string.
 
     When ``commit`` is True (the default) the statement is executed and
     committed, rolling back on error. When ``commit`` is False the statement is
@@ -334,7 +363,7 @@ async def set_publish_progress(
             meta=sa.func.jsonb_set(
                 sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
                 text("'{publish_progress}'"),
-                sa.cast(json.dumps(progress), JSONB),
+                _as_jsonb(progress),
             ),
             updated_at=utcnow(),
         )
@@ -384,7 +413,7 @@ async def set_publish_failure(
             meta=sa.func.jsonb_set(
                 sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
                 text("'{publish_failure}'"),
-                sa.cast(json.dumps(failure), JSONB),
+                _as_jsonb(failure),
             ),
             updated_at=utcnow(),
         )
@@ -505,7 +534,7 @@ async def acquire_publish_claim(
             meta=sa.func.jsonb_set(
                 sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
                 text("'{publish_claim}'"),
-                sa.cast(json.dumps(claim), JSONB),
+                _as_jsonb(claim),
             ),
             updated_at=utcnow(),
         )
@@ -562,7 +591,7 @@ async def set_publish_attempt(
             meta=sa.func.jsonb_set(
                 sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
                 text("'{publish_attempt}'"),
-                sa.cast(json.dumps(attempt), JSONB),
+                _as_jsonb(attempt),
             ),
             updated_at=utcnow(),
         )
@@ -632,7 +661,7 @@ async def set_publish_meta(
                 sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
                 # The path is a bound text[] parameter, never interpolated SQL.
                 sa.func.string_to_array(sa.bindparam("meta_key", key, type_=sa.Text), ","),
-                sa.cast(json.dumps(value), JSONB),
+                _as_jsonb(value),
             ),
             updated_at=utcnow(),
         )

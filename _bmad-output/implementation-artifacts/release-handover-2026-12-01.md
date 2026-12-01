@@ -47,9 +47,23 @@ In order: `9b124bc58957`, `be4ddcd305bd`, `cbaea88e6e0c` (Epic 27), `a7c2e9d41f3
 
 After `alembic upgrade head`: run `alembic check`; it must propose no drops and no `post_metrics` index changes. Confirm `apscheduler_jobs` exists.
 
+REQUIRED before every release: run the campaign post repository tests on a real PostgreSQL database. Nothing else in the suite sees how JSONB values are stored, and no CI job runs them. Use a local database with the migrations applied (any other host is refused) and stop the local backend first: its recovery sweep works on the same rows. In PowerShell, from `backend`:
+
+```
+$env:TEST_POSTGRES_URL = "postgresql+asyncpg://<user>:<password>@127.0.0.1:54322/postgres"
+.venv\Scripts\python -m pytest -q tests/db/test_campaign_posts_postgres.py
+Remove-Item Env:TEST_POSTGRES_URL
+```
+
+Expected: 41 passed, none skipped. A skipped test means the variable was not set.
+
 ## 4. First things to check on staging (highest risk first)
 
-1. **Thread and poll drafts are saved.** The "write only if still empty" database update used by Epic 27 thread and poll drafting may never match on a real database (the same pattern was found broken and fixed in the clip Campaign code). Select Thread or Poll for X on a campaign and confirm the draft appears and survives a reload.
+1. **Thread, Poll and LinkedIn Document drafts are saved, and publish records work.** Draft saving was broken, is fixed, and was checked locally on 2026-12-01 (section 10, finding 2). The publish records had the same defect and have not been checked with a real publish. On staging:
+   - Select Thread for X, Poll for X and Document for LinkedIn. Each draft appears and survives a reload; the Document shows its rendered PDF.
+   - Resume after interruption: restart the API part way through a multi-step publish (an X thread, or a video while it is processing). The publish continues from the last recorded step and finishes; if the interrupted post call has an unknown outcome it stops and asks instead of reposting (section 7).
+   - Claim expiry: after an interrupted run, a second run is refused while the claim is valid, and takes over once it has expired.
+   - No duplicate post: after the resume and the takeover, the platform shows each post exactly once.
 2. **Video upload to real storage.** Upload a 30 to 60 second 9:16 MP4 in a campaign; reload mid-upload and confirm it resumes; confirm it becomes ready and shows the per-platform fit list.
 3. **Upload overwrite probe.** With the old upload token, attempt a resumable upload with `x-upsert: true` onto the confirmed object. It must be refused.
 4. **One pull format and one push format.** Publish the video as an Instagram Reel and as an X video. Watch the status line, confirm both permalinks open, the campaign reads published, and the job is complete. Record processing times.
@@ -138,15 +152,20 @@ In a second terminal: `npm --prefix frontend run dev`, then open `http://localho
 ### Findings from the first run on a real database
 
 1. All migrations apply on PostgreSQL 17 and `alembic check` reports no drift. Two older migrations (`4317d2f4b9b7`, `5c08a8909153`) failed on a fresh database because they dropped the `apscheduler_jobs` table unconditionally; both now use `DROP ... IF EXISTS`. Backfill migrations ran on an empty database only, so their data handling is still unproven.
-2. CONFIRMED DEFECT, NOT FIXED: selecting Thread for the X post runs the `format_generation` job to `complete`, but `campaign_posts.content` stays `{}`. The UI says "Thread content is drafted automatically" and shows no draft. Suspected cause: the guarded update `update_campaign_post_content_if_empty` compares against a doubly encoded JSON value and never matches (the same pattern was found and fixed in the clip Campaign code in Story 31.10). Polls and the LinkedIn document very likely share it. Fix this first.
+2. FIXED (2026-12-01, `spec-fix-jsonb-double-encoding.md`): selecting Thread for the X post ran the `format_generation` job to `complete`, but `campaign_posts.content` stayed `{}`. Six statements in `backend/app/db/repositories/campaign_posts.py` encoded their JSONB value twice, so Postgres received a JSON string instead of an object or array.
+   - Wider impact: Thread, Poll and LinkedIn Document drafts were never saved, and every publish record in `meta` was stored as text the publisher could not read: `publish_progress`, `publish_failure`, `publish_claim`, `publish_attempt`, `publish_continuation`, `publish_checkpoint`, `publish_timeout`. Recorded steps were not recognised on resume, a claim could not be renewed, released or taken over after expiry, the continuation sweep found nothing, and the stranded leg sweep failed.
+   - The value is now encoded once, in one helper (`_as_jsonb`). No data repair is needed: the branch was never deployed and `main` has none of this code.
+   - Checked on the local app against local Postgres and Storage: X Poll, X Thread and LinkedIn Document (PDF rendered) are drafted and survive a reload. Nothing was published.
+   - Text recorded in `meta` is cleaned before it is stored, because PostgreSQL refuses NUL and unpaired surrogates in JSONB: NUL is dropped and an unpaired surrogate becomes U+FFFD. The helper raises `TypeError` for anything but a dict or list.
+   - Tests: `tests/db/test_campaign_posts_postgres.py` (real database, opt-in; command in section 3) has 41 passed, none skipped. On the old code 28 of them fail. `tests/db/test_campaign_posts_jsonb_encoding.py` (every run, no database) has 39 passed; on the old code 26 fail. Full backend suite without a database: 3713 passed, 31 skipped, 0 failed.
 3. The onboarding voice preview shows the model's preamble ("Here's the rewritten version in that voice:") as part of the sample. Strip it.
 4. The recovery sweep's new SQL (`recover_publish_continuations`) runs without error on Postgres.
 5. Onboarding, voice ingestion and campaign generation work end to end against the real AI provider.
 
 ### Not done yet (in order)
 
-1. Fix finding 2, then finding 3.
-2. Walk the rest of section 4 and section 5 locally: video upload to local Storage (resume, overwrite probe), poll and document drafting, scheduled publish validation, deletion; then the clipping studio with a real recording (transcription, suggestions, trim, pause removal, reframe on a real face, captions, export, Create Campaign).
+1. Fix finding 3 (finding 2 is fixed).
+2. Walk the rest of section 4 and section 5 locally: video upload to local Storage (resume, overwrite probe), scheduled publish validation, deletion; then the clipping studio with a real recording (transcription, suggestions, trim, pause removal, reframe on a real face, captions, export, Create Campaign).
 3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
    - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.
    - Local Supabase uses its well-known default keys and this CLI version offers no supported way to change them. Before exposing it: restrict the storage hostname so that only public file reads are open to the internet and everything else is limited to the owner's IP.
