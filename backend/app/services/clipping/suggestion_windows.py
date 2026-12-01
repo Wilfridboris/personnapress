@@ -1,9 +1,10 @@
 """Timed transcript lines and overlapping windows for clip suggestions (Story 31.4).
 
 The LLM sees the transcript as lines ``[12.40-18.95] text`` (source seconds),
-one per Whisper segment. Segments longer than :data:`MAX_LINE_SECONDS` (or a
-transcript without segments) are cut into word groups so the model always has
-fine enough times to copy.
+one per sentence (one per Whisper segment when the words carry no punctuation),
+so the times the model copies are sentence edges. Lines longer than
+:data:`MAX_LINE_SECONDS` are cut into word groups so the model always has fine
+enough times to copy.
 
 A transcript larger than one window's token budget is split into windows of
 whole lines; consecutive windows share at least ``overlap_seconds`` of
@@ -17,6 +18,7 @@ import hashlib
 import math
 from dataclasses import dataclass
 
+from app.services.clipping.sentences import sentence_last_words
 from app.services.transcription.store import StoredTranscript
 
 #: Longest line shown to the model, in seconds.
@@ -71,21 +73,16 @@ def _word_lines(t: StoredTranscript, lo: int, hi: int) -> list[TranscriptLine]:
 
 def transcript_lines(t: StoredTranscript) -> list[TranscriptLine]:
     """Timed lines in order; empty-text lines are skipped."""
-    n = len(t)
-    if not t.segments:
-        lines = _word_lines(t, 0, n)
-    else:
-        segs = t.segments
-        # Words before the first segment (if any) still reach the model.
-        lines = _word_lines(t, 0, max(0, min(n, segs[0].first_word)))
-        for k, seg in enumerate(segs):
-            lo = max(0, min(n, seg.first_word))
-            hi = max(lo, min(n, segs[k + 1].first_word if k + 1 < len(segs) else n))
-            if hi > lo and t.ends[hi - 1] - t.starts[lo] > MAX_LINE_SECONDS:
-                lines.extend(_word_lines(t, lo, hi))
-            elif hi > lo:
-                # Times from the words, so a line never claims silence it does not hold.
-                lines.append(TranscriptLine(t.starts[lo], t.ends[hi - 1], (seg.text or " ".join(t.text[lo:hi])).strip()))
+    lines: list[TranscriptLine] = []
+    lo = 0
+    for last in sorted(sentence_last_words(t)):
+        hi = last + 1
+        if t.ends[last] - t.starts[lo] > MAX_LINE_SECONDS:
+            lines.extend(_word_lines(t, lo, hi))
+        else:
+            # Times from the words, so a line never claims silence it does not hold.
+            lines.append(TranscriptLine(t.starts[lo], t.ends[last], " ".join(t.text[lo:hi]).strip()))
+        lo = hi
     return [line for line in lines if line.text]
 
 

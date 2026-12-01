@@ -1534,7 +1534,7 @@ WHAT MAKES A GOOD CLIP
 - It is one complete thought: a story, an insight, an answer, a strong opinion, or a practical tip, with a clear ending.
 - Its first sentence grabs attention on its own: a bold claim, a question, or a surprising fact.
 - It makes sense to someone who has not seen the rest of the recording. Skip moments that depend on earlier context, such as "as I said" or "going back to that".
-- It lasts between {min_seconds} and {max_seconds} seconds.
+- It lasts between {min_seconds} and {max_seconds} seconds. Subtract start from end for every clip before you answer. When the strongest lines alone are shorter than {min_seconds} seconds, include the lines before or after them that belong to the same thought.
 - Clips never overlap each other.
 
 TIMES

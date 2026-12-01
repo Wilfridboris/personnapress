@@ -48,6 +48,7 @@ from app.integrations.generation_prompts import (
     build_clip_voice_note,
     build_clip_suggestion_repair_prompt,
 )
+from app.services.clipping.sentences import sentence_last_words
 from app.services.clipping.suggestion_llm import SuggestionLLM, get_suggestion_llm
 from app.services.clipping.suggestion_usage import (
     check_suggestion_allowance,
@@ -59,7 +60,6 @@ from app.services.clipping.suggestion_validation import (
     TITLE_MAX_CHARS,
     Candidate,
     ReplyFormatError,
-    segment_last_words,
     parse_reply,
     select_candidates,
     snap_candidate,
@@ -97,7 +97,7 @@ logger = logging.getLogger(__name__)
 JOB_TYPE = "clip_suggestion"
 ACTIVE_JOB_STATUSES = ("pending", "in_progress")
 #: Bump when prompts or validation change in a way that makes stored window results stale.
-PLAN_VERSION = 1
+PLAN_VERSION = 2
 
 #: Plain-language failure reasons (stored code -> message shown to the user).
 FAILURE_MESSAGES: dict[str, str] = {
@@ -322,7 +322,7 @@ async def suggest_window(
     llm: SuggestionLLM,
     brand_voice_profile: Optional[dict],
     *,
-    segment_ends: Optional[set[int]] = None,
+    sentence_ends: Optional[set[int]] = None,
 ) -> list[dict]:
     """Ask for one window's candidates and validate them. Raises :class:`WindowFailure` on provider errors."""
     prompt = build_clip_suggestion_prompt(
@@ -351,7 +351,7 @@ async def suggest_window(
     if dropped:
         reasons["schema"] += dropped
     candidates: list[Candidate] = []
-    seg_ends = segment_ends if segment_ends is not None else segment_last_words(transcript)
+    ends = sentence_ends if sentence_ends is not None else sentence_last_words(transcript)
     for item in items:
         candidate, why = snap_candidate(
             transcript,
@@ -362,7 +362,7 @@ async def suggest_window(
             max_seconds=CLIP_MAX_SECONDS,
             extend_seconds=CLIP_SENTENCE_EXTEND_SECONDS,
             window=window.index,
-            segment_ends=seg_ends,
+            sentence_ends=ends,
         )
         if candidate is None:
             reasons[why or "invalid"] += 1
@@ -504,14 +504,14 @@ async def _run_windows(
     lock = asyncio.Lock()
     semaphore = asyncio.Semaphore(SUGGESTION_CONCURRENCY)
     stop = asyncio.Event()
-    seg_ends = segment_last_words(transcript)
+    sentence_ends = sentence_last_words(transcript)
 
     async def one(window: SuggestionWindow) -> None:
         async with semaphore:
             if stop.is_set():
                 return
             try:
-                candidates = await suggest_window(window, transcript, llm, bvp, segment_ends=seg_ends)
+                candidates = await suggest_window(window, transcript, llm, bvp, sentence_ends=sentence_ends)
             except WindowFailure:
                 stop.set()  # start no more windows; running ones finish and are kept
                 raise

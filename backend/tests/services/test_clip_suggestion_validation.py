@@ -10,6 +10,7 @@ from app.integrations.generation_prompts import (
     build_clip_suggestion_repair_prompt,
     build_clip_voice_note,
 )
+from app.services.clipping.sentences import sentence_last_words
 from app.services.clipping.suggestion_validation import (
     Candidate,
     RawCandidate,
@@ -62,7 +63,7 @@ SNAP = dict(min_seconds=15.0, max_seconds=90.0, extend_seconds=4.0)
 # ── Lines and windows ────────────────────────────────────────────────────────
 
 
-def test_lines_follow_segments_with_word_times():
+def test_lines_follow_sentences_with_word_times():
     t = make_transcript(3)
     lines = transcript_lines(t)
     assert len(lines) == 3
@@ -222,6 +223,173 @@ def test_score_title_and_hook_are_normalised():
     assert c.score == 88
     assert c.title.startswith("w0x0")  # empty title falls back to the clip's first words
     assert c.hook is None and c.reason == "Works well."
+
+
+SPOKEN = (
+    "Welcome back to the show. Today I want to talk about the biggest mistake I made when I started my company. "
+    "I hired too fast. In our first year we went from three people to nineteen, and I was proud of that number. "
+    "I put it in every slide deck. Here is the part nobody tells you. Every new person adds conversations."
+)
+
+
+def spoken(text=SPOKEN, per_word=0.4, segment_words=7):
+    """Words on an even clock; segments break every few words, not at sentences."""
+    words = text.split()
+    starts = [round(i * per_word, 3) for i in range(len(words))]
+    ends = [round(s + per_word, 3) for s in starts]
+    segs = [
+        TranscribedSegment(starts[i], ends[min(i + segment_words, len(words)) - 1], "", i)
+        for i in range(0, len(words), segment_words)
+    ]
+    return StoredTranscript(starts, ends, words, words, segs)
+
+
+def snap(t, a, b, **over):
+    return snap_candidate(t, raw(a, b), window_start=0, window_end=200, **{**SNAP, **over})
+
+
+def first_word(t, c):
+    return t.text[t.starts.index(c.start)]
+
+
+def test_sentences_come_from_punctuation_not_from_segments():
+    t = spoken()
+    ends = sentence_last_words(t)
+    assert [t.text[i] for i in sorted(ends)] == [
+        "show.", "company.", "fast.", "number.", "deck.", "you.", "conversations.",
+    ]
+
+
+@pytest.mark.parametrize("text,last_words", [
+    ("We use tools, e.g. this one. It works.", ["one.", "works."]),
+    ("Ask Dr. Smith about it. He knows.", ["it.", "knows."]),
+    ("So... yeah it is fine. Done.", ["fine.", "Done."]),
+    ('He said "stop." Then he left.', ['"stop."', "left."]),
+    ("all lower case. second sentence. third", ["case.", "sentence.", "third"]),
+    ("we met Bob there. it was fine. we left. he stayed", ["there.", "fine.", "left.", "stayed"]),
+    ("The U.S. Senate voted. We met at 5 p.m. Tuesday.", ["voted.", "Tuesday."]),
+    ("She reads J. K. Rowling books. Page no. 5 is torn.", ["books.", "torn."]),
+    ("I love it. iPhone sales rose. eBay bought it.", ["it.", "rose.", "it."]),
+    ("I live on Main St. We moved there. So did he.", ["St.", "there.", "he."]),
+])
+def test_sentence_end_cases(text, last_words):
+    t = spoken(text)
+    assert [t.text[i] for i in sorted(sentence_last_words(t))] == last_words
+
+
+def test_transcript_without_punctuation_uses_segments():
+    t = spoken("word " * 60)
+    assert {6, 13, 59} <= sentence_last_words(t)
+    assert sentence_last_words(StoredTranscript([], [], [], [], [])) == set()
+
+
+def test_an_unpunctuated_stretch_falls_back_to_its_segments_only_there():
+    t = spoken(SPOKEN + " " + "word " * 120)
+    ends = sentence_last_words(t)
+    spoken_words = len(SPOKEN.split())
+    first = t.text.index("show.")
+    assert first in ends and not any(i in ends for i in range(first + 1, t.text.index("company.")))
+    assert len([i for i in ends if i >= spoken_words]) > 10
+
+
+def test_moving_the_start_back_never_makes_a_valid_clip_too_long():
+    words = ["Hi."] + ["a"] * 25 + ["b."] + ["C"] + ["d"] * 201 + ["e."]
+    t = spoken(" ".join(words))
+    start, end = t.starts[9], t.ends[-1]
+    assert 80 < end - start <= 90
+    c, why = snap(t, start, end)
+    assert why is None and c.end == end and c.end - c.start <= 90.0
+
+
+def test_rounded_times_do_not_pull_in_the_neighbouring_sentence():
+    t = spoken("Yes. We " + "w " * 45 + "end. Next " + "w " * 8 + "stop.")
+    shift = 112.004
+    t = StoredTranscript([x + shift for x in t.starts], [x + shift for x in t.ends], t.raw, t.text, [])
+    last = t.text.index("end.")
+    c, why = snap_candidate(
+        t, raw(round(t.starts[1], 2), round(t.ends[last] + 0.004, 2)), window_start=100, window_end=300, **SNAP
+    )
+    assert why is None and c.start == t.starts[1] and c.end == t.ends[last]
+
+
+def test_lines_are_sentences():
+    lines = transcript_lines(spoken())
+    assert [line.text for line in lines][:3] == [
+        "Welcome back to the show.",
+        "Today I want to talk about the biggest mistake I made when I started my company.",
+        "I hired too fast.",
+    ]
+
+
+def test_start_in_a_sentence_moves_to_the_nearest_sentence_start():
+    t = spoken()
+    my = t.text.index("my")  # the last words of a long sentence: the next one is nearer
+    c, why = snap(t, t.starts[my], t.ends[-1])
+    assert why is None and c.start == t.starts[my + 2] and first_word(t, c) == "I"
+    want = t.text.index("want")  # near the front of it: go back
+    c, _ = snap(t, t.starts[want], t.ends[-1])
+    assert first_word(t, c) == "Today"
+
+
+def test_start_does_not_move_forward_below_the_minimum_length():
+    t = spoken()
+    my = t.text.index("my")
+    end = t.ends[-1]
+    c, why = snap(t, t.starts[my], end, min_seconds=end - t.starts[my] - 0.2)
+    # Forward is too short and the sentence start is too far back: kept as chosen.
+    assert why is None and c.start == t.starts[my]
+
+
+def test_start_stays_when_no_sentence_start_is_near():
+    t = spoken("word " * 59 + "end. " + "Next " * 60, segment_words=1000)
+    c, why = snap(t, 10.0, 40.0)
+    assert why is None and c.start == 10.0
+
+
+def test_a_slightly_short_moment_grows_by_whole_sentences():
+    t = spoken()
+    start = t.text.index("hired") - 1  # "I hired too fast. ... that number." is 9.6 s
+    c, why = snap(t, t.starts[start], t.ends[t.text.index("number.")])
+    assert why is None and c.start == t.starts[start]  # the opening line is kept
+    assert c.end - c.start >= 15.0 and t.text[t.ends.index(c.end)] in ("you.", "conversations.")
+
+
+def test_a_short_moment_at_the_end_grows_backwards():
+    t = spoken()
+    start = t.text.index("Here")
+    c, why = snap(t, t.starts[start - 7], t.ends[-1], min_seconds=12.0)
+    assert why is None and c.end == t.ends[-1] and c.end - c.start >= 12.0
+    assert first_word(t, c) in ("In", "I")
+
+
+def test_a_much_too_short_moment_is_still_dropped():
+    t = spoken()
+    start = t.text.index("hired") - 1
+    assert snap(t, t.starts[start], t.ends[start + 3]) == (None, "too_short")
+
+
+def test_growth_stops_at_a_long_silence_and_at_the_window():
+    t = spoken()
+    start, stop = t.text.index("hired") - 1, t.text.index("number.")
+    paused = StoredTranscript(
+        [x if i <= stop else x + 5 for i, x in enumerate(t.starts)],
+        [x if i <= stop else x + 5 for i, x in enumerate(t.ends)],
+        t.raw, t.text, [],
+    )
+    c, why = snap(paused, paused.starts[start], paused.ends[stop])
+    assert why is None and c.end == paused.ends[stop] and c.start < paused.starts[start]  # grew back instead
+    c, why = snap_candidate(
+        t, raw(t.starts[start], t.ends[stop]), window_start=t.starts[start], window_end=t.ends[stop], **SNAP
+    )
+    assert c is None and why == "too_short"
+
+
+def test_unfinished_tail_is_dropped_when_the_sentence_end_is_too_far():
+    t = spoken()
+    nineteen = t.text.index("In")
+    # Ends one word into a long sentence: cut back to the previous sentence end.
+    c, why = snap(t, 0.0, t.ends[nineteen], min_seconds=5.0, extend_seconds=2.0)
+    assert why is None and t.text[t.ends.index(c.end)] == "fast."
 
 
 # ── De-duplication ───────────────────────────────────────────────────────────

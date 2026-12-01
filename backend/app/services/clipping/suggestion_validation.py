@@ -4,8 +4,9 @@ The model is never trusted. A reply must parse as ``{"clips": [...]}``
 (:class:`SuggestionReply`); each item is then checked on its own
 (:class:`RawCandidate`) so one bad item never discards the rest. Every kept
 candidate is re-derived from the transcript (:func:`snap_candidate`): times
-inside the window, snapped to whole words, the end extended to the end of the
-sentence when that is cheap, the duration bounds enforced after snapping,
+inside the window, snapped to whole words, the start and the end moved to
+sentence edges when that is cheap, a slightly short moment grown by whole
+sentences, the duration bounds enforced after snapping,
 text sanitised. :func:`select_candidates` then drops overlapping duplicates
 (the higher score wins) and caps the count.
 """
@@ -19,6 +20,7 @@ from typing import Any, Iterable, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.services.clipping.sentences import sentence_last_words
 from app.services.transcription.store import StoredTranscript
 
 TITLE_MAX_CHARS = 80
@@ -26,11 +28,15 @@ HOOK_MAX_CHARS = 160
 REASON_MAX_CHARS = 240
 #: A model time may sit this far outside its window (rounding) before the item is dropped.
 WINDOW_TOLERANCE_SECONDS = 1.0
+#: Slack for times printed with two decimals.
+TIME_ROUNDING_SECONDS = 0.01
 #: Most items read from one reply (anything after is ignored).
 MAX_REPLY_ITEMS = 50
 
-_TERMINAL = (".", "?", "!", "…")
-_CLOSERS = "\"')]”’"
+#: A moment at least this share of the minimum length grows to it; a shorter one is dropped.
+GROW_MIN_SHARE = 0.5
+#: A silence this long between two sentences stops the growth (likely another topic).
+GROW_MAX_PAUSE_SECONDS = 2.0
 
 _EMOJI_RE = re.compile(
     "["
@@ -168,15 +174,67 @@ def one_sentence(value: Optional[str], max_chars: int = REASON_MAX_CHARS) -> str
 # ── Snapping and bounds ──────────────────────────────────────────────────────
 
 
-def _is_terminal(word: str) -> bool:
-    return word.rstrip(_CLOSERS).endswith(_TERMINAL)
+def _grow(
+    t: StoredTranscript, lo: int, last: int, ends: set[int], *, min_seconds: float, max_seconds: float,
+    window_start: float, window_end: float,
+) -> tuple[int, int]:
+    """Add whole sentences until the range is ``min_seconds`` long: after it first, then before it.
+
+    The sentences after a moment usually finish its thought and keep its
+    opening line. Returns the range unchanged when it cannot reach the minimum.
+    """
+    first, final = lo, last
+    while t.ends[final] - t.starts[first] < min_seconds and final + 1 < len(t):
+        k = final + 1
+        while k not in ends:
+            k += 1
+        if (
+            t.starts[final + 1] - t.ends[final] > GROW_MAX_PAUSE_SECONDS
+            or t.ends[k] > window_end + WINDOW_TOLERANCE_SECONDS
+            or t.ends[k] - t.starts[first] > max_seconds
+        ):
+            break
+        final = k
+    while t.ends[final] - t.starts[first] < min_seconds and first > 0:
+        k = first - 1
+        while k > 0 and k - 1 not in ends:
+            k -= 1
+        if (
+            t.starts[first] - t.ends[first - 1] > GROW_MAX_PAUSE_SECONDS
+            or t.starts[k] < window_start - WINDOW_TOLERANCE_SECONDS
+            or t.ends[final] - t.starts[k] > max_seconds
+        ):
+            break
+        first = k
+    return (first, final) if t.ends[final] - t.starts[first] >= min_seconds else (lo, last)
 
 
-def segment_last_words(t: StoredTranscript) -> set[int]:
-    n = len(t)
-    lasts = {seg.first_word - 1 for seg in t.segments if 0 < seg.first_word <= n}
-    lasts.add(n - 1)
-    return lasts
+def _sentence_start(
+    t: StoredTranscript, lo: int, last: int, ends: set[int], *, reach: float, min_seconds: float, max_seconds: float
+) -> int:
+    """The sentence start nearest to word ``lo`` within ``reach`` seconds, or ``lo`` itself.
+
+    Moving forward drops the tail of a sentence the clip would open with, so it
+    is taken only when the clip stays at least ``min_seconds`` long; moving back
+    only when it stays within ``max_seconds``. A tie goes back, which keeps
+    every word that was chosen.
+    """
+    if lo == 0 or lo - 1 in ends:
+        return lo
+    back = lo - 1
+    while back > 0 and back - 1 not in ends and t.starts[lo] - t.starts[back] <= reach:
+        back -= 1
+    ahead = lo + 1
+    while ahead <= last and ahead - 1 not in ends and t.starts[ahead] - t.starts[lo] <= reach:
+        ahead += 1
+    options = []
+    length = t.ends[last] - t.starts[lo]
+    too_long = length <= max_seconds < t.ends[last] - t.starts[back]
+    if t.starts[lo] - t.starts[back] <= reach and not too_long:
+        options.append((t.starts[lo] - t.starts[back], back))
+    if ahead <= last and t.starts[ahead] - t.starts[lo] <= reach and t.ends[last] - t.starts[ahead] >= min_seconds:
+        options.append((t.starts[ahead] - t.starts[lo], ahead))
+    return min(options, key=lambda option: option[0])[1] if options else lo
 
 
 def snap_candidate(
@@ -189,7 +247,7 @@ def snap_candidate(
     max_seconds: float,
     extend_seconds: float,
     window: int = 0,
-    segment_ends: Optional[set[int]] = None,
+    sentence_ends: Optional[set[int]] = None,
 ) -> tuple[Optional[Candidate], Optional[str]]:
     """Return ``(candidate, None)`` or ``(None, drop reason)``."""
     start, end = float(raw.start), float(raw.end)
@@ -197,23 +255,41 @@ def snap_candidate(
         return None, "inverted"
     if start < window_start - WINDOW_TOLERANCE_SECONDS or end > window_end + WINDOW_TOLERANCE_SECONDS:
         return None, "out_of_range"
+    # The model copies times printed with two decimals: without this slack a
+    # rounded edge would pull in the word on the other side of it.
+    if end - start > 4 * TIME_ROUNDING_SECONDS:
+        start, end = start + TIME_ROUNDING_SECONDS, end - TIME_ROUNDING_SECONDS
     snapped = t.snap_range(start, end)
     if snapped is None:
         return None, "no_words"
     s, e = snapped
     lo, hi = t.word_range(start, end)
     last = hi - 1
-    seg_ends = segment_ends if segment_ends is not None else segment_last_words(t)
+    ends = sentence_ends if sentence_ends is not None else sentence_last_words(t)
 
-    # Extend to the end of the sentence (or segment) when cheap.
-    if not _is_terminal(t.text[last]) and last not in seg_ends:
+    # Open on a sentence, not in the middle of one, when that is cheap.
+    start_word = _sentence_start(t, lo, last, ends, reach=extend_seconds, min_seconds=min_seconds, max_seconds=max_seconds)
+    if start_word != lo:
+        lo, s = start_word, t.starts[start_word]
+
+    # Extend to the end of the sentence when cheap; else drop a short unfinished tail.
+    if last not in ends:
+        extended = False
         k = last + 1
         while k < len(t) and t.ends[k] - e <= extend_seconds:
-            if _is_terminal(t.text[k]) or k in seg_ends:
+            if k in ends:
                 if t.ends[k] - s <= max_seconds:
-                    last, e = k, t.ends[k]
+                    last, e, extended = k, t.ends[k], True
                 break
             k += 1
+        if not extended:
+            k = last - 1
+            while k >= lo and e - t.ends[k] <= extend_seconds:
+                if k in ends:
+                    if t.ends[k] - s >= min_seconds:
+                        last, e = k, t.ends[k]
+                    break
+                k -= 1
 
     # Too long: trim back to the last sentence end that keeps the clip in bounds.
     if e - s > max_seconds:
@@ -223,12 +299,19 @@ def snap_candidate(
             length = t.ends[k] - s
             if length < min_seconds:
                 break
-            if length <= max_seconds and (_is_terminal(t.text[k]) or k in seg_ends):
+            if length <= max_seconds and k in ends:
                 last, e, trimmed = k, t.ends[k], True
                 break
             k -= 1
         if not trimmed:
             return None, "too_long"
+    # The model often proposes a moment a little under the minimum.
+    if min_seconds * GROW_MIN_SHARE <= e - s < min_seconds:
+        lo, last = _grow(
+            t, lo, last, ends, min_seconds=min_seconds, max_seconds=max_seconds,
+            window_start=window_start, window_end=window_end,
+        )
+        s, e = t.starts[lo], t.ends[last]
     if e - s < min_seconds:
         return None, "too_short"
 
