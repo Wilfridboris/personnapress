@@ -162,10 +162,32 @@ In a second terminal: `npm --prefix frontend run dev`, then open `http://localho
 4. The recovery sweep's new SQL (`recover_publish_continuations`) runs without error on Postgres.
 5. Onboarding, voice ingestion and campaign generation work end to end against the real AI provider.
 
+### Second local session (2026-12-01): walked and found
+
+Walked on the local app with generated media (a test pattern with computer speech; no real person, no publish):
+
+- Video upload to local Storage: 30.7 MB 9:16 MP4, resumed after one dropped chunk, confirmed, all eight fit checks shown. There is no resume after a page reload by design (leaving the page warns and the upload is dropped), so the reload check in section 4 item 2 does not apply.
+- Overwrite probe: the old token is refused on the signed TUS path with and without `x-upsert` (creation answers 201, the data is refused with 409) and on the signed PUT (409); the file is unchanged.
+- Client deletion with a campaign, a thread, a rendered document, a video and a recording (without audio files): 204, no rows or files left.
+- Clipping studio: sound preparation, transcription (369 words in about 15 s, punctuated), 3 suggestions, accept, pause removal (24.1 s to 20.7 s), captions, face analysis fallback (no face), 1080p export (13.6 s; H.264 1080x1920 30 fps with AAC; captions and crop correct), Create Campaign (five posts drafted with the video attached), phone capability message.
+
+Found and fixed:
+
+6. Every signed video upload and clip export upload was refused (403): the app used `/upload/resumable`; signed uploads need `/upload/resumable/sign`.
+7. The suggestion status route answered 500 on every check while a run was active (a rollback expired the recording). It now commits. Other rollbacks on failure paths of background jobs were not audited for the same problem.
+
+Found, not fixed:
+
+8. A suggested clip can start mid-sentence ("my company. I hired too fast."): transcript segments break inside sentences and the suggestion takes a segment start.
+9. Page titles in the app area repeat the brand ("Clips | PersonnaPress | PersonnaPress"); a Campaign made from a clip keeps the tab title "Generating...".
+10. After pause removal above 0.6 s, gaps of about 0.9 s remain in the exported sound (word times plus the kept padding).
+
+Not walked: a real person on camera (face tracking), trim handle drag, manual crop, the other caption styles, word correction, MOV, 4K and 60 fps files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish.
+
 ### Not done yet (in order)
 
 1. Findings 2 and 3 are fixed.
-2. Walk the rest of section 4 and section 5 locally: video upload to local Storage (resume, overwrite probe), scheduled publish validation, deletion; then the clipping studio with a real recording (transcription, suggestions, trim, pause removal, reframe on a real face, captions, export, Create Campaign).
+2. The local walk is done except the items under "Not walked" above. Decide on findings 8 to 10.
 3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
    - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.
    - Local Supabase uses its well-known default keys and this CLI version offers no supported way to change them. Before exposing it: restrict the storage hostname so that only public file reads are open to the internet and everything else is limited to the owner's IP.

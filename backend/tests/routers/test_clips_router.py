@@ -195,7 +195,8 @@ async def test_live_run_is_not_reaped_by_status(owner, db):
     with patch(f"{R}.get_client", AsyncMock(return_value=client)), patch(f"{R}.get_recording", AsyncMock(return_value=rec)), p1, p2, p3:
         res = await get_clip_suggestions_status(client.id, rec.id, _user(user_id), db)
     assert res.job_status == "in_progress"
-    db.commit.assert_not_awaited()
+    db.commit.assert_awaited()  # releases the row lock
+    db.rollback.assert_not_awaited()  # would expire the recording read for the answer
 
 
 async def test_suggestions_available_needs_a_configured_provider(owner, db):

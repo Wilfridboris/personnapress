@@ -188,10 +188,10 @@ async def get_clip_suggestions_status(
     if job is not None and job.status in ACTIVE_JOB_STATUSES:
         # Re-read under a row lock so a run finishing right now is never overwritten.
         job = await get_latest_suggestion_job(db, client_id, recording.id, for_update=True)
-        if reap_if_dead(job):
-            await db.commit()
-        else:
-            await db.rollback()
+        reap_if_dead(job)
+        # Commit either way to release the row lock: a rollback would expire
+        # ``recording`` and reading it below would fail on an async session.
+        await db.commit()
     return await _suggestion_status(db, recording, user_id)
 
 
