@@ -10,6 +10,10 @@ import { CropOverlay, TimeBridge } from "./reframe/CropOverlay";
 import { ReframeControl } from "./reframe/ReframeControl";
 import { CaptionControl } from "./captions/CaptionControl";
 import { CaptionOverlay } from "./captions/CaptionOverlay";
+import { ClipExportPanel } from "./export/ClipExportPanel";
+import type { ClippingSupport } from "@/lib/clipping/capabilities";
+import type { ClipExportApi } from "@/lib/clipping/export/exportApi";
+import type { ExportWorker, RunClipExportOptions } from "@/lib/clipping/export/runExport";
 
 export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
   reframeApi?: ReframeApi;
@@ -17,6 +21,11 @@ export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
   captionsApi?: CaptionsApi;
   /** Caption font loader (tests inject a fake; default loads the bundled fonts on the main thread). */
   loadCaptionFonts?: () => Promise<void>;
+  /** The capability decision from `ClippingCapabilityGate` (31.9 picks the export target from it). */
+  support?: ClippingSupport | null;
+  exportApi?: ClipExportApi;
+  /** Upload function (tests inject a fake; default is the resumable TUS upload). */
+  exportUpload?: RunClipExportOptions["upload"];
 }
 
 /**
@@ -24,7 +33,7 @@ export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
  * workspace (31.5) with each editing story plugged into its slots. 31.7 adds
  * the crop overlay and the reframe settings here; 31.8 adds its caption
  * preview to the overlay and its editor to the settings (done), and 31.9 its export
- * panel to `renderClipActions`, alongside these. Slots passed in props are
+ * panel to `renderClipActions` (done), alongside these. Slots passed in props are
  * rendered after the built-in ones.
  */
 export function ClipStudioWorkspace({
@@ -32,8 +41,12 @@ export function ClipStudioWorkspace({
   loadReframeWorker,
   captionsApi,
   loadCaptionFonts,
+  support,
+  exportApi,
+  exportUpload,
   renderPlayerOverlay,
   renderClipSettings,
+  renderClipActions,
   ...props
 }: ClipStudioWorkspaceProps) {
   const [store] = useState(createReframeStore);
@@ -107,6 +120,25 @@ export function ClipStudioWorkspace({
             loadFonts={loadCaptionFonts}
           />
           {renderClipSettings?.(ctx)}
+        </>
+      )}
+      renderClipActions={(ctx) => (
+        <>
+          <ClipExportPanel
+            key={`export-${ctx.clip.id}`}
+            clientId={props.clientId}
+            recordingId={props.recordingId}
+            clip={ctx.clip}
+            file={ctx.file}
+            words={ctx.words}
+            segments={ctx.segments}
+            onClipChange={ctx.onClipChange}
+            support={support}
+            api={exportApi}
+            upload={exportUpload}
+            loadWorker={loadWorker as unknown as () => Promise<ExportWorker>}
+          />
+          {renderClipActions?.(ctx)}
         </>
       )}
     />
