@@ -62,38 +62,57 @@ def test_reel_is_preferred_over_story_on_instagram_and_facebook():
     assert cc.CLIP_FORMAT_PREFERENCE == ("reel", "video", "story")
 
 
-def test_adding_a_pair_makes_the_platform_appear(monkeypatch):
-    # Threads has no video format on this branch; registering one (as 29.10
-    # does) makes it a target with no code change here.
-    assert "threads" not in cc.video_capable_platforms()
-    pairs = set(SINGLE_VIDEO_PAIRS) | {("threads", PostFormat.video.value)}
-    publishable = dict(PUBLISHABLE_FORMATS_BY_PLATFORM)
-    publishable["threads"] = frozenset({PostFormat.feed, PostFormat.video})
-    monkeypatch.setattr("app.services.post_formats.PUBLISHABLE_FORMATS_BY_PLATFORM", publishable)
-    assert cc.video_format_candidates("threads", single_video_pairs=pairs) == ["video"]
-    assert "threads" in cc.video_capable_platforms(single_video_pairs=pairs)
+def _without(platform):
+    """The registered video pairs with every pair of ``platform`` removed (a genuinely video-less platform)."""
+    return (
+        {pair for pair in SINGLE_VIDEO_PAIRS if pair[0] != platform},
+        {pair for pair in VIDEO_OR_IMAGE_PAIRS if pair[0] != platform},
+    )
 
 
-def test_a_new_platform_pair_is_planned_when_its_constraints_exist(monkeypatch):
-    pairs = set(SINGLE_VIDEO_PAIRS) | {("threads", PostFormat.video.value)}
-    publishable = dict(PUBLISHABLE_FORMATS_BY_PLATFORM)
-    publishable["threads"] = frozenset({PostFormat.feed, PostFormat.video})
-    monkeypatch.setattr("app.services.post_formats.PUBLISHABLE_FORMATS_BY_PLATFORM", publishable)
-    plan = cc.plan_platforms(["threads"], FACTS, single_video_pairs=pairs)
-    # No constraint entry yet on this branch: skipped with a plain reason, never crashes.
-    if ("threads", "video") in cc.VIDEO_CONSTRAINTS:
-        assert plan.selected and plan.selected[0]["platform"] == "threads"
-    else:
-        assert plan.skipped[0]["platform"] == "threads" and "not recorded" in plan.skipped[0]["reason"]
+@pytest.fixture
+def linkedin_has_no_video(monkeypatch):
+    """Make LinkedIn video-less inside the test, so no test depends on which real platforms take video."""
+    single, either = _without("linkedin")
+    monkeypatch.setattr(f"{S}.SINGLE_VIDEO_PAIRS", single)
+    monkeypatch.setattr(f"{S}.VIDEO_OR_IMAGE_PAIRS", either)
 
 
-def test_plan_selects_one_fitting_format_per_connected_platform():
+def test_threads_is_a_video_target_with_format_video():
+    assert cc.video_format_candidates("threads") == ["video"]
+    assert "threads" in cc.video_capable_platforms()
+    plan = cc.plan_platforms(["threads"], FACTS)
+    assert plan.selected == [{"platform": "threads", "post_format": "video", "label": plan.selected[0]["label"]}]
+    assert plan.skipped == []
+
+
+def test_adding_a_pair_makes_the_platform_appear():
+    # With its pairs removed a platform is not a target; registering a pair
+    # back makes it one with no code change here.
+    single, either = _without("linkedin")
+    assert "linkedin" not in cc.video_capable_platforms(single_video_pairs=single, video_or_image_pairs=either)
+    assert cc.video_format_candidates("linkedin", single_video_pairs=single, video_or_image_pairs=either) == []
+    single |= {("linkedin", PostFormat.video.value)}
+    assert cc.video_format_candidates("linkedin", single_video_pairs=single, video_or_image_pairs=either) == ["video"]
+    assert "linkedin" in cc.video_capable_platforms(single_video_pairs=single, video_or_image_pairs=either)
+
+
+def test_a_new_pair_without_recorded_constraints_is_skipped_with_a_plain_reason(monkeypatch):
+    constraints = {k: v for k, v in cc.VIDEO_CONSTRAINTS.items() if k != ("threads", "video")}
+    monkeypatch.setattr(f"{S}.VIDEO_CONSTRAINTS", constraints)
+    plan = cc.plan_platforms(["threads"], FACTS)
+    assert plan.selected == []
+    assert plan.skipped[0]["platform"] == "threads" and "not recorded" in plan.skipped[0]["reason"]
+
+
+def test_plan_selects_one_fitting_format_per_connected_platform(linkedin_has_no_video):
     plan = cc.plan_platforms(ALL, FACTS)
     chosen = {s["platform"]: s["post_format"] for s in plan.selected}
     assert chosen.get("instagram") == "reel" and chosen.get("facebook_page") == "reel"
+    assert chosen.get("threads") == "video"
     assert set(chosen) | {s["platform"] for s in plan.skipped} == set(ALL)
-    threads = next(s for s in plan.skipped if s["platform"] == "threads")
-    assert threads["reason"] == "Threads does not take a video post yet."
+    linkedin = next(s for s in plan.skipped if s["platform"] == "linkedin")
+    assert linkedin["reason"] == "LinkedIn does not take a video post yet."
 
 
 def test_unconnected_platforms_are_ignored():
@@ -163,15 +182,15 @@ def test_check_clip_returns_the_export_source():
     assert src["bucket"] == "campaign-videos" and src["path"].startswith("clip-exports/") and src["video"]["width"] == 1080
 
 
-async def test_preview_reports_refusal_or_plan():
+async def test_preview_reports_refusal_or_plan(linkedin_has_no_video):
     clip = _exported_clip(export_stale=True)
     out = await cc.preview(AsyncMock(), clip)
     assert out["can_create"] is False and out["refusal"]["code"] == "EXPORT_STALE" and out["platforms"] == []
     clip = _exported_clip()
-    with patch(f"{S}.connected_platforms", AsyncMock(return_value=["instagram", "threads"])):
+    with patch(f"{S}.connected_platforms", AsyncMock(return_value=["instagram", "linkedin"])):
         out = await cc.preview(AsyncMock(), clip)
     assert out["can_create"] is True and out["platforms"][0]["post_format"] == "reel"
-    assert out["skipped"][0]["platform"] == "threads"
+    assert out["skipped"][0]["platform"] == "linkedin"
 
 
 # ── Source text ──────────────────────────────────────────────────────────────
@@ -327,9 +346,9 @@ async def test_no_platform_for_the_video_is_refused_before_any_copy():
     db.commit.assert_not_awaited()
 
 
-async def test_preview_refuses_when_no_platform_takes_the_video():
+async def test_preview_refuses_when_no_platform_takes_the_video(linkedin_has_no_video):
     clip = _exported_clip()
-    with patch(f"{S}.connected_platforms", AsyncMock(return_value=["threads"])):
+    with patch(f"{S}.connected_platforms", AsyncMock(return_value=["linkedin"])):
         out = await cc.preview(AsyncMock(), clip)
     assert out["can_create"] is False and out["refusal"]["code"] == "NO_VIDEO_PLATFORM"
 

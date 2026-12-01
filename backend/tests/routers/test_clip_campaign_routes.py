@@ -7,7 +7,7 @@ from fastapi import BackgroundTasks, HTTPException
 
 from app.services.clipping import clip_campaign as cc
 from tests.routers.test_clips_router import C, R, _recording, _user, db, owner  # noqa: F401
-from tests.services.test_clip_campaign import _exported_clip
+from tests.services.test_clip_campaign import _exported_clip, linkedin_has_no_video  # noqa: F401
 
 
 def _setup(owner, **kw):
@@ -19,7 +19,7 @@ def _setup(owner, **kw):
     return user_id, client, rec, clip
 
 
-def _patches(client, rec, clip, *, trial=None, limit=None, platforms=("instagram", "threads")):
+def _patches(client, rec, clip, *, trial=None, limit=None, platforms=("instagram", "linkedin")):
     return [
         patch(f"{R}.get_client", AsyncMock(return_value=client)),
         patch(f"{R}.get_recording", AsyncMock(return_value=rec)),
@@ -49,11 +49,11 @@ async def _post(user_id, client, rec, clip, db, *, create=None, **kw):
             p.stop()
 
 
-async def test_success_returns_payload_and_starts_the_copy_job(owner, db):
+async def test_success_returns_payload_and_starts_the_copy_job(owner, db, linkedin_has_no_video):
     user_id, client, rec, clip = _setup(owner)
     res, tasks, create = await _post(user_id, client, rec, clip, db)
     assert res.platforms[0].platform == "instagram" and res.platforms[0].post_format == "reel"
-    assert res.skipped[0].platform == "threads" and res.skipped[0].reason
+    assert res.skipped[0].platform == "linkedin" and res.skipped[0].reason
     assert len(tasks.tasks) == 1 and tasks.tasks[0].args == (res.job_id,)
     plan = create.await_args.kwargs["plan"]
     assert [s["platform"] for s in plan.selected] == ["instagram"]
@@ -162,7 +162,7 @@ async def test_foreign_client_recording_or_clip_is_404(owner, db):
         assert exc.value.status_code == 404
 
 
-async def test_preview_route(owner, db):
+async def test_preview_route(owner, db, linkedin_has_no_video):
     from app.routers.clips import get_clip_campaign
 
     user_id, client, rec, clip = _setup(owner)
@@ -174,7 +174,7 @@ async def test_preview_route(owner, db):
     finally:
         for p in ps:
             p.stop()
-    assert out.can_create and out.platforms[0].label and out.skipped[0].platform == "threads"
+    assert out.can_create and out.platforms[0].label and out.skipped[0].platform == "linkedin"
     assert out.campaign_id is None
 
 
