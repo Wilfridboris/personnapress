@@ -18,6 +18,7 @@ never remove the storage object; a failed upload cleans up its own object.
 """
 import logging
 import uuid
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -67,7 +68,12 @@ from app.services.post_formats import (
     media_post_subject,
     selection_media_types,
 )
-from app.services.pre_publish_validation import leg_video_title, media_count_violation, selected_item_is_video
+from app.services.pre_publish_validation import (
+    leg_video_title,
+    media_count_violation,
+    selected_item_is_video,
+    video_selection_violations,
+)
 from app.routers.leg_guard import refuse_if_leg_in_flight, refuse_if_media_in_flight
 
 logger = logging.getLogger(__name__)
@@ -89,6 +95,10 @@ _MEDIA_NOT_FOUND = {"error": {"code": "MEDIA_ITEM_NOT_FOUND", "message": "Image 
 _MEDIA_NOT_SUPPORTED = {
     "error": {"code": "MEDIA_NOT_SUPPORTED", "message": "Images cannot be selected for this destination.", "detail": {}}
 }
+# Epic 29 retro FN-6: a video change on a scheduled campaign must fit the post now.
+SCHEDULED_CHANGE_MESSAGE = (
+    "This change does not fit the scheduled post. Unschedule first or choose another video."
+)
 _PLATFORM_NOT_CONNECTED = {
     "error": {"code": "PLATFORM_NOT_CONNECTED", "message": "That platform is not connected for this campaign.", "detail": {}}
 }
@@ -375,6 +385,18 @@ async def set_post_media_selection(
                     "MEDIA_VIDEO_NOT_READY",
                     "This video is still uploading. Choose it again once it is ready.",
                 ),
+            )
+
+    if isinstance(getattr(campaign, "scheduled_at", None), datetime) and any(
+        (found_by_id[media_id].media_type or "image") == "video" for media_id in ids
+    ):
+        # Epic 29 retro FN-6: the fit check never runs at fire time, so a
+        # video chosen after scheduling is checked against the post now.
+        fit = await video_selection_violations(db, campaign.id, platform, active, ids)
+        if fit:
+            raise HTTPException(
+                status_code=409,
+                detail=_error("SCHEDULED_CHANGE_DOES_NOT_FIT", f"{SCHEDULED_CHANGE_MESSAGE} {' '.join(fit)}"),
             )
 
     existing = None

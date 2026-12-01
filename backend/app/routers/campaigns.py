@@ -93,6 +93,7 @@ from app.services.pre_publish_validation import (
     media_file_warnings,
     selected_item_is_video,
     validate_post,
+    video_selection_violations,
 )
 
 _logger = logging.getLogger(__name__)
@@ -1100,6 +1101,28 @@ async def set_campaign_post_format(
                 seed = {"caption": seed_caption, "slides": [{} for _ in refs]}
             row.content = validate_content(PostFormat(active), seed)
             db.add(row)
+        if (
+            previous_format != active
+            and isinstance(getattr(campaign, "scheduled_at", None), datetime)
+            and is_media_selection_format(active)
+        ):
+            # Epic 29 retro FN-6: the video fit check never runs at fire
+            # time, so a scheduled campaign's kept video must fit the new
+            # format now.
+            refs = [str(r) for r in (row.media_refs if isinstance(row.media_refs, list) else [])]
+            fit = await video_selection_violations(db, campaign_id, platform, active, refs) if refs else []
+            if fit:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": {
+                        "code": "SCHEDULED_CHANGE_DOES_NOT_FIT",
+                        "message": (
+                            "This change does not fit the scheduled post. Unschedule first or choose "
+                            f"another format. {' '.join(fit)}"
+                        ),
+                        "detail": {},
+                    }},
+                )
         await db.commit()
     except Exception:
         await db.rollback()

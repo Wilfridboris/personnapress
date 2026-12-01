@@ -6382,7 +6382,10 @@ async def dispatch_publish_for_platform(
         return {platform: f"Unexpected error: {str(exc)[:100]}"}
 
 
-async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None) -> dict:
+async def dispatch_publish(
+    db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None,
+    *, fire_time_gate: bool = False,
+) -> dict:
     """
     Publish to connected platforms. Returns per-platform results dict.
     If platforms is non-empty, only those platforms are targeted.
@@ -6414,11 +6417,36 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
     results: dict[str, str] = {}
     last_x_publish_time = 0.0
     last_linkedin_publish_time = 0.0
+    # Epic 29 retro FN-6: the worker re-runs the pre-publish gate at fire time
+    # (content and selection rules; the video fit check is skipped by design).
+    # A leg that no longer passes is failed with its plain message and never
+    # posts; the other legs publish as usual.
+    gate_blocked: dict[str, tuple[str, str]] = {}
+    if fire_time_gate:
+        from app.services.pre_publish_validation import validate_campaign_for_publish
+
+        for violation in await validate_campaign_for_publish(
+            db, campaign_id, platforms=platforms or None, fire_time=True
+        ):
+            gate_blocked[violation["platform"]] = (
+                violation["post_format"], " ".join(violation["messages"]),
+            )
 
     for conn in connections:
         platform = conn.platform if isinstance(conn.platform, str) else conn.platform.value
         if platform in skip_platforms:
             logger.info("dispatch_publish: skipping %s (already published) campaign=%s", platform, campaign_id)
+            continue
+        if platform in gate_blocked:
+            blocked_format, message = gate_blocked[platform]
+            logger.warning("dispatch_publish: %s failed the fire-time gate campaign=%s", platform, campaign_id)
+            try:
+                await set_publish_failure(
+                    db, campaign_id=campaign_id, platform=platform, post_format=blocked_format, reason=message,
+                )
+            except Exception:
+                logger.warning("could not record the fire-time gate failure platform=%s", platform, exc_info=True)
+            results[platform] = message
             continue
         try:
             # A selectable format with no publisher yet is failed here, never

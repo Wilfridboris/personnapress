@@ -425,7 +425,7 @@ async def _linkedin_media_file_violations(db: AsyncSession, campaign_id, media_r
 
 
 async def media_file_violations(
-    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, status=None
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, status=None, *, fire_time: bool = False
 ) -> list[str]:
     """File-type violations for a leg's media selection (Story 28.5).
 
@@ -442,7 +442,9 @@ async def media_file_violations(
     if takes_video(platform, fmt):
         # Epic 29: a video leg is checked against the platform's video rules
         # from the constraint-map, at approval (review state) and in the gate.
-        video_messages = await video_selection_violations(db, campaign_id, platform, fmt, media_refs)
+        video_messages = await video_selection_violations(
+            db, campaign_id, platform, fmt, media_refs, fire_time=fire_time
+        )
         if is_single_video_format(platform, fmt):
             return video_messages
         if video_messages and not is_mixed_media_format(platform, fmt):
@@ -465,7 +467,7 @@ def _video_subject(platform: str, fmt: str) -> str:
 
 
 async def video_selection_violations(
-    db: AsyncSession, campaign_id, platform: str, post_format, media_refs
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, *, fire_time: bool = False
 ) -> list[str]:
     """Plain messages for a video leg's selected video (Epic 29, AD-9).
 
@@ -502,7 +504,7 @@ async def video_selection_violations(
     for position, item_id in enumerate(ids, start=1):
         item = by_id.get(item_id) if item_id is not None else None
         if numbered:
-            item_messages = _carousel_video_item_messages(platform, fmt, item)
+            item_messages = _carousel_video_item_messages(platform, fmt, item, fire_time=fire_time)
             messages.extend(f"Item {position}: {message}" for message in item_messages)
             continue
         if item is None or not (item.url or "").strip():
@@ -530,11 +532,16 @@ async def video_selection_violations(
                 "checked, then publish."
             )
             continue
-        messages.extend(validate_video(platform, fmt, metadata))
+        if not fire_time:
+            # The fit check never runs at scheduled fire time (AD-9): the
+            # facts were verified at upload and checked in the gate; a
+            # selection changed after scheduling is fit-checked by the
+            # selection and format routes (Epic 29 retro FN-6).
+            messages.extend(validate_video(platform, fmt, metadata))
     return messages
 
 
-def _carousel_video_item_messages(platform: str, fmt: str, item) -> list[str]:
+def _carousel_video_item_messages(platform: str, fmt: str, item, *, fire_time: bool = False) -> list[str]:
     """Messages for ONE item of a mixed carousel (Story 29.10), checked at approval and in the gate.
 
     A missing item (deleted, unknown, or a blank URL) and an item that is not
@@ -553,7 +560,7 @@ def _carousel_video_item_messages(platform: str, fmt: str, item) -> list[str]:
     metadata = video_metadata_from_meta(meta) if meta.get("status") == "ready" else None
     if metadata is None:
         return ["This video is not ready yet. Wait until the upload is checked, then publish."]
-    return validate_video(platform, fmt, metadata)
+    return [] if fire_time else validate_video(platform, fmt, metadata)
 
 
 async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
@@ -769,6 +776,8 @@ async def validate_campaign_for_publish(
     db: AsyncSession,
     campaign_id: uuid.UUID,
     platforms: list[str] | None = None,
+    *,
+    fire_time: bool = False,
 ) -> list[dict]:
     """Aggregate Phase 1 violations across the legs of a campaign.
 
@@ -779,6 +788,10 @@ async def validate_campaign_for_publish(
     When it is falsy (``None`` or empty), every leg is validated (publish-all).
     When a subset is given, legs for other platforms are skipped so a valid
     partial publish is never blocked by an unrelated, unselected leg.
+
+    ``fire_time`` (Epic 29 retro FN-6): the same gate inside the publish
+    worker, for the content and selection rules only; the video fit check
+    (``validate_video``) is skipped there by design.
     """
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
     violations: list[dict] = []
@@ -806,7 +819,7 @@ async def validate_campaign_for_publish(
         # file from the pool (such as WEBP) blocks the publish here plainly.
         messages.extend(
             await media_file_violations(
-                db, campaign_id, post.platform, post_format, media_refs, status
+                db, campaign_id, post.platform, post_format, media_refs, status, fire_time=fire_time
             )
         )
         # A LinkedIn Document publishes the rendered PDF only when it is

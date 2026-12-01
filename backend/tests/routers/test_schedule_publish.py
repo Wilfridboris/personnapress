@@ -7,6 +7,13 @@ import pytest
 from fastapi import HTTPException
 
 
+@pytest.fixture(autouse=True)
+def _reschedule_gate_clear():
+    """Epic 29 retro FN-6: reschedule runs the publish gate; clear by default here."""
+    with patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])):
+        yield
+
+
 def _make_campaign(client_id=None, status="approved", scheduled_at=None):
     c = MagicMock()
     c.id = uuid.uuid4()

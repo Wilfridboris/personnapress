@@ -484,3 +484,120 @@ def test_fn3_in_flight_predicate():
     assert not vp.leg_publish_in_flight(pending({"publish_attempt": {"step": "p"}}), now_epoch=now)
     assert vp.leg_publish_in_flight(pending({"publish_attempt": {"step": "p"}}), include_attempt=True, now_epoch=now)
     assert not vp.leg_publish_in_flight(pending({}, status="failed"), now_epoch=now)
+
+
+# --- FN-6: reschedule gate, fire-time gate, scheduled edits ----------------------
+
+
+async def _reschedule(violations, platforms=None, existing_platforms=("x",)):
+    from datetime import datetime, timedelta, timezone
+
+    from app.routers import publishing as pub
+
+    user_id = uuid.uuid4()
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="approved",
+                               scheduled_at=datetime(2030, 1, 1))
+    job = SimpleNamespace(id=uuid.uuid4(), scheduled_at=None)
+    sched = MagicMock()
+    sched.get_job.return_value = SimpleNamespace(args=[str(job.id), str(campaign.id), list(existing_platforms)])
+    validate = AsyncMock(return_value=violations)
+    with (
+        patch.object(pub, "get_campaign", AsyncMock(return_value=campaign)),
+        patch.object(pub, "get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))),
+        patch.object(pub, "get_scheduled_job", AsyncMock(return_value=job)),
+        patch.object(pub, "update_campaign_scheduled_at", AsyncMock()),
+        patch.object(pub, "validate_campaign_for_publish", validate),
+        patch.object(pub, "scheduler", sched),
+    ):
+        when = datetime.now(timezone.utc) + timedelta(days=1)
+        await pub.reschedule_campaign_publish(
+            campaign_id=campaign.id, body=pub.ScheduleRequest(scheduled_at=when, platforms=platforms),
+            current_user={"user_id": str(user_id)}, db=AsyncMock(),
+        )
+    return sched, validate, job, campaign
+
+
+@pytest.mark.asyncio
+async def test_fn6_reschedule_runs_the_gate_for_the_new_platforms():
+    violations = [{"platform": "instagram", "post_format": "reel", "messages": ["An Instagram Reel needs exactly one video."]}]
+    with pytest.raises(HTTPException) as exc:
+        await _reschedule(violations, platforms=["instagram"])
+    assert exc.value.status_code == 422
+    assert exc.value.detail["error"]["code"] == "FORMAT_VALIDATION_FAILED"
+    assert exc.value.detail["error"]["message"] == "An Instagram Reel needs exactly one video."
+
+
+@pytest.mark.asyncio
+async def test_fn6_reschedule_updates_the_job_args_with_the_platforms():
+    sched, validate, job, campaign = await _reschedule([], platforms=["instagram"])
+    assert validate.await_args.kwargs["platforms"] == ["instagram"]
+    assert sched.modify_job.call_args.kwargs["args"] == [str(job.id), str(campaign.id), ["instagram"]]
+
+
+@pytest.mark.asyncio
+async def test_fn6_reschedule_keeps_and_gates_the_existing_platforms():
+    sched, validate, job, campaign = await _reschedule([], platforms=None, existing_platforms=("x",))
+    assert validate.await_args.kwargs["platforms"] == ["x"]
+
+
+@pytest.mark.asyncio
+async def test_fn6_run_publish_dispatches_with_the_fire_time_gate():
+    from app.workers import publish as worker
+
+    dispatch = AsyncMock(return_value={"x": "success"})
+    with (
+        patch.object(worker, "get_session_context", return_value=_session_ctx(AsyncMock())),
+        patch.object(worker, "dispatch_publish", dispatch),
+        patch.object(worker, "finalize_publish_results", AsyncMock()),
+        patch.object(worker, "update_job", AsyncMock()),
+    ):
+        await worker.run_publish(uuid.uuid4(), uuid.uuid4(), ["x"])
+    assert dispatch.await_args.kwargs["fire_time_gate"] is True
+
+
+@pytest.mark.asyncio
+async def test_fn6_fire_time_gate_fails_the_leg_plainly_and_never_posts():
+    from app.services import publishing as pub
+
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="approved")
+    conn = SimpleNamespace(platform="instagram", encrypted_credentials="enc")
+    violations = [{"platform": "instagram", "post_format": "reel",
+                   "messages": ["The video for this Instagram Reel is no longer available. Choose a video again."]}]
+    fail, decrypt = AsyncMock(), MagicMock()
+    with (
+        patch.object(pub, "get_campaign", AsyncMock(return_value=campaign)),
+        patch.object(pub, "get_connections_for_client", AsyncMock(return_value=[conn])),
+        patch("app.services.pre_publish_validation.validate_campaign_for_publish",
+              AsyncMock(return_value=violations)) as validate,
+        patch.object(pub, "set_publish_failure", fail),
+        patch.object(pub, "decrypt_credential", decrypt),
+    ):
+        results = await pub.dispatch_publish(AsyncMock(), campaign.id, uuid.uuid4(), [], fire_time_gate=True)
+    assert results == {"instagram": violations[0]["messages"][0]}
+    assert validate.await_args.kwargs["fire_time"] is True
+    fail.assert_awaited_once()
+    decrypt.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_fn6_fire_time_validation_skips_only_the_video_fit_check():
+    from app.services import pre_publish_validation as ppv
+
+    item_id = uuid.uuid4()
+    item = SimpleNamespace(id=item_id, media_type="video", url="https://s/v.mp4",
+                           meta={"status": "ready", "duration_seconds": 1200})
+    with (
+        patch.object(ppv, "get_media_items_by_ids", AsyncMock(return_value=[item])),
+        patch.object(ppv, "video_metadata_from_meta", MagicMock(return_value=object())),
+        patch.object(ppv, "validate_video", MagicMock(return_value=["Too long."])),
+    ):
+        gate = await ppv.video_selection_violations(AsyncMock(), uuid.uuid4(), "instagram", "reel", [str(item_id)])
+        fire = await ppv.video_selection_violations(AsyncMock(), uuid.uuid4(), "instagram", "reel", [str(item_id)],
+                                                    fire_time=True)
+    assert gate == ["Too long."]
+    assert fire == []
+    # A missing video is still caught at fire time.
+    with patch.object(ppv, "get_media_items_by_ids", AsyncMock(return_value=[])):
+        missing = await ppv.video_selection_violations(AsyncMock(), uuid.uuid4(), "instagram", "reel",
+                                                       [str(item_id)], fire_time=True)
+    assert missing and "no longer available" in missing[0]

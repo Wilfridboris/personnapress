@@ -1684,13 +1684,25 @@ async def reschedule_campaign_publish(
 
     platforms_to_use = body.platforms if body.platforms is not None else existing_platforms
 
+    # Epic 29 retro FN-6: the same hard gate as schedule, for the platforms
+    # this publish will run with (a new platform list was never gated).
+    violations = await validate_campaign_for_publish(
+        db, campaign_id, platforms=platforms_to_use or None
+    )
+    if violations:
+        _raise_format_validation_failed(violations)
+
     try:
         scheduler.reschedule_job(
             str(job.id),
             trigger=DateTrigger(run_date=scheduled_at_utc),
         )
-        # reschedule_job only updates the trigger; preserve the grace window explicitly.
-        scheduler.modify_job(str(job.id), misfire_grace_time=3600)
+        # reschedule_job only updates the trigger; preserve the grace window
+        # explicitly, and carry a changed platform list into the job args.
+        scheduler.modify_job(
+            str(job.id), misfire_grace_time=3600,
+            args=[str(job.id), str(campaign_id), platforms_to_use or []],
+        )
     except JobLookupError:
         # If APScheduler lost the job, re-register it to avoid orphan DB row.
         scheduler.add_job(
