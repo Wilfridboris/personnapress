@@ -1536,3 +1536,13 @@ Deferred from the Story 31.5 build and review. Decisions and API surface are in 
 - A clip that is exported or linked to a Campaign can still be trimmed or discarded; only `export_stale` is set. 31.9 and 31.10 should decide whether to warn or block. Severity low.
 - `CLIP_MIN_SECONDS`/`CLIP_MAX_SECONDS` (`clipRange.ts`) and `TITLE_MAX`/`HOOK_MAX` (`ClipDetailsForm.tsx`) are hand copies of backend constants with no drift test (the server stays the authority and refuses with a plain message). Severity low.
 - One unidentified flaky failure appeared in a single full vitest run under load (859 tests; the rerun passed 859 of 859). Severity low.
+
+## Story 31.7 (Vertical reframe), deferred 2026-11-30
+
+- Face detection on a real face was not verified in a browser (no permissively licensed face test asset was at hand; only load, inference plumbing and the no-face path were checked). Verify once with a self-recorded clip when 31.12 mounts the editor. Severity medium.
+- The reframe UI is reachable only through `ClipStudioWorkspace`, which no route mounts yet (31.12), and "manual wins at export" is enforced by `cropCentreAt` only; the export itself is 31.9. Severity medium (scope of 31.9 and 31.12).
+- The BlazeFace model licence (Apache-2.0) is recorded from the MediaPipe face detector documentation; the model card PDF was not re-read for this story. Confirm before release. Severity low.
+- Crop routes are tested by direct calls with a mocked session (as 31.2 to 31.6), not over HTTP; body validation is tested through the Pydantic model. Severity low.
+- A trim or pause cleanup change keeps the crop path; if the new range reaches outside the analysed part, that part holds the nearest analysed position until the user analyses again. A stale-path hint could be added. Severity low.
+- The worker guard removes `WebSocket` and refuses cross-origin requests for the life of the media worker; 31.9 must upload exports from the main thread. Severity low (constraint for 31.9).
+- No Content Security Policy exists in the app today; when one is added it needs `worker-src 'self'` and `wasm-unsafe-eval` for the media worker and the detector. Severity low.

@@ -61,6 +61,28 @@ describe("clipping bundle boundaries", () => {
     expect(src).toMatch(/import "client-only"/);
   });
 
+  it("loads the face detector lazily, only inside the worker (Story 31.7, CA-6)", () => {
+    const users = SOURCE_FILES.filter((f) => /["']@mediapipe\/tasks-vision["']/.test(readFileSync(f, "utf8")));
+    expect(users.map(rel)).toEqual(["lib/clipping/reframe/mediapipeDetector.ts"]);
+    const detector = readFileSync(join(ROOT, "lib/clipping/reframe/mediapipeDetector.ts"), "utf8");
+    expect(detector).not.toMatch(/^\s*import\s+[^(]*from\s+["']@mediapipe\/tasks-vision["']/m);
+    expect(detector).toMatch(/import\(\s*["']@mediapipe\/tasks-vision["']\s*\)/);
+    // The origin guard is installed before the library loads.
+    expect(detector.indexOf("installOriginGuard(")).toBeLessThan(detector.indexOf('import("@mediapipe'));
+    const importers = SOURCE_FILES.filter((f) => /reframe\/mediapipeDetector/.test(readFileSync(f, "utf8")));
+    expect(importers.map(rel)).toEqual(["lib/clipping/worker/workerOperations.ts"]);
+    const worker = readFileSync(join(ROOT, "lib/clipping/worker/workerOperations.ts"), "utf8");
+    expect(worker).toMatch(/await import\("\.\.\/reframe\/mediapipeDetector"\)/);
+    expect(worker).not.toMatch(/^\s*import\s[^(]*mediapipeDetector/m);
+  });
+
+  it("serves the detector files from public/ on the app origin", () => {
+    const detector = readFileSync(join(ROOT, "lib/clipping/reframe/detector.ts"), "utf8");
+    expect(detector).toMatch(/wasmBase: `\/vendor\/mediapipe\//);
+    expect(detector).toMatch(/model: "\/vendor\/mediapipe\/models\/blaze_face_short_range\.tflite"/);
+    expect(statSync(join(ROOT, "public/vendor/mediapipe/models/blaze_face_short_range.tflite")).size).toBe(229_746);
+  });
+
   it("loads nothing from a third-party CDN", () => {
     const clipping = SOURCE_FILES.filter((f) => /\/clipping\//.test(rel(f)));
     for (const f of clipping) {

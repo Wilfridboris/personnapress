@@ -61,3 +61,6 @@ personapress.db
 .vscode/
 *.log
 .claude\.story-automator-active
+
+# Story 31.7: MediaPipe WASM copied from node_modules by frontend/scripts/copy-reframe-assets.mjs
+frontend/public/vendor/mediapipe/tasks-vision-*/

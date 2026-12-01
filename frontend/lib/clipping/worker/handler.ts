@@ -14,6 +14,9 @@ import {
   type MediaEngineAdapter,
 } from "../engine";
 import { probeHandle } from "../probe";
+import { analyzeReframe } from "../reframe/analyzeReframe";
+import type { CreateAnalysisCanvas } from "../reframe/analyzeReframe";
+import type { FaceDetectorLoader } from "../reframe/detector";
 import {
   isMainToWorkerMessage,
   type MediaWorkerOp,
@@ -36,7 +39,17 @@ export type OperationHandlers = {
 /** Progress messages are throttled to at most one per this many fraction points. */
 const PROGRESS_STEP = 0.01;
 
-export function createDefaultOperations(adapter: MediaEngineAdapter): OperationHandlers {
+export interface DefaultOperationOptions {
+  /** Story 31.7: loads the face detector lazily, the first time reframe runs. */
+  loadFaceDetector?: FaceDetectorLoader;
+  /** Tests replace the OffscreenCanvas the frames are scaled onto. */
+  createAnalysisCanvas?: CreateAnalysisCanvas;
+}
+
+export function createDefaultOperations(
+  adapter: MediaEngineAdapter,
+  { loadFaceDetector, createAnalysisCanvas }: DefaultOperationOptions = {},
+): OperationHandlers {
   return {
     probe: async ({ file }, { signal, progress }) => {
       throwIfAborted(signal);
@@ -104,6 +117,19 @@ export function createDefaultOperations(adapter: MediaEngineAdapter): OperationH
         });
         progress(1);
         return result;
+      } finally {
+        handle.dispose();
+      }
+    },
+    "analyze-reframe": async ({ file, timestamps, aspect }, { signal, progress }) => {
+      throwIfAborted(signal);
+      const handle = await adapter.open(file);
+      try {
+        return await analyzeReframe(
+          handle,
+          { timestamps, aspect },
+          { signal, progress, loadDetector: loadFaceDetector, createCanvas: createAnalysisCanvas },
+        );
       } finally {
         handle.dispose();
       }

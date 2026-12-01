@@ -7,8 +7,8 @@
  * in only here, through the adapter's dynamic import.
  */
 
-import { createMediabunnyAdapter } from "../mediabunnyAdapter";
-import { createDefaultOperations, createMediaWorkerHandler } from "./handler";
+import { createMediaWorkerHandler } from "./handler";
+import { createWorkerOperations, type WorkerScopeLike } from "./workerOperations";
 import type { WorkerToMainMessage } from "./protocol";
 
 /** The slice of DedicatedWorkerGlobalScope used here (the project lib is "dom"). */
@@ -20,7 +20,8 @@ interface WorkerScope {
 const scope = self as unknown as WorkerScope;
 
 const handleMessage = createMediaWorkerHandler({
-  operations: createDefaultOperations(createMediabunnyAdapter()),
+  // Story 31.7: the face detector loads lazily inside these operations.
+  operations: createWorkerOperations(self as unknown as WorkerScopeLike),
   post: (message) => scope.postMessage(message),
 });
 

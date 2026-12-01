@@ -12,6 +12,7 @@
 import type { AudioFormatId, ExtractedAudio } from "../audioExtract";
 import type { ClippingErrorCode } from "../engine";
 import type { ProbeResult } from "../probe";
+import type { AnalyzeReframeParams, AnalyzeReframeResult } from "../reframe/analyzeReframe";
 import type { TimeRange } from "../timeline";
 
 export interface DecodeSummaryParams {
@@ -47,6 +48,8 @@ export interface MediaWorkerOperations {
   probe: { params: { file: Blob }; result: ProbeResult };
   "decode-summary": { params: DecodeSummaryParams; result: DecodeSummaryResult };
   "extract-audio": { params: ExtractAudioParams; result: ExtractedAudio };
+  /** Story 31.7: face analysis and the smoothed crop path for one clip. */
+  "analyze-reframe": { params: AnalyzeReframeParams; result: AnalyzeReframeResult };
 }
 
 export type MediaWorkerOp = keyof MediaWorkerOperations;
@@ -99,7 +102,7 @@ export type WorkerToMainMessage =
   | MediaWorkerError
   | MediaWorkerCancelled;
 
-const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio"];
+const OPS: readonly MediaWorkerOp[] = ["probe", "decode-summary", "extract-audio", "analyze-reframe"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

@@ -12,6 +12,8 @@ POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/discard   di
 POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/restore   restore a discarded clip (31.5)
 PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/range     trim, word-snapped (31.5)
 PATCH /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}          title and hook (31.5)
+PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/crop      save the reframe crop (31.7)
+DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/crop    clear it (31.7)
 
 Same prefix as ``app/routers/recordings.py`` and the same ownership helpers:
 every route returns 404 for a Client, recording or clip the caller does not
@@ -37,6 +39,7 @@ from app.db.repositories.source_transcripts import load_transcript
 from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecordingStatus
 from app.routers.recordings import _error, _get_owned_recording, _user_id
 from app.schemas.clip import (
+    ClipCropRequest,
     ClipListResponse,
     ClipRangeRequest,
     ClipResponse,
@@ -48,6 +51,7 @@ from app.schemas.clip import (
 )
 from app.services.clipping import clip_review
 from app.services.clipping.clip_review import ClipReviewError
+from app.services.clipping.reframe import store_crop
 from app.services.clipping.pause_cleanup import (
     PauseCleanupError,
     disable_pause_cleanup,
@@ -253,6 +257,48 @@ async def delete_clip_pause_cleanup(
     await db.commit()
     if changed:
         logger.info("pause cleanup off clip=%s", clip_id)
+    return response
+
+
+# ── Reframe crop (Story 31.7) ─────────────────────────────────────────────────
+
+
+@router.put("/{recording_id}/clips/{clip_id}/crop", response_model=ClipResponse)
+async def set_clip_crop(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipCropRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Store the crop (aspect, auto path or manual position). The path is computed in the browser."""
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    changed = store_crop(clip, body.stored())
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if changed:
+        logger.info(
+            "clip crop set clip=%s aspect=%s mode=%s keyframes=%d", clip_id, body.aspect, body.mode, len(body.path)
+        )
+    return response
+
+
+@router.delete("/{recording_id}/clips/{clip_id}/crop", response_model=ClipResponse)
+async def delete_clip_crop(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Clear the crop: the export falls back to a centre crop at 9:16."""
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    changed = store_crop(clip, None)
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if changed:
+        logger.info("clip crop cleared clip=%s", clip_id)
     return response
 
 

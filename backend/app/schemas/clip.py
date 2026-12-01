@@ -1,4 +1,5 @@
 """Request and response models for clips and clip suggestions (Epic 31, Stories 31.4 to 31.6)."""
+import math
 import uuid
 from datetime import datetime
 from typing import Any, Literal, Optional
@@ -149,3 +150,102 @@ class SuggestionStatusResponse(BaseModel):
     #: Runs started this month and the monthly limit (None is unlimited).
     runs_used: int = 0
     runs_limit: Optional[int] = None
+
+
+# ── Reframe (Story 31.7) ─────────────────────────────────────────────────────
+
+#: Target width over height per aspect (``frontend/lib/clipping/reframe/cropPath.ts``).
+CROP_ASPECT_RATIOS = {"9:16": 9 / 16, "1:1": 1.0, "16:9": 16 / 9}
+#: Aspects within this relative difference count as equal (no crop).
+CROP_ASPECT_TOLERANCE = 0.01
+
+
+def round_half_up_6(value: float) -> float:
+    """Six decimals, half up: ``floor(v * 1e6 + 0.5) / 1e6`` (same as the frontend; not ``round()``)."""
+    return math.floor(value * 1_000_000 + 0.5) / 1_000_000
+
+
+def crop_fit(width: int, height: int, aspect: str) -> str:
+    """``fitFor`` mirror: "none" at the aspect (1 percent), "crop" when the target is narrower, else "pad"."""
+    source = width / height
+    target = CROP_ASPECT_RATIOS[aspect]
+    if abs(source - target) / target <= CROP_ASPECT_TOLERANCE:
+        return "none"
+    return "crop" if target < source else "pad"
+
+
+#: Most keyframes a stored crop path may hold (the frontend caps at the same value).
+CROP_PATH_MAX_KEYFRAMES = 2000
+#: Largest displayed source side accepted, pixels (8K is 7680).
+CROP_MAX_SOURCE_SIDE = 16_384
+
+
+class CropSource(BaseModel):
+    """Displayed source size (rotation applied), pixels."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    width: int = Field(ge=2, le=CROP_MAX_SOURCE_SIDE)
+    height: int = Field(ge=2, le=CROP_MAX_SOURCE_SIDE)
+
+
+class CropAnalysis(BaseModel):
+    """How the auto path was made (informational)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["faces", "no_faces", "detector_unavailable", "not_needed"]
+    detector: Optional[str] = Field(default=None, max_length=80)
+
+
+class ClipCropRequest(BaseModel):
+    """The clip's crop, version 1 (Story 31.7). See ``frontend/lib/clipping/reframe/cropPath.ts``.
+
+    ``path`` keyframes are ``[t, x]``: ``t`` SOURCE seconds (strictly ascending),
+    ``x`` the crop window centre as a fraction of the displayed source width.
+    Manual mode needs ``manual_x``; it wins at export.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = 1
+    aspect: Literal["9:16", "1:1", "16:9"]
+    fit: Literal["crop", "pad", "none"]
+    mode: Literal["auto", "manual"]
+    source: CropSource
+    path: list[tuple[float, float]] = Field(default_factory=list, max_length=CROP_PATH_MAX_KEYFRAMES)
+    manual_x: Optional[float] = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    analysis: Optional[CropAnalysis] = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "ClipCropRequest":
+        previous = -1.0
+        for t, x in self.path:
+            if not (math.isfinite(t) and math.isfinite(x)):
+                raise ValueError("Crop path values must be finite.")
+            if not (0.0 <= t <= _MAX_SOURCE_SECONDS) or not (0.0 <= x <= 1.0):
+                raise ValueError("Crop path value out of range.")
+            # Checked on the stored (rounded) value, so stored times stay strictly ascending.
+            if round_half_up_6(t) <= previous:
+                raise ValueError("Crop path times must be strictly ascending.")
+            previous = round_half_up_6(t)
+        if self.fit != crop_fit(self.source.width, self.source.height, self.aspect):
+            raise ValueError("The fit does not match the source size and aspect.")
+        if self.mode == "manual" and self.manual_x is None:
+            raise ValueError("Manual mode needs a position.")
+        if self.fit != "crop" and (self.path or self.mode == "manual" or self.manual_x is not None):
+            raise ValueError("Only a crop fit has a path or a manual position.")
+        return self
+
+    def stored(self) -> dict:
+        """The JSON stored in ``clips.crop`` (times to microseconds, positions to six decimals)."""
+        return {
+            "v": 1,
+            "aspect": self.aspect,
+            "fit": self.fit,
+            "mode": self.mode,
+            "source": {"width": self.source.width, "height": self.source.height},
+            "path": [[round_half_up_6(t), round_half_up_6(x)] for t, x in self.path],
+            "manual_x": None if self.manual_x is None else round_half_up_6(self.manual_x),
+            "analysis": None if self.analysis is None else self.analysis.model_dump(),
+        }
