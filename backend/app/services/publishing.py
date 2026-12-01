@@ -75,7 +75,9 @@ from app.services.publish_dispatch import (
     PublishContinuationScheduled,
     PublishHalted,
     PublishOutcomeUnknownError,
+    X_VIDEO_MEDIA_EXPIRED,
     XMultiImageError,
+    XVideoProcessingError,
     is_outcome_unknown,
     resolve_reconcile,
     resolve_step,
@@ -3581,6 +3583,350 @@ async def _publish_x_multi_image(db: AsyncSession, campaign, creds: dict, multi_
         return await _fail(_X_MULTI_IMAGE_UNEXPECTED)
 
 
+async def _active_x_video_leg(db: AsyncSession, campaign_id: UUID) -> Optional[CampaignPost]:
+    """Return the X leg when its ONE active format is video, else None (Story 29.8)."""
+    return await _active_leg_with_format(db, campaign_id, Platform.x.value, PostFormat.video)
+
+
+# X Video (Story 29.8), the first format on the PUSH recipe (Story 29.3):
+# init, chunked upload, finalize, durable processing wait, post. X media ids
+# expire (``expires_after_secs`` 86400 in the initialize and finalize answers),
+# so an unposted upload older than 23 hours is rebuilt (the shared
+# ``_X_MEDIA_REUSE_WINDOW``); a new media id restarts the chunk checkpoint from
+# zero because push_upload keys it on the media id.
+_X_VIDEO_STEP_PREFIX = "x_video_"
+_X_VIDEO_POST_PREFIX = "x_video_post_"
+
+_X_VIDEO_MISSING = "The video in this X Video post is no longer available. Choose a video again."
+_X_VIDEO_NOT_VIDEO = "An X Video post needs a video. Choose one of the campaign's videos."
+_X_VIDEO_NOT_READY = (
+    "The video for this X Video post is not ready yet. Wait until the upload is checked, then publish."
+)
+_X_VIDEO_COUNT = "An X Video post needs exactly one video."
+_X_VIDEO_NOT_STORED = (
+    "The video for this X Video post is missing its stored file details. Upload it again, then publish."
+)
+_X_VIDEO_FORMAT_CHANGED = "This X post is no longer a Video post. Review it and publish again."
+_X_VIDEO_NO_TOKEN = "The X connection is missing its access token. Reconnect X in Connections, then publish again."
+_X_VIDEO_EXPIRED = "X connection expired. Reconnect X in Connections, then publish again."
+_X_VIDEO_TOO_LONG = (
+    "X did not allow a video this long on this account. Choose a video of at most "
+    "20 minutes, then publish again."
+)
+_X_VIDEO_CONTAINER = "X Video posts take an MP4 or MOV file. Choose another video, then publish again."
+_X_VIDEO_REFUSED = "X refused this video post. Check that your X account can post videos, then publish again."
+_X_VIDEO_RATE_LIMITED = (
+    "X is limiting uploads or posts for this account right now. Wait a while, then publish again."
+)
+_X_VIDEO_UNREACHABLE = "PersonnaPress could not reach X to publish this video. Try publishing again."
+_X_VIDEO_UNEXPECTED = "X Video publishing failed unexpectedly. Try publishing again."
+
+
+def _x_video_fingerprint(account: str, media_item_id: str, storage_path: str, byte_size: int) -> str:
+    """Short stable hash of the X account and the one stored video (the upload steps).
+
+    The post text is NOT part of it: editing the text after a failed post must
+    not upload and process the whole video again. The post step adds the text
+    to its own name (``_x_video_post_fingerprint``), so an edit never posts the
+    old text from a recorded plan.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(f"video\x1d{account}\x1d{media_item_id}\x1f{storage_path}\x1f{byte_size}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def _x_video_post_fingerprint(upload_fingerprint: str, text: str) -> str:
+    """The post step's own hash: the upload fingerprint plus the post text."""
+    hasher = hashlib.sha256()
+    hasher.update(f"{upload_fingerprint}\x1e{text}".encode("utf-8"))
+    return hasher.hexdigest()[:12]
+
+
+def build_x_video_step_calls(
+    *,
+    access_token: str,
+    account: str,
+    media_item_id: str,
+    bucket: str,
+    path: str,
+    total_bytes: int,
+    media_type: str,
+    text: str,
+) -> list[dict]:
+    """Build the ordered ``step_calls`` for an X Video post (Story 29.8, PUSH recipe).
+
+    ``x_video_init_{fp}`` (ref = X media id), ``x_video_upload_{fp}``
+    (``chunked_upload``, segments of ``X_VIDEO_SEGMENT_BYTES``),
+    ``x_video_finalize_{fp}``, ``x_video_ready_{fp}`` (``processing_wait``;
+    no call unless finalize returned ``processing_info``), then
+    ``x_video_post_{fp}`` (``non_idempotent``, terminal). Tokens live only in
+    kwargs, never in step names, recorded progress, checkpoints or logs.
+    """
+    from app.services.video_constraints import X_VIDEO_SEGMENT_BYTES
+
+    fingerprint = _x_video_fingerprint(account, media_item_id, path, total_bytes)
+    base = {"access_token": access_token}
+    init = f"{_X_VIDEO_STEP_PREFIX}init_{fingerprint}"
+    finalize = f"{_X_VIDEO_STEP_PREFIX}finalize_{fingerprint}"
+    return [
+        {"name": init, "kwargs": {**base, "action": "init", "total_bytes": total_bytes, "media_type": media_type}},
+        {
+            "name": f"{_X_VIDEO_STEP_PREFIX}upload_{fingerprint}",
+            "kwargs": {
+                **base, "action": "upload", "bucket": bucket, "path": path,
+                "total_bytes": total_bytes, "chunk_size": X_VIDEO_SEGMENT_BYTES,
+            },
+            "refs_from": {"media_id": init},
+            "chunked_upload": True,
+        },
+        {"name": finalize, "kwargs": {**base, "action": "finalize"}, "refs_from": {"media_id": init}},
+        {
+            "name": f"{_X_VIDEO_STEP_PREFIX}ready_{fingerprint}",
+            "kwargs": {**base, "action": "status"},
+            "refs_from": {"media_id": init, "finalized": finalize},
+            "processing_wait": True,
+        },
+        {
+            "name": f"{_X_VIDEO_POST_PREFIX}{_x_video_post_fingerprint(fingerprint, text)}",
+            "kwargs": {**base, "action": "post", "text": text},
+            "refs_from": {"media_id": init},
+            "non_idempotent": True,
+        },
+    ]
+
+
+def prune_x_video_progress(progress: list, plan_names: set[str], now: datetime) -> list:
+    """Return the progress records an X Video retry may safely resume from.
+
+    See ``_prune_media_progress``: out-of-plan records are dropped and an
+    unposted upload older than 23 hours is started again (X media ids expire
+    after 24 hours); a recorded post is never dropped.
+    """
+    return _prune_media_progress(
+        progress, plan_names, now, terminal_prefix=_X_VIDEO_POST_PREFIX, reuse_window=_X_MEDIA_REUSE_WINDOW,
+    )
+
+
+async def _discard_x_video_upload(db: AsyncSession, campaign) -> None:
+    """Drop the recorded X upload (init to ready) so a retry uploads again.
+
+    Used when X reports the media failed processing or no longer exists. A
+    recorded post is always kept. Best effort.
+    """
+    platform = Platform.x.value
+    fmt = PostFormat.video.value
+    try:
+        post = await get_campaign_post(db, campaign.id, platform, fmt)
+        meta = (post.meta if isinstance(post, CampaignPost) else None) or {}
+        progress = list(meta.get("publish_progress", []))
+        kept = [
+            record for record in progress
+            if not str(record.get("step", "")).startswith(_X_VIDEO_STEP_PREFIX)
+            or str(record.get("step", "")).startswith(_X_VIDEO_POST_PREFIX)
+        ]
+        if kept != progress:
+            await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=kept)
+    except Exception:
+        logger.warning("Could not drop a dead X video upload campaign=%s", campaign.id, exc_info=True)
+
+
+def _x_media_gone(pe: PlatformError) -> bool:
+    """True when X answered that the uploaded media no longer exists.
+
+    A 404 from a media call, or a 400 whose text says the media expired. Any
+    other refusal ("invalid media type" and the like) keeps the upload.
+    """
+    text = str(pe.message or "").lower()
+    if pe.status_code == 404:
+        return True
+    return pe.status_code == 400 and "media" in text and "expired" in text
+
+
+def _x_video_platform_reason(pe: PlatformError) -> str:
+    """Plain reason for an X error on an X Video call."""
+    text = str(pe.message or "").lower()
+    if pe.status_code == 401:
+        return _X_VIDEO_EXPIRED
+    if pe.status_code == 403:
+        if "longer than" in text or "too long" in text:
+            return _X_VIDEO_TOO_LONG
+        if "scope" in text or "permission" in text:
+            return twitter_integration.X_MEDIA_SCOPE_MESSAGE
+        return _X_VIDEO_REFUSED
+    if pe.status_code == 429:
+        return _X_VIDEO_RATE_LIMITED
+    if _x_media_gone(pe):
+        return X_VIDEO_MEDIA_EXPIRED
+    return f"X returned {pe.status_code}: {pe.message}"
+
+
+async def _publish_x_video(db: AsyncSession, campaign, creds: dict, video_leg) -> str:
+    """Publish an active X Video leg through the durable engine (Story 29.8).
+
+    The 29.4 shape: a published snapshot returns ``already_published``; lock
+    first (FN-10) and stamp a post already recorded under any plan instead of
+    posting again; re-check the business rules on the LOCKED row (one video,
+    post text within ``HARD_LIMITS["x"]``); resolve the ready video and its
+    stored file; prune stale or out-of-plan progress; run
+    ``run_resumable_publish`` with ``build_x_video_step_calls``. The video's
+    fit to the X rules was checked at approval and in the publish gate, never
+    here at fire time (AD-9). Token refresh happens in the dispatcher.
+
+    Returns ``"success"``, ``"already_published"``, ``"processing"`` (the
+    upload or the processing wait continues later), another engine token, or
+    a plain failure reason after marking the leg ``failed``. Writes
+    ``campaign_posts`` only (tweet id, permalink, ``published``).
+    """
+    from app.services.video_constraints import X_VIDEO_MEDIA_TYPES
+
+    platform = Platform.x.value
+    fmt = PostFormat.video.value
+
+    def _is_published(leg) -> bool:
+        status = leg.status.value if hasattr(leg.status, "value") else leg.status
+        return status == CampaignPostStatus.published.value
+
+    if _is_published(video_leg):
+        return "already_published"
+
+    fresh = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if fresh is None:
+        logger.warning("X video blocked campaign=%s: row changed", campaign.id)
+        return _X_VIDEO_FORMAT_CHANGED
+    source = fresh if isinstance(fresh, CampaignPost) else video_leg
+    if _is_published(source):
+        return "already_published"
+
+    access_token = creds.get("access_token") or ""
+    handle = creds.get("handle")
+    if handle == "unknown":
+        handle = None
+
+    async def _permalink_resolver(tweet_id: str) -> Optional[str]:
+        resolved = handle
+        if not resolved and access_token:
+            try:
+                resolved = await twitter_integration.get_user_handle(access_token)
+            except (PlatformError, httpx.HTTPError):
+                resolved = None
+        if not resolved or resolved == "unknown":
+            return None
+        return f"https://x.com/{resolved}/status/{tweet_id}"
+
+    if await _stamp_if_already_posted(
+        db, campaign, source, platform=platform, fmt=fmt, post_prefix=_X_VIDEO_POST_PREFIX,
+        require_ref=True, permalink_resolver=_permalink_resolver,
+    ):
+        return "already_published"
+    content = source.content or {}
+    media_refs = list(source.media_refs or [])
+
+    guard = await _reject_if_invalid(db, campaign, fmt, content, platform=platform, media_refs=media_refs)
+    if guard is not None:
+        return guard
+
+    async def _fail(reason: str) -> str:
+        await set_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=reason)
+        return reason
+
+    if not access_token:
+        return await _fail(_X_VIDEO_NO_TOKEN)
+
+    try:
+        parsed = content_schemas.parse_content(PostFormat.video, content)
+        item, missing = await _resolve_selected_video(
+            db, campaign, media_refs,
+            missing_reason=_X_VIDEO_MISSING,
+            not_video_reason=_X_VIDEO_NOT_VIDEO,
+            not_ready_reason=_X_VIDEO_NOT_READY,
+            count_reason=_X_VIDEO_COUNT,
+        )
+        if missing is not None:
+            logger.warning("X video blocked campaign=%s: %s", campaign.id, missing)
+            return await _fail(missing)
+        meta = item.meta if isinstance(item.meta, dict) else {}
+        bucket = meta.get("storage_bucket")
+        path = meta.get("storage_path")
+        byte_size = meta.get("byte_size")
+        media_type = X_VIDEO_MEDIA_TYPES.get(str(meta.get("container") or "").lower())
+        if not bucket or not path or not isinstance(byte_size, int) or byte_size <= 0:
+            logger.warning("X video blocked campaign=%s: stored file details missing", campaign.id)
+            return await _fail(_X_VIDEO_NOT_STORED)
+        if media_type is None:
+            logger.warning("X video blocked campaign=%s: container not accepted", campaign.id)
+            return await _fail(_X_VIDEO_CONTAINER)
+
+        # The account feeds the fingerprint, so a reconnected X account never
+        # reuses a media id another account uploaded.
+        account = handle
+        if not account:
+            # Best effort: the handle only feeds the fingerprint and permalink.
+            try:
+                looked_up = await twitter_integration.get_user_handle(access_token)
+            except (PlatformError, httpx.HTTPError):
+                looked_up = ""
+            account = looked_up if looked_up and looked_up != "unknown" else ""
+            handle = account or None
+        step_calls = build_x_video_step_calls(
+            access_token=access_token,
+            account=account,
+            media_item_id=str(item.id),
+            bucket=bucket,
+            path=path,
+            total_bytes=byte_size,
+            media_type=media_type,
+            text=parsed.caption or "",
+        )
+        plan_names = {step_call["name"] for step_call in step_calls}
+        progress = list((source.meta or {}).get("publish_progress", []))
+        pruned = prune_x_video_progress(progress, plan_names, utcnow())
+        if pruned != progress:
+            await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned)
+
+        await run_resumable_publish(
+            db,
+            campaign_id=campaign.id,
+            client_id=campaign.client_id,
+            platform=platform,
+            post_format=PostFormat.video,
+            content=content,
+            step_calls=step_calls,
+            permalink_resolver=_permalink_resolver,
+        )
+        return "success"
+    except PublishHalted as halt:
+        return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
+    except twitter_integration.XMediaScopeError as pe:
+        # 403 on a media upload call: the connection lacks media.write.
+        logger.error("X video upload refused (scope) campaign=%s: %s", campaign.id, str(pe.detail)[:200])
+        return await _fail(pe.message)
+    except XVideoProcessingError as pe:
+        logger.error("X video publish failed campaign=%s: %s", campaign.id, pe.message)
+        if pe.media_dead:
+            await _discard_x_video_upload(db, campaign)
+        return await _fail(pe.message)
+    except (vp.ProcessingTimeoutError, vp.ProcessingFailedError, vp.VideoUploadError) as pe:
+        logger.error("X video publish failed campaign=%s: %s", campaign.id, pe.message)
+        return await _fail(pe.message)
+    except PlatformError as pe:
+        reason = _x_video_platform_reason(pe)
+        logger.error(
+            "X video publish failed campaign=%s: status=%s %s", campaign.id, pe.status_code, str(pe.message)[:200],
+        )
+        if _x_media_gone(pe):
+            await _discard_x_video_upload(db, campaign)
+        return await _fail(reason)
+    except httpx.TransportError as exc:
+        # An init, append, finalize or status call that never completed: the
+        # chunk checkpoint is kept, so a retry resumes from the last confirmed
+        # segment (an unknown post outcome is handled by the engine).
+        logger.error("X video publish could not reach X campaign=%s: %s", campaign.id, type(exc).__name__)
+        return await _fail(_X_VIDEO_UNREACHABLE)
+    except Exception as exc:
+        logger.error("X video publish failed campaign=%s: %s", campaign.id, str(exc)[:200], exc_info=True)
+        return await _fail(_X_VIDEO_UNEXPECTED)
+
+
 # LinkedIn Multi-image (Story 28.5). Uploaded images that no post uses yet are
 # rebuilt after 23 hours rather than reused, like X media ids and Instagram
 # containers (LinkedIn's retention for unused uploads is not documented).
@@ -4899,6 +5245,13 @@ async def dispatch_publish_for_platform(
         elif platform == "webflow":
             await webflow_integration.publish_post(creds, campaign)
         elif platform == "x":
+            # An active Video leg (Story 29.8) routes first: one active format
+            # per platform (``_active_leg_with_format``), so at most one of
+            # the video, multi-image, poll and thread branches applies.
+            video_leg = await _active_x_video_leg(db, campaign_id)
+            if video_leg is not None:
+                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                return {platform: await _publish_x_video(db, campaign, creds, video_leg)}
             # An active Multi-image leg (Story 28.4) routes through the
             # resumable engine first. The lookup is stray-safe, so a stray
             # multi_image row never hijacks an active feed, poll, or thread.
@@ -5163,6 +5516,14 @@ async def dispatch_publish(db: AsyncSession, campaign_id: UUID, job_id: UUID, pl
                 await webflow_integration.publish_post(creds, campaign)
 
             elif platform == "x":
+                # An active Video leg (Story 29.8) routes first (one active
+                # format per platform, stray-safe), before multi-image, poll
+                # and thread.
+                video_leg = await _active_x_video_leg(db, campaign_id)
+                if video_leg is not None:
+                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    results[platform] = await _publish_x_video(db, campaign, creds, video_leg)
+                    continue
                 # An active Multi-image leg (Story 28.4) routes through the
                 # resumable engine first; the lookup is stray-safe.
                 multi_leg = await _active_x_multi_image_leg(db, campaign_id)

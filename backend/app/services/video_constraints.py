@@ -445,6 +445,14 @@ FACEBOOK_VIDEO_STORY = VideoConstraints(
     ),
 )
 
+# X APPEND segment size for pushed video (Story 29.8). The chunked upload guide
+# says segments should be "at or below 5 MB" and the append reference allows up
+# to 8 MB; 4 MiB stays under both, and the worker holds one segment at a time.
+X_VIDEO_SEGMENT_BYTES = 4 * 1024 * 1024
+# Media types the X initialize call accepts for the containers PersonnaPress
+# uploads today (MP4 and MOV; WEBM and MPEG-TS are not accepted for upload yet).
+X_VIDEO_MEDIA_TYPES = {"mp4": "video/mp4", "mov": "video/quicktime"}
+
 X_VIDEO = VideoConstraints(
     platform="x",
     post_format="video",
@@ -469,8 +477,9 @@ X_VIDEO = VideoConstraints(
     ingest=IngestMethod.PUSH_CHUNKS,
     ingest_note=(
         "POST /2/media/upload/initialize (media_category=tweet_video), append segments of at most "
-        "5 MB, finalize; poll GET /2/media/upload?command=STATUS when finalize returns "
-        "processing_info. The existing twitter.upload_media flow."
+        "5 MB (server maximum 8 MB; PersonnaPress sends 4 MiB), finalize; poll GET "
+        "/2/media/upload?command=STATUS when finalize returns processing_info. Pushed by the "
+        "29.3 push helper with the index protocol (Story 29.8)."
     ),
     required_scopes=("tweet.write", "media.write", "offline.access"),
     new_scopes=(),

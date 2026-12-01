@@ -299,7 +299,7 @@ async def set_post_media_selection(
             status_code=422,
             detail=_error(
                 "MEDIA_FORMAT_REQUIRED",
-                "Images can only be selected for a Carousel, Multi-image, or Story post, and a video for a Reel.",
+                "Images can only be selected for a Carousel, Multi-image, or Story post, and a video for a Reel or Video post.",
             ),
         )
     if _status_value(leg.status) == CampaignPostStatus.published.value:

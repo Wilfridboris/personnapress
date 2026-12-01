@@ -24,20 +24,29 @@ function clockTime(iso: string | null | undefined): string | null {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+/** A whole percent in 10 point steps, clamped to 0 to 100 (null when unknown). */
+function percentStep(percent: number | null | undefined): number | null {
+  if (percent == null || !Number.isFinite(percent)) return null;
+  return Math.min(100, Math.max(0, Math.floor(percent / 10) * 10));
+}
+
 /** One plain, bounded sentence per phase. Never a spinner; changes only when the phase or percent changes. */
 export function videoPublishStatusText(platform: string, activity: PublishActivity): string {
   const label = platformLabel(platform);
   switch (activity.phase) {
     case "uploading": {
       // Coarse 10 percent steps, so the live region speaks only now and then.
-      const step = activity.percent != null ? Math.floor(activity.percent / 10) * 10 : null;
+      const step = percentStep(activity.percent);
       return step != null ? `${label}: sending the video, ${step} percent sent.` : `${label}: sending the video.`;
     }
     case "processing": {
       const next = clockTime(activity.next_check_at);
+      // Story 29.8: a platform that reports a processing percent (X) shows it in 10 point steps.
+      const step = percentStep(activity.percent);
+      const done = step != null ? `, ${step} percent done` : "";
       return next
-        ? `${label}: processing the video. Next check at ${next}.`
-        : `${label}: processing the video.`;
+        ? `${label}: processing the video${done}. Next check at ${next}.`
+        : `${label}: processing the video${done}.`;
     }
     case "published":
       return `${label}: video published.`;

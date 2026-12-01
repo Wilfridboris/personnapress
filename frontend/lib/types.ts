@@ -17,7 +17,16 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
-export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story" | "document" | "reel";
+export type PostFormat =
+  | "feed"
+  | "poll"
+  | "thread"
+  | "carousel"
+  | "multi_image"
+  | "story"
+  | "document"
+  | "reel"
+  | "video";
 
 /** LinkedIn Document content (Story 28.9): a title, the post text, and ordered slides. */
 export interface DocumentSlide {
@@ -73,13 +82,14 @@ export function isMediaPostFormat(format: string | null | undefined): format is 
 
 /**
  * Formats whose post is exactly one of the Campaign's videos (Epic 29): the
- * Instagram Reel (Story 29.4) and the Facebook Reel (Story 29.6), both on the
- * `reel` key (mirrors `SINGLE_VIDEO_PAIRS` in the backend). Their leg uses the
- * video picker, never the image Media Items manager.
+ * Instagram Reel (Story 29.4) and the Facebook Reel (Story 29.6) on the `reel`
+ * key, and the X Video post (Story 29.8) on the `video` key (mirrors
+ * `SINGLE_VIDEO_PAIRS` in the backend). Their leg uses the video picker, never
+ * the image Media Items manager.
  */
-export type SingleVideoPostFormat = Extract<PostFormat, "reel">;
+export type SingleVideoPostFormat = Extract<PostFormat, "reel" | "video">;
 
-export const SINGLE_VIDEO_POST_FORMATS: readonly SingleVideoPostFormat[] = ["reel"];
+export const SINGLE_VIDEO_POST_FORMATS: readonly SingleVideoPostFormat[] = ["reel", "video"];
 
 export function isSingleVideoPostFormat(format: string | null | undefined): format is SingleVideoPostFormat {
   return (SINGLE_VIDEO_POST_FORMATS as readonly string[]).includes(format ?? "");

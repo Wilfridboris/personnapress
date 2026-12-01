@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import zlib
 from dataclasses import dataclass, field
@@ -1090,6 +1091,205 @@ async def x_multi_image_step(
         )
         return PublishStepResult(ref=tweet_id, extra={"media_ids": list(media_ids)})
     raise ValueError(f"unknown x multi_image step action: {action}")
+
+
+# ---------------------------------------------------------------------------
+# X Video (Story 29.8): the first format on the PUSH recipe of Story 29.3.
+# ---------------------------------------------------------------------------
+
+# The finalize step's ref: the media id, plus this marker when X answered with
+# ``processing_info`` that is not yet ``succeeded`` (the ready step then polls
+# STATUS; without the marker it returns ready without any call).
+X_VIDEO_PROCESSING_MARK = ":processing"
+
+_X_VIDEO_PENDING_STATES = frozenset({"pending", "in_progress"})
+X_VIDEO_PROCESSING_FAILED = (
+    "X could not process this video, so it was not posted. Check that it is an MP4 or MOV "
+    "with H.264 video and AAC sound, then publish again."
+)
+X_VIDEO_MEDIA_EXPIRED = (
+    "X no longer has the uploaded video (uploads expire after a day). Publish again to "
+    "upload it again."
+)
+
+
+class XVideoProcessingError(video_publish.ProcessingFailedError):
+    """X reported the video failed processing, or the upload is gone (plain message).
+
+    ``media_dead`` is True when the uploaded media can never be posted (failed
+    or expired); the publisher then drops the recorded upload so a retry
+    uploads again instead of polling a dead media id.
+    """
+
+    def __init__(self, message: str, *, media_dead: bool = True):
+        super().__init__("x", message)
+        self.media_dead = media_dead
+
+
+def _x_failure_message(info: dict) -> str:
+    """X's plain failure text when it gives one (v1.1 shape ``error.message``), else ours."""
+    error = info.get("error") if isinstance(info, dict) else None
+    detail = error.get("message") if isinstance(error, dict) else None
+    if isinstance(detail, str) and detail.strip():
+        return f"{X_VIDEO_PROCESSING_FAILED} X said: {detail.strip()[:200]}"
+    return X_VIDEO_PROCESSING_FAILED
+
+
+def _mentions_expired_media(message) -> bool:
+    """True when X's error text says the media is gone (expired or not found)."""
+    text = str(message or "").lower()
+    return "expired" in text or "not found" in text
+
+
+def classify_x_video_processing(media_id: str, info: Optional[dict]) -> PublishStepResult:
+    """Map X ``processing_info`` to the durable-wait contract (one status answer).
+
+    ``succeeded`` or no ``processing_info`` (X needs no processing): ready.
+    ``pending`` or ``in_progress``: pending, with ``check_after_secs`` as the
+    retry hint (it wins over the 10 s cadence) and ``progress_percent``.
+    ``failed``: ``XVideoProcessingError`` with X's reason when it gives one.
+    An unknown state keeps waiting (bounded by the 30 minute maximum).
+    """
+    if not info:
+        return video_publish.processing_ready(media_id)
+    state = str(info.get("state") or "").lower()
+    if state == "succeeded":
+        return video_publish.processing_ready(media_id)
+    if state == "failed":
+        raise XVideoProcessingError(_x_failure_message(info))
+    if state not in _X_VIDEO_PENDING_STATES:
+        logger.warning("X video processing state unknown: %s", state[:40])
+    return video_publish.processing_pending(
+        media_id,
+        retry_after_seconds=_bounded_number(info.get("check_after_secs"), 1, X_STATUS_CHECK_AFTER_CAP),
+        percent=_bounded_int(info.get("progress_percent"), 0, 100),
+    )
+
+
+# A ``check_after_secs`` larger than this is capped (the engine also never
+# schedules past the 30 minute maximum wait).
+X_STATUS_CHECK_AFTER_CAP = 300
+
+
+def _bounded_number(value, low: float, high: float) -> Optional[float]:
+    """A finite positive number clamped to [low, high]; None for a missing, boolean or non-finite value."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(min(max(value, low), high))
+
+
+def _bounded_int(value, low: int, high: int) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(min(max(value, low), high))
+
+
+async def x_video_status(media_id: str, access_token: str) -> PublishStepResult:
+    """ONE STATUS read for the durable wait (Story 29.8).
+
+    A 5xx, 429 or transport failure of the read is not a processing result:
+    keep waiting (the policy's maximum wait bounds it). A 404, or a 400 that
+    says the media expired or was not found, means X no longer has the media:
+    a definite, plain failure that drops the recorded upload. Any other 4xx
+    propagates (401 and 403 read as reconnect or refusal messages).
+    """
+    try:
+        info = await twitter_integration.get_video_upload_status(access_token, media_id)
+    except twitter_integration.XMediaScopeError:
+        raise
+    except PlatformError as exc:
+        status = exc.status_code or 0
+        if status >= 500 or status == 429:
+            logger.warning("X video status read failed with %s; still waiting", status)
+            return video_publish.processing_pending(media_id)
+        if status == 404 or (status == 400 and _mentions_expired_media(exc.message)):
+            raise XVideoProcessingError(X_VIDEO_MEDIA_EXPIRED) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("X video status read did not complete; still waiting")
+        return video_publish.processing_pending(media_id)
+    return classify_x_video_processing(media_id, info)
+
+
+@register_step(Platform.x.value, PostFormat.video)
+async def x_video_step(
+    action: str,
+    access_token: str,
+    media_id: Optional[str] = None,
+    finalized: Optional[str] = None,
+    media_type: str = "video/mp4",
+    bucket: str = "",
+    path: str = "",
+    total_bytes: int = 0,
+    chunk_size: int = 0,
+    text: str = "",
+) -> PublishStepResult:
+    """Run one step of an X Video publish (Story 29.8, PUSH recipe of 29.3).
+
+    One registered step for ``(x, video)`` dispatching on ``action``; every
+    action except ``upload`` is ONE thin call:
+
+    - ``init``: initialize a ``tweet_video`` upload; the ref is the media id.
+    - ``upload`` (``chunked_upload``): ``video_publish.push_upload`` reads the
+      stored file one ``chunk_size`` segment at a time and APPENDs it with its
+      ``segment_index`` (index protocol). X documents no way to ask which
+      segments it holds, so the engine's checkpoint is the only record; a
+      resumed run starts at the first unconfirmed index, and re-sending an
+      index replaces that segment. The ref is the media id.
+    - ``finalize``: the ref is the media id, plus ``X_VIDEO_PROCESSING_MARK``
+      when X returned ``processing_info`` that is not yet ``succeeded``. A
+      ``failed`` state raises at once.
+    - ``status`` (``processing_wait``): no call unless ``finalized`` carries
+      the mark; then one STATUS read (``x_video_status``).
+    - ``post`` (``non_idempotent``): one post with ``text`` and the one media
+      id; the ref is the tweet id.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "init":
+        if total_bytes <= 0:
+            raise ValueError("x video init step needs total_bytes")
+        started = await twitter_integration.initialize_video_upload(access_token, total_bytes, media_type)
+        return PublishStepResult(
+            ref=started["media_id"], extra={"expires_after_secs": started.get("expires_after_secs")}
+        )
+    if not media_id:
+        raise ValueError(f"x video {action} step needs a media_id")
+    if action == "upload":
+        if not bucket or not path or total_bytes <= 0 or chunk_size <= 0:
+            raise ValueError("x video upload step needs the stored file and a chunk size")
+
+        async def send_chunk(*, index: int, offset: int, data: bytes, is_last: bool, state: dict):
+            await twitter_integration.append_video_segment(access_token, media_id, index, data)
+            return None
+
+        outcome = await video_publish.push_upload(
+            platform=Platform.x.value,
+            bucket=bucket,
+            path=path,
+            total_bytes=total_bytes,
+            chunk_size=chunk_size,
+            send_chunk=send_chunk,
+            protocol=video_publish.ChunkProtocol.INDEX,
+            upload_ref=media_id,
+        )
+        return PublishStepResult(ref=media_id, extra={"segments": outcome["chunks"]})
+    if action == "finalize":
+        done = await twitter_integration.finalize_video_upload(access_token, media_id)
+        info = done.get("processing_info")
+        result = classify_x_video_processing(media_id, info)
+        if video_publish.is_processing_pending(result):
+            return PublishStepResult(ref=f"{media_id}{X_VIDEO_PROCESSING_MARK}", extra=dict(result.extra))
+        return PublishStepResult(ref=media_id)
+    if action == "status":
+        if not (finalized or "").endswith(X_VIDEO_PROCESSING_MARK):
+            # Finalize returned no processing_info (or succeeded): ready now.
+            return video_publish.processing_ready(media_id)
+        return await x_video_status(media_id, access_token)
+    if action == "post":
+        tweet_id = await twitter_integration.create_tweet_with_media_ids(access_token, text, [media_id])
+        return PublishStepResult(ref=tweet_id, extra={"media_ids": [media_id]})
+    raise ValueError(f"unknown x video step action: {action}")
 
 
 class LinkedInPublishError(PlatformError):

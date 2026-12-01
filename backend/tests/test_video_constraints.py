@@ -250,7 +250,11 @@ def test_unknown_pair_blocks():
 def test_only_shipped_video_formats_are_selectable():
     # Story 29.4 made the Instagram Reel selectable; every other video-only
     # format stays unselectable until its own story ships it.
-    shipped = {("instagram", PostFormat.reel.value), ("facebook_page", PostFormat.reel.value)}
+    shipped = {
+        ("instagram", PostFormat.reel.value),
+        ("facebook_page", PostFormat.reel.value),
+        ("x", PostFormat.video.value),  # Story 29.8
+    }
     for platform, formats in VALID_FORMATS_BY_PLATFORM.items():
         values = {f.value for f in formats}
         unshipped = {v for v in values & VIDEO_ONLY_FORMATS if (platform, v) not in shipped}

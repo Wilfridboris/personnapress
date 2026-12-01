@@ -51,13 +51,16 @@ vi.mock("@/components/campaigns/LegVideoPicker", () => ({
     platform,
     readOnly,
     withFeedChoice = true,
+    captionLabel = "Caption",
   }: {
     platform: string;
     readOnly?: boolean;
     withFeedChoice?: boolean;
+    captionLabel?: string;
   }) => (
     <div data-testid={`leg-video-${platform}`}>
-      video picker {platform} {readOnly ? "read-only" : "editable"} {withFeedChoice ? "feed-choice" : "no-feed-choice"}
+      video picker {platform} {readOnly ? "read-only" : "editable"} {withFeedChoice ? "feed-choice" : "no-feed-choice"}{" "}
+      label:{captionLabel}
     </div>
   ),
 }));
@@ -782,6 +785,22 @@ describe("SocialPostEditors", () => {
       renderEditors({ metaContext: { instagram: true }, readOnly: true });
       expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("read-only");
       expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+    });
+
+    it("renders the leg video picker for an X Video post with post text and no Feed choice (Story 29.8)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ x: "video" }) as never);
+      const { unmount } = renderEditors({ showXSection: false });
+      const picker = await screen.findByTestId("leg-video-x");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker).toHaveTextContent("label:Post text");
+      expect(picker.closest("[data-social-section='x']")).not.toBeNull();
+      expect(screen.queryByLabelText("X post content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-x")).toBeNull();
+      unmount();
+
+      renderEditors({ readOnly: true });
+      expect(await screen.findByTestId("leg-video-x")).toHaveTextContent("read-only");
     });
 
     it("renders the Story image-or-video chooser for an Instagram Story (Story 29.5)", async () => {

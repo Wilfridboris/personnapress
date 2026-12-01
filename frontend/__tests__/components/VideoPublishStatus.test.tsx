@@ -62,6 +62,21 @@ describe("VideoPublishStatus (Story 29.3)", () => {
       .toMatch(/^X: processing the video\. Next check at /);
   });
 
+  it("shows X's processing percent in 10 point steps (Story 29.8)", () => {
+    expect(videoPublishStatusText("x", { phase: "processing", in_flight: true, percent: 47 })).toBe(
+      "X: processing the video, 40 percent done.",
+    );
+    expect(videoPublishStatusText("x", { phase: "uploading", in_flight: true, percent: 33 })).toBe(
+      "X: sending the video, 30 percent sent.",
+    );
+    expect(videoPublishStatusText("x", { phase: "processing", in_flight: true, percent: 140 })).toBe(
+      "X: processing the video, 100 percent done.",
+    );
+    expect(videoPublishStatusText("x", { phase: "processing", in_flight: true, percent: -5 })).toBe(
+      "X: processing the video, 0 percent done.",
+    );
+  });
+
   it("shows the backend reason once, with no repeated wording", () => {
     expect(videoPublishStatusText("instagram", { phase: "failed", in_flight: false, reason: "Instagram could not process the video, so it was not posted." }))
       .toBe("Instagram: Instagram could not process the video, so it was not posted.");

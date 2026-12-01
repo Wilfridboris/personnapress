@@ -1604,3 +1604,25 @@ Docs alone cannot settle these; each is recorded in `backend/app/services/video_
 - `platform_post_id` holds the video id when `finish` returns no `post_id` or after a reconcile. Reason: the read-back that returns `post_id` runs after capture; replacing the id needs an engine hook.
 - Uploaded but unpublished Story videos (dropped or dead sessions) stay on the Page. Reason: same as 29.6 (`DELETE /{video-id}` not verified live).
 - The shared upload helpers keep their Reel names (`upload_facebook_reel_hosted_file`, `classify_facebook_reel_status`, `facebook_reel_video_status`) with a typed `kind` (`FacebookVideoKind`). Reason: renaming would churn 29.6 code and tests for no behaviour change.
+
+
+## Deferred from: Story 29.8 (Publish X Video, 2026-11-30)
+
+### Needs live account verification (Story 29.8)
+
+- The exact body X returns for a 403 caused by a missing `media.write` scope. PersonnaPress reads it as a scope refusal when the detail, title or problem type mentions scope, `media.write`, permission, "not permitted", `client-forbidden` or `unsupported-authentication`; any other 403 on a media call reads as a refusal. Connections authorised before `media.write` was requested should see the reconnect message on initialize.
+- Whether STATUS (or finalize) carries a failure reason for `state=failed` in v2 (the v2 schema has none; a v1.1-style `error.message` is read and shown when present).
+- The exact error X returns when posting with an expired media id (a 404, or a 400 whose text says the media expired, drops the recorded upload; anything else keeps it).
+- Whether a finalize retried after a lost answer is refused as already finalized (the upload would then stay failed until the 23 hour rebuild).
+- Real processing times for long videos against the 30 minute maximum wait, and real `check_after_secs` values (capped at 300 s).
+- Whether X Premium accounts can post videos over 20 minutes through the API; PersonnaPress enforces the default 20 minute and 8 GB limits.
+- That 4 MiB multipart segments are accepted at X's rate (1,875 appends per 15 minutes per user covers about 7 GB per window).
+
+### Other deferred items (Story 29.8)
+
+- The stale-upload rule uses the fixed 23 hour window (`_X_MEDIA_REUSE_WINDOW`) instead of the `expires_after_secs` X returns (stored in the init step's `extra`, not in progress). Reason: the engine records only refs; X documents 86400 s, and a shorter live value is a live check.
+- A failed `_discard_x_video_upload` is only logged; the next run would resume on the dead media id until the 23 hour rebuild or the 30 minute wait. Reason: same best-effort pattern as the Facebook and Instagram dead-session drops.
+- Each APPEND opens its own HTTP client (one TLS handshake per 4 MiB segment). Reason: thin single-call integration functions are the project rule; a shared client per upload slice is a performance change to make with LinkedIn 29.9 if both need it.
+- A 429 on initialize, append or finalize fails the leg (plain "X is limiting uploads" message) instead of rescheduling from `x-rate-limit-reset`. Reason: the 29.3 engine has no rate-limit continuation kind; the checkpoint keeps the retry cheap.
+- When the X connection has no stored handle and the lookup fails, the fingerprint account is empty for that run, so a later run with a handle starts a new upload. Reason: the connect flow always stores the handle; only legacy rows lack it.
+- The X branch now makes one more leg lookup per publish (`_active_x_video_leg` before multi-image). Reason: same stray-safe pattern as 28.4; resolving the active leg once per platform is a dispatcher refactor.

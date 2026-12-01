@@ -204,6 +204,9 @@ export const SocialPostEditors = forwardRef<
   // Multi-image (Story 28.2) is a media format: it is edited in the Media Items
   // manager and is never drafted by the thread/poll job.
   const xIsMedia = isMediaPostFormat(xActiveFormat);
+  // X Video (Story 29.8): one of the Campaign's videos plus the post text, in
+  // the leg video picker (no Feed choice); never drafted by a format job.
+  const xIsVideo = isSingleVideoPostFormat(xActiveFormat);
 
   const linkedinFormatState = formatStateFor("linkedin");
   const linkedinActiveFormat = linkedinFormatState?.post_format ?? "feed";
@@ -260,7 +263,7 @@ export const SocialPostEditors = forwardRef<
   const xHasDraft = !!xContent && Object.keys(xContent).length > 0;
   // Read-only is a terminal state with no in-flight draft, so never poll a job
   // there (Story 27.11). The drafting indicator stays an editable-only affordance.
-  const xIsDrafting = !readOnly && xIsNonFeed && !xIsMedia && !!xDraftJobId && !xHasDraft;
+  const xIsDrafting = !readOnly && xIsNonFeed && !xIsMedia && !xIsVideo && !!xDraftJobId && !xHasDraft;
 
   useImperativeHandle(
     ref,
@@ -304,7 +307,7 @@ export const SocialPostEditors = forwardRef<
   // visible whenever a non-feed X leg has drafted content.
   // A media-format X leg is always shown: its editor lives here even before any
   // image is selected (the legacy x_post is not its content).
-  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia;
+  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia || xIsVideo;
   // Same rule as X for a drafted LinkedIn Poll leg: the legacy linkedin_post is
   // not its content, so a social-only poll is never hidden.
   const showLinkedInSectionEffective =
@@ -438,7 +441,17 @@ export const SocialPostEditors = forwardRef<
               Loading post format options.
             </p>
           ) : null}
-          {xIsMedia && xFormatState ? (
+          {xIsVideo && xFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="x"
+              platformLabel="X"
+              formatState={xFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+              captionLabel="Post text"
+            />
+          ) : xIsMedia && xFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="x"

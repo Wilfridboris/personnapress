@@ -75,7 +75,7 @@ def test_publish_readiness_and_messages():
     )
 
     assert MEDIA_SELECTION_FORMATS == frozenset(
-        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel}
+        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel, PostFormat.video}
     )
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True

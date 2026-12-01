@@ -30,6 +30,12 @@ interface LegVideoPickerProps {
    * Instagram Reel sends share_to_feed, so the choice is shown only there.
    */
   withFeedChoice?: boolean;
+  /**
+   * What the text is called on this platform (Story 29.8): an X Video post
+   * publishes its text as the post itself, so it reads "Post text" there.
+   * Defaults to "Caption".
+   */
+  captionLabel?: string;
 }
 
 function fitFor(item: VideoAsset, platform: string, postFormat: string): VideoFormatFit | undefined {
@@ -105,6 +111,7 @@ export function LegVideoPicker({
   readOnly,
   withCaption = true,
   withFeedChoice = true,
+  captionLabel = "Caption",
 }: LegVideoPickerProps) {
   const editable = !readOnly && !formatState.locked;
   const postFormat = formatState.post_format;
@@ -266,7 +273,7 @@ export function LegVideoPicker({
       {withCaption ? (
       <div className="space-y-1">
         <label htmlFor={captionId} className="text-xs font-mono uppercase tracking-widest text-graphite">
-          Caption
+          {captionLabel}
         </label>
         {editable ? (
           <>
@@ -276,7 +283,7 @@ export function LegVideoPicker({
               onChange={(e) => setCaption(e.target.value)}
               aria-describedby={counterId}
               className="w-full resize-none bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink placeholder:text-graphite [field-sizing:content] min-h-[6rem] max-h-[32rem] overflow-y-auto"
-              placeholder={`${platformLabel} caption...`}
+              placeholder={`${platformLabel} ${captionLabel.toLowerCase()}...`}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span
@@ -294,13 +301,13 @@ export function LegVideoPicker({
                 disabled={busy || !loaded || over || caption === savedCaption}
                 className="inline-flex min-h-11 items-center px-4 border border-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                Save caption
+                Save {captionLabel.toLowerCase()}
               </button>
             </div>
           </>
         ) : (
           <p id={captionId} className="whitespace-pre-wrap text-sm font-mono text-ink">
-            {savedCaption || "No caption."}
+            {savedCaption || `No ${captionLabel.toLowerCase()}.`}
           </p>
         )}
       </div>

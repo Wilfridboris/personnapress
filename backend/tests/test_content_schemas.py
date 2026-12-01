@@ -35,6 +35,7 @@ def test_registry_defines_exactly_phase1_formats():
         PostFormat.story,
         PostFormat.document,  # Story 28.9
         PostFormat.reel,  # Story 29.4
+        PostFormat.video,  # Story 29.8
     }
     assert CONTENT_SCHEMAS[PostFormat.feed] is FeedContent
     assert CONTENT_SCHEMAS[PostFormat.thread] is ThreadContent
@@ -178,39 +179,51 @@ def test_poll_blank_option_raises_validation_error():
 # ---------------------------------------------------------------------------
 # Unregistered format raises UnsupportedFormatError
 # ---------------------------------------------------------------------------
+def _without_video():
+    from unittest.mock import patch
+
+    reduced = {k: v for k, v in CONTENT_SCHEMAS.items() if k is not PostFormat.video}
+    return patch.dict("app.schemas.content_schemas.CONTENT_SCHEMAS", reduced, clear=True)
+
+
 def test_validate_unregistered_format_raises():
-    with pytest.raises(UnsupportedFormatError) as exc_info:
-        validate_content(PostFormat.video, {"text": "hi"})
+    # Every PostFormat is registered since Story 29.8; drop one to prove the error path.
+    with _without_video():
+        with pytest.raises(UnsupportedFormatError) as exc_info:
+            validate_content(PostFormat.video, {"text": "hi"})
     assert "video" in str(exc_info.value)
 
 
 def test_parse_unregistered_format_raises():
-    with pytest.raises(UnsupportedFormatError) as exc_info:
-        parse_content(PostFormat.video, {"text": "hi"})
+    with _without_video():
+        with pytest.raises(UnsupportedFormatError) as exc_info:
+            parse_content(PostFormat.video, {"text": "hi"})
     assert "video" in str(exc_info.value)
 
 
-@pytest.mark.parametrize(
-    "fmt",
-    [
-        PostFormat.video,
-    ],
-)
-def test_all_phase1_excluded_formats_are_unregistered(fmt):
-    # Locks the boundary: feed/thread/poll, carousel/multi_image (28.2), story (28.6),
-    # document (28.9).
-    assert fmt not in CONTENT_SCHEMAS
-    with pytest.raises(UnsupportedFormatError):
-        validate_content(fmt, {"text": "hi"})
+def test_every_post_format_is_registered():
+    # Story 29.8 registered the last one (video).
+    assert set(CONTENT_SCHEMAS) == set(PostFormat)
+
+
+def test_video_uses_the_reel_shape_for_its_post_text():
+    from app.schemas.content_schemas import ReelContent, VideoContent
+
+    assert CONTENT_SCHEMAS[PostFormat.video] is VideoContent
+    assert issubclass(VideoContent, ReelContent)
+    out = validate_content(PostFormat.video, {"caption": "Watch this"})
+    assert out == {"caption": "Watch this", "slides": None, "share_to_feed": True}
+    with pytest.raises(Exception):
+        validate_content(PostFormat.video, {"caption": "x", "text": "y"})
 
 
 # ---------------------------------------------------------------------------
 # Carousel / multi-image shape (Story 28.2, schema version 2)
 # ---------------------------------------------------------------------------
-def test_schema_version_is_five():
+def test_schema_version_is_six():
     # 2 = carousel/multi_image (28.2); 3 = story (28.6); 4 = document (28.9);
-    # 5 = reel (29.4).
-    assert CONTENT_SCHEMA_VERSION == 5
+    # 5 = reel (29.4); 6 = video (29.8).
+    assert CONTENT_SCHEMA_VERSION == 6
 
 
 @pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])

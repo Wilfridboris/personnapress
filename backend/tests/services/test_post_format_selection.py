@@ -24,11 +24,11 @@ from app.db.repositories.models import CampaignPostStatus, PostFormat
 # Service: VALID_FORMATS_BY_PLATFORM single source of truth
 # ---------------------------------------------------------------------------
 
-def test_available_formats_x_offers_feed_poll_thread_multi_image():
+def test_available_formats_x_offers_feed_poll_thread_multi_image_video():
     from app.services.post_formats import available_formats
 
     vals = [f.value for f in available_formats("x")]
-    assert vals == ["feed", "poll", "thread", "multi_image"]
+    assert vals == ["feed", "poll", "thread", "multi_image", "video"]
 
 
 def test_available_formats_media_platforms():
@@ -291,7 +291,7 @@ async def test_get_post_formats_defaults_feed_and_omits_non_social():
     by_platform = {p.platform: p for p in resp.posts}
     assert set(by_platform) == {"x", "instagram"}  # wordpress omitted (non-social)
     assert by_platform["x"].post_format == "feed"
-    assert by_platform["x"].available_formats == ["feed", "poll", "thread", "multi_image"]
+    assert by_platform["x"].available_formats == ["feed", "poll", "thread", "multi_image", "video"]
     assert by_platform["x"].locked is False
     assert by_platform["instagram"].available_formats == ["feed", "carousel", "story", "reel"]
 
@@ -549,7 +549,7 @@ async def test_set_post_format_route_happy_path():
     sp.assert_awaited_once()
     assert resp.post_format == "thread"
     assert resp.locked is False
-    assert resp.available_formats == ["feed", "poll", "thread", "multi_image"]
+    assert resp.available_formats == ["feed", "poll", "thread", "multi_image", "video"]
     # Thread with empty content enqueues a format_generation draft job.
     cj.assert_awaited_once()
     assert cj.await_args.kwargs["job_type"] == "format_generation"

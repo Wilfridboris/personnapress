@@ -13,6 +13,7 @@ export const FORMAT_LABELS: Record<PostFormat, string> = {
   story: "Story",
   document: "Document",
   reel: "Reel",
+  video: "Video",
 };
 
 interface FormatSelectorProps {

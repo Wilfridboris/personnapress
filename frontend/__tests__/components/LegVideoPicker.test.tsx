@@ -248,3 +248,80 @@ describe("LegVideoPicker for a Facebook Reel (Story 29.6)", () => {
     expect(screen.getByText("Facebook words")).toBeInTheDocument();
   });
 });
+
+describe("LegVideoPicker for an X Video post (Story 29.8)", () => {
+  function xLeg(overrides: Partial<CampaignPostFormatState> = {}): CampaignPostFormatState {
+    return leg({
+      platform: "x",
+      post_format: "video",
+      available_formats: ["feed", "poll", "thread", "multi_image", "video"],
+      content: { caption: "X words", share_to_feed: true },
+      ...overrides,
+    });
+  }
+
+  function renderX(state: CampaignPostFormatState, readOnly = false) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return render(
+      <LegVideoPicker
+        campaignId="c1"
+        platform="x"
+        platformLabel="X"
+        formatState={state}
+        readOnly={readOnly}
+        withFeedChoice={false}
+        captionLabel="Post text"
+      />,
+      { wrapper },
+    );
+  }
+
+  beforeEach(() => {
+    const base = video("v1", true);
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({
+      items: [{ ...base, fits: [{ platform: "x", post_format: "video", label: "X videos", fits: true, messages: [], blocker: null }] }],
+      upload_limits: {} as never,
+      formats: [],
+    });
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(xLeg());
+  });
+
+  it("knows the X video format takes one video", () => {
+    expect(isSingleVideoPostFormat("video")).toBe(true);
+  });
+
+  it("labels the text as the post text, counts it the X way, and has no Feed choice", async () => {
+    const { container } = renderX(xLeg());
+    expect(await screen.findByRole("radio", { name: /v1\.mp4/ })).toBeChecked();
+    expect(screen.getByLabelText("Post text")).toHaveValue("X words");
+    expect(screen.getByText("7 / 280")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(container.querySelector('[data-leg-video="x"]')).not.toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "New X words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save post text" }));
+    await waitFor(() =>
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "x", {
+        items: [{ media_item_id: "v1" }],
+        caption: "New X words",
+      }),
+    );
+  });
+
+  it("blocks saving post text over the X limit", async () => {
+    renderX(xLeg());
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "a".repeat(281) } });
+    expect(screen.getByRole("button", { name: "Save post text" })).toBeDisabled();
+  });
+
+  it("is read-only at the Approval Gate", async () => {
+    renderX(xLeg(), true);
+    expect(await screen.findByText("v1.mp4")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save post text" })).not.toBeInTheDocument();
+    expect(screen.getByText("X words")).toBeInTheDocument();
+  });
+});
