@@ -1,6 +1,6 @@
 # Plan: Cloudflare Tunnel for local publishing tests
 
-Date: 2026-12-01. Status: hostnames and code changes approved and the code changes are done; nothing created in Cloudflare, which was only read. Creating anything there needs the owner's approval first.
+Date: 2026-12-01. Status: Cloudflare items created on 2026-12-01 with the owner's approval (see "Created" below). The tunnel has not been run; local settings, callback addresses and test accounts are still to do.
 
 ## Goal
 
@@ -16,6 +16,15 @@ Let Instagram, Facebook and Threads fetch test media from the local machine, and
 - Platform sign-in is a browser redirect. No platform server needs to reach the app, so the app can sit behind a login.
 - Only Instagram, Facebook and Threads fetch from us, and only public media files, with GET or HEAD. X and LinkedIn receive pushed files.
 - Local Supabase uses well-known default keys. Its API must never be reachable from the internet.
+
+## Created (2026-12-01)
+
+- Access application "PersonnaPress local app" on `app.personpress.com`, one allow policy (owner's email), Cloudflare sign-in only, 24 hours.
+- Two block rules and one cache bypass rule for `media.personpress.com`; Always Use HTTPS on; minimum TLS 1.2. The path rule also covers the raw path, `%5c` and `%25`.
+- Tunnel `personnapress-local` with the rules below (token never read), status inactive.
+- CNAME records `app` and `media`, proxied.
+
+Checked from outside with the tunnel stopped: `app` (page, API, callback, forged header) goes to the login; `media` answers 403 for every other path, method and path trick, and a tunnel error (530) for allowed public paths; other names do not resolve. `personnapress.com`: 15 records, none changed. Not checked yet: the owner's login, and everything that needs the tunnel running.
 
 ## Design
 
@@ -168,5 +177,5 @@ Stop `cloudflared`; delete the two DNS records, the tunnel, the Access applicati
 
 1. Hostnames `app.personpress.com` and `media.personpress.com`: approved.
 2. Code changes: approved and done.
-3. Approve creating the Cloudflare items in steps 4 to 6.
+3. Cloudflare items in steps 4 to 6: approved and created.
 4. Confirm which test accounts to use on each platform.
