@@ -157,9 +157,10 @@ def test_validate_post_empty_poll_or_thread_is_not_drafted():
     assert validate_post("x", PostFormat.feed, {}) == []
 
 
-def test_validate_post_unregistered_format_does_not_raise():
-    # reel has no registered content schema; this layer stays silent.
-    assert validate_post("instagram", PostFormat.reel, {"any": "thing"}) == []
+def test_validate_post_unparseable_video_shape_does_not_raise():
+    # Every format is registered since Story 29.8; a shape the registry would
+    # reject (with the one video selected) stays silent at this layer.
+    assert validate_post("x", PostFormat.video, {"any": "thing"}, ["a"]) == []
 
 
 def test_validate_post_malformed_shape_does_not_raise():

@@ -17,7 +17,16 @@ export type PlanTier = "starter" | "growth" | "agency";
 
 export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
 
-export type PostFormat = "feed" | "poll" | "thread" | "carousel" | "multi_image" | "story" | "document";
+export type PostFormat =
+  | "feed"
+  | "poll"
+  | "thread"
+  | "carousel"
+  | "multi_image"
+  | "story"
+  | "document"
+  | "reel"
+  | "video";
 
 /** LinkedIn Document content (Story 28.9): a title, the post text, and ordered slides. */
 export interface DocumentSlide {
@@ -72,6 +81,42 @@ export function isMediaPostFormat(format: string | null | undefined): format is 
 }
 
 /**
+ * Formats whose post is exactly one of the Campaign's videos (Epic 29): the
+ * Instagram Reel (Story 29.4) and the Facebook Reel (Story 29.6) on the `reel`
+ * key, and the X Video and LinkedIn Video posts (Stories 29.8 and 29.9) on the
+ * `video` key (mirrors `SINGLE_VIDEO_PAIRS` in the backend). Their leg uses
+ * the video picker, never the image Media Items manager.
+ */
+export type SingleVideoPostFormat = Extract<PostFormat, "reel" | "video">;
+
+export const SINGLE_VIDEO_POST_FORMATS: readonly SingleVideoPostFormat[] = ["reel", "video"];
+
+export function isSingleVideoPostFormat(format: string | null | undefined): format is SingleVideoPostFormat {
+  return (SINGLE_VIDEO_POST_FORMATS as readonly string[]).includes(format ?? "");
+}
+
+/**
+ * Legs whose one item may be an image OR a video: the Instagram Story (Story
+ * 29.5) and the Facebook Story (Story 29.7). The server decides by the
+ * selected item's media type. Mirrors `VIDEO_OR_IMAGE_PAIRS` in the backend.
+ */
+export const IMAGE_OR_VIDEO_LEGS: readonly (readonly [string, PostFormat])[] = [
+  ["instagram", "story"],
+  ["facebook_page", "story"],
+];
+
+export function takesImageOrVideo(platform: string, format: string | null | undefined): boolean {
+  return IMAGE_OR_VIDEO_LEGS.some(([p, f]) => p === platform && f === format);
+}
+
+/** Reel content (Story 29.4): the caption and whether the Reel also shows in the Feed. */
+export interface ReelContent {
+  caption: string;
+  share_to_feed?: boolean;
+  slides?: null;
+}
+
+/**
  * Carousel (Instagram) and multi-image (X, LinkedIn) content (Story 28.2).
  * `slides` is index-aligned with the leg's `media_refs`.
  */
@@ -102,6 +147,110 @@ export interface MediaLimits {
    */
   text_supported?: boolean;
   text_note?: string | null;
+}
+
+/**
+ * Video rules for a leg's format (Story 29.1), read from the backend
+ * constraint-map. The upload control shows `summary` and these numbers up
+ * front and never keeps its own copy. A null number is not enforced.
+ * `complete` is false while the format's rules are not all known.
+ */
+export interface VideoLimits {
+  label: string;
+  containers: string[];
+  container_summary: string;
+  video_codecs: string[];
+  audio_codecs: string[];
+  min_duration_seconds: number | null;
+  max_duration_seconds: number | null;
+  min_bytes: number | null;
+  max_bytes: number | null;
+  min_aspect_ratio: number | null;
+  max_aspect_ratio: number | null;
+  recommended_aspect_ratio: string | null;
+  min_width: number | null;
+  max_width: number | null;
+  min_height: number | null;
+  max_height: number | null;
+  min_frame_rate: number | null;
+  max_frame_rate: number | null;
+  complete: boolean;
+  summary: string[];
+}
+
+/** Facts the server verified from the stored video's byte ranges (Story 29.2). */
+export interface VideoAssetMetadata {
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  rotation: number;
+  container: string | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  frame_rate: number | null;
+  byte_size: number | null;
+  has_audio: boolean;
+}
+
+/** Whether one Video Asset fits one connected video format (Story 29.2). */
+export interface VideoFormatFit {
+  platform: string;
+  post_format: string;
+  label: string;
+  fits: boolean;
+  messages: string[];
+  blocker: string | null;
+}
+
+/** A user-provided video attached to a Campaign (Story 29.2). */
+export interface VideoAsset {
+  id: string;
+  status: "pending" | "ready";
+  url: string;
+  filename: string | null;
+  created_at: string;
+  expires_at: string | null;
+  metadata: VideoAssetMetadata | null;
+  fits: VideoFormatFit[];
+}
+
+export interface VideoUploadLimits {
+  max_bytes: number;
+  containers: string[];
+  container_summary: string;
+  mime_types: string[];
+  extensions: string[];
+  max_items: number;
+}
+
+export interface VideoTargetFormat {
+  platform: string;
+  post_format: string;
+  limits: VideoLimits;
+  blocker: string | null;
+}
+
+export interface VideoAssetListResponse {
+  items: VideoAsset[];
+  upload_limits: VideoUploadLimits;
+  formats: VideoTargetFormat[];
+}
+
+/** One signed, resumable upload to a server-chosen Storage path. */
+export interface VideoUploadTicket {
+  endpoint: string;
+  bucket: string;
+  object_name: string;
+  token: string;
+  content_type: string;
+  chunk_size: number;
+  expires_at: string;
+  api_key: string | null;
+}
+
+export interface VideoUploadResponse {
+  item: VideoAsset;
+  upload: VideoUploadTicket;
 }
 
 /** One image in the Campaign media pool (Story 28.2). */
@@ -154,7 +303,7 @@ export interface CampaignPostFormatState {
   available_formats: PostFormat[];
   locked: boolean;
   /** Rich-format drafted content (Story 27.7), present once drafting completes. */
-  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | Record<string, never> | null;
+  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | ReelContent | Record<string, never> | null;
   status?: string | null;
   /** In-flight format_generation job to poll, when a draft is running. */
   job_id?: string | null;
@@ -164,12 +313,29 @@ export interface CampaignPostFormatState {
   media_refs?: string[];
   /** Media count range for a media format, null otherwise (Story 28.2). */
   media_limits?: MediaLimits | null;
+  /**
+   * Video rules for a format that takes a video (Story 29.1), null otherwise.
+   * On a Story leg it applies only when the selected item is a video; an
+   * image Story uses `media_limits`.
+   */
+  video_limits?: VideoLimits | null;
   /** False when the format is selectable but has no publisher yet. */
   publish_ready?: boolean;
   /** Formats the platform can publish today; others show "Publishing soon". */
   publishable_formats?: PostFormat[];
   /** LinkedIn Document PDF state (Story 28.9); null for every other format. */
   document?: DocumentRenderInfo | null;
+  /** Durable video publish state (Story 29.3); null when there is nothing to report. */
+  publish_activity?: PublishActivity | null;
+}
+
+/** Where a leg's durable video publish stands (Story 29.3). */
+export interface PublishActivity {
+  phase: "uploading" | "processing" | "published" | "failed" | "timed_out";
+  in_flight: boolean;
+  percent?: number | null;
+  reason?: string | null;
+  next_check_at?: string | null;
 }
 
 export interface User {

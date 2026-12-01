@@ -11,9 +11,11 @@ external API, hold no orchestration/retry/state, and never write
 ``campaign_posts`` (the orchestrator owns capture).
 """
 import asyncio
+import base64
 import hashlib
 import json
 import logging
+import math
 import re
 import zlib
 from dataclasses import dataclass, field
@@ -33,8 +35,10 @@ from app.core.safe_fetch import (
 from app.db.repositories.models import PostFormat, Platform
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
+from app.integrations.meta import FacebookVideoKind
 from app.integrations import supabase_storage
 from app.integrations import twitter as twitter_integration
+from app.services import video_publish
 from app.services.document_render import DOCUMENT_BUCKET as DOCUMENT_STORAGE_BUCKET
 from app.services.platform_limits import (
     LINKEDIN_DOCUMENT_MAX_BYTES,
@@ -128,6 +132,9 @@ def resolve_step(platform: "str | Platform", post_format: PostFormat) -> Publish
 # "over_limit", they are machine tokens the frontend maps to plain copy.
 PUBLISH_IN_PROGRESS_RESULT = "already_publishing"
 PUBLISH_OUTCOME_UNKNOWN_RESULT = "outcome_unknown"
+# Story 29.3: the leg is uploading or the platform is still processing it; a
+# continuation of the same durable job is scheduled. Neutral and in flight.
+PUBLISH_PROCESSING_RESULT = "processing"
 
 PUBLISH_IN_PROGRESS_MESSAGE = (
     "This post is already being published. Wait a few minutes, then check the result."
@@ -169,6 +176,28 @@ class PublishAlreadyRunningError(PublishHalted):
     def __init__(self, message: str = PUBLISH_IN_PROGRESS_MESSAGE):
         super().__init__(message)
         self.message = message
+
+
+class PublishContinuationScheduled(PublishHalted):
+    """The run stopped on purpose to continue later (Story 29.3).
+
+    Raised by the engine when a processing wait is still running after its
+    inline slice, or a chunked upload used up its time budget. Progress, the
+    chunk checkpoint, and ``meta.publish_continuation`` (when to run again)
+    are already persisted and the claim is released, so the worker is free.
+    Publishers return ``"processing"``: a neutral, in-flight result that never
+    fails the leg; the worker keeps the same ``jobs`` record ``in_progress``
+    and schedules its continuation through APScheduler.
+    """
+
+    result = PUBLISH_PROCESSING_RESULT
+
+    def __init__(self, *, step: str, kind: str, run_at_epoch: float):
+        self.step = step
+        self.kind = kind
+        self.run_at_epoch = run_at_epoch
+        self.message = "processing"
+        super().__init__(self.message)
 
 
 class PublishOutcomeUnknownError(PublishHalted):
@@ -470,26 +499,42 @@ async def instagram_story_step(
     instagram_user_id: str,
     image_url: Optional[str] = None,
     creation_id: Optional[str] = None,
+    video_url: Optional[str] = None,
 ) -> PublishStepResult:
-    """Run one step of an Instagram image Story publish (Story 28.6).
+    """Run one step of an Instagram Story publish (image Story 28.6, video Story 29.5).
 
     One registered step per ``(instagram, story)`` dispatching on ``action``,
     each action ONE thin integration call:
 
-    - ``container``: create the ``media_type=STORIES`` container from ``image_url``.
-    - ``await_ready``: bounded status poll of ``creation_id`` until FINISHED.
+    - ``container``: create the ``media_type=STORIES`` container from
+      ``image_url`` (image Story) or ``video_url`` (video Story); exactly one.
+    - ``await_ready``: bounded status poll of ``creation_id`` until FINISHED
+      (image Story only).
+    - ``status``: ONE status read of a video container for the durable wait
+      (video Story, a ``processing_wait`` step, 29.3 PULL recipe).
     - ``publish``: publish ``creation_id``; the ref is the Instagram media id.
 
     No caption and no alt text are sent (Stories take neither). Holds no
     orchestration or state and writes nothing to ``campaign_posts``.
     """
     if action == "container":
+        if video_url and image_url:
+            raise ValueError("instagram story container step takes an image_url or a video_url, not both")
+        if video_url:
+            ref = await meta_integration.create_instagram_video_story_container(
+                instagram_user_id, access_token, video_url
+            )
+            return PublishStepResult(ref=ref)
         if not image_url:
-            raise ValueError("instagram story container step needs an image_url")
+            raise ValueError("instagram story container step needs an image_url or a video_url")
         ref = await meta_integration.create_instagram_story_container(
             instagram_user_id, access_token, image_url
         )
         return PublishStepResult(ref=ref)
+    if action == "status":
+        if not creation_id:
+            raise ValueError("instagram story status step needs a creation_id")
+        return await instagram_video_container_status(creation_id, access_token, kind="story")
     if action == "await_ready":
         if not creation_id:
             raise ValueError("instagram story await_ready step needs a creation_id")
@@ -503,6 +548,129 @@ async def instagram_story_step(
         )
         return PublishStepResult(ref=ref)
     raise ValueError(f"unknown instagram story step action: {action}")
+
+
+# Instagram video containers (Story 29.4 Reel; reused by 29.5 video Story).
+# Meta's status codes while a video is processed: IN_PROGRESS (keep waiting),
+# FINISHED (ready to publish), ERROR, EXPIRED, PUBLISHED. The durable engine
+# (Story 29.3) polls the ``status`` action; the wait policy (60 s cadence, 300 s
+# maximum) comes from the constraint-map, never from here.
+_INSTAGRAM_VIDEO_PENDING = frozenset({"IN_PROGRESS", ""})
+_INSTAGRAM_VIDEO_FAILED_BY_KIND: dict[str, dict[str, str]] = {
+    "reel": {
+        "ERROR": (
+            "Instagram could not process the Reel video, so it was not posted. "
+            "Check that the video fits the Reel rules and publish again."
+        ),
+        "EXPIRED": "The Instagram Reel expired before it was published. Publish it again.",
+        "PUBLISHED": (
+            "This Instagram Reel was already published. Check your Instagram "
+            "profile before publishing again."
+        ),
+    },
+    "story": {
+        "ERROR": (
+            "Instagram could not process the Story video, so it was not posted. "
+            "Check that the video fits the Story rules and publish again."
+        ),
+        "EXPIRED": "The Instagram Story expired before it was published. Publish it again.",
+        "PUBLISHED": (
+            "This Instagram Story was already published. Check your Instagram "
+            "profile before publishing again."
+        ),
+    },
+}
+
+
+class InstagramVideoProcessingError(video_publish.ProcessingFailedError):
+    """Instagram reported a video container it will never publish (Story 29.4).
+
+    A ``ProcessingFailedError`` (a definite failure, so the engine clears the
+    continuation) carrying the Graph ``container_status``, so the publisher
+    drops dead containers on ERROR or EXPIRED (FN-3) exactly as for images.
+    """
+
+    def __init__(self, message: str, *, container_status: str):
+        super().__init__("instagram", message)
+        self.container_status = container_status
+
+
+async def instagram_video_container_status(
+    creation_id: str, access_token: str, *, kind: str
+) -> PublishStepResult:
+    """ONE status read of an Instagram video container for the durable wait.
+
+    Returns ``processing_pending`` while Instagram is still processing,
+    ``processing_ready`` on FINISHED, and raises ``InstagramVideoProcessingError``
+    with a plain message on ERROR, EXPIRED, or PUBLISHED.
+    """
+    failed = _INSTAGRAM_VIDEO_FAILED_BY_KIND[kind]
+    try:
+        status = await meta_integration.get_instagram_container_status(creation_id, access_token)
+    except PlatformError as exc:
+        # A temporary read failure (5xx, 429) is not a processing result: keep
+        # waiting; the policy's maximum wait still bounds it. A clear 4xx
+        # (an expired token, a deleted container) fails the publish.
+        if (exc.status_code or 0) >= 500 or exc.status_code == 429:
+            logger.warning("Instagram video container status read failed with %s; still waiting", exc.status_code)
+            return video_publish.processing_pending(creation_id)
+        raise
+    except httpx.TransportError:
+        logger.warning("Instagram video container status read did not complete; still waiting")
+        return video_publish.processing_pending(creation_id)
+    if status in _INSTAGRAM_CONTAINER_READY:
+        return video_publish.processing_ready(creation_id, status_code=status)
+    if status in failed:
+        raise InstagramVideoProcessingError(failed[status], container_status=status)
+    if status in _INSTAGRAM_VIDEO_PENDING:
+        return video_publish.processing_pending(creation_id)
+    # An unknown status is not a failure Meta documents: keep waiting, the
+    # policy's maximum wait still bounds it.
+    logger.warning("Instagram video container status unknown: %s", status)
+    return video_publish.processing_pending(creation_id)
+
+
+@register_step(Platform.instagram.value, PostFormat.reel)
+async def instagram_reel_step(
+    action: str,
+    access_token: str,
+    instagram_user_id: str,
+    video_url: Optional[str] = None,
+    caption: str = "",
+    share_to_feed: bool = True,
+    creation_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of an Instagram Reel publish (Story 29.4, PULL recipe of 29.3).
+
+    One registered step for ``(instagram, reel)`` dispatching on ``action``,
+    each action ONE thin integration call:
+
+    - ``container``: create the ``media_type=REELS`` container from the public
+      ``video_url`` with the caption and ``share_to_feed``.
+    - ``status``: one container status read (``processing_wait`` step).
+    - ``publish``: publish ``creation_id``; the ref is the Instagram media id.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "container":
+        if not video_url:
+            raise ValueError("instagram reel container step needs a video_url")
+        ref = await meta_integration.create_instagram_reel_container(
+            instagram_user_id, access_token, video_url, caption, share_to_feed
+        )
+        return PublishStepResult(ref=ref)
+    if action == "status":
+        if not creation_id:
+            raise ValueError("instagram reel status step needs a creation_id")
+        return await instagram_video_container_status(creation_id, access_token, kind="reel")
+    if action == "publish":
+        if not creation_id:
+            raise ValueError("instagram reel publish step needs a creation_id")
+        ref = await meta_integration.publish_instagram_container(
+            instagram_user_id, access_token, creation_id
+        )
+        return PublishStepResult(ref=ref)
+    raise ValueError(f"unknown instagram reel step action: {action}")
 
 
 async def _reconcile_instagram_container_publish(
@@ -531,6 +699,7 @@ async def _reconcile_instagram_container_publish(
 
 register_reconcile(Platform.instagram.value, PostFormat.carousel)(_reconcile_instagram_container_publish)
 register_reconcile(Platform.instagram.value, PostFormat.story)(_reconcile_instagram_container_publish)
+register_reconcile(Platform.instagram.value, PostFormat.reel)(_reconcile_instagram_container_publish)
 
 
 @register_step(Platform.facebook_page.value, PostFormat.story)
@@ -540,8 +709,10 @@ async def facebook_story_step(
     page_id: str,
     image_url: Optional[str] = None,
     photo_id: Optional[str] = None,
+    video_url: Optional[str] = None,
+    video_id: Optional[str] = None,
 ) -> PublishStepResult:
-    """Run one step of a Facebook Page photo Story publish (Story 28.7).
+    """Run one step of a Facebook Page photo or video Story publish (Stories 28.7 and 29.7).
 
     One registered step per ``(facebook_page, story)`` dispatching on
     ``action``, each action ONE thin integration call:
@@ -549,10 +720,35 @@ async def facebook_story_step(
     - ``photo``: upload ``image_url`` to the Page unpublished; the ref is the photo id.
     - ``publish``: post ``photo_id`` to ``/{page-id}/photo_stories``; the ref
       is the Story post id.
+    - ``video_start``: open a ``/video_stories`` upload session; the ref is the ``video_id``.
+    - ``video_upload``: hand Facebook the public ``video_url`` as ``file_url``
+      (Meta fetches it, the API host relays no bytes); the ref stays the ``video_id``.
+    - ``video_status``: one status read (``processing_wait`` step).
+    - ``video_publish``: ``finish`` (``non_idempotent``: it makes the Story
+      visible); the ref is Meta's ``post_id`` (the ``video_id`` when the answer
+      carries none), and the ``video_id`` rides in ``extra``.
 
     No caption is sent (Page Stories take none). Holds no orchestration or
     state and writes nothing to ``campaign_posts``.
     """
+    if action.startswith("video_"):
+        if action == "video_start":
+            ref = await meta_integration.start_facebook_video_story_upload(page_id, access_token)
+            return PublishStepResult(ref=ref)
+        if not video_id:
+            raise ValueError(f"facebook story {action} step needs a video_id")
+        if action == "video_upload":
+            if not video_url:
+                raise ValueError("facebook story video_upload step needs a video_url")
+            await meta_integration.upload_facebook_reel_hosted_file(video_id, access_token, video_url, kind="story")
+            return PublishStepResult(ref=video_id)
+        if action == "video_status":
+            return await facebook_reel_video_status(video_id, access_token, kind="story")
+        if action == "video_publish":
+            body = await meta_integration.finish_facebook_video_story(page_id, access_token, video_id)
+            post_id = str(body.get("post_id") or "")
+            return PublishStepResult(ref=post_id or video_id, extra={"video_id": video_id})
+        raise ValueError(f"unknown facebook story step action: {action}")
     if action == "photo":
         if not image_url:
             raise ValueError("facebook story photo step needs an image_url")
@@ -564,6 +760,234 @@ async def facebook_story_step(
         ref = await meta_integration.publish_facebook_photo_story(page_id, access_token, photo_id)
         return PublishStepResult(ref=ref, extra={"photo_id": photo_id})
     raise ValueError(f"unknown facebook story step action: {action}")
+
+
+# Facebook video status values (Story 29.6, Reels Publishing guide). The guide's
+# phase table says "completed" while its examples say "complete": accept both.
+_FACEBOOK_PHASE_DONE = frozenset({"complete", "completed"})
+_FACEBOOK_VIDEO_DEAD = frozenset({"error", "expired", "upload_failed"})
+_FACEBOOK_REEL_FAILED_MESSAGES: dict[str, str] = {
+    "expired": "The Facebook upload of this Reel expired before it was published. Publish it again.",
+    "upload_failed": (
+        "Facebook could not fetch the video for this Reel. Try publishing again; if it keeps "
+        "failing, upload the video again."
+    ),
+    "error": (
+        "Facebook could not process the video for this Reel, so it was not posted. "
+        "Check the video against the Facebook Reel rules and publish again."
+    ),
+}
+# The same outcomes worded for a Page video Story (Story 29.7).
+_FACEBOOK_VIDEO_STORY_FAILED_MESSAGES: dict[str, str] = {
+    "expired": "The Facebook upload of this Story video expired before it was published. Publish it again.",
+    "upload_failed": (
+        "Facebook could not fetch the video for this Story. Try publishing again; if it keeps "
+        "failing, upload the video again."
+    ),
+    "error": (
+        "Facebook could not process the video for this Story, so it was not posted. "
+        "Check the video against the Facebook Story rules and publish again."
+    ),
+}
+
+
+def _facebook_video_failed_messages(kind: str) -> dict[str, str]:
+    return _FACEBOOK_VIDEO_STORY_FAILED_MESSAGES if kind == "story" else _FACEBOOK_REEL_FAILED_MESSAGES
+
+
+class FacebookVideoProcessingError(video_publish.ProcessingFailedError):
+    """Facebook reported an upload session it will never publish (Story 29.6).
+
+    A ``ProcessingFailedError`` (definite: the engine clears the continuation)
+    carrying ``session_dead``, so the publisher drops the recorded session and
+    a retry starts a new one instead of polling the dead video id.
+    """
+
+    def __init__(self, message: str, *, video_status: str, session_dead: bool = True):
+        super().__init__("facebook_page", message)
+        self.video_status = video_status
+        self.session_dead = session_dead
+
+
+def _phase_status(status: dict, phase: str) -> str:
+    value = status.get(phase)
+    if not isinstance(value, dict):
+        return ""
+    return str(value.get("status", "") or "").lower()
+
+
+def _phase_error_message(status: dict, phase_name: str) -> Optional[str]:
+    """Meta's own error text, when the named phase carries one (``error`` or ``errors``)."""
+    phase = status.get(phase_name)
+    if not isinstance(phase, dict):
+        return None
+    errors = phase.get("errors")
+    error = phase.get("error") or (errors[0] if isinstance(errors, list) and errors else None)
+    message = error.get("message") if isinstance(error, dict) else None
+    return str(message).strip() if message else None
+
+
+def classify_facebook_reel_status(video_id: str, status: dict, *, kind: FacebookVideoKind = "reel") -> PublishStepResult:
+    """Turn one ``GET /{video-id}?fields=status`` answer into a wait result (Story 29.6).
+
+    The wait runs BEFORE ``finish``. Ready when ``video_status`` is ``ready``, or
+    when the upload phase is complete and processing is not running (not
+    started or complete): the guide says processing happens "during or after
+    upload" and that ``ready`` means ready to publish, and does not say whether
+    processing waits for ``finish``, so a finished upload with processing not
+    started is publishable rather than waited on forever. Failed when
+    ``video_status`` is error, expired or upload_failed, or any phase reports
+    ``error``; otherwise still pending (the policy's maximum wait bounds it).
+    The Page video Story (Story 29.7, ``kind="story"``) reads the same Video
+    node, so it shares this classification with Story wording.
+    """
+    video_status = str(status.get("video_status", "") or "").lower()
+    uploading = _phase_status(status, "uploading_phase")
+    processing = _phase_status(status, "processing_phase")
+    publishing = _phase_status(status, "publishing_phase")
+    if video_status in _FACEBOOK_VIDEO_DEAD or "error" in (uploading, processing, publishing):
+        key = video_status if video_status in _FACEBOOK_VIDEO_DEAD else "error"
+        if uploading == "error":
+            key = "upload_failed"
+        message = _facebook_video_failed_messages(kind)[key]
+        detail = (
+            _phase_error_message(status, "uploading_phase")
+            if key == "upload_failed"
+            else _phase_error_message(status, "processing_phase")
+        )
+        if detail and key != "expired":
+            # Meta's own words name the problem ("Resolution too low...").
+            message = f"{message} Facebook said: {detail}"
+        raise FacebookVideoProcessingError(message, video_status=video_status or key)
+    if video_status == "ready":
+        return video_publish.processing_ready(video_id, video_status=video_status)
+    if processing == "in_progress" or (video_status == "processing" and not processing):
+        # Facebook is processing (the phase says so, or the overall status does
+        # and no processing phase is reported): never finish mid-processing.
+        return video_publish.processing_pending(video_id)
+    upload_done = uploading in _FACEBOOK_PHASE_DONE or (not uploading and video_status == "upload_complete")
+    if upload_done and processing in (_FACEBOOK_PHASE_DONE | {"not_started", ""}):
+        return video_publish.processing_ready(video_id, video_status=video_status or "upload_complete")
+    return video_publish.processing_pending(video_id)
+
+
+async def facebook_reel_video_status(video_id: str, access_token: str, *, kind: FacebookVideoKind = "reel") -> PublishStepResult:
+    """ONE status read of a Facebook Reel or video Story upload for the durable wait (29.6, 29.7).
+
+    A temporary read failure (5xx, 429, transport) keeps waiting within the
+    policy's maximum wait; a clear 4xx (expired token, deleted video) fails.
+    """
+    label = "Story" if kind == "story" else "Reel"
+    try:
+        if kind == "reel":
+            status = await meta_integration.get_facebook_video_status(video_id, access_token)
+        else:
+            status = await meta_integration.get_facebook_video_status(video_id, access_token, kind=kind)
+    except PlatformError as exc:
+        if (exc.status_code or 0) >= 500 or exc.status_code == 429:
+            logger.warning("Facebook %s status read failed with %s; still waiting", label, exc.status_code)
+            return video_publish.processing_pending(video_id)
+        if exc.status_code == 404:
+            # The video id no longer exists: the session is dead, start again.
+            raise FacebookVideoProcessingError(
+                _facebook_video_failed_messages(kind)["expired"], video_status="missing"
+            ) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("Facebook %s status read did not complete; still waiting", label)
+        return video_publish.processing_pending(video_id)
+    return classify_facebook_reel_status(video_id, status, kind=kind)
+
+
+@register_step(Platform.facebook_page.value, PostFormat.reel)
+async def facebook_reel_step(
+    action: str,
+    access_token: str,
+    page_id: str,
+    video_url: Optional[str] = None,
+    description: str = "",
+    video_id: Optional[str] = None,
+) -> PublishStepResult:
+    """Run one step of a Facebook Page Reel publish (Story 29.6, upload-session flow).
+
+    One registered step for ``(facebook_page, reel)`` dispatching on ``action``,
+    each action ONE thin integration call, in the order the Reels guide gives:
+
+    - ``start``: open the upload session; the ref is the ``video_id``.
+    - ``upload``: hand Facebook the public ``video_url`` as ``file_url`` (Meta
+      fetches it, the API host relays no bytes); the ref stays the ``video_id``.
+    - ``status``: one status read (``processing_wait`` step) until the upload
+      is complete and processing is not running.
+    - ``publish``: ``finish`` with ``video_state=PUBLISHED`` and the
+      description (``non_idempotent``: it makes the Reel visible); the ref is
+      the ``video_id`` (the Reel's id), and Meta's ``post_id`` rides in ``extra``.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "start":
+        ref = await meta_integration.start_facebook_reel_upload(page_id, access_token)
+        return PublishStepResult(ref=ref)
+    if not video_id:
+        raise ValueError(f"facebook reel {action} step needs a video_id")
+    if action == "upload":
+        if not video_url:
+            raise ValueError("facebook reel upload step needs a video_url")
+        await meta_integration.upload_facebook_reel_hosted_file(video_id, access_token, video_url)
+        return PublishStepResult(ref=video_id)
+    if action == "status":
+        return await facebook_reel_video_status(video_id, access_token)
+    if action == "publish":
+        body = await meta_integration.finish_facebook_reel(page_id, access_token, video_id, description)
+        post_id = body.get("post_id")
+        return PublishStepResult(ref=video_id, extra={"post_id": str(post_id)} if post_id else {})
+    raise ValueError(f"unknown facebook reel step action: {action}")
+
+
+async def _reconcile_facebook_reel_finish(
+    action: str = "", access_token: str = "", video_id: Optional[str] = None, **_ignored
+) -> Optional[ReconcileResult]:
+    """Settle a lost ``finish`` answer from the existing status read (Story 29.6).
+
+    Only a positive answer settles it: a publishing phase that reads complete,
+    or ``publish_status`` published, means the Reel is live, so it is recorded
+    (ref = ``video_id``). Anything else (including not started, which may only
+    lag behind an accepted finish) stays unknown, so the user confirms before a
+    second post. A read failure also stays unknown.
+    """
+    if action != "publish" or not video_id:
+        return None
+    try:
+        status = await meta_integration.get_facebook_video_status(video_id, access_token)
+    except Exception:
+        logger.warning("Facebook Reel reconcile: status read failed", exc_info=True)
+        return None
+    phase = status.get("publishing_phase") if isinstance(status.get("publishing_phase"), dict) else {}
+    publish_status = str(phase.get("publish_status", "") or "").lower()
+    if _phase_status(status, "publishing_phase") in _FACEBOOK_PHASE_DONE or publish_status == "published":
+        return ReconcileResult.found(video_id)
+    return None
+
+
+register_reconcile(Platform.facebook_page.value, PostFormat.reel)(_reconcile_facebook_reel_finish)
+
+
+async def _reconcile_facebook_story_finish(
+    action: str = "", access_token: str = "", video_id: Optional[str] = None, **_ignored
+) -> Optional[ReconcileResult]:
+    """Settle a lost video Story ``finish`` answer (Story 29.7).
+
+    Only the video path is reconciled (the 28.7 photo publish keeps its
+    behaviour: an unknown outcome asks the user). Same rule as the Reel: only
+    a publishing phase that reads complete, or ``publish_status`` published,
+    records the Story, by its ``video_id`` (the link read-back matches the
+    Story's ``media_id``). Anything else, or a read failure, stays unknown.
+    """
+    if action != "video_publish" or not video_id:
+        return None
+    return await _reconcile_facebook_reel_finish(action="publish", access_token=access_token, video_id=video_id)
+
+
+register_reconcile(Platform.facebook_page.value, PostFormat.story)(_reconcile_facebook_story_finish)
 
 
 class XMultiImageError(PlatformError):
@@ -668,6 +1092,205 @@ async def x_multi_image_step(
         )
         return PublishStepResult(ref=tweet_id, extra={"media_ids": list(media_ids)})
     raise ValueError(f"unknown x multi_image step action: {action}")
+
+
+# ---------------------------------------------------------------------------
+# X Video (Story 29.8): the first format on the PUSH recipe of Story 29.3.
+# ---------------------------------------------------------------------------
+
+# The finalize step's ref: the media id, plus this marker when X answered with
+# ``processing_info`` that is not yet ``succeeded`` (the ready step then polls
+# STATUS; without the marker it returns ready without any call).
+X_VIDEO_PROCESSING_MARK = ":processing"
+
+_X_VIDEO_PENDING_STATES = frozenset({"pending", "in_progress"})
+X_VIDEO_PROCESSING_FAILED = (
+    "X could not process this video, so it was not posted. Check that it is an MP4 or MOV "
+    "with H.264 video and AAC sound, then publish again."
+)
+X_VIDEO_MEDIA_EXPIRED = (
+    "X no longer has the uploaded video (uploads expire after a day). Publish again to "
+    "upload it again."
+)
+
+
+class XVideoProcessingError(video_publish.ProcessingFailedError):
+    """X reported the video failed processing, or the upload is gone (plain message).
+
+    ``media_dead`` is True when the uploaded media can never be posted (failed
+    or expired); the publisher then drops the recorded upload so a retry
+    uploads again instead of polling a dead media id.
+    """
+
+    def __init__(self, message: str, *, media_dead: bool = True):
+        super().__init__("x", message)
+        self.media_dead = media_dead
+
+
+def _x_failure_message(info: dict) -> str:
+    """X's plain failure text when it gives one (v1.1 shape ``error.message``), else ours."""
+    error = info.get("error") if isinstance(info, dict) else None
+    detail = error.get("message") if isinstance(error, dict) else None
+    if isinstance(detail, str) and detail.strip():
+        return f"{X_VIDEO_PROCESSING_FAILED} X said: {detail.strip()[:200]}"
+    return X_VIDEO_PROCESSING_FAILED
+
+
+def _mentions_expired_media(message) -> bool:
+    """True when X's error text says the media is gone (expired or not found)."""
+    text = str(message or "").lower()
+    return "expired" in text or "not found" in text
+
+
+def classify_x_video_processing(media_id: str, info: Optional[dict]) -> PublishStepResult:
+    """Map X ``processing_info`` to the durable-wait contract (one status answer).
+
+    ``succeeded`` or no ``processing_info`` (X needs no processing): ready.
+    ``pending`` or ``in_progress``: pending, with ``check_after_secs`` as the
+    retry hint (it wins over the 10 s cadence) and ``progress_percent``.
+    ``failed``: ``XVideoProcessingError`` with X's reason when it gives one.
+    An unknown state keeps waiting (bounded by the 30 minute maximum).
+    """
+    if not info:
+        return video_publish.processing_ready(media_id)
+    state = str(info.get("state") or "").lower()
+    if state == "succeeded":
+        return video_publish.processing_ready(media_id)
+    if state == "failed":
+        raise XVideoProcessingError(_x_failure_message(info))
+    if state not in _X_VIDEO_PENDING_STATES:
+        logger.warning("X video processing state unknown: %s", state[:40])
+    return video_publish.processing_pending(
+        media_id,
+        retry_after_seconds=_bounded_number(info.get("check_after_secs"), 1, X_STATUS_CHECK_AFTER_CAP),
+        percent=_bounded_int(info.get("progress_percent"), 0, 100),
+    )
+
+
+# A ``check_after_secs`` larger than this is capped (the engine also never
+# schedules past the 30 minute maximum wait).
+X_STATUS_CHECK_AFTER_CAP = 300
+
+
+def _bounded_number(value, low: float, high: float) -> Optional[float]:
+    """A finite positive number clamped to [low, high]; None for a missing, boolean or non-finite value."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(min(max(value, low), high))
+
+
+def _bounded_int(value, low: int, high: int) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(min(max(value, low), high))
+
+
+async def x_video_status(media_id: str, access_token: str) -> PublishStepResult:
+    """ONE STATUS read for the durable wait (Story 29.8).
+
+    A 5xx, 429 or transport failure of the read is not a processing result:
+    keep waiting (the policy's maximum wait bounds it). A 404, or a 400 that
+    says the media expired or was not found, means X no longer has the media:
+    a definite, plain failure that drops the recorded upload. Any other 4xx
+    propagates (401 and 403 read as reconnect or refusal messages).
+    """
+    try:
+        info = await twitter_integration.get_video_upload_status(access_token, media_id)
+    except twitter_integration.XMediaScopeError:
+        raise
+    except PlatformError as exc:
+        status = exc.status_code or 0
+        if status >= 500 or status == 429:
+            logger.warning("X video status read failed with %s; still waiting", status)
+            return video_publish.processing_pending(media_id)
+        if status == 404 or (status == 400 and _mentions_expired_media(exc.message)):
+            raise XVideoProcessingError(X_VIDEO_MEDIA_EXPIRED) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("X video status read did not complete; still waiting")
+        return video_publish.processing_pending(media_id)
+    return classify_x_video_processing(media_id, info)
+
+
+@register_step(Platform.x.value, PostFormat.video)
+async def x_video_step(
+    action: str,
+    access_token: str,
+    media_id: Optional[str] = None,
+    finalized: Optional[str] = None,
+    media_type: str = "video/mp4",
+    bucket: str = "",
+    path: str = "",
+    total_bytes: int = 0,
+    chunk_size: int = 0,
+    text: str = "",
+) -> PublishStepResult:
+    """Run one step of an X Video publish (Story 29.8, PUSH recipe of 29.3).
+
+    One registered step for ``(x, video)`` dispatching on ``action``; every
+    action except ``upload`` is ONE thin call:
+
+    - ``init``: initialize a ``tweet_video`` upload; the ref is the media id.
+    - ``upload`` (``chunked_upload``): ``video_publish.push_upload`` reads the
+      stored file one ``chunk_size`` segment at a time and APPENDs it with its
+      ``segment_index`` (index protocol). X documents no way to ask which
+      segments it holds, so the engine's checkpoint is the only record; a
+      resumed run starts at the first unconfirmed index, and re-sending an
+      index replaces that segment. The ref is the media id.
+    - ``finalize``: the ref is the media id, plus ``X_VIDEO_PROCESSING_MARK``
+      when X returned ``processing_info`` that is not yet ``succeeded``. A
+      ``failed`` state raises at once.
+    - ``status`` (``processing_wait``): no call unless ``finalized`` carries
+      the mark; then one STATUS read (``x_video_status``).
+    - ``post`` (``non_idempotent``): one post with ``text`` and the one media
+      id; the ref is the tweet id.
+
+    Holds no orchestration or state and writes nothing to ``campaign_posts``.
+    """
+    if action == "init":
+        if total_bytes <= 0:
+            raise ValueError("x video init step needs total_bytes")
+        started = await twitter_integration.initialize_video_upload(access_token, total_bytes, media_type)
+        return PublishStepResult(
+            ref=started["media_id"], extra={"expires_after_secs": started.get("expires_after_secs")}
+        )
+    if not media_id:
+        raise ValueError(f"x video {action} step needs a media_id")
+    if action == "upload":
+        if not bucket or not path or total_bytes <= 0 or chunk_size <= 0:
+            raise ValueError("x video upload step needs the stored file and a chunk size")
+
+        async def send_chunk(*, index: int, offset: int, data: bytes, is_last: bool, state: dict):
+            await twitter_integration.append_video_segment(access_token, media_id, index, data)
+            return None
+
+        outcome = await video_publish.push_upload(
+            platform=Platform.x.value,
+            bucket=bucket,
+            path=path,
+            total_bytes=total_bytes,
+            chunk_size=chunk_size,
+            send_chunk=send_chunk,
+            protocol=video_publish.ChunkProtocol.INDEX,
+            upload_ref=media_id,
+        )
+        return PublishStepResult(ref=media_id, extra={"segments": outcome["chunks"]})
+    if action == "finalize":
+        done = await twitter_integration.finalize_video_upload(access_token, media_id)
+        info = done.get("processing_info")
+        result = classify_x_video_processing(media_id, info)
+        if video_publish.is_processing_pending(result):
+            return PublishStepResult(ref=f"{media_id}{X_VIDEO_PROCESSING_MARK}", extra=dict(result.extra))
+        return PublishStepResult(ref=media_id)
+    if action == "status":
+        if not (finalized or "").endswith(X_VIDEO_PROCESSING_MARK):
+            # Finalize returned no processing_info (or succeeded): ready now.
+            return video_publish.processing_ready(media_id)
+        return await x_video_status(media_id, access_token)
+    if action == "post":
+        tweet_id = await twitter_integration.create_tweet_with_media_ids(access_token, text, [media_id])
+        return PublishStepResult(ref=tweet_id, extra={"media_ids": [media_id]})
+    raise ValueError(f"unknown x video step action: {action}")
 
 
 class LinkedInPublishError(PlatformError):
@@ -1164,3 +1787,319 @@ async def linkedin_poll_step(
         access_token, author, question, list(options), duration, commentary
     )
     return PublishStepResult(ref=post_urn, extra={"duration": duration})
+
+
+# ---------------------------------------------------------------------------
+# LinkedIn native video (Story 29.9): the second format on the PUSH recipe.
+# ---------------------------------------------------------------------------
+
+# The init step's ref is ``{video URN}|{sealed session}``. Only refs pass
+# between steps, and the upload step needs LinkedIn's upload URLs (one per
+# 4 MB part) and the upload token for finalize. Those are capabilities, so they
+# never sit in meta in the clear: the session (``{t: uploadToken, e:
+# uploadUrlsExpireAt, u: [urls]}``) is zlib-compressed and sealed with the
+# credential key (AES-256-GCM, the same protection as stored platform tokens).
+# The video URN stays readable so a record shows which upload it belongs to.
+# Part ranges are NOT stored: the Videos API documents a fixed 4194304-byte
+# layout and the init step refuses any other layout before a byte is sent.
+LINKEDIN_VIDEO_SESSION_SEPARATOR = "|"
+# A session this close to its upload URL expiry is rebuilt instead of used.
+LINKEDIN_UPLOAD_URL_EXPIRY_MARGIN_SECONDS = 15 * 60
+
+LINKEDIN_VIDEO_PROCESSING_FAILED = (
+    "LinkedIn could not process this video, so it was not posted. Check that it is an MP4 "
+    "with H.264 video and AAC sound, then publish again."
+)
+LINKEDIN_VIDEO_GONE = "LinkedIn no longer has the uploaded video. Publish again to upload it again."
+LINKEDIN_VIDEO_UPLOAD_EXPIRED = (
+    "The LinkedIn upload links for this video expired before it was sent. Publish again to "
+    "start a new upload."
+)
+LINKEDIN_VIDEO_UPLOAD_INCOMPLETE = (
+    "The LinkedIn video upload did not finish cleanly, so nothing was posted. Publish again to "
+    "send the video again."
+)
+LINKEDIN_VIDEO_LAYOUT_CHANGED = (
+    "LinkedIn asked for this video in parts PersonnaPress does not expect, so nothing was sent. "
+    "Try publishing again later."
+)
+
+
+class LinkedInVideoError(LinkedInPublishError):
+    """A LinkedIn video failure whose ``message`` is already plain (Story 29.9).
+
+    ``discard_upload`` is True when the recorded upload can never be posted
+    (expired upload URLs, a session that cannot be read back), so the
+    publisher drops the recorded upload steps and a retry starts again.
+    """
+
+    def __init__(self, message: str, *, discard_upload: bool = False):
+        super().__init__(message)
+        self.discard_upload = discard_upload
+
+
+class LinkedInVideoProcessingError(video_publish.ProcessingFailedError):
+    """LinkedIn reported PROCESSING_FAILED, or no longer finds the video (plain message)."""
+
+    def __init__(self, message: str, *, discard_upload: bool = True):
+        super().__init__(Platform.linkedin.value, message)
+        self.discard_upload = discard_upload
+
+
+@dataclass(frozen=True)
+class LinkedInVideoSession:
+    video: str
+    upload_token: str
+    expires_at_ms: Optional[int]
+    urls: tuple
+
+    def expired(self, now_seconds: float) -> bool:
+        if self.expires_at_ms is None:
+            return False
+        return now_seconds >= self.expires_at_ms / 1000.0 - LINKEDIN_UPLOAD_URL_EXPIRY_MARGIN_SECONDS
+
+
+def seal_linkedin_video_session(video: str, upload_token: str, expires_at_ms: Optional[int], urls: list) -> str:
+    """The init step's ref: the readable video URN plus the sealed session."""
+    from app.core.security import encrypt_credential
+
+    payload = json.dumps({"t": upload_token or "", "e": expires_at_ms, "u": list(urls)}, separators=(",", ":"))
+    packed = base64.b64encode(zlib.compress(payload.encode("utf-8"), 9)).decode("ascii")
+    return f"{video}{LINKEDIN_VIDEO_SESSION_SEPARATOR}{encrypt_credential(packed)}"
+
+
+def open_linkedin_video_session(ref: Optional[str]) -> Optional[LinkedInVideoSession]:
+    """Read an init ref back, or None when it cannot be read (a rotated key, a damaged record)."""
+    from cryptography.exceptions import InvalidTag
+
+    from app.core.security import decrypt_credential
+
+    if not ref or LINKEDIN_VIDEO_SESSION_SEPARATOR not in ref:
+        return None
+    video, _, sealed = ref.partition(LINKEDIN_VIDEO_SESSION_SEPARATOR)
+    try:
+        payload = json.loads(zlib.decompress(base64.b64decode(decrypt_credential(sealed))).decode("utf-8"))
+    except (ValueError, TypeError, zlib.error, InvalidTag):
+        return None
+    urls = payload.get("u") if isinstance(payload, dict) else None
+    if not video or not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls):
+        return None
+    expires = payload.get("e")
+    return LinkedInVideoSession(
+        video=video,
+        upload_token=str(payload.get("t") or ""),
+        expires_at_ms=(
+            int(expires)
+            if isinstance(expires, (int, float)) and not isinstance(expires, bool) and math.isfinite(expires)
+            else None
+        ),
+        urls=tuple(urls),
+    )
+
+
+def linkedin_video_part_layout(total_bytes: int, part_bytes: int) -> list:
+    """The documented part ranges (inclusive) for a file of ``total_bytes``."""
+    return [(start, min(start + part_bytes, total_bytes) - 1) for start in range(0, total_bytes, part_bytes)]
+
+
+def _plain_platform_detail(text: Optional[str], limit: int = 200) -> str:
+    """A platform's own reason, made safe for user copy: one line, no em-dash or double-dash, bounded."""
+    if not text:
+        return ""
+    cleaned = " ".join(str(text).split())
+    cleaned = re.sub(r"\s*(?:\u2014|\u2013|-{2,})\s*", ", ", cleaned).strip(" ,")
+    if len(cleaned) > limit:
+        cleaned = cleaned[: limit - 1].rstrip() + "."
+    return cleaned
+
+
+def classify_linkedin_video_status(video: str, status: str, failure_reason: str = "") -> PublishStepResult:
+    """Map ``/rest/videos`` status to the durable-wait contract (one status answer).
+
+    AVAILABLE: ready. PROCESSING_FAILED: ``LinkedInVideoProcessingError`` with
+    LinkedIn's reason appended when given. PROCESSING, WAITING_UPLOAD (finalize
+    accepted, LinkedIn still assembling the parts), empty or unknown: pending,
+    bounded by the policy's 30 minute maximum.
+    """
+    value = (status or "").upper()
+    if value == "AVAILABLE":
+        return video_publish.processing_ready(video)
+    if value == "PROCESSING_FAILED":
+        message = LINKEDIN_VIDEO_PROCESSING_FAILED
+        detail = _plain_platform_detail(failure_reason)
+        if detail:
+            message = f"{message} LinkedIn said: {detail}"
+        raise LinkedInVideoProcessingError(message)
+    if value == "WAITING_UPLOAD":
+        logger.info("LinkedIn video still waiting for its upload to be assembled")
+    elif value not in ("PROCESSING", ""):
+        logger.warning("LinkedIn video status unknown: %s", value[:40])
+    return video_publish.processing_pending(video)
+
+
+async def linkedin_video_status(video: str, access_token: str) -> PublishStepResult:
+    """ONE ``/rest/videos/{urn}`` read for the durable wait.
+
+    A 5xx, 429 or transport failure keeps waiting. A 404 means LinkedIn no
+    longer has the video (dropped, rebuilt on retry). Other errors propagate.
+    """
+    try:
+        status, reason = await linkedin_integration.get_video_status(access_token, video)
+    except linkedin_integration.LinkedInVideoScopeError:
+        raise
+    except PlatformError as exc:
+        code = exc.status_code or 0
+        if code >= 500 or code == 429:
+            logger.warning("LinkedIn video status read failed with %s; still waiting", code)
+            return video_publish.processing_pending(video)
+        if code == 404:
+            raise LinkedInVideoProcessingError(LINKEDIN_VIDEO_GONE) from exc
+        raise
+    except httpx.TransportError:
+        logger.warning("LinkedIn video status read did not complete; still waiting")
+        return video_publish.processing_pending(video)
+    return classify_linkedin_video_status(video, status, reason)
+
+
+def _linkedin_video_session_or_fail(session: Optional[str], *, check_expiry: bool = True) -> LinkedInVideoSession:
+    """The recorded upload session, or a discard error when it cannot be read or (for parts) is about to expire.
+
+    Finalize passes ``check_expiry=False``: it is one call that may still
+    succeed inside the margin, and LinkedIn's own EXPIRED_UPLOAD_URL answer
+    decides there.
+    """
+    opened = open_linkedin_video_session(session)
+    if opened is None:
+        logger.warning("LinkedIn video upload session could not be read; the upload is rebuilt")
+        raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+    if check_expiry and opened.expired(video_publish.wall_now()):
+        raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_EXPIRED, discard_upload=True)
+    return opened
+
+
+# After a finalize whose answer was lost, a status past WAITING_UPLOAD proves
+# LinkedIn already accepted it.
+_LINKEDIN_VIDEO_FINALIZED_STATUSES = frozenset({"PROCESSING", "AVAILABLE", "PROCESSING_FAILED"})
+
+
+@register_step(Platform.linkedin.value, PostFormat.video)
+async def linkedin_video_step(
+    action: str,
+    access_token: str,
+    owner: str = "",
+    author: str = "",
+    session: Optional[str] = None,
+    etags: Optional[str] = None,
+    video: Optional[str] = None,
+    bucket: str = "",
+    path: str = "",
+    total_bytes: int = 0,
+    part_bytes: int = 0,
+    title: str = "",
+    text: str = "",
+) -> PublishStepResult:
+    """Run one step of a LinkedIn native video publish (Story 29.9, PUSH recipe of 29.3).
+
+    - ``init``: ``initializeUpload`` for ``owner`` and ``total_bytes``; the
+      instructions must match the documented 4194304-byte layout
+      (``part_bytes``) or nothing is sent. Ref: ``{video}|{sealed session}``.
+    - ``upload`` (``chunked_upload``): ``push_upload`` (index protocol, one
+      part in memory at a time) PUTs part N to upload URL N and keeps the
+      ETags in the checkpoint state. Ref: the ETags as a compact JSON list,
+      so finalize can read them after the checkpoint is cleared.
+    - ``finalize``: ``finalizeUpload`` with the ETags in part order. Ref: the
+      video URN.
+    - ``status`` (``processing_wait``): one ``/rest/videos/{urn}`` read.
+    - ``post`` (``non_idempotent``): ``/rest/posts`` with ``content.media``.
+
+    Expired upload URLs (by the recorded expiry, or LinkedIn's 401 on a part)
+    raise ``LinkedInVideoError(discard_upload=True)``. Holds no state and
+    writes nothing to ``campaign_posts``; tokens and URLs never reach a log.
+    """
+    if action == "init":
+        if not owner or total_bytes <= 0 or part_bytes <= 0:
+            raise ValueError("linkedin video init step needs an owner, the file size and the part size")
+        started = await linkedin_integration.initialize_video_upload(access_token, owner, total_bytes)
+        expected = linkedin_video_part_layout(total_bytes, part_bytes)
+        got = [(first, last) for first, last, _url in started["parts"]]
+        if got != expected:
+            logger.warning("LinkedIn video part layout differs: %d parts expected, %d given", len(expected), len(got))
+            raise LinkedInVideoError(LINKEDIN_VIDEO_LAYOUT_CHANGED)
+        ref = seal_linkedin_video_session(
+            started["video"], started["upload_token"], started["expires_at_ms"],
+            [url for _first, _last, url in started["parts"]],
+        )
+        return PublishStepResult(ref=ref, extra={"parts": len(got)})
+    if action == "upload":
+        if not bucket or not path or total_bytes <= 0 or part_bytes <= 0:
+            raise ValueError("linkedin video upload step needs the stored file and the part size")
+        opened = _linkedin_video_session_or_fail(session)
+        urls = opened.urls
+
+        async def send_chunk(*, index: int, offset: int, data: bytes, is_last: bool, state: dict):
+            kept = list(state.get("etags") or [])
+            if index >= len(urls) or len(kept) != index:
+                logger.warning(
+                    "LinkedIn video checkpoint out of step: part %d of %d with %d ETags", index, len(urls), len(kept)
+                )
+                raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+            try:
+                etag = await linkedin_integration.upload_video_part(urls[index], data)
+            except linkedin_integration.LinkedInUploadUrlExpiredError as exc:
+                raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_EXPIRED, discard_upload=True) from exc
+            kept.append(etag)
+            return {"etags": kept}
+
+        outcome = await video_publish.push_upload(
+            platform=Platform.linkedin.value,
+            bucket=bucket,
+            path=path,
+            total_bytes=total_bytes,
+            chunk_size=part_bytes,
+            send_chunk=send_chunk,
+            protocol=video_publish.ChunkProtocol.INDEX,
+            upload_ref=opened.video,
+        )
+        collected = list((outcome.get("state") or {}).get("etags") or [])
+        if len(collected) != len(urls):
+            logger.warning("LinkedIn video upload ended with %d ETags for %d parts", len(collected), len(urls))
+            raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+        return PublishStepResult(ref=json.dumps(collected, separators=(",", ":")), extra={"parts": len(collected)})
+    if action == "finalize":
+        opened = _linkedin_video_session_or_fail(session, check_expiry=False)
+        try:
+            part_ids = json.loads(etags or "[]")
+        except ValueError:
+            part_ids = None
+        if not isinstance(part_ids, list) or len(part_ids) != len(opened.urls):
+            logger.warning("LinkedIn video finalize found no usable ETag list; the upload is rebuilt")
+            raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
+        try:
+            await linkedin_integration.finalize_video_upload(
+                access_token, opened.video, opened.upload_token, [str(p) for p in part_ids]
+            )
+        except linkedin_integration.LinkedInUploadUrlExpiredError as exc:
+            raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_EXPIRED, discard_upload=True) from exc
+        except PlatformError as exc:
+            # A retry after a finalize whose answer was lost may be refused
+            # because LinkedIn already finalized it: one status read settles it.
+            if exc.status_code in (401, 403):
+                raise
+            try:
+                status, _reason = await linkedin_integration.get_video_status(access_token, opened.video)
+            except (PlatformError, httpx.HTTPError):
+                raise exc
+            if status.upper() not in _LINKEDIN_VIDEO_FINALIZED_STATUSES:
+                raise
+            logger.warning("LinkedIn video finalize refused but the video is already %s; continuing", status[:20])
+        return PublishStepResult(ref=opened.video)
+    if not video:
+        raise ValueError(f"linkedin video {action} step needs the video URN")
+    if action == "status":
+        return await linkedin_video_status(video, access_token)
+    if action == "post":
+        if not author:
+            raise ValueError("linkedin video post step needs an author")
+        post_urn = await linkedin_integration.create_video_post(access_token, author, title, video, text)
+        return PublishStepResult(ref=post_urn, extra={"video": video})
+    raise ValueError(f"unknown linkedin video step action: {action}")

@@ -46,6 +46,24 @@ vi.mock("@/components/campaigns/MediaItemsManager", () => ({
     </div>
   ),
 }));
+vi.mock("@/components/campaigns/LegVideoPicker", () => ({
+  LegVideoPicker: ({
+    platform,
+    readOnly,
+    withFeedChoice = true,
+    captionLabel = "Caption",
+  }: {
+    platform: string;
+    readOnly?: boolean;
+    withFeedChoice?: boolean;
+    captionLabel?: string;
+  }) => (
+    <div data-testid={`leg-video-${platform}`}>
+      video picker {platform} {readOnly ? "read-only" : "editable"} {withFeedChoice ? "feed-choice" : "no-feed-choice"}{" "}
+      label:{captionLabel}
+    </div>
+  ),
+}));
 vi.mock("@/components/campaigns/MediaFormatPreview", () => ({
   MediaFormatPreview: ({ platform, checks }: { platform: string; checks?: string }) => (
     <div data-testid={`media-preview-${platform}`}>media preview {platform} {checks}</div>
@@ -756,6 +774,86 @@ describe("SocialPostEditors", () => {
       expect(patchOrder).toBeLessThan(switchOrder);
     });
 
+    it("renders the leg video picker for an Instagram Reel, editable and read-only (Story 29.4)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "reel" }) as never);
+      const { unmount } = renderEditors({ metaContext: { instagram: true } });
+      expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("editable");
+      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-instagram")).toBeNull();
+      unmount();
+
+      renderEditors({ metaContext: { instagram: true }, readOnly: true });
+      expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("read-only");
+      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+    });
+
+    it("renders the leg video picker for an X Video post with post text and no Feed choice (Story 29.8)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ x: "video" }) as never);
+      const { unmount } = renderEditors({ showXSection: false });
+      const picker = await screen.findByTestId("leg-video-x");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker).toHaveTextContent("label:Post text");
+      expect(picker.closest("[data-social-section='x']")).not.toBeNull();
+      expect(screen.queryByLabelText("X post content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-x")).toBeNull();
+      unmount();
+
+      renderEditors({ readOnly: true });
+      expect(await screen.findByTestId("leg-video-x")).toHaveTextContent("read-only");
+    });
+
+    it("renders the leg video picker for a LinkedIn Video post with post text and no Feed choice (Story 29.9)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ linkedin: "video" }) as never);
+      const { unmount } = renderEditors({ showLinkedInSection: false });
+      const picker = await screen.findByTestId("leg-video-linkedin");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker).toHaveTextContent("label:Post text");
+      expect(picker.closest("[data-social-section='linkedin']")).not.toBeNull();
+      expect(screen.queryByLabelText("LinkedIn post content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-linkedin")).toBeNull();
+      expect(screen.getByText("LinkedIn shows the campaign title as the video title.")).toBeInTheDocument();
+      unmount();
+
+      renderEditors({ readOnly: true });
+      expect(await screen.findByTestId("leg-video-linkedin")).toHaveTextContent("read-only");
+    });
+
+    it("renders the Story image-or-video chooser for an Instagram Story (Story 29.5)", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "story" }) as never);
+      renderEditors({ metaContext: { instagram: true } });
+      const section = await screen.findByRole("group", { name: "Media for this Instagram Story" });
+      expect(section.closest("[data-social-section='instagram']")).not.toBeNull();
+      expect(screen.getByRole("radio", { name: "Image" })).toBeChecked();
+      expect(screen.getByTestId("media-manager-instagram")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+    });
+
+    it("saves dirty feed edits before switching Instagram into a Reel", async () => {
+      const states = mediaStates();
+      states.posts[0].available_formats = ["feed", "carousel", "reel"];
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(states as never);
+      vi.mocked(campaignsApi.patch).mockResolvedValueOnce({} as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ metaContext: { instagram: true }, initialInstagramCaption: "old" });
+
+      fireEvent.change(await screen.findByLabelText("Instagram caption content"), {
+        target: { value: "latest caption" },
+      });
+      const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
+      fireEvent.click(within(ig).getByRole("radio", { name: "Reel" }));
+
+      await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "reel"));
+      expect(campaignsApi.patch).toHaveBeenCalledWith(
+        "camp-1",
+        expect.objectContaining({ instagram_caption: "latest caption" })
+      );
+      const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
+      const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];
+      expect(patchOrder).toBeLessThan(switchOrder);
+    });
+
     it("does not switch format when saving the feed edits fails", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
       vi.mocked(campaignsApi.patch).mockRejectedValueOnce(new Error("nope"));
@@ -820,6 +918,9 @@ describe("SocialPostEditors", () => {
       expect(screen.queryByLabelText("Facebook post content")).not.toBeInTheDocument();
       const section = document.querySelector('[data-social-section="facebook"]');
       expect(section).not.toBeNull();
+      // Story 29.7: the Facebook Story takes one image or one video through the shared chooser.
+      expect(section?.querySelector('[data-story-media="facebook_page"]')).not.toBeNull();
+      expect(screen.getByRole("group", { name: "Media for this Facebook Story" })).toBeInTheDocument();
     });
 
     it("renders the Facebook Story preview alone for a reviewer", async () => {
@@ -829,6 +930,48 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByTestId("media-preview-facebook_page")).toHaveTextContent("full");
       expect(screen.queryByTestId("media-manager-facebook_page")).not.toBeInTheDocument();
       expect(screen.queryByRole("radiogroup", { name: "Post format for Facebook" })).not.toBeInTheDocument();
+    });
+
+    // Story 29.6: the Facebook Reel uses the leg video picker, without a Feed choice.
+    it("offers Reel for Facebook and saves dirty feed edits before switching into it", async () => {
+      const states = facebookStates();
+      states.posts[0].available_formats = ["feed", "story", "reel"];
+      states.posts[0].publishable_formats = ["feed", "story", "reel"];
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(states as never);
+      vi.mocked(campaignsApi.patch).mockResolvedValueOnce({} as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
+      renderEditors({ metaContext: { facebook_page: true }, initialFacebookPost: "old" });
+
+      fireEvent.change(await screen.findByLabelText("Facebook post content"), {
+        target: { value: "latest Facebook text" },
+      });
+      const fb = screen.getByRole("radiogroup", { name: "Post format for Facebook" });
+      fireEvent.click(within(fb).getByRole("radio", { name: "Reel" }));
+
+      await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "facebook_page", "reel"));
+      expect(campaignsApi.patch).toHaveBeenCalledWith(
+        "camp-1",
+        expect.objectContaining({ facebook_post: "latest Facebook text" })
+      );
+      const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
+      const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];
+      expect(patchOrder).toBeLessThan(switchOrder);
+    });
+
+    it("renders the leg video picker for a Facebook Reel, editable and read-only", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(facebookStates("reel") as never);
+      const { unmount } = renderEditors({ metaContext: { facebook_page: true } });
+      const picker = await screen.findByTestId("leg-video-facebook_page");
+      expect(picker).toHaveTextContent("editable");
+      expect(picker).toHaveTextContent("no-feed-choice");
+      expect(picker.closest("[data-social-section='facebook']")).not.toBeNull();
+      expect(screen.queryByLabelText("Facebook post content")).toBeNull();
+      expect(screen.queryByTestId("media-manager-facebook_page")).toBeNull();
+      unmount();
+
+      renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
+      expect(await screen.findByTestId("leg-video-facebook_page")).toHaveTextContent("read-only");
+      expect(screen.queryByLabelText("Facebook post content")).toBeNull();
     });
   });
 

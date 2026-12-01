@@ -5,9 +5,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.core.config import settings
 from app.workers.analytics import metrics_poll
-from app.workers.cleanup import subscription_cleanup
+from app.workers.cleanup import subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
 from app.workers.recording_cleanup import recording_audio_sweep
+from app.workers.publish_continuation import recover_publish_continuations
 from app.workers.reengagement import trial_reengagement_check
 
 
@@ -27,6 +28,17 @@ def create_scheduler() -> AsyncIOScheduler:
         id="subscription_cleanup",
         replace_existing=True,
         misfire_grace_time=3600,
+    )
+
+    # Orphaned video uploads (Story 29.2): pending uploads never confirmed are
+    # removed (object and row) once past their expiry. Hourly.
+    scheduler.add_job(
+        video_upload_cleanup,
+        trigger="interval",
+        hours=1,
+        id="video_upload_cleanup",
+        replace_existing=True,
+        misfire_grace_time=1800,
     )
 
     # Daily re-engagement job — runs at 09:00 UTC every day.
@@ -62,6 +74,20 @@ def create_scheduler() -> AsyncIOScheduler:
         id="recording_audio_sweep",
         replace_existing=True,
         misfire_grace_time=1800,
+    )
+
+    # Durable video publish (Story 29.3): continue processing waits and
+    # chunked uploads whose APScheduler continuation was lost (a deploy wiped
+    # the job store, or the worker died mid-slice). Every 2 minutes and once
+    # shortly after startup.
+    scheduler.add_job(
+        recover_publish_continuations,
+        trigger="interval",
+        minutes=2,
+        id="publish_continuation_recovery",
+        replace_existing=True,
+        misfire_grace_time=120,
+        next_run_time=datetime.now(timezone.utc),
     )
 
     if settings.ANALYTICS_ENABLED:

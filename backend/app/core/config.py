@@ -1,4 +1,5 @@
 from pydantic import field_validator
+from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: Transcription providers that exist (Story 31.3, decision D-3: OpenAI only).
@@ -65,6 +66,14 @@ class Settings(BaseSettings):
     # the server may still fetch for publishing. The SUPABASE_URL host is
     # always allowed; nothing else is (see app/core/safe_fetch.py).
     MEDIA_FETCH_EXTRA_HOSTS: str = ""
+    # Story 29.2: the public (anon or publishable) Supabase key the browser may
+    # send as ``apikey`` on a resumable video upload. Optional; never the
+    # service key.
+    SUPABASE_ANON_KEY: str = ""
+    # Story 29.2: optional cap in bytes on one uploaded video. Unset uses the
+    # conservative default in video_constraints; the largest complete
+    # platform limit bounds it either way.
+    VIDEO_UPLOAD_MAX_BYTES: Optional[int] = None
 
     # GitHub App (required in production — register at github.com/settings/apps)
     GITHUB_APP_ID: str = ""

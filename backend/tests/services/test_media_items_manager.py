@@ -75,7 +75,7 @@ def test_publish_readiness_and_messages():
     )
 
     assert MEDIA_SELECTION_FORMATS == frozenset(
-        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story}
+        {PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel, PostFormat.video}
     )
     assert is_format_publishable("x", "poll") is True
     assert is_format_publishable("x", "thread") is True
@@ -92,7 +92,7 @@ def test_publish_readiness_and_messages():
     assert unpublishable_formats("linkedin") == []  # Story 28.10 made LinkedIn Document publishable
     with _gate_linkedin_multi_image():
         assert is_format_publishable("linkedin", "multi_image") is False
-        assert unpublishable_formats("linkedin") == [PostFormat.multi_image, PostFormat.document]
+        assert unpublishable_formats("linkedin") == [PostFormat.multi_image, PostFormat.document, PostFormat.video]
     assert unpublishable_formats("facebook_page") == []
     assert (
         format_not_publishable_message("instagram", "carousel")
@@ -565,7 +565,7 @@ async def test_put_selection_story_second_image_message():
     with pytest.raises(HTTPException) as exc:
         await _put(_campaign(), uuid.uuid4(), [leg], _pool(*ids), _body(ids))
     assert exc.value.status_code == 422
-    assert exc.value.detail["error"]["message"] == "An Instagram Story needs exactly one image."
+    assert exc.value.detail["error"]["message"] == "An Instagram Story needs exactly one image or one video."
 
 
 @pytest.mark.asyncio
@@ -1266,7 +1266,7 @@ async def test_get_post_formats_exposes_media_fields():
     assert state.media_refs == ["m1"]
     assert (state.media_limits.min_items, state.media_limits.max_items) == (2, 10)
     assert state.publish_ready is True
-    assert state.publishable_formats == ["feed", "carousel", "story"]
+    assert state.publishable_formats == ["feed", "carousel", "story", "reel"]
     # Story 28.3: per-image text is Instagram alt text, capped at 1,000.
     assert state.media_limits.slide_caption_max_chars == 1000
     assert "alt text" in state.media_limits.slide_caption_hint
@@ -1304,7 +1304,7 @@ async def test_format_switch_commits_once_and_includes_validation():
     assert resp.validation is not None
     assert resp.validation.messages == ["A LinkedIn Multi-image post needs between 2 and 20 images."]
     # Story 28.5: LinkedIn Multi-image is publishable.
-    assert resp.publishable_formats == ["feed", "multi_image", "poll", "document"]  # 28.8 poll, 28.10 document
+    assert resp.publishable_formats == ["feed", "multi_image", "poll", "document", "video"]  # 28.8, 28.10, 29.9
     assert resp.publish_ready is True
 
 

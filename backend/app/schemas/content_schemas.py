@@ -26,9 +26,11 @@ from app.db.repositories.models import PostFormat
 # Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
 # multi_image share ``CarouselContent`` (Story 28.2); 3 = story uses
 # ``StoryContent`` (Story 28.6).
-CONTENT_SCHEMA_VERSION: int = 4
+CONTENT_SCHEMA_VERSION: int = 6
 # 4 = document uses ``DocumentContent`` (Story 28.9): the AD-13 ``title, text``
 # shape plus ordered ``slides`` rendered into the LinkedIn Document PDF.
+# 5 = reel uses ``ReelContent`` (Story 29.4): a caption plus ``share_to_feed``.
+# 6 = video uses ``VideoContent`` (Story 29.8): the Reel shape, post text in ``caption``.
 
 
 class UnsupportedFormatError(Exception):
@@ -154,6 +156,33 @@ class StoryContent(CarouselContent):
     """
 
 
+class ReelContent(CarouselContent):
+    """Reel content (Story 29.4, AD-13 ``text, caption?``), key ``reel``.
+
+    ``caption`` is the Reel caption (Instagram: up to 2,200 characters, from
+    ``platform_limits.HARD_LIMITS``) and may be empty. ``share_to_feed`` True
+    (the default) shows the Reel in the Feed and Reels tabs, False only in the
+    Reels tab. The one video lives in ``media_refs``, never in ``content``.
+    ``slides`` is inherited so the shared media selection route works; a Reel
+    stores none and publishes no per-item text. Facebook Reels (29.6) reuse
+    this model.
+    """
+
+    share_to_feed: bool = True
+
+
+class VideoContent(ReelContent):
+    """Video-with-text content (Story 29.8, AD-13 ``text, caption?``), key ``video``.
+
+    The X Video post (and later the LinkedIn Native Video, 29.9) is one video
+    plus the post text, which lives in ``caption`` (X: up to
+    ``platform_limits.HARD_LIMITS["x"]`` characters, counted the X way). It
+    reuses the Reel shape so the shared media selection route, the format
+    switch seed and the leg video picker work unchanged; ``share_to_feed`` is
+    stored as the unused default and never sent.
+    """
+
+
 class DocumentSlide(BaseModel):
     """One slide of a LinkedIn Document (Story 28.9): a heading and its body."""
 
@@ -210,6 +239,8 @@ CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
     PostFormat.carousel: CarouselContent,
     PostFormat.multi_image: CarouselContent,
     PostFormat.story: StoryContent,
+    PostFormat.reel: ReelContent,
+    PostFormat.video: VideoContent,
 }
 
 

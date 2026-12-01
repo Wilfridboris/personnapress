@@ -14,10 +14,15 @@ human-facing rules a format must satisfy before it can reach a platform:
            platform character limit, and each per-slide caption is within
            ``platform_limits.slide_caption_limit`` (Instagram Carousel alt
            text is capped at 1,000 characters, Story 28.3).
+  REEL (Story 29.4) -- exactly one ready video that fits the platform's
+           video rules (``video_constraints.validate_video``), and a caption
+           within the platform character limit.
   STORY (Story 28.6) -- exactly one image, and no caption or per-image text:
            Stories publish the image only, so text is reported, never dropped.
            A Facebook Story image must also be a file type Meta accepts
            (Story 28.7: a WEBP from the pool is blocked, never converted).
+           An Instagram Story takes one image or one video (Story 29.5); a
+           video is checked against the constraint-map's Story rules.
   DOCUMENT (Story 28.9) -- LinkedIn Document title, post text, slide count,
            and per-slide heading and text lengths from ``platform_limits``.
 
@@ -36,6 +41,7 @@ double-dashes, no emoji, no raw API error codes, no field paths.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,6 +67,7 @@ from app.services.platform_limits import (
     count_chars,
     facebook_story_url_supported,
     image_url_extension,
+    instagram_caption_tag_messages,
     linkedin_multi_image_url_supported,
     media_count_range,
     media_text_supported,
@@ -74,9 +81,15 @@ from app.services.post_formats import (
     format_not_publishable_message,
     is_format_publishable,
     is_media_selection_format,
+    is_single_video_format,
+    is_video_or_image_format,
     media_post_subject,
     platform_display_name,
+    takes_video,
 )
+from app.services.video_constraints import validate_video, video_metadata_from_meta
+
+logger = logging.getLogger(__name__)
 
 # Maximum posts in a single thread, enforced so a pathologically long thread is
 # blocked before any tweet is posted rather than firing an unbounded number of
@@ -211,12 +224,17 @@ def _validate_media_post(
 ) -> list[str]:
     messages: list[str] = []
     count = _media_count(media_refs)
+    if is_single_video_format(platform, fmt) and count != 1:
+        # A Reel (Story 29.4) publishes exactly one video; its fit to the
+        # platform's video rules is checked with the item (media_file_violations).
+        messages.append(f"{media_post_subject(platform, fmt)} needs exactly one video.")
     count_range = media_count_range(platform, fmt)
     if count_range is not None and not count_range.contains(count):
         subject = media_post_subject(platform, fmt)
         if count_range.min_items == count_range.max_items:
-            # A fixed count (a Story takes exactly one image).
-            messages.append(f"{subject} needs exactly {_images(count_range.min_items)}.")
+            # A fixed count (a Story takes exactly one image, or for an
+            # Instagram Story one image or one video, Story 29.5).
+            messages.append(f"{subject} needs exactly {_fixed_items(platform, fmt, count_range.min_items)}.")
         elif count > count_range.max_items:
             messages.append(
                 f"{subject} can have at most {count_range.max_items} images."
@@ -251,6 +269,9 @@ def _validate_media_post(
     if isinstance(parsed, CarouselContent) and limit is not None:
         if over_limit(platform, parsed.caption or "") > 0:
             messages.append(f"The caption is over the {limit} character limit.")
+    if platform == "instagram" and is_single_video_format(platform, fmt) and isinstance(parsed, CarouselContent):
+        # A Reel caption is refused by Instagram above its tag limits (Story 29.4).
+        messages.extend(instagram_caption_tag_messages(parsed.caption or ""))
     # Per-image text has its own cap where the platform publishes it elsewhere
     # (Instagram Carousel alt text, Story 28.3); otherwise the platform limit.
     slide_limit = slide_caption_limit(platform, fmt)
@@ -266,6 +287,13 @@ def _validate_media_post(
 
 
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four"}
+
+
+def _fixed_items(platform: str, post_format, count: int) -> str:
+    """The fixed-count phrase: "one image", or "one image or one video" for a Story that takes either."""
+    if count == 1 and is_video_or_image_format(platform, post_format):
+        return "one image or one video"
+    return _images(count)
 
 
 def _images(count: int) -> str:
@@ -385,12 +413,112 @@ async def media_file_violations(
     fmt = post_format.value if hasattr(post_format, "value") else post_format
     if status_value == "published":
         return []
+    if takes_video(platform, fmt):
+        # Epic 29: a video leg is checked against the platform's video rules
+        # from the constraint-map, at approval (review state) and in the gate.
+        video_messages = await video_selection_violations(db, campaign_id, platform, fmt, media_refs)
+        if is_single_video_format(platform, fmt):
+            return video_messages
+        if video_messages:
+            return video_messages
     if platform == "linkedin" and fmt == PostFormat.multi_image.value:
         return await _linkedin_media_file_violations(db, campaign_id, media_refs)
     if platform == "facebook_page" and fmt == PostFormat.story.value:
         urls = await _selection_image_urls(db, campaign_id, media_refs)
         return facebook_story_image_format_violations(urls)
     return []
+
+
+def _video_subject(platform: str, fmt: str) -> str:
+    """Lowercase-led phrase for a video leg, e.g. "this Instagram Reel"."""
+    return f"this {platform_display_name(platform)} {format_display_name(fmt)}"
+
+
+async def video_selection_violations(
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs
+) -> list[str]:
+    """Plain messages for a video leg's selected video (Epic 29, AD-9).
+
+    For a single-video format (an Instagram Reel, Story 29.4) the one item must
+    exist, be a video, and be ready; then its stored, verified facts
+    (``video_metadata_from_meta``) are checked with ``validate_video`` against
+    the platform's rules from the constraint-map, whose messages name the rule
+    and the limit. For a format that takes an image or a video (a Story), only
+    a selected video is checked here. Used by the publish and schedule gate and
+    by the review state, never at scheduled fire time. A count problem is
+    reported by ``validate_post``.
+    """
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    single = is_single_video_format(platform, fmt)
+    if len(media_refs or []) != 1 and (single or is_video_or_image_format(platform, fmt)):
+        # The count message comes from validate_post; per-item messages
+        # next to it would only repeat the problem (a Reel, or a Story that
+        # takes one image or one video, Story 29.5).
+        return []
+    ids: list[uuid.UUID | None] = []
+    for ref in media_refs or []:
+        try:
+            ids.append(uuid.UUID(str(ref)))
+        except (TypeError, ValueError):
+            ids.append(None)
+    known = [item_id for item_id in ids if item_id is not None]
+    items = await get_media_items_by_ids(db, campaign_id, known) if known else []
+    by_id = {item.id: item for item in items}
+    subject = _video_subject(platform, fmt)
+    messages: list[str] = []
+    for item_id in ids:
+        item = by_id.get(item_id) if item_id is not None else None
+        if item is None or not (item.url or "").strip():
+            blank_video = item is not None and (item.media_type or "image") == "video"
+            if not single and not blank_video:
+                # A Story that takes an image or a video (Story 29.5): a
+                # missing item may have been an image, so the publisher reports
+                # it with its own plain reason, exactly as for image Stories.
+                continue
+            messages.append(
+                f"The video for {subject} is no longer available. Choose a video again."
+            )
+            continue
+        media_type = item.media_type or "image"
+        if media_type != "video":
+            if single:
+                messages.append(
+                    f"{subject[0].upper()}{subject[1:]} needs a video. Choose one of the campaign's videos."
+                )
+            continue
+        metadata = video_metadata_from_meta(item.meta if isinstance(item.meta, dict) else None)
+        if metadata is None:
+            messages.append(
+                f"The video for {subject} is not ready yet. Wait until the upload is "
+                "checked, then publish."
+            )
+            continue
+        messages.extend(validate_video(platform, fmt, metadata))
+    return messages
+
+
+async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
+    """True when a Story leg that takes an image or a video holds one video (Story 29.7).
+
+    Feeds the status line (``publish_activity(selected_is_video=...)``) so a
+    published or failed video Story (Instagram or Facebook) reads as a video
+    publish, while an image Story never does. Looked up only for a published
+    or failed leg with exactly one ref; any failure reads as False.
+    """
+    if row is None:
+        return False
+    try:
+        platform = row.platform.value if hasattr(row.platform, "value") else row.platform
+        fmt = row.post_format.value if hasattr(row.post_format, "value") else row.post_format
+        status = row.status.value if hasattr(row.status, "value") else row.status
+        refs = row.media_refs if isinstance(row.media_refs, list) else []
+        if not is_video_or_image_format(platform, fmt) or status not in ("published", "failed") or len(refs) != 1:
+            return False
+        items = await get_media_items_by_ids(db, campaign_id, [uuid.UUID(str(refs[0]))])
+        return bool(items) and (getattr(items[0], "media_type", None) or "image") == "video"
+    except Exception:
+        logger.warning("Story media type lookup failed campaign=%s", campaign_id, exc_info=True)
+        return False
 
 
 _EXTENSION_LABELS = {"png": "PNG", "webp": "WEBP", "gif": "GIF", "bmp": "BMP", "tif": "TIFF", "tiff": "TIFF"}
@@ -447,7 +575,7 @@ def media_count_violation(platform: str, post_format, count: int) -> str | None:
         return None
     subject = media_post_subject(platform, post_format)
     if count_range.min_items == count_range.max_items:
-        return f"{subject} needs exactly {_images(count_range.max_items)}."
+        return f"{subject} needs exactly {_fixed_items(platform, post_format, count_range.max_items)}."
     return f"{subject} can have at most {count_range.max_items} images."
 
 

@@ -552,6 +552,97 @@ async def clear_publish_attempt(
     return result.rowcount if isinstance(result.rowcount, int) else 0
 
 
+# Engine-owned meta keys of the durable video publish (Story 29.3). Only the
+# engine (and the continuation worker's recovery) writes them.
+PUBLISH_CONTINUATION_KEY = "publish_continuation"
+PUBLISH_CHECKPOINT_KEY = "publish_checkpoint"
+PUBLISH_TIMEOUT_KEY = "publish_timeout"
+_ENGINE_META_KEYS = frozenset({PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY, PUBLISH_TIMEOUT_KEY})
+
+
+async def set_publish_meta(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    key: str,
+    value: dict,
+) -> None:
+    """Set one engine-owned ``meta`` key on a leg (jsonb_set, committed at once).
+
+    Restricted to ``publish_continuation``, ``publish_checkpoint`` and
+    ``publish_timeout``; every other meta key survives. Values must carry no
+    token, credential, signed URL or upload URL.
+    """
+    if key not in _ENGINE_META_KEYS:
+        raise ValueError(f"not an engine meta key: {key}")
+    stmt = (
+        sa.update(CampaignPost)
+        .where(*_leg_filter(campaign_id, platform, post_format))
+        .values(
+            meta=sa.func.jsonb_set(
+                sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
+                # The path is a bound text[] parameter, never interpolated SQL.
+                sa.func.string_to_array(sa.bindparam("meta_key", key, type_=sa.Text), ","),
+                sa.cast(json.dumps(value), JSONB),
+            ),
+            updated_at=utcnow(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await _execute_and_commit(session, stmt)
+
+
+async def clear_publish_meta(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+    keys: tuple[str, ...],
+) -> None:
+    """Remove engine-owned ``meta`` keys from a leg (no-op for absent keys)."""
+    if not keys or any(key not in _ENGINE_META_KEYS for key in keys):
+        raise ValueError("clear_publish_meta takes engine meta keys only")
+    expr = sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb"))
+    for key in keys:
+        expr = expr.op("-")(key)
+    stmt = (
+        sa.update(CampaignPost)
+        .where(*_leg_filter(campaign_id, platform, post_format))
+        .values(meta=expr, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    await _execute_and_commit(session, stmt)
+
+
+async def list_legs_with_continuation(
+    session: AsyncSession, *, overdue_before: float, limit: int = 50
+) -> list[CampaignPost]:
+    """Pending legs whose ``meta.publish_continuation.next_run_at`` is before ``overdue_before``.
+
+    The recovery sweep's input, most overdue first, so a busy table can never
+    starve the oldest continuations behind ``limit`` rows that are not due.
+    """
+    next_run = text("(campaign_posts.meta #>> '{publish_continuation,next_run_at}')::float8")
+    stmt = (
+        sa.select(CampaignPost)
+        .where(
+            CampaignPost.status == CampaignPostStatus.pending.value,
+            text("coalesce(campaign_posts.meta, '{}'::jsonb) -> 'publish_continuation' IS NOT NULL"),
+            text(
+                "coalesce((campaign_posts.meta #>> '{publish_continuation,next_run_at}')::float8, 0)"
+                " < :overdue_before"
+            ).bindparams(overdue_before=overdue_before),
+        )
+        .order_by(next_run)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
 async def list_campaign_posts_for_campaign(
     session: AsyncSession,
     campaign_id: uuid.UUID,

@@ -16,6 +16,7 @@ from app.db.repositories.models import (
 from app.integrations.email import send_deletion_warning_email
 from app.services.document_render import delete_campaign_documents
 from app.services.recordings import delete_audio_objects
+from app.services.video_assets import delete_campaign_videos, sweep_expired_video_uploads
 
 logger = logging.getLogger(__name__)
 BATCH_LIMIT = 50
@@ -30,6 +31,19 @@ async def subscription_cleanup() -> None:
     async with async_session_factory() as db:
         await _phase1_warn(db)
         await _phase2_delete(db)
+
+
+async def video_upload_cleanup() -> None:
+    """Hourly APScheduler job (Story 29.2): sweep video uploads that were signed but never confirmed."""
+    async with async_session_factory() as db:
+        try:
+            removed = await sweep_expired_video_uploads(db)
+            if removed:
+                logger.info("Swept %d expired video uploads", removed)
+        except Exception as exc:
+            await db.rollback()
+            sentry_sdk.capture_exception(exc)
+            logger.error("Video upload sweep failed: %s", type(exc).__name__)
 
 
 async def _phase1_warn(db: AsyncSession) -> None:
@@ -101,6 +115,8 @@ async def _phase2_delete(db: AsyncSession) -> None:
             # Extracted recording audio (Story 31.2), best effort.
             for client_id, recording_id in audio_keys:
                 await delete_audio_objects(client_id, recording_id)
+            # Uploaded videos (Story 29.2) go the same way.
+            await delete_campaign_videos(campaign_ids or [])
             user_id_str = str(user_id)
             sentry_sdk.capture_message(
                 f"Account deleted (audit): user_id={user_id_str}",

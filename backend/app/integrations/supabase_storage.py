@@ -5,7 +5,8 @@ Requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in config.
 """
 
 import logging
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Optional
 
 import httpx
 
@@ -347,3 +348,178 @@ async def object_info(bucket: str, object_path: str) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         size = None
     return {"size": size, "content_type": content_type if isinstance(content_type, str) else None}
+
+
+# ── Direct browser uploads and ranged reads (Story 29.2) ─────────────────────
+#
+# Video bytes never pass through the API: the browser uploads straight to
+# Storage with a signed token for ONE object path the server chose, over the
+# resumable (TUS) protocol, and the API later reads only small byte ranges of
+# the stored object to verify it.
+
+# Supabase's resumable upload endpoint requires 6 MB chunks.
+TUS_CHUNK_SIZE = 6 * 1024 * 1024
+
+
+class StorageObjectMissing(Exception):
+    """The object does not exist (or the bucket does not)."""
+
+
+class StorageNotConfigured(RuntimeError):
+    """SUPABASE_URL or the service key is not set."""
+
+
+def _require_configured() -> None:
+    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+        raise StorageNotConfigured("Supabase storage not configured")
+
+
+def resumable_upload_endpoint() -> str:
+    """The TUS endpoint a browser uploads to."""
+    return _storage_url("/upload/resumable")
+
+
+_bucket_settings_applied: dict[str, tuple] = {}
+
+
+async def ensure_public_bucket(bucket: str, *, file_size_limit: int, allowed_mime_types: list[str]) -> None:
+    """Create or update a public bucket with a per-file size limit and MIME allow-list.
+
+    The bucket limit makes Storage itself refuse an oversized or wrong-type
+    upload. Applied once per process per settings tuple; failures are logged
+    (the confirm step still checks the real size and type).
+    """
+    _require_configured()
+    wanted = (file_size_limit, tuple(sorted(allowed_mime_types)))
+    if _bucket_settings_applied.get(bucket) == wanted:
+        return
+    body = {
+        "id": bucket,
+        "name": bucket,
+        "public": True,
+        "file_size_limit": file_size_limit,
+        "allowed_mime_types": list(wanted[1]),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(_storage_url("/bucket"), json=body, headers=_headers())
+            if resp.status_code == 409 or (resp.status_code == 400 and "already exists" in resp.text.lower()):
+                update = {k: v for k, v in body.items() if k not in ("id", "name")}
+                resp = await client.put(_storage_url(f"/bucket/{bucket}"), json=update, headers=_headers())
+    except httpx.HTTPError as exc:
+        logger.warning("ensure_public_bucket: %s failed: %s", bucket, type(exc).__name__)
+        return
+    if resp.is_success:
+        _bucket_settings_applied[bucket] = wanted
+    else:
+        logger.warning("ensure_public_bucket: %s -> %d", bucket, resp.status_code)
+
+
+def _token_from_signed_url(value: str) -> Optional[str]:
+    from urllib.parse import parse_qs, urlsplit
+
+    query = parse_qs(urlsplit(value).query)
+    tokens = query.get("token")
+    return tokens[0] if tokens else None
+
+
+async def create_signed_upload(bucket: str, object_path: str) -> str:
+    """Return a signed upload token for exactly ``bucket/object_path`` (no upsert).
+
+    The token is what the browser sends as ``x-signature`` on the resumable
+    upload. Raises ``httpx.HTTPStatusError`` on failure.
+    """
+    _require_configured()
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            _storage_url(f"/object/upload/sign/{bucket}/{object_path}"),
+            headers=_headers(),
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    token = data.get("token") if isinstance(data, dict) else None
+    if not token and isinstance(data, dict) and isinstance(data.get("url"), str):
+        token = _token_from_signed_url(data["url"])
+    if not token:
+        raise RuntimeError("Storage returned no upload token")
+    return token
+
+
+@dataclass(frozen=True)
+class RangeRead:
+    data: bytes
+    total_size: int
+    etag: Optional[str]
+
+
+def _range_start(resp: httpx.Response) -> Optional[int]:
+    value = resp.headers.get("content-range", "")
+    try:
+        unit_and_range = value.split("/", 1)[0].strip()
+        start = unit_and_range.split(" ", 1)[1].split("-", 1)[0]
+        return int(start)
+    except (IndexError, ValueError):
+        return None
+
+
+def _total_from_headers(resp: httpx.Response) -> Optional[int]:
+    content_range = resp.headers.get("content-range", "")
+    if "/" in content_range:
+        total = content_range.rsplit("/", 1)[1].strip()
+        if total.isdigit():
+            return int(total)
+    if resp.status_code == 200:
+        length = resp.headers.get("content-length", "")
+        if length.isdigit():
+            return int(length)
+    return None
+
+
+async def read_range(bucket: str, object_path: str, offset: int, length: int) -> RangeRead:
+    """Read at most ``length`` bytes from ``offset`` of a stored object.
+
+    Uses an HTTP Range request against our own Storage host (the server-chosen
+    bucket and path, never a URL from a user). The body is streamed and the
+    read stops at ``length`` bytes even when the server ignores the Range
+    header, so a whole video is never read. Raises ``StorageObjectMissing``
+    for a missing object and ``httpx.HTTPError`` for other failures.
+    """
+    _require_configured()
+    if length <= 0:
+        raise ValueError("length must be positive")
+    headers = {**_headers(), "Range": f"bytes={offset}-{offset + length - 1}"}
+    timeout = httpx.Timeout(30.0, connect=10.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with client.stream("GET", _storage_url(f"/object/{bucket}/{object_path}"), headers=headers) as resp:
+            if resp.status_code == 404 or resp.status_code == 416:
+                raise StorageObjectMissing(f"{bucket}/{object_path}")
+            if resp.status_code == 400:
+                # Storage answers 400 for a missing object AND for other errors
+                # (bad token, bad request); only the first means "gone".
+                body = (await resp.aread())[:2000].decode("utf-8", "replace").lower()
+                if "not found" in body or "not_found" in body:
+                    raise StorageObjectMissing(f"{bucket}/{object_path}")
+                raise httpx.HTTPStatusError("storage 400", request=resp.request, response=resp)
+            if resp.status_code not in (200, 206):
+                raise httpx.HTTPStatusError(
+                    f"range read {resp.status_code}", request=resp.request, response=resp
+                )
+            if resp.status_code == 206 and _range_start(resp) != offset:
+                raise httpx.HTTPStatusError("range mismatch", request=resp.request, response=resp)
+            total = _total_from_headers(resp)
+            if total is None:
+                raise httpx.HTTPStatusError("no object size", request=resp.request, response=resp)
+            if resp.status_code == 200 and offset > 0:
+                # The Range header was ignored: never stream a video up to the
+                # offset. Refuse instead.
+                raise httpx.HTTPStatusError("range not honoured", request=resp.request, response=resp)
+            chunks: list[bytes] = []
+            got = 0
+            async for chunk in resp.aiter_bytes():
+                chunks.append(chunk)
+                got += len(chunk)
+                if got >= length:
+                    break
+            etag = resp.headers.get("etag")
+    data = b"".join(chunks)[:length]
+    return RangeRead(data=data, total_size=total, etag=etag.strip('"') if etag else None)

@@ -22,6 +22,31 @@ HARD_LIMITS: dict[str, int] = {
     "threads": 500,
 }
 
+# Instagram caption tag limits (Story 29.4). Verified 2026-11-30 against the IG
+# User Media reference: a caption has at most 2,200 characters, 30 hashtags,
+# and 20 @ tags. Checked for Reels, whose caption PersonnaPress publishes.
+INSTAGRAM_CAPTION_MAX_HASHTAGS = 30
+INSTAGRAM_CAPTION_MAX_MENTIONS = 20
+_HASHTAG_RE = re.compile(r"(?<![\w&])#\w+")
+_MENTION_RE = re.compile(r"(?<![\w@])@[\w.]+")
+
+
+def instagram_caption_tag_messages(caption: str) -> list[str]:
+    """Plain messages when an Instagram caption has too many hashtags or @ tags."""
+    messages: list[str] = []
+    hashtags = len(_HASHTAG_RE.findall(caption or ""))
+    mentions = len(_MENTION_RE.findall(caption or ""))
+    if hashtags > INSTAGRAM_CAPTION_MAX_HASHTAGS:
+        messages.append(
+            f"The caption has {hashtags} hashtags. Instagram allows at most {INSTAGRAM_CAPTION_MAX_HASHTAGS}."
+        )
+    if mentions > INSTAGRAM_CAPTION_MAX_MENTIONS:
+        messages.append(
+            f"The caption tags {mentions} accounts with @. Instagram allows at most {INSTAGRAM_CAPTION_MAX_MENTIONS}."
+        )
+    return messages
+
+
 # Target ranges used only in prompt guidance (not enforced).
 # These remain stricter than hard limits to produce better content.
 TARGET_RANGES: dict[str, tuple[int, int]] = {
@@ -120,6 +145,13 @@ FACEBOOK_STORY_IMAGE_FORMATS: frozenset[str] = frozenset(
     {"jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff"}
 )
 
+# Threads carousel (Story 29.1, for Story 29.10). Verified 2026-11-30 against
+# https://developers.facebook.com/docs/threads/posts: 2 to 20 items, images,
+# videos, or a mix. Video items follow ``video_constraints.THREADS_CAROUSEL_VIDEO``.
+# Not in MEDIA_COUNT_RANGES yet: Story 29.10 adds it when the format becomes
+# selectable, so no Threads leg changes behaviour today.
+THREADS_CAROUSEL_RANGE = MediaCountRange(min_items=2, max_items=20)
+
 # Media count range per (platform, post_format) for formats that take an ordered
 # media selection. Keys are plain strings so this module stays import-free of
 # the ORM models. Read through ``media_count_range``; never hardcode a range.
@@ -139,12 +171,12 @@ MEDIA_COUNT_RANGES: dict[tuple[str, str], MediaCountRange] = {
 # every Story publisher (Instagram 28.6, Facebook Page 28.7).
 MEDIA_TEXT_NOTES: dict[tuple[str, str], str] = {
     ("instagram", "story"): (
-        "Instagram Stories do not show a caption or text on the image. "
-        "The Story publishes the image only."
+        "Instagram Stories do not show a caption or text. "
+        "The Story publishes the image or video only."
     ),
     ("facebook_page", "story"): (
-        "Facebook Stories do not show a caption or text on the image. "
-        "The Story publishes the image only."
+        "Facebook Stories do not show a caption or text. "
+        "The Story publishes the image or video only."
     ),
 }
 MEDIA_FORMATS_WITHOUT_TEXT: frozenset[tuple[str, str]] = frozenset(MEDIA_TEXT_NOTES)

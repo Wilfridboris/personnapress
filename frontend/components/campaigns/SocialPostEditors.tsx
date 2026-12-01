@@ -12,8 +12,12 @@ import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
 import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
+import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
+import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
+import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
-import { isMediaPostFormat } from "@/lib/types";
+import { isMediaPostFormat, isSingleVideoPostFormat, takesImageOrVideo } from "@/lib/types";
+import { StoryMediaChooser } from "@/components/campaigns/StoryMediaChooser";
 import type { CampaignPostFormatState, PostFormat, PollContent, ThreadContent } from "@/lib/types";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
 
@@ -164,7 +168,7 @@ export const SocialPostEditors = forwardRef<
   async function handleSelectFormat(platform: string, format: PostFormat) {
     // A switch into a media format seeds its caption from the saved feed text,
     // so persist unsaved feed edits first.
-    if (isMediaPostFormat(format) && isDirty && !readOnly) {
+    if ((isMediaPostFormat(format) || isSingleVideoPostFormat(format)) && isDirty && !readOnly) {
       const saved = await handleSave();
       if (!saved) return;
     }
@@ -200,6 +204,9 @@ export const SocialPostEditors = forwardRef<
   // Multi-image (Story 28.2) is a media format: it is edited in the Media Items
   // manager and is never drafted by the thread/poll job.
   const xIsMedia = isMediaPostFormat(xActiveFormat);
+  // X Video (Story 29.8): one of the Campaign's videos plus the post text, in
+  // the leg video picker (no Feed choice); never drafted by a format job.
+  const xIsVideo = isSingleVideoPostFormat(xActiveFormat);
 
   const linkedinFormatState = formatStateFor("linkedin");
   const linkedinActiveFormat = linkedinFormatState?.post_format ?? "feed";
@@ -210,16 +217,24 @@ export const SocialPostEditors = forwardRef<
   // LinkedIn Document (Story 28.9): slides drafted and rendered to a PDF by the
   // same format job; a minimal read-only state until Story 28.11's preview.
   const linkedinIsDocument = linkedinActiveFormat === "document";
+  // LinkedIn Video (Story 29.9): one of the Campaign's videos plus the post
+  // text, in the leg video picker (no Feed choice); never drafted by a job.
+  const linkedinIsVideo = isSingleVideoPostFormat(linkedinActiveFormat);
   const linkedinDraftJobId = draftJobs.linkedin ?? linkedinFormatState?.job_id ?? null;
   const linkedinContent = (linkedinFormatState?.content ?? null) as PollContent | null;
   const linkedinHasDraft = !!linkedinContent && Object.keys(linkedinContent).length > 0;
   const linkedinIsDrafting = !readOnly && linkedinIsPoll && !!linkedinDraftJobId && !linkedinHasDraft;
   const instagramFormatState = formatStateFor("instagram");
   const instagramIsMedia = isMediaPostFormat(instagramFormatState?.post_format);
+  // Instagram Reel (Story 29.4): one of the Campaign's videos, chosen in the leg video picker.
+  const instagramIsVideo = isSingleVideoPostFormat(instagramFormatState?.post_format);
   // Facebook Page image Story (Story 28.7) is a media format edited in the
   // Media Items manager, like the Instagram Story.
   const facebookFormatState = formatStateFor("facebook_page");
   const facebookIsMedia = isMediaPostFormat(facebookFormatState?.post_format);
+  // Facebook Reel (Story 29.6): one of the Campaign's videos, chosen in the
+  // same leg video picker as the Instagram Reel, with no Feed choice.
+  const facebookIsVideo = isSingleVideoPostFormat(facebookFormatState?.post_format);
 
   // Clear local X feed state when the X format switches away from feed so stale
   // feed text is never re-patched to the legacy `x_post` column on approve
@@ -251,7 +266,7 @@ export const SocialPostEditors = forwardRef<
   const xHasDraft = !!xContent && Object.keys(xContent).length > 0;
   // Read-only is a terminal state with no in-flight draft, so never poll a job
   // there (Story 27.11). The drafting indicator stays an editable-only affordance.
-  const xIsDrafting = !readOnly && xIsNonFeed && !xIsMedia && !!xDraftJobId && !xHasDraft;
+  const xIsDrafting = !readOnly && xIsNonFeed && !xIsMedia && !xIsVideo && !!xDraftJobId && !xHasDraft;
 
   useImperativeHandle(
     ref,
@@ -295,11 +310,11 @@ export const SocialPostEditors = forwardRef<
   // visible whenever a non-feed X leg has drafted content.
   // A media-format X leg is always shown: its editor lives here even before any
   // image is selected (the legacy x_post is not its content).
-  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia;
+  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia || xIsVideo;
   // Same rule as X for a drafted LinkedIn Poll leg: the legacy linkedin_post is
   // not its content, so a social-only poll is never hidden.
   const showLinkedInSectionEffective =
-    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft) || linkedinIsDocument;
+    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft) || linkedinIsDocument || linkedinIsVideo;
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
@@ -380,6 +395,12 @@ export const SocialPostEditors = forwardRef<
           />
         </div>
       )}
+      {/* Story 29.2: the Campaign video, shared by every platform (not a per-platform section). */}
+      <div data-campaign-video>
+        <CampaignVideoPanel campaignId={campaignId} readOnly={readOnly} />
+      </div>
+      {/* Story 29.3: per-leg durable video publish status (uploading, processing, result). */}
+      <VideoPublishStatus formatStates={formatStates} />
       {showXSectionEffective && (
         <div data-social-section="x">
           <div className="flex items-center justify-between mb-2">
@@ -423,7 +444,17 @@ export const SocialPostEditors = forwardRef<
               Loading post format options.
             </p>
           ) : null}
-          {xIsMedia && xFormatState ? (
+          {xIsVideo && xFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="x"
+              platformLabel="X"
+              formatState={xFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+              captionLabel="Post text"
+            />
+          ) : xIsMedia && xFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="x"
@@ -503,7 +534,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="linkedin">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={linkedinIsMedia || linkedinIsPoll || linkedinIsDocument ? undefined : "linkedin-post"}
+              htmlFor={linkedinIsMedia || linkedinIsPoll || linkedinIsDocument || linkedinIsVideo ? undefined : "linkedin-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
               LinkedIn
@@ -520,7 +551,27 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("linkedin", format)}
             />
           )}
-          {linkedinIsMedia && linkedinFormatState ? (
+          {linkedinIsVideo && linkedinFormatState ? (
+            <>
+              <LegVideoPicker
+                campaignId={campaignId}
+                platform="linkedin"
+                platformLabel="LinkedIn"
+                formatState={linkedinFormatState}
+                readOnly={readOnly}
+                withFeedChoice={false}
+                captionLabel="Post text"
+              />
+              {/* Story 29.9: the media title sent with the video (not editable yet). */}
+              <p
+                data-linkedin-video-title-note
+                className="flex items-center gap-1.5 text-sm text-graphite py-2"
+              >
+                <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                LinkedIn shows the campaign title as the video title.
+              </p>
+            </>
+          ) : linkedinIsMedia && linkedinFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="linkedin"
@@ -617,7 +668,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="instagram">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={instagramIsMedia ? undefined : "instagram-caption"}
+              htmlFor={instagramIsMedia || instagramIsVideo ? undefined : "instagram-caption"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="instagram" className="size-3" color="mono" aria-hidden="true" />
@@ -635,7 +686,23 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("instagram", format)}
             />
           )}
-          {instagramIsMedia && instagramFormatState ? (
+          {instagramIsVideo && instagramFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="instagram"
+              platformLabel="Instagram"
+              formatState={instagramFormatState}
+              readOnly={readOnly}
+            />
+          ) : instagramIsMedia && instagramFormatState && takesImageOrVideo("instagram", instagramFormatState.post_format) ? (
+            <StoryMediaChooser
+              campaignId={campaignId}
+              platform="instagram"
+              platformLabel="Instagram"
+              formatState={instagramFormatState}
+              readOnly={readOnly}
+            />
+          ) : instagramIsMedia && instagramFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="instagram"
@@ -684,7 +751,7 @@ export const SocialPostEditors = forwardRef<
         <div data-social-section="facebook">
           <div className="flex items-center justify-between mb-2">
             <label
-              htmlFor={facebookIsMedia ? undefined : "facebook-post"}
+              htmlFor={facebookIsMedia || facebookIsVideo ? undefined : "facebook-post"}
               className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-widest text-graphite"
             >
               <PlatformIcon platform="facebook_page" className="size-3" color="mono" aria-hidden="true" />
@@ -703,7 +770,24 @@ export const SocialPostEditors = forwardRef<
               onSelect={(format) => handleSelectFormat("facebook_page", format)}
             />
           )}
-          {facebookIsMedia && facebookFormatState ? (
+          {facebookIsVideo && facebookFormatState ? (
+            <LegVideoPicker
+              campaignId={campaignId}
+              platform="facebook_page"
+              platformLabel="Facebook"
+              formatState={facebookFormatState}
+              readOnly={readOnly}
+              withFeedChoice={false}
+            />
+          ) : facebookIsMedia && facebookFormatState && takesImageOrVideo("facebook_page", facebookFormatState.post_format) ? (
+            <StoryMediaChooser
+              campaignId={campaignId}
+              platform="facebook_page"
+              platformLabel="Facebook"
+              formatState={facebookFormatState}
+              readOnly={readOnly}
+            />
+          ) : facebookIsMedia && facebookFormatState ? (
             <MediaPostSection
               campaignId={campaignId}
               platform="facebook_page"

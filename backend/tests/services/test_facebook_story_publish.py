@@ -400,7 +400,8 @@ async def test_retry_after_recorded_story_never_posts_twice():
     await _run(leg, pool, _meta_mocks())
     again = _meta_mocks()
     result, _ = await _run(leg, pool, again)
-    assert result == "success"
+    # Story 29.7: a recorded Story on this Page is stamped before anything else.
+    assert result == "already_published"
     again["upload_facebook_unpublished_photo"].assert_not_awaited()
     again["publish_facebook_photo_story"].assert_not_awaited()
 
@@ -481,7 +482,7 @@ async def test_wrong_image_count_fails_before_any_meta_call(count):
     leg = _story_leg([str(i) for i in ids], {"caption": "", "slides": [{} for _ in ids]})
     mocks = _meta_mocks()
     result, repo = await _run(leg, [_media(i, "https://cdn/x.jpg") for i in ids], mocks)
-    assert result == "A Facebook Story needs exactly one image."
+    assert result == "A Facebook Story needs exactly one image or one video."
     mocks["upload_facebook_unpublished_photo"].assert_not_awaited()
     assert repo.failures[-1]["post_format"] == "story"
 
@@ -506,10 +507,12 @@ async def test_webp_image_blocks_publish_before_any_meta_call():
 async def test_missing_or_non_image_item_fails_plainly():
     leg, pool, _ = _one_image_leg()
     result, _ = await _run(leg, [], _meta_mocks())
-    assert result == "The image in this Facebook Story is no longer available."
+    assert result == "The image or video in this Facebook Story is no longer available. Choose an image or a video again."
+    # Story 29.7: a selected video now takes the video Story path, which
+    # reports a video that was never checked as not ready.
     pool[0].media_type = "video"
     result, _ = await _run(leg, pool, _meta_mocks())
-    assert result == "A Facebook Story can only include an image."
+    assert result.startswith("The video for this Facebook Story is not ready yet")
 
 
 @pytest.mark.parametrize(
@@ -638,7 +641,7 @@ def test_story_is_selectable_media_and_publishable_on_facebook_page():
         unpublishable_formats,
     )
 
-    assert [f.value for f in available_formats("facebook_page")] == ["feed", "story"]
+    assert [f.value for f in available_formats("facebook_page")] == ["feed", "story", "reel"]
     assert is_format_valid("facebook_page", "story")
     assert is_format_publishable("facebook_page", "story")
     assert unpublishable_formats("facebook_page") == []
@@ -684,8 +687,8 @@ def test_facebook_story_url_supported(url, ok):
     "refs,content,expected",
     [
         (["a"], {"caption": "", "slides": [{}]}, []),
-        ([], {"caption": ""}, ["A Facebook Story needs exactly one image."]),
-        (["a", "b"], {"caption": ""}, ["A Facebook Story needs exactly one image."]),
+        ([], {"caption": ""}, ["A Facebook Story needs exactly one image or one video."]),
+        (["a", "b"], {"caption": ""}, ["A Facebook Story needs exactly one image or one video."]),
         (["a"], {"caption": "Hi"}, ["Facebook Stories do not show a caption. Remove the caption to publish this Story."]),
         (
             ["a"],
@@ -706,7 +709,7 @@ def test_validate_facebook_story_rules(refs, content, expected):
 def test_selection_write_over_one_image_uses_exact_message():
     from app.services.pre_publish_validation import media_count_violation
 
-    assert media_count_violation("facebook_page", "story", 2) == "A Facebook Story needs exactly one image."
+    assert media_count_violation("facebook_page", "story", 2) == "A Facebook Story needs exactly one image or one video."
     assert media_count_violation("facebook_page", "story", 1) is None
 
 
@@ -752,7 +755,7 @@ async def test_publish_gate_blocks_and_accepts_facebook_story():
         violations = await validate_campaign_for_publish(AsyncMock(), uuid.uuid4())
     assert violations[0]["platform"] == "facebook_page"
     assert violations[0]["post_format"] == "story"
-    assert "A Facebook Story needs exactly one image." in violations[0]["messages"]
+    assert "A Facebook Story needs exactly one image or one video." in violations[0]["messages"]
 
 
 def test_post_format_state_exposes_story_limits_and_text_note():
@@ -762,7 +765,7 @@ def test_post_format_state_exposes_story_limits_and_text_note():
     leg, _, _ = _one_image_leg()
     state = build_post_format_state("facebook_page", available_formats("facebook_page"), leg)
     assert state.post_format == "story"
-    assert state.available_formats == ["feed", "story"]
+    assert state.available_formats == ["feed", "story", "reel"]
     assert "story" in state.publishable_formats
     assert (state.media_limits.min_items, state.media_limits.max_items) == (1, 1)
     assert state.media_limits.text_supported is False

@@ -4,7 +4,7 @@ import { useId, useRef } from "react";
 import { cn } from "@/lib/utils";
 import type { PostFormat } from "@/lib/types";
 
-const FORMAT_LABELS: Record<PostFormat, string> = {
+export const FORMAT_LABELS: Record<PostFormat, string> = {
   feed: "Feed",
   poll: "Poll",
   thread: "Thread",
@@ -12,6 +12,8 @@ const FORMAT_LABELS: Record<PostFormat, string> = {
   multi_image: "Multi-image",
   story: "Story",
   document: "Document",
+  reel: "Reel",
+  video: "Video",
 };
 
 interface FormatSelectorProps {

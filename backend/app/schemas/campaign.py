@@ -139,6 +139,36 @@ class MediaLimits(BaseModel):
     text_note: Optional[str] = None
 
 
+class VideoLimits(BaseModel):
+    """Video rules for a leg's format (Story 29.1), from the constraint-map.
+
+    Built by ``video_constraints.video_limits_payload``; the upload control
+    (Story 29.2) shows ``summary`` and the numbers up front and never keeps its
+    own copy. ``complete`` is False while the format's rules are not all known
+    (the format stays blocked until they are). ``None`` numbers are not enforced.
+    """
+    label: str
+    containers: list[str]
+    container_summary: str
+    video_codecs: list[str]
+    audio_codecs: list[str]
+    min_duration_seconds: Optional[float] = None
+    max_duration_seconds: Optional[float] = None
+    min_bytes: Optional[int] = None
+    max_bytes: Optional[int] = None
+    min_aspect_ratio: Optional[float] = None
+    max_aspect_ratio: Optional[float] = None
+    recommended_aspect_ratio: Optional[str] = None
+    min_width: Optional[int] = None
+    max_width: Optional[int] = None
+    min_height: Optional[int] = None
+    max_height: Optional[int] = None
+    min_frame_rate: Optional[float] = None
+    max_frame_rate: Optional[float] = None
+    complete: bool
+    summary: list[str]
+
+
 class DocumentRenderInfo(BaseModel):
     """The rendered LinkedIn Document PDF for a document leg (Story 28.9).
 
@@ -177,6 +207,23 @@ class RegenerateDocumentRequest(BaseModel):
     redraft: bool = False
 
 
+class PublishActivity(BaseModel):
+    """Where a leg's durable video publish stands (Story 29.3).
+
+    ``phase``: uploading, processing, published, failed, or timed_out.
+    ``percent`` is set while uploading (and while processing when the platform
+    reports one); ``reason`` is the plain failure reason; ``next_check_at`` is
+    when the processing check runs next (UTC ISO). ``in_flight`` is true while
+    uploading or processing, the only states the UI polls for.
+    """
+
+    phase: Literal["uploading", "processing", "published", "failed", "timed_out"]
+    in_flight: bool = False
+    percent: Optional[int] = None
+    reason: Optional[str] = None
+    next_check_at: Optional[str] = None
+
+
 class CampaignPostFormatState(BaseModel):
     platform: str
     post_format: str
@@ -196,12 +243,20 @@ class CampaignPostFormatState(BaseModel):
     # dispatcher can publish this format yet.
     media_refs: list[str] = Field(default_factory=list)
     media_limits: Optional[MediaLimits] = None
+    # Video rules for the active format (Story 29.1): set for every pair in the
+    # video constraint-map (today the Instagram and Facebook Story legs, which
+    # may take a video; Reel and Video legs once selectable), None otherwise.
+    # On a Story leg it applies only when the selected item is a video: an
+    # image Story keeps the image rules in media_limits and ignores this field.
+    video_limits: Optional[VideoLimits] = None
     publish_ready: bool = True
     # Formats the dispatcher can publish today for this platform (a subset of
     # available_formats), so the UI can mark the others "Publishing soon".
     publishable_formats: list[str] = Field(default_factory=list)
     # LinkedIn Document PDF state (Story 28.9); None for every other format.
     document: Optional[DocumentRenderInfo] = None
+    # Durable video publish state (Story 29.3); None when nothing to report.
+    publish_activity: Optional[PublishActivity] = None
 
 
 class CampaignPostFormatsResponse(BaseModel):
@@ -240,6 +295,9 @@ class SetMediaSelectionRequest(BaseModel):
 
     ``items`` is the full ordered selection (it replaces the previous one).
     ``caption`` replaces the post caption when present; omitted keeps it.
+    ``share_to_feed`` (Story 29.4, Reel legs only) replaces the Reel's choice to
+    also show in the Feed; omitted keeps it. Ignored for every other format.
     """
     items: list[MediaSelectionItem] = Field(default_factory=list, max_length=_MEDIA_SELECTION_MAX_ITEMS)
     caption: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)
+    share_to_feed: Optional[bool] = None

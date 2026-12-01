@@ -415,7 +415,9 @@ async def test_retry_after_recorded_publish_never_publishes_twice():
     await _run(leg, pool, _meta_mocks())
     again = _meta_mocks()
     result, _ = await _run(leg, pool, again)
-    assert result == "success"
+    # Story 29.5: a recorded Story publish is stamped under the lock before
+    # anything else (FN-10, as for Reels), so the rerun reports it as published.
+    assert result == "already_published"
     again["create_instagram_story_container"].assert_not_awaited()
     again["publish_instagram_container"].assert_not_awaited()
 
@@ -494,7 +496,7 @@ async def test_wrong_image_count_fails_before_any_meta_call(count):
     leg = _story_leg([str(i) for i in ids], {"caption": "", "slides": [{} for _ in ids]})
     mocks = _meta_mocks()
     result, repo = await _run(leg, [_media(i, "https://cdn/x.jpg") for i in ids], mocks)
-    assert result == "An Instagram Story needs exactly one image."
+    assert result == "An Instagram Story needs exactly one image or one video."
     mocks["create_instagram_story_container"].assert_not_awaited()
     assert repo.failures[-1]["post_format"] == "story"
 
@@ -512,10 +514,14 @@ async def test_missing_or_non_image_item_fails_plainly():
     leg, pool, _ = _one_image_leg()
     mocks = _meta_mocks()
     result, _ = await _run(leg, [], mocks)
-    assert result == "The image in this Instagram Story is no longer available."
+    assert result == "The image or video in this Instagram Story is no longer available. Choose one again."
+    # Story 29.5: a video item now takes the video Story path, which refuses a
+    # video that is not ready (no Meta call).
     pool[0].media_type = "video"
-    result, _ = await _run(leg, pool, _meta_mocks())
-    assert result == "An Instagram Story can only include an image."
+    mocks = _meta_mocks()
+    result, _ = await _run(leg, pool, mocks)
+    assert result == "The video for this Instagram Story is not ready yet. Wait until the upload is checked, then publish."
+    mocks["create_instagram_story_container"].assert_not_awaited()
 
 
 async def test_unexpected_error_reports_plain_reason():
@@ -667,8 +673,8 @@ def test_story_content_schema_shares_media_shape():
     [
         (["a"], {"caption": "", "slides": [{}]}, []),
         (["a"], {"caption": "   "}, []),
-        ([], {"caption": ""}, ["An Instagram Story needs exactly one image."]),
-        (["a", "b"], {"caption": ""}, ["An Instagram Story needs exactly one image."]),
+        ([], {"caption": ""}, ["An Instagram Story needs exactly one image or one video."]),
+        (["a", "b"], {"caption": ""}, ["An Instagram Story needs exactly one image or one video."]),
         (["a"], {"caption": "Hi"}, ["Instagram Stories do not show a caption. Remove the caption to publish this Story."]),
         (
             ["a"],
@@ -689,7 +695,7 @@ def test_validate_story_rules(refs, content, expected):
 def test_selection_write_over_one_image_uses_exact_message():
     from app.services.pre_publish_validation import media_count_violation
 
-    assert media_count_violation("instagram", "story", 2) == "An Instagram Story needs exactly one image."
+    assert media_count_violation("instagram", "story", 2) == "An Instagram Story needs exactly one image or one video."
     assert media_count_violation("instagram", "story", 1) is None
     # Ranges stay worded as before.
     assert media_count_violation("x", "multi_image", 5) == "An X Multi-image post can have at most 4 images."
@@ -698,11 +704,13 @@ def test_selection_write_over_one_image_uses_exact_message():
 async def test_publish_gate_blocks_and_accepts_story():
     from app.services.pre_publish_validation import validate_campaign_for_publish
 
-    good, _, _ = _one_image_leg()
+    good, pool, _ = _one_image_leg()
     bad = _story_leg([], {"caption": "Hi"})
     with patch(
         "app.services.pre_publish_validation.list_campaign_posts_for_campaign",
         AsyncMock(return_value=[good]),
+    ), patch(
+        "app.services.pre_publish_validation.get_media_items_by_ids", AsyncMock(return_value=pool)
     ):
         assert await validate_campaign_for_publish(AsyncMock(), uuid.uuid4()) == []
     with patch(
@@ -711,7 +719,7 @@ async def test_publish_gate_blocks_and_accepts_story():
     ):
         violations = await validate_campaign_for_publish(AsyncMock(), uuid.uuid4())
     assert violations[0]["post_format"] == "story"
-    assert "An Instagram Story needs exactly one image." in violations[0]["messages"]
+    assert "An Instagram Story needs exactly one image or one video." in violations[0]["messages"]
 
 
 def test_post_format_state_exposes_story_limits_and_text_note():

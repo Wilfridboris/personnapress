@@ -14,6 +14,9 @@ Turn one long recording (podcast, webinar, tutorial, call recording) into severa
 - D-4. A finished clip is stored as an ordinary Video Asset (Story 29.2) and published by the unchanged Epic 29 steps.
 - D-5. The editor (preview, trim, reframe, captions) is a desktop feature at launch (Chromium-based browsers first). Unsupported browsers and phones get a clear capability message, never a broken editor. Cloud export covers machines that cannot encode locally.
 - D-7. Clips publish to TikTok and YouTube Shorts as well as the Epic 29 video formats (Epic 32).
+- D-8 (owner-confirmed 2026-11-30). **Two ways to work, chosen per recording.** Local mode (D-1, D-2): the browser does the work and the long recording is never uploaded. Hands-off cloud mode (Story 31.14): the user uploads the whole recording and the cloud pipeline on Modal does everything (audio extraction, transcription, suggestions, reframe, captions, render) with nothing required of the browser after the upload. The default follows device capability (capable desktop: local; weak device, phone, or unsupported browser: cloud) and the user can always switch. D-2 therefore applies to local mode only. The PersonnaPress API host still does no media processing in either mode.
+- D-9. Cloud export and cloud mode run face tracking on Modal with the same open model, so a weak device is not left with a centre crop.
+- D-10. Import from a YouTube link (Story 31.15) is optional, built behind a setting that is off by default, and requires the user to confirm they own the video. It supersedes D-6 only when the owner enables it. Risks recorded: it conflicts with YouTube's terms of service, and downloads from cloud servers are unreliable.
 - D-6. No import from a YouTube URL (conflicts with YouTube terms of service). Local file only.
 
 ## Architecture rules for this epic
@@ -395,6 +398,70 @@ So that a slow computer or a closed tab does not stop me.
 **When** the app runs
 **Then** Cloud export is reported unavailable, Local export works, and tests run against a fake dispatcher
 
+**Given** a clip whose crop mode is automatic and which has no stored crop path (the browser could not analyse it)
+**When** it is exported in the cloud
+**Then** the Modal function runs face tracking on the uploaded segment with the same open model and the same smoothing rules as the browser (one shared path format and fixture), stores the resulting crop path on the clip, and renders with it; a manual crop position always wins
+
+### Story 31.14: Hands-off cloud mode
+
+As a user who wants everything handled for me,
+I want to upload a recording and come back to finished clips,
+So that my device does no heavy work.
+
+**Acceptance Criteria:**
+
+**Given** the Clips area
+**When** a user starts a new recording
+**Then** they choose Local or Cloud, with the default set from device capability (capable desktop: Local; weak device, phone, or unsupported browser: Cloud), a plain one-line explanation of each, and the choice is changeable
+
+**Given** Cloud mode
+**When** the user selects a file
+**Then** the whole recording uploads resumably from the browser directly to private storage (reusing the Story 29.2 upload client and the Story 31.2 limits and state machine; never through the API host), and the user may close the tab once the upload completes
+
+**Given** an uploaded recording
+**When** the cloud pipeline runs
+**Then** one durable job drives these stages on Modal and the existing services, each resumable and reported as a stage with progress: probe and audio extraction on Modal; transcription (Story 31.3); clip suggestions (Story 31.4); for the top N suggestions (configurable, default 5): pause cleanup with the default threshold, face-tracked reframe to 9:16, captions in the default style, render to the shared output spec, validation against the Story 29.1 constraint-map, storage as Video Assets linked to their clips
+
+**Given** the pipeline finishes
+**When** the user returns
+**Then** the rendered clips are listed ready to review, download, and send to a Campaign (Story 31.10), the remaining suggestions can be rendered on request, and any clip can still be opened in the browser editor on a capable device
+
+**Given** cost control
+**When** cloud mode is used
+**Then** it is metered per plan (Story 31.11 gains a monthly cloud processing allowance and a maximum recording size and duration for cloud mode), availability by plan is one configuration, and the uploaded source recording is deleted as soon as its clips are rendered or after a retention window, whichever comes first
+
+**Given** a stage fails or times out
+**When** the job ends
+**Then** the recording shows which stage failed in plain language with a retry that resumes from that stage, nothing is left processing, and finished clips are kept
+
+**Given** Modal is not configured
+**When** the app runs
+**Then** Cloud mode is shown as unavailable with a reason and Local mode works
+
+### Story 31.15: Import from a YouTube link (optional, off by default)
+
+As a user,
+I want to paste a YouTube link instead of uploading a file,
+So that I can clip a video that is already published.
+
+**Acceptance Criteria:**
+
+**Given** the setting `YOUTUBE_IMPORT_ENABLED` is false (the default)
+**When** the app runs
+**Then** no YouTube import control is shown and the route refuses
+
+**Given** the setting is enabled
+**When** a user pastes a link in Cloud mode
+**Then** they must confirm that they own the video or have the right to reuse it before the import starts, the confirmation is stored with the recording, and only single public videos within the plan's duration limit are accepted (no playlists, no live streams)
+
+**Given** a confirmed link
+**When** the import runs
+**Then** the download happens only inside the Modal function (never on the API host), the result enters the Story 31.14 pipeline as an uploaded recording, and a failed or blocked download ends with a plain message asking the user to upload the file instead
+
+**Given** the recorded risks (D-10)
+**When** the feature is documented
+**Then** the settings documentation states the terms-of-service conflict and the reliability limits plainly
+
 ## Epic 32: TikTok and YouTube Shorts Publishing
 
 Adds two video destinations on top of the Epic 29 video foundation (constraint-map, Video Asset, durable publish job). Build after Epic 29. All platform facts are verified against current official documentation in Story 32.1 before publisher stories start. Code is built and tested against mocked APIs; going live needs the developer apps listed under Deferred.
@@ -509,3 +576,75 @@ So that clips flow to them without extra steps.
 - TikTok: a TikTok for Developers app with Content Posting API access and its audit for public posting.
 - YouTube: a Google Cloud project with the YouTube Data API enabled, OAuth consent screen verification, and quota.
 - Live end-to-end check of exported clips against real platform accounts.
+
+## Epic 33: Platform Scaling (phase 2)
+
+Planned 2026-11-30 at the owner's request, after comparing the architecture with queue-and-worker designs used by scheduling and clipping products. Not part of the first release. Build before the product has many concurrent users.
+
+### Story 33.1: Separate worker process with a durable job queue
+
+As the operator,
+I want background jobs to run in their own process from a durable queue,
+So that a restart of the API never loses a running job and the scheduler runs in exactly one place.
+
+**Acceptance Criteria:**
+
+**Given** jobs that run inside the API process today (transcription, clip suggestions, format generation, publish, continuations, sweeps)
+**When** this story lands
+**Then** they are enqueued durably and executed by a separate worker process (its own systemd unit), the API process runs no scheduler, and a job interrupted by a restart is picked up again without user action
+
+**Given** the choice of queue
+**When** decided
+**Then** a Postgres-backed queue is preferred over adding Redis unless measured load requires otherwise, the decision is recorded with reasons, and existing engine guarantees (run-level claim, attempt marker, continuation recovery) keep working unchanged
+
+**Given** more than one API process or worker
+**When** they run together
+**Then** no sweep or scheduled job runs twice, proven by a test
+
+**Given** deployment
+**When** `deploy.sh` and `backend/deploy` are updated
+**Then** the worker unit is installed and restarted with the API, and a health check reports queue depth and oldest job age
+
+### Story 33.2: Cloudflare R2 for video and recording files
+
+As the business,
+I want large media stored where downloads are not billed,
+So that cloud processing and platform fetches of video do not drive storage cost.
+
+**Acceptance Criteria:**
+
+**Given** the storage integration
+**When** this story lands
+**Then** video assets, cloud-mode source recordings and rendered clips are stored through one storage interface with an R2 implementation selected by configuration, while images and documents may stay on Supabase
+
+**Given** direct browser uploads, ranged reads, signed URLs and public URLs that platforms fetch
+**When** R2 is selected
+**Then** each works against R2 (multipart or resumable upload, Range reads, public or signed delivery on an allowed host), and the media URL allowlist and safe-fetch rules accept the configured R2 host only
+
+**Given** files already stored on Supabase
+**When** R2 is enabled
+**Then** existing files keep working from their current location and a documented, resumable migration script can move them
+
+**Given** R2 is not configured
+**When** the app runs
+**Then** everything keeps using Supabase
+
+### Story 33.3: Per-plan concurrency limits for cloud jobs
+
+As the business,
+I want each plan to have a limit on simultaneous cloud jobs,
+So that a few users cannot queue unbounded cloud work.
+
+**Acceptance Criteria:**
+
+**Given** the subscription tiers
+**When** limits are defined
+**Then** each tier has a maximum number of simultaneous cloud exports and cloud-mode pipelines in one configuration, enforced when a job is enqueued
+
+**Given** a user at the limit
+**When** they start another cloud job
+**Then** it is queued with a visible position or refused with a plain message, by configuration, and never silently dropped
+
+**Given** a global safety cap
+**When** total running cloud jobs reach it
+**Then** new jobs wait in the queue and the operator-facing health check shows it

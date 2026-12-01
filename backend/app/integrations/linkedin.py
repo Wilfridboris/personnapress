@@ -1,3 +1,4 @@
+import math
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -363,6 +364,217 @@ async def create_document_post(
         escape_little_text(commentary),
         {"media": {"title": title, "id": document_urn}},
         "document post creation failed",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Native video (Story 29.9). Verified 2026-11-30 against the Videos API page
+# (updated 2026-03-02, li-lms-2026-01 to 2026-11) and the Posts API page
+# (updated 2026-05-13). Thin, one call each.
+# ---------------------------------------------------------------------------
+
+_REST_VIDEOS_URL = "https://api.linkedin.com/rest/videos"
+# One part PUT carries at most one 4 MB part; give it more time than a JSON call.
+_VIDEO_PART_TIMEOUT = httpx.Timeout(30.0, write=120.0, read=60.0)
+LINKEDIN_VIDEO_SCOPE_MESSAGE = (
+    "LinkedIn did not allow this connection to upload videos. Reconnect LinkedIn in "
+    "Connections, then publish again."
+)
+
+
+class LinkedInVideoScopeError(PlatformError):
+    """A 403 on a video call whose text names a permission or scope (plain message)."""
+
+    def __init__(self, detail: str = ""):
+        super().__init__("LinkedIn", 403, LINKEDIN_VIDEO_SCOPE_MESSAGE)
+        self.detail = detail
+
+
+class LinkedInUploadUrlExpiredError(PlatformError):
+    """LinkedIn refused a part because the upload URLs expired (401 on the PUT, or 400 EXPIRED_UPLOAD_URL)."""
+
+    def __init__(self):
+        super().__init__("LinkedIn", 410, "the video upload URLs expired")
+
+
+def _video_call_error(resp: httpx.Response, fallback: str) -> PlatformError:
+    """Map a failed ``/rest/videos`` answer: 401 reconnect, 403 naming a permission is the scope error."""
+    if resp.status_code == 401:
+        return PlatformError("LinkedIn", 401, _EXPIRED_MESSAGE)
+    message = _error_message(resp, fallback)
+    if resp.status_code == 403:
+        lowered = message.lower()
+        if "scope" in lowered or "permission" in lowered:
+            return LinkedInVideoScopeError(message)
+    if resp.status_code == 400 and "EXPIRED_UPLOAD_URL" in (resp.text or "").upper():
+        return LinkedInUploadUrlExpiredError()
+    return PlatformError("LinkedIn", resp.status_code, message)
+
+
+async def initialize_video_upload(access_token: str, owner: str, file_size_bytes: int) -> dict:
+    """``POST /rest/videos?action=initializeUpload`` for one feed video. ONE call.
+
+    Sends ``owner`` (person or organization URN), ``fileSizeBytes`` and no
+    captions or thumbnail. Returns ``{video, upload_token, expires_at_ms,
+    parts: [(first_byte, last_byte, upload_url), ...]}`` in byte order. Every
+    upload URL must be https on a ``linkedin.com`` host, else the whole answer
+    is refused here, before any byte (or token) goes anywhere.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{_REST_VIDEOS_URL}?action=initializeUpload",
+                headers=_rest_post_headers(access_token),
+                json={
+                    "initializeUploadRequest": {
+                        "owner": owner,
+                        "fileSizeBytes": int(file_size_bytes),
+                        "uploadCaptions": False,
+                        "uploadThumbnail": False,
+                    }
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise PlatformError("LinkedIn", 503, "LinkedIn could not be reached to start the video upload") from exc
+    if resp.status_code not in (200, 201):
+        raise _video_call_error(resp, "video initializeUpload failed")
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    value = body.get("value") if isinstance(body, dict) else None
+    value = value if isinstance(value, dict) else {}
+    video = value.get("video")
+    instructions = value.get("uploadInstructions")
+    if not isinstance(video, str) or not video or not isinstance(instructions, list) or not instructions:
+        raise PlatformError("LinkedIn", 502, "initializeUpload response missing the video URN or upload instructions")
+    parts: list[tuple[int, int, str]] = []
+    for entry in instructions:
+        if not isinstance(entry, dict):
+            raise PlatformError("LinkedIn", 502, "initializeUpload returned an unreadable upload instruction")
+        url = entry.get("uploadUrl")
+        first, last = entry.get("firstByte"), entry.get("lastByte")
+        if not isinstance(url, str) or not isinstance(first, int) or not isinstance(last, int):
+            raise PlatformError("LinkedIn", 502, "initializeUpload returned an unreadable upload instruction")
+        if not _is_linkedin_upload_url(url):
+            raise PlatformError("LinkedIn", 502, "initializeUpload returned an upload URL outside LinkedIn")
+        parts.append((first, last, url))
+    parts.sort(key=lambda part: part[0])
+    expires = value.get("uploadUrlsExpireAt")
+    token = value.get("uploadToken")
+    return {
+        "video": video,
+        "upload_token": token if isinstance(token, str) else "",
+        "expires_at_ms": (
+            int(expires)
+            if isinstance(expires, (int, float)) and not isinstance(expires, bool) and math.isfinite(expires)
+            else None
+        ),
+        "parts": parts,
+    }
+
+
+async def upload_video_part(upload_url: str, data: bytes) -> str:
+    """PUT one part to its pre-signed upload URL. ONE call. Returns the part's ETag.
+
+    The Videos API sample sends no Authorization header to the upload URL (it
+    is pre-signed), so no token is sent here at all; the host is checked
+    again anyway. A 401, or a 400 naming EXPIRED_UPLOAD_URL, means the URLs
+    expired (``LinkedInUploadUrlExpiredError``); so does a 403, since a
+    pre-signed URL that refuses its own upload can never be used again. Any 2xx
+    is accepted. The ETag header is returned
+    without surrounding quotes, as ``finalizeUpload`` expects.
+    """
+    if not _is_linkedin_upload_url(upload_url):
+        raise PlatformError("LinkedIn", 502, "refused to send a video part outside LinkedIn")
+    try:
+        async with httpx.AsyncClient(timeout=_VIDEO_PART_TIMEOUT) as client:
+            resp = await client.put(
+                upload_url, content=data, headers={"Content-Type": "application/octet-stream"}
+            )
+    except httpx.TransportError:
+        raise
+    except httpx.HTTPError as exc:
+        raise PlatformError("LinkedIn", 503, "LinkedIn could not be reached to upload the video") from exc
+    if resp.status_code in (401, 403):
+        raise LinkedInUploadUrlExpiredError()
+    if not 200 <= resp.status_code < 300:
+        raise _video_call_error(resp, "video part upload failed")
+    etag = (resp.headers.get("etag") or "").strip()
+    if etag.startswith("W/"):
+        etag = etag[2:]
+    etag = etag.strip('"')
+    if not etag:
+        raise PlatformError("LinkedIn", 502, "the video part upload returned no ETag")
+    return etag
+
+
+async def finalize_video_upload(access_token: str, video_urn: str, upload_token: str, part_ids: list[str]) -> None:
+    """``POST /rest/videos?action=finalizeUpload`` with the part ETags in upload order. ONE call."""
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{_REST_VIDEOS_URL}?action=finalizeUpload",
+                headers=_rest_post_headers(access_token),
+                json={
+                    "finalizeUploadRequest": {
+                        "video": video_urn,
+                        "uploadToken": upload_token or "",
+                        "uploadedPartIds": list(part_ids),
+                    }
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise PlatformError("LinkedIn", 503, "LinkedIn could not be reached to finish the video upload") from exc
+    if resp.status_code not in (200, 201, 204):
+        raise _video_call_error(resp, "video finalizeUpload failed")
+
+
+async def get_video_status(access_token: str, video_urn: str) -> tuple[str, str]:
+    """``GET /rest/videos/{urn}``. ONE call. Returns ``(status, processingFailureReason)``.
+
+    Status is PROCESSING, PROCESSING_FAILED, AVAILABLE or WAITING_UPLOAD
+    ("" when absent). Transport failures propagate as ``httpx`` errors so the
+    caller can keep waiting; any other ``httpx`` failure (a body that cannot
+    be decoded, too many redirects) reads as a temporary 503.
+    """
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "LinkedIn-Version": "202602",
+        "X-Restli-Protocol-Version": "2.0.0",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(f"{_REST_VIDEOS_URL}/{quote(video_urn, safe='')}", headers=headers)
+    except httpx.TransportError:
+        raise
+    except httpx.HTTPError as exc:
+        raise PlatformError("LinkedIn", 503, "video status check failed") from exc
+    if resp.status_code != 200:
+        raise _video_call_error(resp, "video status check failed")
+    try:
+        body = resp.json()
+    except ValueError:
+        return "", ""
+    if not isinstance(body, dict):
+        return "", ""
+    status = body.get("status")
+    reason = body.get("processingFailureReason")
+    return (status if isinstance(status, str) else ""), (reason if isinstance(reason, str) else "")
+
+
+async def create_video_post(access_token: str, author: str, title: str, video_urn: str, commentary: str) -> str:
+    """Create ONE non-sponsored LinkedIn video post (Story 29.9). Returns the post URN.
+
+    ``POST /rest/posts`` with ``content.media {title, id: urn:li:video:...}``,
+    201 with the post id in ``x-restli-id`` (Posts API sample). ``commentary``
+    is little text and is escaped here; the media title is plain.
+    """
+    media: dict = {"id": video_urn}
+    if title and title.strip():
+        media["title"] = title.strip()
+    return await _create_rest_post(
+        access_token, author, escape_little_text(commentary), {"media": media}, "video post creation failed"
     )
 
 

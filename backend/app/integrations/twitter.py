@@ -1,3 +1,5 @@
+from typing import Optional
+
 import httpx
 
 from app.core.config import settings
@@ -245,6 +247,170 @@ async def create_tweet_with_media_ids(access_token: str, text: str, media_ids: l
     if not tweet_id:
         raise PlatformError("X", 201, "multi-image post created but response missing data.id")
     return tweet_id
+
+
+# ---------------------------------------------------------------------------
+# X video (Story 29.8): thin, single-call functions for the chunked v2 upload.
+# Verified 2026-11-30 against docs.x.com (chunked upload guide; initialize,
+# append, finalize and status references, spec 2.175; no page dates shown):
+#   POST /2/media/upload/initialize   JSON {media_type, total_bytes, media_category}
+#   POST /2/media/upload/{id}/append  multipart segment_index (0 to 9999) + media
+#   POST /2/media/upload/{id}/finalize
+#   GET  /2/media/upload?command=STATUS&media_id={id}
+# Every call needs the OAuth 2.0 user scope ``media.write`` (already requested
+# by the X connection). The token is sent in the Authorization header only.
+# ---------------------------------------------------------------------------
+
+X_MEDIA_UPLOAD_BASE = "https://api.x.com/2/media/upload"
+X_VIDEO_MEDIA_CATEGORY = "tweet_video"
+
+X_MEDIA_SCOPE_MESSAGE = (
+    "X did not allow PersonnaPress to upload this video. Reconnect X in Connections "
+    "so PersonnaPress can upload media for you, then publish again."
+)
+
+
+# Words in a 403 body that point at the token's permissions rather than at the
+# media or the account (live verification: X's exact wording is not documented).
+_SCOPE_WORDS = ("scope", "media.write", "permission", "not permitted", "unsupported-authentication", "client-forbidden")
+
+
+def _is_scope_refusal(resp: httpx.Response, detail: str) -> bool:
+    """True when a 403 reads as a missing permission (scope), not a media or account refusal."""
+    text = detail.lower()
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        text = f"{text} {str(body.get('type') or '').lower()} {str(body.get('title') or '').lower()}"
+    return any(word in text for word in _SCOPE_WORDS)
+
+
+class XMediaScopeError(PlatformError):
+    """A media upload call refused with 403 for a missing permission (``media.write``).
+
+    The message is plain ("reconnect X"); the X detail is kept in ``detail`` for
+    the logs only.
+    """
+
+    code = "x_media_scope"
+
+    def __init__(self, detail: str = ""):
+        super().__init__("X", 403, X_MEDIA_SCOPE_MESSAGE)
+        self.detail = detail
+
+
+def _x_error_detail(resp: httpx.Response, fallback: str) -> str:
+    """Read X's error text from either body shape (Problem ``detail``/``title`` or ``errors[0]``)."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return fallback
+    if not isinstance(body, dict):
+        return fallback
+    errors = body.get("errors")
+    first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+    detail = (
+        body.get("detail")
+        or body.get("title")
+        or first.get("detail")
+        or first.get("message")
+        or body.get("message")
+        or fallback
+    )
+    return str(detail)[:300]
+
+
+def _raise_media_error(resp: httpx.Response, fallback: str) -> None:
+    """Raise the PlatformError for a refused media upload call (never returns)."""
+    if resp.status_code == 403:
+        detail = _x_error_detail(resp, fallback)
+        if _is_scope_refusal(resp, detail):
+            raise XMediaScopeError(detail)
+        raise PlatformError("X", 403, detail)
+    if resp.status_code == 401:
+        raise PlatformError("X", 401, "X connection expired - reconnect your X account in Connections")
+    if resp.status_code == 429:
+        raise PlatformError("X", 429, "rate limit exceeded, please retry later")
+    raise PlatformError("X", resp.status_code, _x_error_detail(resp, fallback))
+
+
+def _media_data(resp: httpx.Response, what: str) -> dict:
+    try:
+        body = resp.json()
+    except ValueError:
+        raise PlatformError("X", resp.status_code, f"{what} returned an unreadable response")
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict):
+        raise PlatformError("X", resp.status_code, f"{what} response missing data")
+    return data
+
+
+async def initialize_video_upload(access_token: str, total_bytes: int, media_type: str) -> dict:
+    """INITIALIZE one ``tweet_video`` upload. Returns ``{"media_id", "expires_after_secs"}``."""
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{X_MEDIA_UPLOAD_BASE}/initialize",
+            headers={"Authorization": f"Bearer {access_token}"},
+            json={
+                "media_type": media_type,
+                "total_bytes": int(total_bytes),
+                "media_category": X_VIDEO_MEDIA_CATEGORY,
+            },
+        )
+    if resp.status_code not in (200, 201):
+        _raise_media_error(resp, "video upload initialize failed")
+    data = _media_data(resp, "video upload initialize")
+    media_id = str(data.get("id") or "")
+    if not media_id:
+        raise PlatformError("X", resp.status_code, "video upload initialize response missing data.id")
+    return {"media_id": media_id, "expires_after_secs": data.get("expires_after_secs")}
+
+
+async def append_video_segment(access_token: str, media_id: str, segment_index: int, data: bytes) -> None:
+    """APPEND one segment (multipart ``segment_index`` + ``media``). Re-sending an index replaces it."""
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(
+            f"{X_MEDIA_UPLOAD_BASE}/{media_id}/append",
+            headers={"Authorization": f"Bearer {access_token}"},
+            data={"segment_index": str(int(segment_index))},
+            files={"media": ("segment", data, "application/octet-stream")},
+        )
+    if resp.status_code not in (200, 204):
+        _raise_media_error(resp, f"video upload append segment {segment_index} failed")
+
+
+def _processing_info(data: dict) -> Optional[dict]:
+    info = data.get("processing_info")
+    return dict(info) if isinstance(info, dict) else None
+
+
+async def finalize_video_upload(access_token: str, media_id: str) -> dict:
+    """FINALIZE the upload. Returns ``{"media_id", "processing_info"}`` (None when X needs no processing)."""
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(
+            f"{X_MEDIA_UPLOAD_BASE}/{media_id}/finalize",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+    if resp.status_code not in (200, 201):
+        _raise_media_error(resp, "video upload finalize failed")
+    data = _media_data(resp, "video upload finalize")
+    return {"media_id": str(data.get("id") or media_id), "processing_info": _processing_info(data)}
+
+
+async def get_video_upload_status(access_token: str, media_id: str) -> Optional[dict]:
+    """ONE STATUS read. Returns ``processing_info`` (``state``, ``check_after_secs``,
+    ``progress_percent``), or None when X reports none (the media is usable)."""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            X_MEDIA_UPLOAD_BASE,
+            headers={"Authorization": f"Bearer {access_token}"},
+            params={"command": "STATUS", "media_id": media_id},
+        )
+    if resp.status_code != 200:
+        _raise_media_error(resp, "video upload status read failed")
+    return _processing_info(_media_data(resp, "video upload status"))
 
 
 async def get_user_handle(access_token: str) -> str:
