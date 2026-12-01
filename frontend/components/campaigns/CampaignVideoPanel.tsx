@@ -6,7 +6,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { APIError, campaignVideosApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
-import { campaignVideosKey, useCampaignVideos, useDeleteCampaignVideo } from "@/hooks/useCampaignVideos";
+import {
+  invalidateCampaignVideoState,
+  useCampaignVideos,
+  useDeleteCampaignVideo,
+} from "@/hooks/useCampaignVideos";
 import { readVideoFacts, uploadVideoResumable, VideoUploadError, UPLOAD_MAX_ATTEMPTS } from "@/lib/videoUpload";
 import type { VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
 
@@ -89,14 +93,19 @@ interface CampaignVideoPanelProps {
   readOnly?: boolean;
 }
 
+/** Epic 29 retro FN-8: what Replace did to the posts that used the earlier video. */
+export const REPLACE_DONE_NOTICE = "Posts that used the earlier video now use this one.";
+export const REPLACE_KEPT_NOTICE =
+  "The earlier video is part of a published post or one being published, so it was kept. Other posts now use this one.";
+
 const buttonClass =
   "inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3 border border-ink bg-white text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-ink";
 
 /**
  * The Campaign video (Story 29.2): rules up front, a direct resumable upload
  * to storage with a bounded status line, cancel and replace, and for each
- * connected video format whether the video fits and why not. Video formats
- * are not selectable yet; the video is kept ready for when they are.
+ * connected video format whether the video fits and why not. A ready video is
+ * chosen in a Reel, Story or video post (Stories 29.4 to 29.10).
  */
 export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVideoPanelProps) {
   const queryClient = useQueryClient();
@@ -137,7 +146,8 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [busy]);
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: campaignVideosKey(campaignId) });
+  // Epic 29 retro FN-7: a video change also changes the posts that use it.
+  const refresh = () => invalidateCampaignVideoState(queryClient, campaignId);
 
   const chooseFile = (forReplace: string | null) => {
     replaceRef.current = forReplace;
@@ -189,20 +199,26 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
         throw err;
       }
       pendingIdRef.current = null;
-      let replaceProblem = false;
+      // Epic 29 retro FN-8: on confirm the server moves the posts that used the
+      // earlier video to the new one and removes the earlier video, unless a
+      // published post (or one being published) still uses it.
+      let replaceNote: string | null = null;
       if (replaceId) {
         try {
-          await campaignVideosApi.remove(campaignId, replaceId);
+          const latest = await campaignVideosApi.list(campaignId);
+          replaceNote = latest.items.some((i) => i.id === replaceId) ? REPLACE_KEPT_NOTICE : REPLACE_DONE_NOTICE;
         } catch {
-          replaceProblem = true;
+          replaceNote = REPLACE_DONE_NOTICE;
         }
       }
       setNotice(
-        replaceProblem
-          ? "The new video is ready. The earlier video could not be removed. Remove it below."
-          : [facts ? `${file.name} is ready (${formatLength(facts.duration)}).` : `${file.name} is ready.`, warning]
-              .filter(Boolean)
-              .join(" "),
+        [
+          facts ? `${file.name} is ready (${formatLength(facts.duration)}).` : `${file.name} is ready.`,
+          replaceNote,
+          warning,
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
     } catch (err) {
       const pendingId = pendingIdRef.current;
@@ -277,8 +293,8 @@ export function CampaignVideoPanel({ campaignId, readOnly = false }: CampaignVid
       {limits && (
         <div className="space-y-3 text-sm text-ink">
           <p className="text-pretty">
-            Upload a finished video with its sound already in it. Video posts cannot be chosen yet; your video is
-            checked now and kept ready.
+            Upload a finished video with its sound already in it. Choose this video in a Reel, Story or video post
+            below.
           </p>
           <p data-testid="video-upload-rules" className="font-mono text-xs">
             {limits.container_summary} file, up to {formatBytes(limits.max_bytes)}, at most {limits.max_items} videos

@@ -9,7 +9,7 @@ import type { CampaignPostFormatState, VideoAsset } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   campaignVideosApi: { list: vi.fn() },
-  campaignMediaApi: { setSelection: vi.fn() },
+  campaignMediaApi: { setSelection: vi.fn(), list: vi.fn() },
   APIError: class APIError extends Error {},
 }));
 
@@ -215,5 +215,14 @@ describe("StoryMediaChooser (Story 29.5)", () => {
     expect(screen.queryByLabelText("Caption")).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(document.querySelector('[data-story-media="facebook_page"]')).not.toBeNull();
+  });
+
+  it('shows a removed item as no longer available, never as an image (Epic 29 retro FN-9)', async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue({ items: [video('v1')], upload_limits: {} as never, formats: [] });
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [] } as never);
+    renderChooser(storyLeg({ media_refs: ['gone'] }));
+    const line = await screen.findByText(/The media chosen for this Instagram Story is no longer available/);
+    expect(line).toHaveAttribute('role', 'status');
+    expect(screen.getByTestId('image-manager')).toHaveTextContent('image refs: none');
   });
 });

@@ -1,8 +1,9 @@
 "use client";
 
 import { useId, useState } from "react";
-import { Film, ImageIcon, Info } from "lucide-react";
+import { Film, ImageIcon, Info, XCircle } from "lucide-react";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
+import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
 import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
 import { VideoFormatPreview } from "@/components/campaigns/VideoFormatPreview";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
@@ -38,8 +39,19 @@ export function StoryMediaChooser({ campaignId, platform, platformLabel, formatS
   const groupId = useId();
   const videosQuery = useCampaignVideos(campaignId);
   const selectedId = formatState.media_refs?.[0] ?? null;
+  const imagesQuery = useCampaignMediaItems(campaignId);
   const videoIds = new Set((videosQuery.data?.items ?? []).map((item) => item.id));
-  const selectedType: StoryMedia | null = selectedId ? (videoIds.has(selectedId) ? "video" : "image") : null;
+  const imageIds = new Set((imagesQuery.data?.items ?? []).map((item) => item.id));
+  // Epic 29 retro FN-9: a saved ref that is neither a known video nor a known
+  // image (a removed video, say) is missing, never shown as an image.
+  const selectionMissing =
+    !!selectedId &&
+    !videoIds.has(selectedId) &&
+    videosQuery.isSuccess &&
+    imagesQuery.isSuccess &&
+    !imageIds.has(selectedId);
+  const selectedType: StoryMedia | null =
+    selectedId && !selectionMissing ? (videoIds.has(selectedId) ? "video" : "image") : null;
 
   // The user's own choice of panel; until they pick, it follows the saved item.
   const [picked, setPicked] = useState<StoryMedia | null>(null);
@@ -57,9 +69,16 @@ export function StoryMediaChooser({ campaignId, platform, platformLabel, formatS
   // The image panel never sees a saved video, so choosing an image sends only
   // that image (replacing the video) instead of adding to it.
   const imageState: CampaignPostFormatState =
-    selectedType === "video"
+    selectedType === "video" || selectionMissing
       ? { ...formatState, media_refs: [], content: { caption: "", slides: [] } }
       : formatState;
+  const missingLine = selectionMissing ? (
+    <p role="status" className="flex items-start gap-1.5 text-sm text-ink" data-story-media-missing="">
+      <XCircle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
+      The media chosen for this {storyLabel} is no longer available.
+      {editable ? " Choose an image or a video below." : ""}
+    </p>
+  ) : null;
 
   if (selectedId && videosQuery.isLoading) {
     // The saved item's type is not known until the campaign videos load.
@@ -81,6 +100,9 @@ export function StoryMediaChooser({ campaignId, platform, platformLabel, formatS
   }
 
   if (!editable) {
+    if (selectionMissing) {
+      return <div data-story-media={platform}>{missingLine}</div>;
+    }
     if (selectedType === "video") {
       // Story 29.11: the playable 9:16 preview stands alone, with every check.
       return (
@@ -113,6 +135,7 @@ export function StoryMediaChooser({ campaignId, platform, platformLabel, formatS
 
   return (
     <div className="space-y-6" data-story-media={platform}>
+      {missingLine}
       <fieldset className="space-y-2" aria-describedby={`${groupId}-hint`}>
         <legend className="text-xs font-mono uppercase tracking-widest text-graphite">Media for this {storyLabel}</legend>
         <div className="flex flex-wrap gap-2">

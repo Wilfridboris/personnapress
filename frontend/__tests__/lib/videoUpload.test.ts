@@ -158,5 +158,20 @@ describe("uploadVideoResumable", () => {
     expect((err as VideoUploadError).cancelled).toBe(true);
     expect(methods).toEqual(["POST", "PATCH", "DELETE"]);
   });
-});
 
+  it('says the link expired when the resume check finds the upload gone (Epic 29 retro FN-9)', async () => {
+    for (const status of [404, 410]) {
+      const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') return response(201, { Location: 'https://x/upload/1' });
+        if (init?.method === 'HEAD') return response(status);
+        return response(500);
+      });
+      await expect(
+        uploadVideoResumable(new Blob(['0123']), ticket, {
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+          wait: async () => undefined,
+        }),
+      ).rejects.toThrow('The upload link expired. Upload the video again.');
+    }
+  });
+});

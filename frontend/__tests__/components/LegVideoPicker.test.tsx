@@ -365,4 +365,17 @@ describe("LegVideoPicker for an X Video post (Story 29.8)", () => {
     expect(screen.queryByRole("button", { name: "Save post text" })).not.toBeInTheDocument();
     expect(screen.getByText("X words")).toBeInTheDocument();
   });
+
+  it('announces the caption limit at thresholds only, and the gone line as a status (Epic 29 retro FN-9)', async () => {
+    renderPicker(leg({ media_refs: ['removed'] }));
+    const gone = await screen.findByText(/is no longer available/);
+    expect(gone.closest('[role="status"]')).not.toBeNull();
+    const describedBy = screen.getByLabelText("Caption").getAttribute("aria-describedby") ?? "";
+    const counter = document.getElementById(describedBy);
+    expect(counter).not.toBeNull();
+    expect(counter).not.toHaveAttribute("aria-live");
+    const threshold = document.querySelector('[data-caption-threshold]');
+    expect(threshold).toHaveAttribute('aria-live', 'polite');
+    expect(threshold).toHaveTextContent('');
+  });
 });

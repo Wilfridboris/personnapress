@@ -218,7 +218,7 @@ export function LegVideoPicker({
           </ul>
         )}
         {selectionGone ? (
-          <p className="flex items-start gap-1.5 text-sm text-ink">
+          <p role="status" className="flex items-start gap-1.5 text-sm text-ink">
             <XCircle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
             The video chosen for this {formatLabel} is no longer available.
             {editable && ready.length > 0 ? " Choose another one below." : ""}
@@ -277,11 +277,17 @@ export function LegVideoPicker({
               <span
                 id={counterId}
                 className={cn("text-xs font-mono", over ? "text-[#8B0000]" : danger ? "text-danger" : "text-graphite")}
-                aria-live="polite"
-                aria-atomic="true"
               >
                 {count} / {limit}
                 {over ? " (over the limit, shorten it to save)" : ""}
+              </span>
+              {/* Epic 29 retro FN-9: announce threshold crossings only, never each keystroke. */}
+              <span className="sr-only" role="status" aria-live="polite" data-caption-threshold="">
+                {over
+                  ? `Over the ${limit} character limit. Shorten it to save.`
+                  : danger
+                    ? `Close to the ${limit} character limit.`
+                    : ""}
               </span>
               <button
                 type="button"
