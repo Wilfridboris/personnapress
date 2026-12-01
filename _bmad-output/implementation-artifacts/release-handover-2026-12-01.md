@@ -176,18 +176,27 @@ Found and fixed:
 6. Every signed video upload and clip export upload was refused (403): the app used `/upload/resumable`; signed uploads need `/upload/resumable/sign`.
 7. The suggestion status route answered 500 on every check while a run was active (a rollback expired the recording). It now commits. Other rollbacks on failure paths of background jobs were not audited for the same problem.
 
+Found and fixed in the third session (2026-12-01, tested with a 47 s 1080p60 game stream with a webcam face):
+
+8. Suggested clips start and end on sentences (from punctuation; segments only where there is none), and a moment a little under 15 s grows by whole sentences instead of being dropped. Live runs: every kept clip has sentence edges, 4 to 6 per run against 2 to 4 before. The opening and the ending are whole sentences, not always the best ones: growth can run into the next topic.
+9. Page titles no longer repeat the brand; a drafted social or clip Campaign no longer shows "Generating...".
+10. The Campaigns page shows loading until the Client is known, and an error (not "No campaigns yet") when the list cannot be loaded.
+11. A format drafting job whose draft was not saved now fails instead of reporting success.
+12. The crop left the speaker for rare, unsure detections in the game picture (10 camera moves). These are ignored; the crop now holds on the speaker (checked on 10 frames).
+13. A new clip's default caption style (Bold outline, "heavy capitals") started with capitals off.
+14. Opening a file that was already prepared or transcribed failed from the library ("The audio for this recording is already prepared"); it now reopens.
+
 Found, not fixed:
 
-8. A suggested clip can start mid-sentence ("my company. I hired too fast."): transcript segments break inside sentences and the suggestion takes a segment start.
-9. Page titles in the app area repeat the brand ("Clips | PersonnaPress | PersonnaPress"); a Campaign made from a clip keeps the tab title "Generating...".
-10. After pause removal above 0.6 s, gaps of about 0.9 s remain in the exported sound (word times plus the kept padding).
+15. After pause removal above 0.6 s, gaps of about 0.9 s can remain: Whisper stretches word starts and ends into silence. A fix needs the sound itself (silence detection), not word times, or it would cut speech.
+16. The game stream gave no suggestions in four runs: the prompt asks for a complete thought that stands alone, and reactions are not. A run with no result still uses one of the month's suggestion runs.
 
-Not walked: a real person on camera (face tracking), trim handle drag, manual crop, the other caption styles, word correction, MOV, 4K and 60 fps files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish.
+Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
 
 ### Not done yet (in order)
 
 1. Findings 2 and 3 are fixed.
-2. The local walk is done except the items under "Not walked" above. Decide on findings 8 to 10.
+2. The local walk is done except the items under "Not walked" above. Decide on findings 15 and 16.
 3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
    - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.
    - Local Supabase uses its well-known default keys and this CLI version offers no supported way to change them. Before exposing it: restrict the storage hostname so that only public file reads are open to the internet and everything else is limited to the owner's IP.
