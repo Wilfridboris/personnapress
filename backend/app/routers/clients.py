@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.document_render import delete_campaign_documents
 from app.services.recordings import delete_audio_objects
+from app.services.clipping.clip_export import delete_recording_exports
 from app.services.video_assets import delete_campaign_videos
 
 logger = logging.getLogger(__name__)
@@ -323,6 +324,8 @@ async def delete_client_detail(
     # Extracted recording audio (Story 31.2) goes with the Client, best effort.
     for recording_id in recording_ids:
         await delete_audio_objects(client_id, recording_id)
+        # Clip exports (Story 31.9) go with their recording.
+        await delete_recording_exports(client_id, recording_id)
     # Uploaded videos (Story 29.2) go with their Campaigns the same way.
     await delete_campaign_videos(campaign_ids)
 

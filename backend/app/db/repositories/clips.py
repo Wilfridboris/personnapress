@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.repositories.models import Clip, ClipOrigin, ClipStatus, utcnow
 
 #: Clips a suggestion run replaces: still ``suggested`` and made by a run.
-_REPLACEABLE = and_(Clip.status == ClipStatus.suggested.value, Clip.origin == ClipOrigin.suggested.value)
+#: A new suggestion run replaces untouched suggestions only; an exported (or exporting) clip is kept (31.9).
+_REPLACEABLE = and_(
+    Clip.status == ClipStatus.suggested.value,
+    Clip.origin == ClipOrigin.suggested.value,
+    Clip.export_state.is_(None),
+    Clip.video_media_item_id.is_(None),
+)
 
 
 async def get_clip(

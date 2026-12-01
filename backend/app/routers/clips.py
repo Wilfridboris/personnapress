@@ -16,6 +16,11 @@ PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/crop      sa
 DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/crop    clear it (31.7)
 PUT  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/captions  save caption settings and word corrections (31.8)
 DELETE /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/captions clear them (31.8)
+GET  /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export           export record and per-format fit (31.9)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export           start: signed upload for the rendered file (31.9)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export/confirm   verify the stored file, store its facts (31.9)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export/fail      record a plain failure reason (31.9)
+POST /clients/{client_id}/recordings/{recording_id}/clips/{clip_id}/export/cancel    cancel the export in flight (31.9)
 
 Same prefix as ``app/routers/recordings.py`` and the same ownership helpers:
 every route returns 404 for a Client, recording or clip the caller does not
@@ -42,6 +47,11 @@ from app.db.repositories.models import ClipStatus, SourceRecording, SourceRecord
 from app.routers.recordings import _error, _get_owned_recording, _user_id
 from app.schemas.clip import (
     ClipCaptionsRequest,
+    ClipExportFailRequest,
+    ClipExportRef,
+    ClipExportResponse,
+    ClipExportStartRequest,
+    ClipExportStartResponse,
     ClipCropRequest,
     ClipListResponse,
     ClipRangeRequest,
@@ -52,7 +62,9 @@ from app.schemas.clip import (
     PauseCleanupRequest,
     SuggestionStatusResponse,
 )
-from app.services.clipping import clip_review
+from app.services.clipping import clip_export, clip_review
+from app.services.clipping.clip_export import ExportRefused
+from app.services.video_assets import VideoUploadRefused
 from app.services.clipping.clip_review import ClipReviewError
 from app.services.clipping.captions import out_of_range_corrections, store_captions
 from app.services.clipping.reframe import store_crop
@@ -542,6 +554,170 @@ async def create_recording_clip(
     response = ClipResponse.model_validate(clip)
     await db.commit()
     logger.info("manual clip created clip=%s recording=%s", clip.id, recording_id)
+    return response
+
+
+# ── Export (Story 31.9) ──────────────────────────────────────────────────────
+
+_EXPORT_GONE = ExportRefused(
+    "EXPORT_NOT_IN_PROGRESS", "This export is no longer in progress. Export the clip again.", 409
+)
+
+
+def _export_http(exc: ExportRefused) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=_error(exc.code, exc.message))
+
+
+async def _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db):
+    """The caller's clip, locked; 404 when foreign or unknown. A discarded clip is allowed (finishing steps)."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    clip = await get_clip(db, client_id, recording_id, clip_id, for_update=True)
+    if clip is None:
+        raise HTTPException(status_code=404, detail=_CLIP_NOT_FOUND)
+    return clip
+
+
+@router.get("/{recording_id}/clips/{clip_id}/export", response_model=ClipExportResponse)
+async def get_clip_export(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipExportResponse:
+    """The export record and, once exported, its fit for the Client's connected video formats."""
+    await _get_owned_recording(client_id, recording_id, current_user, db)
+    clip = await get_clip(db, client_id, recording_id, clip_id)
+    if clip is None:
+        raise HTTPException(status_code=404, detail=_CLIP_NOT_FOUND)
+    return ClipExportResponse(clip=ClipResponse.model_validate(clip), fits=await clip_export.export_fits(db, clip))
+
+
+@router.post("/{recording_id}/clips/{clip_id}/export", response_model=ClipExportStartResponse)
+async def start_clip_export(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipExportStartRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipExportStartResponse:
+    """Start an export: suggested or accepted clips only; one in flight at a time (409 until it expires)."""
+    clip = await _get_editable_clip(client_id, recording_id, clip_id, current_user, db)
+    try:
+        export_id = clip_export.start_export(
+            clip, byte_size=body.byte_size, quality=body.quality, target=body.target, facts=body.render_facts()
+        )
+    except ExportRefused as exc:
+        await db.rollback()
+        raise _export_http(exc)
+    response = ClipResponse.model_validate(clip)
+    await db.commit()
+    logger.info("clip export started clip=%s export=%s quality=%s", clip_id, export_id, body.quality)
+    try:
+        upload = await clip_export.sign_export_upload(clip)
+    except ExportRefused as exc:
+        # No upload was handed out: fail the export so it is never left in flight.
+        await _fail_and_delete(db, client_id, recording_id, clip_id, export_id, "upload_failed", exc.message)
+        raise _export_http(exc)
+    return ClipExportStartResponse(export_id=export_id, clip=response, upload=upload)
+
+
+async def _fail_and_delete(db, client_id, recording_id, clip_id, export_id, code, reason) -> None:
+    """Fail the export if it is still the current one, then delete its object (after the commit)."""
+    locked = await get_clip(db, client_id, recording_id, clip_id, for_update=True)
+    current = locked is not None and clip_export.is_current(locked, export_id)
+    path = clip_export.fail_export(locked, export_id, code=code, reason=reason) if current else None
+    await _finish(db, current)
+    if path:
+        await clip_export.delete_export_object(path)
+
+
+@router.post("/{recording_id}/clips/{clip_id}/export/confirm", response_model=ClipExportResponse)
+async def confirm_clip_export(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipExportRef,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipExportResponse:
+    """Verify the uploaded file (size, MP4 boxes), store its facts and public URL, return the per-format fit.
+
+    The row lock is released while Storage is read. A temporary storage error
+    (503) keeps the export in flight so the confirm can be retried; any other
+    refusal fails the export and deletes the object.
+    """
+    clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
+    try:
+        path, declared = clip_export.confirm_target(clip, body.export_id)
+    except ExportRefused as exc:
+        expired = exc.code == "EXPORT_EXPIRED"
+        stale_path = clip_export.fail_export(clip, body.export_id, code="expired", reason=exc.message) if expired else None
+        await _finish(db, expired)
+        if stale_path:
+            await clip_export.delete_export_object(stale_path)
+        raise _export_http(exc)
+    await db.rollback()  # release the row lock during the Storage reads
+
+    try:
+        facts = await clip_export.verify_export(path, declared)
+    except VideoUploadRefused as exc:
+        if not exc.retryable:
+            await _fail_and_delete(db, client_id, recording_id, clip_id, body.export_id, "check_failed", exc.message)
+        raise _export_http(clip_export.refusal_from_video(exc))
+
+    clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
+    if not clip_export.finish_export(clip, body.export_id, facts):
+        await db.rollback()
+        raise _export_http(_EXPORT_GONE)
+    response = ClipResponse.model_validate(clip)
+    await db.commit()
+    logger.info("clip export confirmed clip=%s export=%s stale=%s", clip_id, body.export_id, response.export_stale)
+    return ClipExportResponse(clip=response, fits=await clip_export.export_fits(db, clip))
+
+
+@router.post("/{recording_id}/clips/{clip_id}/export/fail", response_model=ClipResponse)
+async def fail_clip_export(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipExportFailRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Record a failure with a plain reason; the stored object is deleted. A stale export id changes nothing."""
+    clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
+    changed = clip_export.is_current(clip, body.export_id)
+    path = clip_export.fail_export(clip, body.export_id, code=body.code, reason=body.reason)
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if path:
+        await clip_export.delete_export_object(path)
+    if changed:
+        logger.info("clip export failed clip=%s export=%s code=%s", clip_id, body.export_id, body.code)
+    return response
+
+
+@router.post("/{recording_id}/clips/{clip_id}/export/cancel", response_model=ClipResponse)
+async def cancel_clip_export(
+    client_id: uuid.UUID,
+    recording_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    body: ClipExportRef,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> ClipResponse:
+    """Cancel the export in flight; the stored object is deleted. A stale export id changes nothing."""
+    clip = await _get_owned_clip_locked(client_id, recording_id, clip_id, current_user, db)
+    changed = clip_export.is_current(clip, body.export_id)
+    path = clip_export.cancel_export(clip, body.export_id)
+    response = ClipResponse.model_validate(clip)
+    await _finish(db, changed)
+    if path:
+        await clip_export.delete_export_object(path)
+    if changed:
+        logger.info("clip export cancelled clip=%s export=%s", clip_id, body.export_id)
     return response
 
 

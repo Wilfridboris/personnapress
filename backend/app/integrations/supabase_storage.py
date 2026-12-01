@@ -523,3 +523,34 @@ async def read_range(bucket: str, object_path: str, offset: int, length: int) ->
             etag = resp.headers.get("etag")
     data = b"".join(chunks)[:length]
     return RangeRead(data=data, total_size=total, etag=etag.strip('"') if etag else None)
+
+
+# ── Server-side copy (Story 31.9, used by 31.10) ─────────────────────────────
+
+
+async def copy_object(bucket: str, from_path: str, to_bucket: str, to_path: str) -> str:
+    """Copy a stored object on the Storage server (no bytes pass through the API).
+
+    ``POST /object/copy`` with ``{bucketId, sourceKey, destinationKey,
+    destinationBucket}``, the call the official storage-js client makes for
+    ``from(bucket).copy(from, to, {destinationBucket})``. The copy is an
+    independent object: deleting the source later leaves it in place. Returns
+    the new key Storage reports (``"{to_bucket}/{to_path}"``). Raises
+    ``StorageObjectMissing`` when the source is gone, ``StorageNotConfigured``
+    without credentials and ``httpx.HTTPStatusError`` for other failures.
+    """
+    _require_configured()
+    body = {
+        "bucketId": bucket,
+        "sourceKey": from_path,
+        "destinationKey": to_path,
+        "destinationBucket": to_bucket,
+    }
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(_storage_url("/object/copy"), json=body, headers=_headers())
+    if resp.status_code == 404 or (resp.status_code == 400 and "not found" in resp.text.lower()):
+        raise StorageObjectMissing(f"{bucket}/{from_path}")
+    resp.raise_for_status()
+    data = resp.json() if resp.content else {}
+    key = data.get("Key") if isinstance(data, dict) else None
+    return key if isinstance(key, str) and key else f"{to_bucket}/{to_path}"

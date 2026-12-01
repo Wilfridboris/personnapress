@@ -60,6 +60,7 @@ from app.schemas.recording import (
     UploadTarget,
     UploadTargetsResponse,
 )
+from app.services.clipping.clip_export import delete_recording_exports
 from app.services.clipping_limits import (
     AUDIO_FORMATS,
     AUDIO_SAMPLE_RATE,
@@ -579,6 +580,8 @@ async def delete_recording(
     # Audio goes after the row, so a failed commit never leaves a row whose
     # audio is gone (best effort; nothing references these objects any more).
     await delete_audio_objects(owner_client_id, rid)
+    # Clip exports (Story 31.9) go with their recording the same way.
+    await delete_recording_exports(owner_client_id, rid)
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)
 
 

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.services.clipping.clip_time import effective_duration_seconds as _effective_duration
 from app.services.clipping.clip_time import trim_duration_seconds
@@ -16,6 +16,9 @@ from app.services.clipping_limits import (
 
 #: Upper bound for any source time in a request (a day; recordings are at most 4 hours).
 _MAX_SOURCE_SECONDS = 86_400.0
+
+#: Keys of ``clips.export`` never sent to the browser (mirrors ``clip_export.INTERNAL_EXPORT_KEYS``).
+_INTERNAL_EXPORT_KEYS = frozenset({"storage_bucket", "storage_path", "pending_delete_path", "declared_bytes"})
 
 ClipStatusValue = Literal["suggested", "accepted", "discarded"]
 ClipOriginValue = Literal["suggested", "manual"]
@@ -48,6 +51,14 @@ class ClipResponse(BaseModel):
     campaign_id: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("export", mode="before")
+    @classmethod
+    def _public_export(cls, value):
+        """Storage paths and bookkeeping stay on the server (31.9)."""
+        if not isinstance(value, dict):
+            return value
+        return {k: v for k, v in value.items() if k not in _INTERNAL_EXPORT_KEYS}
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -352,3 +363,83 @@ class ClipCaptionsRequest(BaseModel):
             "uppercase": self.uppercase,
             "corrections": {str(i): self.corrections[i] for i in sorted(self.corrections)},
         }
+
+
+# ── Export (Story 31.9) ──────────────────────────────────────────────────────
+
+ExportQualityValue = Literal["1080p", "720p"]
+#: Codes the browser may report when an export fails.
+ExportFailCode = Literal[
+    "encoder_lost", "out_of_memory", "cannot_encode", "aborted", "upload_failed", "check_failed", "unknown"
+]
+
+
+class ClipExportStartRequest(BaseModel):
+    """Start an export of a finished file (local target: the browser rendered it already)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: ``cloud`` is Story 31.13.
+    target: Literal["local"] = "local"
+    quality: ExportQualityValue = "1080p"
+    #: Size of the rendered file in bytes; the confirm step checks the stored object against it.
+    byte_size: int = Field(gt=0, le=10 * 1024 * 1024 * 1024)
+    encoder: Optional[Literal["hardware", "software"]] = None
+    duration_seconds: Optional[float] = Field(default=None, ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
+    width: Optional[int] = Field(default=None, ge=1, le=8192)
+    height: Optional[int] = Field(default=None, ge=1, le=8192)
+    frames: Optional[int] = Field(default=None, ge=0, le=10_000_000)
+    elapsed_seconds: Optional[float] = Field(default=None, ge=0, le=_MAX_SOURCE_SECONDS, allow_inf_nan=False)
+    realtime_factor: Optional[float] = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+
+    def render_facts(self) -> dict:
+        return self.model_dump(
+            include={"encoder", "duration_seconds", "width", "height", "frames", "elapsed_seconds", "realtime_factor"}
+        )
+
+
+class ClipExportUpload(BaseModel):
+    """A signed resumable (TUS) upload for exactly one server-chosen object."""
+
+    endpoint: str
+    bucket: str
+    object_name: str
+    token: str
+    content_type: str
+    chunk_size: int
+    expires_at: datetime
+    api_key: Optional[str] = None
+
+
+class ClipExportStartResponse(BaseModel):
+    export_id: uuid.UUID
+    clip: ClipResponse
+    upload: ClipExportUpload
+
+
+class ClipExportRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    export_id: uuid.UUID
+
+
+class ClipExportFailRequest(ClipExportRef):
+    code: ExportFailCode = "unknown"
+    #: A plain reason shown to the user; control characters are removed and it is cut to 300 characters.
+    reason: Optional[str] = Field(default=None, max_length=2000)
+
+
+class ClipExportFit(BaseModel):
+    platform: str
+    post_format: str
+    label: str
+    fits: bool
+    messages: list[str]
+    blocker: Optional[Any] = None
+
+
+class ClipExportResponse(BaseModel):
+    """The clip with its export record, and the per-format fit of a confirmed export."""
+
+    clip: ClipResponse
+    fits: list[ClipExportFit] = []

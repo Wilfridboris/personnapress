@@ -16,6 +16,7 @@ from app.db.repositories.models import (
 from app.integrations.email import send_deletion_warning_email
 from app.services.document_render import delete_campaign_documents
 from app.services.recordings import delete_audio_objects
+from app.services.clipping.clip_export import delete_recording_exports, sweep_clip_exports
 from app.services.video_assets import delete_campaign_videos, sweep_expired_video_uploads
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,15 @@ async def video_upload_cleanup() -> None:
             await db.rollback()
             sentry_sdk.capture_exception(exc)
             logger.error("Video upload sweep failed: %s", type(exc).__name__)
+        # Clip exports (Story 31.9): never left exporting; retry failed object deletes.
+        try:
+            failed, cleaned = await sweep_clip_exports(db)
+            if failed or cleaned:
+                logger.info("Clip export sweep: %d expired, %d objects cleaned", failed, cleaned)
+        except Exception as exc:
+            await db.rollback()
+            sentry_sdk.capture_exception(exc)
+            logger.error("Clip export sweep failed: %s", type(exc).__name__)
 
 
 async def _phase1_warn(db: AsyncSession) -> None:
@@ -115,6 +125,8 @@ async def _phase2_delete(db: AsyncSession) -> None:
             # Extracted recording audio (Story 31.2), best effort.
             for client_id, recording_id in audio_keys:
                 await delete_audio_objects(client_id, recording_id)
+                # Clip exports (Story 31.9) go with their recording.
+                await delete_recording_exports(client_id, recording_id)
             # Uploaded videos (Story 29.2) go the same way.
             await delete_campaign_videos(campaign_ids or [])
             user_id_str = str(user_id)

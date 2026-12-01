@@ -65,4 +65,4 @@ async def test_kept_ranges_exclude_replaceable_suggestions():
     s = _session()
     await repo.kept_clip_ranges(s, uuid.uuid4(), uuid.uuid4())
     sql = _sql(s.execute.await_args.args[0])
-    assert "NOT (clips.status = 'suggested' AND clips.origin = 'suggested')" in sql
+    assert "NOT (clips.status = 'suggested' AND clips.origin = 'suggested' AND clips.export_state IS NULL AND clips.video_media_item_id IS NULL)" in sql  # 31.9: an exported suggestion is kept
