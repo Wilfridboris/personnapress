@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
-  title: "Privacy Policy | PersonnaPress",
+  title: "Privacy Policy",
   description: "PersonnaPress Privacy Policy",
   robots: { index: true, follow: true },
 };

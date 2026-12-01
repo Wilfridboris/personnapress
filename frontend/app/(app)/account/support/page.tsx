@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Mail, ArrowUpRight } from "lucide-react";
 
 export const metadata: Metadata = {
-  title: "Help & Support | PersonnaPress",
+  title: "Help & Support",
   robots: { index: false },
 };
 

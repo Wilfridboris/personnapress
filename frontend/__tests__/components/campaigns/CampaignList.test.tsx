@@ -12,9 +12,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 // Mock zustand store
+let mockClientState: { activeClientId: string | null; isInitialized: boolean; loadFailed?: boolean } = {
+  activeClientId: "client-abc",
+  isInitialized: true,
+};
 vi.mock("@/lib/stores/useClientStore", () => ({
-  useClientStore: (selector: (s: { activeClientId: string | null }) => unknown) =>
-    selector({ activeClientId: "client-abc" }),
+  useClientStore: (selector: (s: typeof mockClientState) => unknown) => selector(mockClientState),
 }));
 
 // Mock hooks
@@ -113,6 +116,35 @@ describe("CampaignList", () => {
     expect(screen.getByText(/Start with a Brain Dump/)).toBeInTheDocument();
     // Inline CTA plus the mobile-only FAB (jsdom ignores md:hidden).
     expect(screen.getAllByRole("link", { name: /New Campaign/i }).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("shows loading, not the empty state, until the active client is known", () => {
+    mockClientState = { activeClientId: null, isInitialized: false };
+    (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false });
+    (usePlatformConnections as ReturnType<typeof vi.fn>).mockReturnValue(noConnections);
+    const { rerender } = render(<CampaignList />);
+    expect(screen.getByLabelText("Loading campaigns")).toBeInTheDocument();
+    expect(screen.queryByText("No campaigns yet.")).not.toBeInTheDocument();
+
+    // No client at all: the empty state, never endless loading.
+    mockClientState = { activeClientId: null, isInitialized: true };
+    rerender(<CampaignList basePath="/campaigns" />);
+    expect(screen.getByText("No campaigns yet.")).toBeInTheDocument();
+    mockClientState = { activeClientId: "client-abc", isInitialized: true };
+  });
+
+  it("says the list could not be loaded instead of showing the empty state", () => {
+    (usePlatformConnections as ReturnType<typeof vi.fn>).mockReturnValue(noConnections);
+    (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false, isError: true });
+    const { rerender } = render(<CampaignList />);
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be loaded");
+    expect(screen.queryByText("No campaigns yet.")).not.toBeInTheDocument();
+
+    (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false });
+    mockClientState = { activeClientId: null, isInitialized: true, loadFailed: true };
+    rerender(<CampaignList basePath="/campaigns" />);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    mockClientState = { activeClientId: "client-abc", isInitialized: true };
   });
 
   it("shows Retry link for failed campaigns", () => {

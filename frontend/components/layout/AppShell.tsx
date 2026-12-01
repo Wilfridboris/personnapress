@@ -53,7 +53,8 @@ export function AppShell({ children }: AppShellProps) {
           }
         }
       } catch {
-        // silently fail — store remains empty
+        // The store stays empty; pages say the list could not be loaded.
+        useClientStore.getState().setLoadFailed(true);
       } finally {
         useClientStore.getState().setInitialized();
       }

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { ClientsRedirectClient } from "@/components/clients/ClientsRedirectClient";
 
 export const metadata: Metadata = {
-  title: "Clients - PersonnaPress",
+  title: "Clients",
   robots: { index: false },
 };
 

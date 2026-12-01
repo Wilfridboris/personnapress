@@ -6,7 +6,7 @@ import { ClipsLibrary } from "@/components/clipping/library/ClipsLibrary";
 type Props = { params: Promise<{ id: string }> };
 
 export const metadata: Metadata = {
-  title: "Clips | PersonnaPress",
+  title: "Clips",
   robots: { index: false },
 };
 

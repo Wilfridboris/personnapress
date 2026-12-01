@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { PlanMyWeekClient } from "@/components/roadmap/PlanMyWeekClient";
 
 export const metadata: Metadata = {
-  title: "Plan My Week | PersonnaPress",
+  title: "Plan My Week",
 };
 
 export default async function PlanMyWeekPage() {

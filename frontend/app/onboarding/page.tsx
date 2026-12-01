@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { OnboardingFlow } from "@/components/onboarding/OnboardingFlow";
 
 export const metadata: Metadata = {
-  title: "Welcome | PersonnaPress",
+  title: "Welcome",
   robots: { index: false },
 };
 

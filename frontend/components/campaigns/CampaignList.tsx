@@ -33,12 +33,18 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
   const router = useRouter();
   const searchParams = useSearchParams();
   const activeClientId = useClientStore((s) => s.activeClientId);
+  const isInitialized = useClientStore((s) => s.isInitialized);
+  const clientsFailed = useClientStore((s) => s.loadFailed);
   const isMobileDrawerOpen = useUIStore((s) => s.isMobileDrawerOpen);
 
   const status = searchParams.get("status") ?? "";
   const page = parseInt(searchParams.get("page") ?? "1", 10) || 1;
 
-  const { data, isLoading } = useCampaigns({ clientId: activeClientId, status: status || undefined, page });
+  const { data, isLoading: isFetchingFirst, isError } = useCampaigns({ clientId: activeClientId, status: status || undefined, page });
+  // Until the active Client is known the query is disabled, which TanStack Query
+  // does not call loading: without this the empty state shows for a moment.
+  const isLoading = isFetchingFirst || (!activeClientId && !isInitialized);
+  const failed = isError || (clientsFailed && !activeClientId);
   const { data: connectionsData } = usePlatformConnections(activeClientId);
 
   const connectedPlatforms = (connectionsData?.items ?? [])
@@ -105,8 +111,14 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
         </div>
       )}
 
+      {!isLoading && failed && campaigns.length === 0 && (
+        <p role="alert" className="border border-border p-8 text-center text-sm text-ink">
+          Campaigns could not be loaded. Refresh the page to try again.
+        </p>
+      )}
+
       {/* Empty state */}
-      {!isLoading && campaigns.length === 0 && (
+      {!isLoading && !failed && campaigns.length === 0 && (
         <div className="border border-border p-8 md:p-16 text-center">
           <h2 className="font-display text-xl font-bold text-ink mb-2">No campaigns yet.</h2>
           <p className="text-sm text-graphite font-body mb-6">

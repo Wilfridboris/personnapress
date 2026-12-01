@@ -6,12 +6,15 @@ interface ClientStore {
   clients: ClientListItem[];
   activeClientId: string | null;
   isInitialized: boolean;
+  /** The Client list could not be loaded, so "no client" is not known. */
+  loadFailed: boolean;
   planAtLimit: boolean;
   clientLimit: number;
   planTier: string;
   setClients: (clients: ClientListItem[]) => void;
   setActiveClientId: (id: string) => void;
   setInitialized: () => void;
+  setLoadFailed: (failed: boolean) => void;
   setPlanInfo: (planAtLimit: boolean, planTier: string, clientLimit: number) => void;
   addClient: (client: ClientListItem) => void;
   updateClient: (id: string, data: Partial<ClientListItem>) => void;
@@ -25,12 +28,14 @@ export const useClientStore = create<ClientStore>()(
       clients: [],
       activeClientId: null,
       isInitialized: false,
+      loadFailed: false,
       planAtLimit: false,
       clientLimit: 0,
       planTier: "",
       setClients: (clients) => set({ clients }),
       setActiveClientId: (id) => set({ activeClientId: id }),
       setInitialized: () => set({ isInitialized: true }),
+      setLoadFailed: (failed) => set({ loadFailed: failed }),
       setPlanInfo: (planAtLimit, planTier, clientLimit) => set({ planAtLimit, planTier, clientLimit }),
       addClient: (client) =>
         set((state) => ({ clients: [...state.clients, client] })),

@@ -48,11 +48,25 @@ async function getJob(id: string): Promise<Job | null> {
   }
 }
 
+/** For blog_full the blog is the signal that drafting finished; for social_only, the X post. */
+function hasContent(campaign: Campaign): boolean {
+  return campaign.campaign_type === "social_only" ? !!campaign.x_post : !!campaign.blog_html;
+}
+
+/** Any drafted text means drafting finished: social campaigns may have only some platforms. */
+function pageTitle(campaign: Campaign | null): string {
+  if (!campaign || campaign.status === "failed") return "Campaign";
+  const drafted =
+    campaign.blog_html || campaign.x_post || campaign.linkedin_post || campaign.instagram_caption ||
+    campaign.facebook_post || campaign.threads_post;
+  return drafted ? "Campaign Review" : "Generating...";
+}
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
   const campaign = await getCampaign(id);
   return {
-    title: campaign?.blog_html ? "Campaign Review" : "Generating...",
+    title: pageTitle(campaign),
     robots: { index: false },
   };
 }
@@ -74,10 +88,7 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
   const isPublished = campaign.status === "published";
 
   // Show overlay while content hasn't been generated yet.
-  // For blog_full: blog_html is the signal. For social_only: x_post is the signal.
-  const contentReady = campaign.campaign_type === "social_only"
-    ? !!campaign.x_post
-    : !!campaign.blog_html;
+  const contentReady = hasContent(campaign);
   const effectiveJobId = jobId && !contentReady ? jobId : null;
 
   return (

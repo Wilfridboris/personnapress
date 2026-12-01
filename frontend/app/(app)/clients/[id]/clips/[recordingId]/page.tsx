@@ -6,7 +6,7 @@ import { RecordingPage } from "@/components/clipping/library/RecordingPage";
 type Props = { params: Promise<{ id: string; recordingId: string }> };
 
 export const metadata: Metadata = {
-  title: "Recording | Clips | PersonnaPress",
+  title: "Recording | Clips",
   robots: { index: false },
 };
 
