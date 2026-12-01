@@ -324,6 +324,15 @@ describe("openRecording", () => {
     expect(worker.run).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["transcribing", "transcribed", "transcription_failed"] as const)("reopens a recording that is %s without preparing the sound again", async (status) => {
+    const api = fakeApi({ match: vi.fn(async () => ({ recording: recording({ status }), same_name: [] })) });
+    const worker = runner();
+    const result = await openRecording({ file, clientId: "c1", worker, api, fingerprint });
+    expect(result.reopened).toBe(true);
+    expect(api.create).not.toHaveBeenCalled();
+    expect(worker.run).toHaveBeenCalledTimes(1);
+  });
+
   it("resumes an unfinished recording found by fingerprint", async () => {
     const api = fakeApi({ match: vi.fn(async () => ({ recording: recording({ status: "audio_uploading" }), same_name: [] })) });
     const result = await openRecording({ file, clientId: "c1", worker: runner(), api, fingerprint, put: async () => {} });

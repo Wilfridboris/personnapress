@@ -53,7 +53,7 @@ const words: CaptionWordInput[] = [
 function layoutFor(style: CaptionStyleId) {
   return layoutCaptions({
     words,
-    captions: { ...defaultCaptions(), style },
+    captions: { ...defaultCaptions(), uppercase: false, style },
     timeline: buildClipTimeline({ start: 0, end: 5 }),
     output: { width: 1080, height: 1920 },
     aspect: "9:16",

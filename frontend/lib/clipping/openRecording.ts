@@ -5,8 +5,8 @@
  * the worker, decide per file whether it can be opened, match the
  * fingerprint against this Client's recordings, create a row from metadata
  * only when there is no match, then extract the audio in the worker and
- * upload the parts. A recording whose audio is already ready is reopened
- * without extracting again. The video itself never leaves the browser.
+ * upload the parts. A recording whose audio is already prepared, or that is
+ * already transcribed, is reopened without extracting again. The video itself never leaves the browser.
  *
  * Cancel (the signal) stops the worker step or the upload at once; an upload
  * already started is then abandoned on the server so nothing stays
@@ -61,6 +61,17 @@ export interface OpenRecordingOptions {
   fingerprint?: (file: Blob) => Promise<string>;
   put?: PutBlob;
 }
+
+/**
+ * Statuses whose sound is already on the server (or already transcribed): the
+ * file reopens as it is, and the server refuses a second upload.
+ */
+const SOUND_PREPARED: ReadonlySet<SourceRecording["status"]> = new Set([
+  "audio_ready",
+  "transcribing",
+  "transcribed",
+  "transcription_failed",
+]);
 
 /** The server keeps names up to 255 characters; keep the extension when shortening. */
 export function recordingFileName(name: string): string {
@@ -128,7 +139,7 @@ export async function openRecording(options: OpenRecordingOptions): Promise<Open
     });
   }
   const usageNotice = recording.usage_notice ?? null;
-  if (recording.status === "audio_ready") {
+  if (SOUND_PREPARED.has(recording.status)) {
     onStage?.({ stage: "done" });
     return { recording, probe, reopened, notice, usageNotice };
   }

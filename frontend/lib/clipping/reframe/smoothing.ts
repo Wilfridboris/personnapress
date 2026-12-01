@@ -58,6 +58,13 @@ export const MIN_FACE_SCORE = 0.5;
 export const MIN_FACE_AREA = 0.002;
 /** Faces whose centres are closer than this (source widths) are the same person. */
 const SAME_PERSON_DISTANCE = 0.1;
+/**
+ * A person seen in fewer than this share of the frames with faces, at less than
+ * this mean confidence, is taken for a false detection (a shape in a game, a
+ * poster, a screen) and never followed. The best supported person always stays.
+ */
+const STRAY_MAX_SHARE = 0.2;
+const STRAY_MAX_SCORE = 0.7;
 
 export const DEFAULT_SAMPLE_RATE = 3;
 export const MAX_REFRAME_SAMPLES = 360;
@@ -111,10 +118,12 @@ export interface PrimarySubjects {
  * position; each person's weight is the sum of face area times confidence
  * over the clip, so the dominant person (largest and most present) wins. Per
  * sample the score is area x confidence x centrality x (0.5 + the person's
- * share), with a bonus for staying on the previous subject.
+ * share), with a bonus for staying on the previous subject. Stray low
+ * confidence detections are left out, so the camera holds instead of leaving
+ * the speaker in the moments their face is not found.
  */
 export function choosePrimarySubjects(samples: readonly FaceSample[]): PrimarySubjects {
-  const people: { cx: number; weight: number; samples: number }[] = [];
+  const people: { cx: number; weight: number; samples: number; scoreSum: number; detections: number }[] = [];
   const personOf = (cx: number) => {
     let best = -1;
     let bestDistance = SAME_PERSON_DISTANCE;
@@ -128,7 +137,6 @@ export function choosePrimarySubjects(samples: readonly FaceSample[]): PrimarySu
     return best;
   };
   let withFaces = 0;
-  let together = 0;
   for (const s of samples) {
     const faces = (s.faces ?? []).filter(usable);
     if (faces.length > 0) withFaces += 1;
@@ -137,18 +145,32 @@ export function choosePrimarySubjects(samples: readonly FaceSample[]): PrimarySu
       const weight = f.width * f.height * f.score;
       let i = personOf(f.cx);
       if (i < 0) {
-        people.push({ cx: f.cx, weight: 0, samples: 0 });
+        people.push({ cx: f.cx, weight: 0, samples: 0, scoreSum: 0, detections: 0 });
         i = people.length - 1;
       }
       const p = people[i];
       p.cx = (p.cx * p.weight + f.cx * weight) / (p.weight + weight || 1);
       p.weight += weight;
+      p.scoreSum += f.score;
+      p.detections += 1;
       if (!seen.has(i)) p.samples += 1;
       seen.add(i);
     }
+  }
+  // Support is how often and how surely a person is seen; size alone is not
+  // evidence (one large false detection would outweigh a small real face).
+  const top = people.reduce((best, p, i) => (p.scoreSum > (people[best]?.scoreSum ?? -1) ? i : best), 0);
+  const isStray = (i: number) =>
+    i !== top &&
+    people[i].samples < withFaces * STRAY_MAX_SHARE &&
+    people[i].scoreSum / people[i].detections < STRAY_MAX_SCORE;
+  const followed = people.map((_, i) => !isStray(i));
+  let together = 0;
+  for (const s of samples) {
+    const seen = new Set((s.faces ?? []).filter(usable).map((f) => personOf(f.cx)).filter((i) => i >= 0 && followed[i]));
     if (seen.size >= 2) together += 1;
   }
-  const totalWeight = people.reduce((sum, p) => sum + p.weight, 0);
+  const totalWeight = people.reduce((sum, p, i) => sum + (followed[i] ? p.weight : 0), 0);
   if (withFaces === 0 || totalWeight <= 0) {
     return { centres: samples.map(() => null), people: "none" };
   }
@@ -163,6 +185,7 @@ export function choosePrimarySubjects(samples: readonly FaceSample[]): PrimarySu
     let bestScore = -Infinity;
     for (const f of faces) {
       const i = personOf(f.cx);
+      if (i >= 0 && !followed[i]) continue;
       const share = i >= 0 ? people[i].weight / totalWeight : 0;
       const centrality = 1 - 0.5 * Math.min(1, Math.abs(f.cx - 0.5) * 2);
       const stay = previous !== null && Math.abs(f.cx - previous) <= SAME_PERSON_DISTANCE ? 1.5 : 1;

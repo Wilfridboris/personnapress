@@ -131,6 +131,33 @@ describe("primary subject", () => {
     expect(two.people).toBe("multiple");
     expect(two.centres.every((c) => c === 0.25)).toBe(true);
   });
+
+  it("holds instead of following a rare, unsure, large detection (a game, a poster)", () => {
+    const samples: FaceSample[] = Array.from({ length: 20 }, (_, i) => at([face(0.86, 0.2, 0.75)], i));
+    samples[5] = at([face(0.86, 0.2, 0.8), face(0.48, 0.35, 0.6)], 5);
+    samples[6] = at([face(0.48, 0.35, 0.55)], 6);
+    samples[7] = at([face(0.22, 0.6, 0.55)], 7);
+    const r = choosePrimarySubjects(samples);
+    expect(r.people).toBe("single");
+    expect(r.centres[5]).toBe(0.86);
+    expect(r.centres.slice(6, 8)).toEqual([null, null]);
+    expect(r.centres.filter((c) => c === 0.86)).toHaveLength(18);
+  });
+
+  it("still follows a second person who is seen clearly, or often", () => {
+    const clear: FaceSample[] = Array.from({ length: 20 }, (_, i) => at([face(0.2)], i));
+    clear[9] = at([face(0.8, 0.15, 0.95)], 9);
+    expect(choosePrimarySubjects(clear).centres[9]).toBe(0.8);
+    const often: FaceSample[] = Array.from({ length: 20 }, (_, i) =>
+      at([i % 2 ? face(0.2) : face(0.8, 0.15, 0.6)], i),
+    );
+    expect(choosePrimarySubjects(often).centres[0]).toBe(0.8);
+  });
+
+  it("keeps an only person whose every detection is unsure", () => {
+    const r = choosePrimarySubjects([at([face(0.3, 0.2, 0.55)], 0), at([], 1), at([face(0.31, 0.2, 0.52)], 2)]);
+    expect(r.centres).toEqual([0.3, null, 0.31]);
+  });
 });
 
 describe("camera smoothing", () => {

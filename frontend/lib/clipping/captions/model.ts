@@ -48,7 +48,8 @@ export function defaultCaptions(): ClipCaptions {
     style: "bold_outline",
     position: "bottom",
     size: "medium",
-    uppercase: false,
+    // The default style is described as capitals.
+    uppercase: true,
     corrections: {},
   };
 }

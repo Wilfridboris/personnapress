@@ -117,7 +117,7 @@ describe("CaptionControl", () => {
     expect(toggle).toHaveAttribute("aria-checked", "false");
     fireEvent.click(toggle);
     await waitFor(() => expect(saved).toHaveLength(1));
-    expect(saved[0]).toEqual({ v: 1, enabled: true, style: "bold_outline", position: "bottom", size: "medium", uppercase: false, corrections: {} });
+    expect(saved[0]).toEqual({ v: 1, enabled: true, style: "bold_outline", position: "bottom", size: "medium", uppercase: true, corrections: {} });
     expect(onClipChange).toHaveBeenCalled();
     expect(await screen.findByText("Captions saved.")).toHaveAttribute("aria-live", "polite");
   });
