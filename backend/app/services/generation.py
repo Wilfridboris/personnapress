@@ -20,6 +20,7 @@ from sqlmodel import select
 from app.core.config import settings
 from app.db.repositories import generation_logs as generation_logs_repo
 from app.db.repositories.campaign_posts import (
+    leg_awaits_draft,
     list_campaign_posts_for_campaign,
     update_campaign_post_content_if_empty,
 )
@@ -808,6 +809,16 @@ async def run_format_generation(job_id: uuid.UUID, db: AsyncSession) -> None:
                 commit=False,
             )
             if written == 0:
+                # Only a leg that was really switched, removed or filled meanwhile
+                # may be skipped: an empty leg still waiting for this draft means
+                # the write failed, and the job must not report success.
+                if await leg_awaits_draft(
+                    db,
+                    campaign_id=campaign.id,
+                    platform=leg.platform,
+                    post_format=leg.post_format.value,
+                ):
+                    raise RuntimeError(f"draft was not saved for {leg.platform}/{leg.post_format.value}")
                 logger.info(
                     "run_format_generation: leg %s/%s superseded before write "
                     "(format switched or already drafted), skipping",

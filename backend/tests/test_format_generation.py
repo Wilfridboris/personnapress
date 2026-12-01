@@ -323,6 +323,7 @@ async def test_run_format_generation_validation_failure_fails_job_no_write(mock_
 
 
 @pytest.mark.asyncio
+@patch("app.services.generation.leg_awaits_draft", new=AsyncMock(return_value=False))
 @patch("app.services.generation.update_campaign_post_content_if_empty", new_callable=AsyncMock)
 @patch("app.services.generation.list_campaign_posts_for_campaign")
 @patch("app.services.generation._llm")
@@ -347,6 +348,33 @@ async def test_run_format_generation_superseded_leg_writes_nothing_and_completes
     mock_update.assert_awaited_once()  # attempted, but guarded by the WHERE clause
     assert job.status == "complete"
     assert job.error_details is None
+
+
+@pytest.mark.asyncio
+@patch("app.services.generation.leg_awaits_draft", new=AsyncMock(return_value=True))
+@patch("app.services.generation.update_campaign_post_content_if_empty", new_callable=AsyncMock)
+@patch("app.services.generation.list_campaign_posts_for_campaign")
+@patch("app.services.generation._llm")
+async def test_run_format_generation_fails_when_the_draft_was_not_saved(mock_llm, mock_list, mock_update):
+    """0 rows written while the leg still waits for a draft is a failure, not success."""
+    from app.services.generation import run_format_generation
+
+    campaign = _make_campaign()
+    client = _make_client(bvp=_BVP)
+    job = _make_job(campaign.id)
+    db = _make_db(job, campaign, client)
+
+    leg = _make_leg("x", PostFormat.thread, content={})
+    mock_list.return_value = [leg]
+    mock_update.return_value = 0  # leg superseded before the write landed
+    mock_llm.generate_thread = AsyncMock(return_value={"posts": [{"text": "Hook."}]})
+
+    await run_format_generation(job.id, db)
+
+    mock_update.assert_awaited_once()  # attempted, but guarded by the WHERE clause
+    assert job.status == "failed"
+    assert job.error_details
+
 
 
 # ---------------------------------------------------------------------------

@@ -156,6 +156,28 @@ async def update_campaign_post_content_if_empty(
         raise
 
 
+async def leg_awaits_draft(
+    session: AsyncSession,
+    *,
+    campaign_id: uuid.UUID,
+    platform: str,
+    post_format: str,
+) -> bool:
+    """True when the leg exists with this format and its content is still empty.
+
+    Reads the column, not the session's object, so the answer is the stored state.
+    """
+    result = await session.execute(
+        sa.select(CampaignPost.content).where(
+            CampaignPost.campaign_id == campaign_id,
+            CampaignPost.platform == platform,
+            CampaignPost.post_format == post_format,
+        )
+    )
+    row = result.first()
+    return row is not None and not row[0]
+
+
 async def get_campaign_post(
     session: AsyncSession,
     campaign_id: uuid.UUID,
