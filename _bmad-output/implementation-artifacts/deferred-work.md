@@ -1808,3 +1808,20 @@ Decisions and API surface are in `epic-31-context.md` (Decisions and API Surface
 - A continuation error count lives in the leg's continuation record, which the engine rewrites after every slice; an error raised after the engine saved a fresh record restarts the count. Reason: dispatcher-level errors (the ones counted) happen before the engine writes.
 - Format switch with only legacy progress records (no `posted` flag) keeps every step whose name contains "publish" or "post". Reason: conservative, a kept record can only stop a second post.
 - P1 shared publisher template (beyond the in-flight helper), moving the Epic 28 inline waits onto `processing_wait`, and live verification stay deferred as the retro recorded.
+
+## Story 31.12: Clips library, navigation, and feature page
+
+Deferred from the Story 31.12 build, browser check and review. Decisions are in `epic-31-context.md` (Decisions and API Surface, Story 31.12).
+
+- Resolved here: the 31.7 item about the unsupported capability message not being announced by a live region (the gate keeps one live region mounted).
+- Still deferred: a delete-clip route and action (31.5 item: discarded clips count toward `MAX_CLIPS_PER_RECORDING`). Not small: route, export object and Campaign link rules, list UI and tests. Severity low; revisit when a user reaches the cap.
+- Still deferred: cancelling an active suggestion run from the Clips area (31.4 item). The run is bounded at 10 minutes. Severity low.
+- The browser check used a harness with fake APIs (the worktree has no backend configuration that runs without live services): the real server flow (audio part upload, transcription, suggestions, export upload and confirm, Campaign create) has not been walked end to end in a browser by a signed-in user. Severity medium; walk it on staging before release.
+- Face tracking was checked only on a generated test pattern without faces (`no_faces`); detection on a real face in a production build is unverified (no licensed face video at hand). Severity medium.
+- Gap skipping in the preview jumped about 140 ms after the piece end inside the desktop app pane (animation frames are throttled there); in a normal tab it is about one frame, as documented in 31.5.
+- In the production check the worker's own requests for the MediaPipe WASM and model were inferred from the detector loading, not observed one by one.
+- The library is not paginated (the server returns the newest 100 recordings). Severity low.
+- Review (31.12): selected recording files stay in the tab's memory (`sessionFiles`) until a reload, also after signing out or switching Client. They are the user's own local files in their own browser, and another account cannot reach them (recording ids are tenant scoped), but clearing the map on sign-out would be tidier. Severity low.
+- Review (31.12): the library lists clip counts per recording, not each clip; individual clips with their status are listed on the recording page (desktop editor). On a phone only the counts and the transcript are visible. Revisit if users ask for a read-only clip list on phones. Severity low.
+- Review (31.12): the feature page JSON-LD offer is price 0 with the 14-day trial, as on the other feature pages; an `AggregateOffer` with the plan range would be more exact across all of them. Severity low.
+

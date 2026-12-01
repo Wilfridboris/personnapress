@@ -33,5 +33,6 @@ export const OPEN_CLIENT_SHEET_SELECTOR = '[data-client-sheet="open"]';
  * Clips since Story 31.12). The Clients entry is not marked current on them.
  */
 export function clientSectionHrefs(clientId: string): { connections: string; clips: string } {
-  return { connections: `/clients/${clientId}/connections`, clips: `/clients/${clientId}/clips` };
+  const base = `/clients/${encodeURIComponent(clientId)}`;
+  return { connections: `${base}/connections`, clips: `${base}/clips` };
 }

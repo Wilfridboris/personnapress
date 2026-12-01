@@ -171,9 +171,12 @@ describe("library words", () => {
 
   it("counts clips by status and formats lengths", () => {
     expect(clipCountsLine({ suggested: 3, accepted: 1, exported: 1, in_campaign: 1 })).toBe(
-      "3 suggested, 1 accepted, 1 exported, 1 in a Campaign",
+      "4 clips (3 suggested, 1 accepted). 1 exported, 1 in a Campaign.",
     );
-    expect(clipCountsLine({ suggested: 0, accepted: 0, exported: 0, in_campaign: 2 })).toBe("2 in Campaigns");
+    expect(clipCountsLine({ suggested: 0, accepted: 2, exported: 2, in_campaign: 2 })).toBe(
+      "2 clips (2 accepted). 2 exported, 2 in Campaigns.",
+    );
+    expect(clipCountsLine({ suggested: 1, accepted: 0, exported: 0, in_campaign: 0 })).toBe("1 clip (1 suggested).");
     expect(clipCountsLine(null)).toBe("No clips yet");
     expect(formatRecordingDuration(3909)).toBe("1:05:09");
     expect(formatRecordingDuration(249)).toBe("4:09");
@@ -198,7 +201,7 @@ describe("ClipsLibrary", () => {
     expect(screen.getByText("Loading recordings.")).toBeTruthy();
     const item = await screen.findByRole("listitem", { name: /Episode 12 pricing/ });
     expect(within(item).getByText("Transcribed")).toBeTruthy();
-    expect(within(item).getByText("3 suggested, 1 accepted, 1 exported, 1 in a Campaign")).toBeTruthy();
+    expect(within(item).getByText("4 clips (3 suggested, 1 accepted). 1 exported, 1 in a Campaign.")).toBeTruthy();
     expect(within(item).getByText(/1:05:09 · Added 30 November 2026/)).toBeTruthy();
     expect(within(item).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/clients/c1/clips/r1");
     expect(await screen.findByText("Acme")).toBeTruthy();
@@ -236,6 +239,20 @@ describe("ClipsLibrary", () => {
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("c1", "r1"));
     expect(await screen.findByText("No recordings yet.")).toBeTruthy();
     expect(getSessionFile("r1")).toBeNull();
+    // Focus stays in the list and the deletion is announced.
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Recordings" }));
+    expect(screen.getByText("Episode 12 pricing.mp4 deleted.")).toBeTruthy();
+  });
+
+  it("treats a recording already deleted elsewhere as deleted, and keeps the list on a failed refresh", async () => {
+    const api = fakeApi({ remove: vi.fn().mockRejectedValue(new APIError("gone", "NOT_FOUND", 404)) });
+    wrap(<ClipsLibrary {...props} api={api} />);
+    const item = await screen.findByRole("listitem", { name: /Episode 12 pricing/ });
+    fireEvent.click(within(item).getByRole("button", { name: /Delete/ }));
+    (api.list as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("offline"));
+    fireEvent.click(within(item).getByRole("button", { name: "Delete recording" }));
+    expect(await screen.findByText("No recordings yet.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the opened file in memory and goes to the recording page", async () => {
@@ -304,6 +321,11 @@ describe("RecordingPage", () => {
   });
 
   it("says plainly when the recording is missing or cannot be loaded", async () => {
+    const malformed = fakeApi({ get: vi.fn().mockRejectedValue(new APIError("bad", "VALIDATION_ERROR", 422)) });
+    const first = wrap(<RecordingPage {...props} retries={2} api={malformed} />);
+    expect(await screen.findByRole("heading", { name: "This recording was not found" })).toBeTruthy();
+    expect(malformed.get).toHaveBeenCalledTimes(1);
+    first.unmount();
     const missing = fakeApi({ get: vi.fn().mockRejectedValue(new APIError("nf", "NOT_FOUND", 404)) });
     const { unmount } = wrap(<RecordingPage {...props} api={missing} />);
     expect(await screen.findByRole("heading", { name: "This recording was not found" })).toBeTruthy();
@@ -313,6 +335,12 @@ describe("RecordingPage", () => {
     wrap(<RecordingPage {...props} api={offline} />);
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("studio")).toBeTruthy();
+  });
+
+  it("names the tab after the recording", async () => {
+    wrap(<RecordingPage {...props} api={fakeApi()} />);
+    await screen.findByTestId("studio");
+    expect(document.title).toBe("Episode 12 pricing.mp4 | Clips | PersonnaPress");
   });
 
   it("a different file opened from the page goes to its own recording", async () => {

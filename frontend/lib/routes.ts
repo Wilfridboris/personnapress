@@ -17,6 +17,12 @@ export function campaignHref(campaignId: string, jobId?: string | null): string 
  */
 export const CLIPS_ROUTES_AVAILABLE = true;
 
+/** The Clips library of a Client (Story 31.12), or null when the Clips area is turned off. */
+export function clipsLibraryHref(clientId: string, available: boolean = CLIPS_ROUTES_AVAILABLE): string | null {
+  if (!available) return null;
+  return `/clients/${encodeURIComponent(clientId)}/clips`;
+}
+
 /** A recording in the Clips area, or null while that page does not exist. */
 export function clipsRecordingHref(
   clientId: string,

@@ -439,3 +439,40 @@ describe("ClipReviewWorkspace", () => {
     await screen.findByText("Export slot for w40 w41");
   });
 });
+
+describe("ReviewTranscript scroll on clip change (Story 31.12)", () => {
+  it("scrolls only the transcript box to the clip's first word, never the page", () => {
+    const pageScroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = pageScroll;
+    const rects = new Map<Element, number>();
+    const getRect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const top = rects.get(this) ?? 0;
+      return { top, bottom: top + 20, left: 0, right: 0, width: 0, height: 20, x: 0, y: top, toJSON: () => ({}) };
+    });
+    try {
+      const { container, rerender } = render(
+        <ReviewTranscript words={WORDS} segments={[]} selectedClip={clip({ id: "a", start_seconds: 1 })} onSetRange={vi.fn()} onCreate={vi.fn()} />,
+      );
+      const box = container.querySelector("[data-transcript-scroll]") as HTMLElement;
+      expect(box).toBeTruthy();
+      Object.defineProperty(box, "clientHeight", { value: 300, configurable: true });
+      rects.set(box, 100);
+      // Word 200 (100 s) sits 2,000 px down the box: out of view.
+      const word = container.querySelector(`[data-transcript-scroll] [id$="-200"], [data-transcript-scroll] [id*="200"]`) as HTMLElement;
+      rects.set(word, 2100);
+      Object.defineProperty(word, "offsetHeight", { value: 20, configurable: true });
+      rerender(<ReviewTranscript words={WORDS} segments={[]} selectedClip={clip({ id: "b", start_seconds: 100 })} onSetRange={vi.fn()} onCreate={vi.fn()} />);
+      expect(box.scrollTop).toBe(2000 - 100);
+      expect(pageScroll).not.toHaveBeenCalled();
+      // Already visible: left alone.
+      box.scrollTop = 1950;
+      rects.set(word, 2100 - 1950 + 1950 - 1950 + 150);
+      rerender(<ReviewTranscript words={WORDS} segments={[]} selectedClip={clip({ id: "c", start_seconds: 100 })} onSetRange={vi.fn()} onCreate={vi.fn()} />);
+      expect(box.scrollTop).toBe(1950);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+      getRect.mockRestore();
+    }
+  });
+});

@@ -103,7 +103,8 @@ export function ClippingCapabilityGate({
       </>
     );
   }
-  const { support } = state as { phase: "done"; support: Exclude<ClippingSupport, { status: "unsupported" }> };
+  if (state.phase !== "done" || state.support.status === "unsupported") return <>{live}</>;
+  const support = state.support;
   return (
     <>
       {live}

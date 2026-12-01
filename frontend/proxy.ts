@@ -23,6 +23,7 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/headless-blog-api") ||
     pathname.startsWith("/github-publisher") ||
     pathname.startsWith("/brand-voice-generator") ||
+    pathname.startsWith("/ai-video-clip-maker") ||
     pathname.startsWith("/best-ai-blog-writers") ||
     pathname.startsWith("/jasper-alternatives") ||
     pathname.startsWith("/copy-ai-alternatives") ||

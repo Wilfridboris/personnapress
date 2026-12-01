@@ -323,6 +323,9 @@ def test_create_request_refuses_extra_fields():
 
     with pytest.raises(ValidationError):
         ClipCampaignCreateRequest(platforms=["x"], legs=[])
+    with pytest.raises(ValidationError):
+        ClipCampaignCreateRequest(platforms=["myspace"])
+    assert ClipCampaignCreateRequest(platforms=["x", "threads"]).platforms == ["x", "threads"]
 
 
 async def test_retry_counts_only_the_chosen_platforms(owner, db):
@@ -337,3 +340,14 @@ async def test_retry_counts_only_the_chosen_platforms(owner, db):
         with pytest.raises(HTTPException) as exc:
             await retry_clip_copy(campaign.id, BackgroundTasks(), _user(user_id), db)
     assert exc.value.detail["error"]["code"] == "NOTHING_TO_DRAFT"
+
+
+def test_create_route_reads_platforms_from_the_top_level_json_body():
+    # The browser sends {"platforms": [...]}; a single, non-embedded optional body model reads it as is.
+    from app.routers.clips import router
+
+    route = next(r for r in router.routes if getattr(r, "path", "").endswith("/clips/{clip_id}/campaign") and "POST" in r.methods)
+    params = route.dependant.body_params
+    assert [p.name for p in params] == ["body"]
+    assert not getattr(params[0].field_info, "embed", False)
+    assert params[0].field_info.default is None

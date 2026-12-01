@@ -748,5 +748,19 @@ async def test_clip_counts_query_is_client_scoped_and_skips_discarded():
     out = await clip_counts_by_recording(session, uuid.uuid4(), [rid])
     assert out == {rid: {"suggested": 2, "accepted": 1, "exported": 1, "in_campaign": 0}}
     sql = str(session.execute.await_args.args[0].compile(dialect=postgresql.dialect()))
-    assert "clips.client_id" in sql and "GROUP BY clips.recording_id" in sql and "FILTER" in sql
+    assert "clips.client_id" in sql and "GROUP BY clips.recording_id" in sql
+    # Four counters, each filtered to live (not discarded) clips plus its own condition, in key order.
+    filters = sql.split("FILTER (WHERE ")[1:]
+    assert len(filters) == 4
+    assert all("clips.status != %(status_" in f for f in filters)
+    compiled = session.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+    params = compiled.params
+    def cond(f):
+        return f.split(" AND ", 1)[1].split(")")[0]
+    conds = [cond(f) for f in filters]
+    assert params[conds[0].split("%(")[1]] == "suggested"
+    assert params[conds[1].split("%(")[1]] == "accepted"
+    assert "export_state" in conds[2] and params[conds[2].split("%(")[1]] == "exported"
+    assert "campaign_id IS NOT NULL" in conds[3]
+    assert "discarded" in params.values()
     assert await clip_counts_by_recording(AsyncMock(), uuid.uuid4(), []) == {}

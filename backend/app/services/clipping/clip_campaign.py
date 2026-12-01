@@ -223,6 +223,8 @@ def apply_selection(plan: PlatformPlan, chosen: Optional[list[str]]) -> Platform
     in favour of an ordinary social Campaign.
     """
     if chosen is None:
+        if not plan.selected:
+            raise ClipCampaignRefused("NO_VIDEO_PLATFORM", NO_VIDEO_PLATFORM)
         chosen = [p["platform"] for p in plan.selected]
     wanted = list(dict.fromkeys(chosen))
     if not wanted:

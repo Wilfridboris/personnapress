@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clapperboard, FileVideo, Trash2 } from "lucide-react";
-import { clientsApi } from "@/lib/api";
+import { APIError, clientsApi } from "@/lib/api";
 import { recordingsApi as defaultRecordingsApi, type RecordingsApi, type SourceRecording } from "@/lib/clipping/recordingsApi";
 import type { ClippingUsageApi } from "@/lib/clipping/usageApi";
 import type { OpenRecordingResult } from "@/lib/clipping/openRecording";
@@ -62,6 +62,8 @@ export function ClipsLibrary({
   const queryClient = useQueryClient();
   const listHeadingId = useId();
   const [usageKey, setUsageKey] = useState(0);
+  const [announcement, setAnnouncement] = useState("");
+  const listHeadingRef = useRef<HTMLHeadingElement>(null);
   const clientQuery = useQuery({
     queryKey: ["client", clientId],
     queryFn: () => loadClient(clientId),
@@ -85,9 +87,8 @@ export function ClipsLibrary({
   const recordings = query.data?.items ?? [];
 
   return (
-    // On a phone the list comes before opening a file (the editor is desktop only, D-5).
-    <div className="flex min-w-0 flex-col gap-10">
-      <header className="order-1 min-w-0">
+    <div className="min-w-0 space-y-10">
+      <header className="min-w-0">
         <p className="font-mono text-xs uppercase tracking-widest text-graphite">
           {clientName ? <span className="break-words">{clientName}</span> : "Client"}
         </p>
@@ -100,7 +101,7 @@ export function ClipsLibrary({
         </p>
       </header>
 
-      <div className="order-3 grid min-w-0 gap-8 md:order-2 lg:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="min-w-0">
           <ClippingCapabilityGate detect={detect}>
             {() => (
@@ -120,16 +121,24 @@ export function ClipsLibrary({
         </div>
       </div>
 
-      <section aria-labelledby={listHeadingId} className="order-2 min-w-0 md:order-3">
-        <h2 id={listHeadingId} className="text-xl font-semibold tracking-tight text-ink">
+      <section aria-labelledby={listHeadingId} className="min-w-0">
+        <h2
+          id={listHeadingId}
+          ref={listHeadingRef}
+          tabIndex={-1}
+          className="text-xl font-semibold tracking-tight text-ink focus-visible:outline-none"
+        >
           Recordings
         </h2>
+        <p role="status" aria-live="polite" className="sr-only">
+          {announcement}
+        </p>
         <div className="mt-4">
           {query.isPending ? (
             <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
               Loading recordings.
             </p>
-          ) : query.isError ? (
+          ) : query.isError && !query.data ? (
             <div role="alert" className="border-[1.5px] border-ink bg-white p-4">
               <p className="text-sm text-ink">The recordings could not be loaded. Check your connection and try again.</p>
               <button type="button" className={`${BUTTON} mt-3 bg-white hover:bg-[#FFF1B8]`} onClick={() => void query.refetch()}>
@@ -145,6 +154,12 @@ export function ClipsLibrary({
               </p>
             </div>
           ) : (
+            <>
+            {query.isError && (
+              <p role="status" className="mb-4 border-[1.5px] border-ink bg-[#FFF1B8] px-3 py-2 text-sm text-ink">
+                The list could not be refreshed. It may be out of date.
+              </p>
+            )}
             <ul className="grid min-w-0 gap-4" aria-busy={query.isFetching || undefined}>
               {recordings.map((recording) => (
                 <RecordingRow
@@ -153,6 +168,9 @@ export function ClipsLibrary({
                   recording={recording}
                   api={api}
                   onDeleted={() => {
+                    // The focused row is gone: keep keyboard users in the list and say what happened.
+                    setAnnouncement(`${recording.file_name} deleted.`);
+                    listHeadingRef.current?.focus();
                     clearSessionFile(recording.id);
                     queryClient.setQueryData<{ items: SourceRecording[] }>(recordingsQueryKey(clientId), (old) =>
                       old ? { items: old.items.filter((r) => r.id !== recording.id) } : old,
@@ -162,6 +180,7 @@ export function ClipsLibrary({
                 />
               ))}
             </ul>
+            </>
           )}
         </div>
       </section>
@@ -207,7 +226,12 @@ function RecordingRow({
     try {
       await api.remove(clientId, recording.id);
       onDeleted();
-    } catch {
+    } catch (err) {
+      if (err instanceof APIError && err.status === 404) {
+        // Already deleted elsewhere: the outcome the user asked for.
+        onDeleted();
+        return;
+      }
       setError("The recording could not be deleted. Try again.");
       setDeleting(false);
     }

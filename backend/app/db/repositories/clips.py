@@ -80,6 +80,10 @@ async def count_clips(
     return int(result.scalar() or 0)
 
 
+#: ``clips.export_state`` of a finished export (``clip_export.STATE_EXPORTED``;
+#: repeated here because the service imports this module).
+EXPORT_STATE_EXPORTED = "exported"
+
 #: Keys of ``clip_counts_by_recording`` (Story 31.12 library). Discarded clips are not counted.
 CLIP_COUNT_KEYS = ("suggested", "accepted", "exported", "in_campaign")
 
@@ -108,7 +112,7 @@ async def clip_counts_by_recording(
             Clip.recording_id,
             _count(Clip.status == ClipStatus.suggested.value),
             _count(Clip.status == ClipStatus.accepted.value),
-            _count(Clip.export_state == "exported"),
+            _count(Clip.export_state == EXPORT_STATE_EXPORTED),
             _count(Clip.campaign_id.is_not(None)),
         )
         .where(Clip.client_id == client_id, Clip.recording_id.in_(list(recording_ids)))

@@ -66,7 +66,7 @@ export function recordingStatusText(recording: Pick<SourceRecording, "status" | 
       };
     case "audio_expired":
       return {
-        label: "Prepared sound deleted",
+        label: "Audio deleted",
         detail: "The sound is kept for 72 hours before transcription. Open the file again to prepare it.",
         tone: "problem",
       };
@@ -79,15 +79,23 @@ export function recordingStatusText(recording: Pick<SourceRecording, "status" | 
 
 const EMPTY_COUNTS: RecordingClipCounts = { suggested: 0, accepted: 0, exported: 0, in_campaign: 0 };
 
-/** "3 suggested, 1 accepted, 1 exported, 1 in a Campaign", or "No clips yet". */
+/**
+ * "4 clips (3 suggested, 1 accepted). 1 exported, 1 in a Campaign.", or "No clips yet".
+ * Suggested and accepted split the clips; exported and in a Campaign are facts
+ * about some of those clips, so they are not added to the total.
+ */
 export function clipCountsLine(counts: RecordingClipCounts | null | undefined): string {
   const c = counts ?? EMPTY_COUNTS;
-  const parts: string[] = [];
-  if (c.suggested) parts.push(`${c.suggested} suggested`);
-  if (c.accepted) parts.push(`${c.accepted} accepted`);
-  if (c.exported) parts.push(`${c.exported} exported`);
-  if (c.in_campaign) parts.push(`${c.in_campaign} in ${c.in_campaign === 1 ? "a Campaign" : "Campaigns"}`);
-  return parts.length ? parts.join(", ") : "No clips yet";
+  const total = c.suggested + c.accepted;
+  if (!total) return "No clips yet";
+  const split: string[] = [];
+  if (c.suggested) split.push(`${c.suggested} suggested`);
+  if (c.accepted) split.push(`${c.accepted} accepted`);
+  const facts: string[] = [];
+  if (c.exported) facts.push(`${c.exported} exported`);
+  if (c.in_campaign) facts.push(`${c.in_campaign} in ${c.in_campaign === 1 ? "a Campaign" : "Campaigns"}`);
+  const head = `${total} ${total === 1 ? "clip" : "clips"} (${split.join(", ")}).`;
+  return facts.length ? `${head} ${facts.join(", ")}.` : head;
 }
 
 /** "1:05:09" or "4:09" for a recording length. */
@@ -105,9 +113,4 @@ export function formatCreatedDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-}
-
-/** The Clips library of a Client. */
-export function clipsLibraryHref(clientId: string): string {
-  return `/clients/${encodeURIComponent(clientId)}/clips`;
 }

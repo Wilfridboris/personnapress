@@ -437,3 +437,17 @@ async def test_create_records_the_chosen_platforms_on_the_origin(linkedin_has_no
     assert result.campaign.origin["platforms"] == ["instagram", "linkedin"]
     # Legs only for the video platforms; a text-only platform gets its column, not a leg.
     assert {c.kwargs["platform"] for c in set_format.await_args_list} == {"instagram"}
+
+
+def test_no_body_and_no_video_platform_keeps_the_no_video_refusal(linkedin_has_no_video):
+    with pytest.raises(ClipCampaignRefused) as exc:
+        cc.apply_selection(cc.plan_platforms(["linkedin"], FACTS), None)
+    assert exc.value.code == "NO_VIDEO_PLATFORM" and exc.value.status == 409
+    assert exc.value.message == cc.NO_VIDEO_PLATFORM
+
+
+def test_export_state_constant_matches_the_export_service():
+    from app.db.repositories.clips import EXPORT_STATE_EXPORTED
+    from app.services.clipping import clip_export
+
+    assert EXPORT_STATE_EXPORTED == clip_export.STATE_EXPORTED

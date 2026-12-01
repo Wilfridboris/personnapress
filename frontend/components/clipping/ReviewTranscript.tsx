@@ -94,6 +94,8 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
       if (top < box.scrollTop || top > box.scrollTop + box.clientHeight - el.offsetHeight) {
         box.scrollTop = Math.max(0, top - box.clientHeight / 3);
       }
+    } else {
+      el?.scrollIntoView?.({ block: "nearest" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clipId]);

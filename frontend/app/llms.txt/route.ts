@@ -22,6 +22,7 @@ PersonnaPress is built for SaaS founders, business coaches, and marketing agenci
 ## Product
 
 - [Brand Voice Generator](${BASE_URL}/brand-voice-generator): Extracts your brand voice from existing content and applies it to every blog post and social update automatically.
+- [AI Video Clip Maker](${BASE_URL}/ai-video-clip-maker): Turns a long local recording into captioned vertical clips (transcription, AI clip suggestions, trim, pause removal, face-tracked reframe, captions) exported in desktop Chrome or Edge, then published as Instagram and Facebook Reels and Stories, X, LinkedIn and Threads video posts with text in your brand voice.
 - [GitHub Pages publisher](${BASE_URL}/github-publisher): Auto-publishes AI-written posts to Jekyll, Astro, Hugo, Next.js, or Eleventy repos with no config.
 - [Headless Blog API](${BASE_URL}/headless-blog-api): Store blog content in PersonnaPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.
 - [Headless Blog API reference](${BASE_URL}/headless-blog-api/docs): Delivery token auth, all endpoints, parameters, error codes, and code examples.

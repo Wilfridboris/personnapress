@@ -11,7 +11,6 @@ import type { TranscriptionApi } from "@/lib/clipping/transcriptionApi";
 import type { ClippingUsageApi } from "@/lib/clipping/usageApi";
 import type { OpenRecordingResult } from "@/lib/clipping/openRecording";
 import {
-  clipsLibraryHref,
   formatCreatedDate,
   formatRecordingDuration,
   recordingStage,
@@ -19,7 +18,7 @@ import {
   type RecordingStage,
 } from "@/lib/clipping/library";
 import { setSessionFile, useSessionFile } from "@/lib/clipping/sessionFiles";
-import { clipsRecordingHref } from "@/lib/routes";
+import { clipsLibraryHref, clipsRecordingHref } from "@/lib/routes";
 import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
 import { ClipStudioWorkspace, type ClipStudioWorkspaceProps } from "../ClipStudioWorkspace";
 import { OpenRecording, type CreateMediaRunner } from "../OpenRecording";
@@ -38,6 +37,11 @@ const STEPS: Array<{ stage: RecordingStage; label: string }> = [
 const PANEL = "min-w-0 border-[1.5px] border-ink bg-white p-4 shadow-[4px_4px_0px_#111111] sm:p-6";
 const LINK =
   "inline-flex min-h-11 items-center gap-2 text-sm font-medium text-ink underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink";
+
+/** A 404, or a 422 for an id that is not a UUID: the recording cannot exist. */
+function isMissing(err: unknown): boolean {
+  return err instanceof APIError && (err.status === 404 || err.status === 422);
+}
 
 export interface RecordingPageProps {
   clientId: string;
@@ -84,7 +88,7 @@ export function RecordingPage({
   const query = useQuery({
     queryKey: recordingQueryKey(clientId, recordingId),
     queryFn: () => api.get(clientId, recordingId),
-    retry: (count, err) => !(err instanceof APIError && err.status === 404) && count < retries,
+    retry: (count, err) => !isMissing(err) && count < retries,
   });
   const recording = query.data;
   const stage = recording ? recordingStage(recording.status) : null;
@@ -115,8 +119,19 @@ export function RecordingPage({
     refresh();
   };
 
+  // The route's metadata cannot read the API (server components must not), so name the tab here.
+  const fileName = recording?.file_name;
+  useEffect(() => {
+    if (!fileName) return;
+    const previous = document.title;
+    document.title = `${fileName} | Clips | PersonnaPress`;
+    return () => {
+      document.title = previous;
+    };
+  }, [fileName]);
+
   const back = (
-    <Link href={clipsLibraryHref(clientId)} className={LINK}>
+    <Link href={clipsLibraryHref(clientId) ?? "/clients"} className={LINK}>
       <ArrowLeft className="size-4" aria-hidden="true" />
       All recordings
     </Link>
@@ -126,6 +141,7 @@ export function RecordingPage({
     return (
       <div className="min-w-0 space-y-6">
         {back}
+        <h1 className="sr-only">Recording</h1>
         <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
           Loading the recording.
         </p>
@@ -133,8 +149,9 @@ export function RecordingPage({
     );
   }
 
-  if (query.isError || !recording) {
-    const missing = query.error instanceof APIError && query.error.status === 404;
+  // A failed background refresh keeps the page (and the editor) on screen; only a first load failure replaces it.
+  if (!recording) {
+    const missing = isMissing(query.error);
     return (
       <div className="min-w-0 space-y-6">
         {back}
@@ -169,6 +186,11 @@ export function RecordingPage({
 
   return (
     <div className="min-w-0 space-y-8">
+      {query.isError && (
+        <p role="status" className="border-[1.5px] border-ink bg-[#FFF1B8] px-3 py-2 text-sm text-ink">
+          The latest status could not be loaded. What you see may be out of date.
+        </p>
+      )}
       <div className="min-w-0">
         {back}
         <h1 className="mt-2 break-words font-serif text-[1.75rem] font-bold leading-tight tracking-[-0.01em] text-ink [overflow-wrap:anywhere] sm:text-[2.25rem]">

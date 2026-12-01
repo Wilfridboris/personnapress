@@ -8,6 +8,7 @@ import type { Clip } from "@/lib/clipping/clipsApi";
 import {
   clipCampaignApi,
   type ClipCampaignApi,
+  type ClipCampaignCreated,
   type ClipCampaignPreview,
 } from "@/lib/clipping/campaignApi";
 import { campaignHref } from "@/lib/routes";
@@ -28,9 +29,9 @@ export interface ClipCampaignActionProps {
 type Step =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "confirm"; preview: ClipCampaignPreview; chosen: string[]; problem?: string }
+  | { kind: "confirm"; preview: ClipCampaignPreview; chosen: string[]; problem?: string; problemCount?: number }
   | { kind: "creating"; preview: ClipCampaignPreview; chosen: string[] }
-  | { kind: "created"; campaignId: string }
+  | { kind: "created"; campaignId: string; summary: string }
   | { kind: "linked"; campaignId: string }
   | { kind: "error"; message: string };
 
@@ -38,6 +39,13 @@ type FocusTarget = "start" | "confirm" | "open" | null;
 
 const GENERIC_ERROR = "The Campaign could not be made. Try again in a moment.";
 const NONE_CHOSEN = "Choose at least one platform that takes the video.";
+
+/** "Video on Instagram Reel. Text only on LinkedIn. " for the created status line (Story 31.12). */
+export function createdSummary(created: ClipCampaignCreated): string {
+  const video = created.platforms.map((p) => p.label);
+  const text = (created.text_only ?? []).map((p) => p.label);
+  return `${video.length ? `Video on ${video.join(", ")}. ` : ""}${text.length ? `Text only on ${text.join(", ")}. ` : ""}`;
+}
 
 /** Video platforms the clip fits are ticked by default; text-only ones are not. */
 export function defaultChosenPlatforms(preview: ClipCampaignPreview): string[] {
@@ -106,14 +114,16 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
   const create = async (preview: ClipCampaignPreview, chosen: string[]) => {
     const videoChosen = preview.platforms.some((p) => chosen.includes(p.platform));
     if (!videoChosen) {
-      setStep({ kind: "confirm", preview, chosen, problem: NONE_CHOSEN });
+      // A new key remounts the alert, so a second click is announced again.
+      const count = step.kind === "confirm" ? (step.problemCount ?? 0) + 1 : 1;
+      setStep({ kind: "confirm", preview, chosen, problem: NONE_CHOSEN, problemCount: count });
       return;
     }
     setStep({ kind: "creating", preview, chosen });
     try {
       const created = await api.create(clientId, recordingId, clip.id, chosen);
       onClipChange(created.clip);
-      go({ kind: "created", campaignId: created.campaign_id }, "open");
+      go({ kind: "created", campaignId: created.campaign_id, summary: createdSummary(created) }, "open");
     } catch (err) {
       if (err instanceof APIError && err.code === "CLIP_ALREADY_IN_CAMPAIGN") {
         // Another click or tab made it first: link to that Campaign.
@@ -142,7 +152,7 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
       : step.kind === "creating"
         ? "Making the Campaign and attaching the video."
         : step.kind === "created"
-          ? "Campaign made. Its post text is being written in the Client voice."
+          ? `Campaign made. ${step.summary}Its post text is being written in the Client voice.`
           : step.kind === "linked"
             ? "This clip is already in a Campaign."
             : "";
@@ -188,7 +198,7 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
           >
             Make a Campaign from this clip
           </h5>
-          <fieldset className="min-w-0 space-y-2" aria-describedby={step.kind === "confirm" && step.problem ? `${headingId}-problem` : undefined}>
+          <fieldset className="min-w-0 space-y-2">
             <legend className="text-sm text-ink">Choose where it goes:</legend>
             <ul className="space-y-1">
               {step.preview.platforms.map((p) => (
@@ -216,7 +226,7 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
               ))}
             </ul>
             {step.kind === "confirm" && step.problem && (
-              <p id={`${headingId}-problem`} role="alert" className="flex items-start gap-2 text-sm text-ink">
+              <p key={step.problemCount} role="alert" className="flex items-start gap-2 text-sm text-ink">
                 <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{step.problem}</span>
               </p>
@@ -295,7 +305,7 @@ function PlatformChoice({
     <li className="min-w-0">
       <label
         htmlFor={id}
-        className={`flex min-h-11 min-w-0 items-start gap-3 py-2 text-sm text-ink ${disabled ? "opacity-60" : "cursor-pointer"}`}
+        className={`flex min-h-11 min-w-0 items-start gap-3 py-2 text-sm text-ink ${disabled ? "" : "cursor-pointer"}`}
       >
         <input
           id={id}
@@ -307,7 +317,7 @@ function PlatformChoice({
           onChange={(e) => onChange(e.target.checked)}
         />
         <span className="min-w-0">
-          <span className="font-medium">{label}</span>
+          <span className={disabled ? "font-medium text-ink/60" : "font-medium"}>{label}</span>
           <span className="text-ink/70"> ({note})</span>
           {reason && (
             <span id={reasonId} className="block text-ink/80 text-pretty">

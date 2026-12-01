@@ -492,6 +492,18 @@ class ClipCampaignCreateRequest(BaseModel):
 
     platforms: Optional[list[str]] = Field(default=None, max_length=20)
 
+    @field_validator("platforms")
+    @classmethod
+    def _known_platforms(cls, value):
+        # An unknown name is a bad request, not "not connected".
+        from app.services.post_formats import VALID_FORMATS_BY_PLATFORM
+
+        if value is not None:
+            unknown = [p for p in value if p not in VALID_FORMATS_BY_PLATFORM]
+            if unknown:
+                raise ValueError("Unknown platform.")
+        return value
+
 
 class ClipCampaignRefusal(BaseModel):
     code: str
