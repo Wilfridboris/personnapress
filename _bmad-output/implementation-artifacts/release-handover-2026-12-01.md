@@ -158,13 +158,13 @@ In a second terminal: `npm --prefix frontend run dev`, then open `http://localho
    - Checked on the local app against local Postgres and Storage: X Poll, X Thread and LinkedIn Document (PDF rendered) are drafted and survive a reload. Nothing was published.
    - Text recorded in `meta` is cleaned before it is stored, because PostgreSQL refuses NUL and unpaired surrogates in JSONB: NUL is dropped and an unpaired surrogate becomes U+FFFD. The helper raises `TypeError` for anything but a dict or list.
    - Tests: `tests/db/test_campaign_posts_postgres.py` (real database, opt-in; command in section 3) has 41 passed, none skipped. On the old code 28 of them fail. `tests/db/test_campaign_posts_jsonb_encoding.py` (every run, no database) has 39 passed; on the old code 26 fail. Full backend suite without a database: 3713 passed, 31 skipped, 0 failed.
-3. The onboarding voice preview shows the model's preamble ("Here's the rewritten version in that voice:") as part of the sample. Strip it.
+3. FIXED (2026-12-01, `spec-fix-voice-preview-preamble.md`): the onboarding voice preview showed the model's preamble as part of the sample. Checked with six live calls, all clean. In one of them the model returned the source sentences unchanged (a quality matter, not the preamble).
 4. The recovery sweep's new SQL (`recover_publish_continuations`) runs without error on Postgres.
 5. Onboarding, voice ingestion and campaign generation work end to end against the real AI provider.
 
 ### Not done yet (in order)
 
-1. Fix finding 3 (finding 2 is fixed).
+1. Findings 2 and 3 are fixed.
 2. Walk the rest of section 4 and section 5 locally: video upload to local Storage (resume, overwrite probe), scheduled publish validation, deletion; then the clipping studio with a real recording (transcription, suggestions, trim, pause removal, reframe on a real face, captions, export, Create Campaign).
 3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
    - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.

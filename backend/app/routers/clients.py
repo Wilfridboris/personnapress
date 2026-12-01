@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Union
@@ -609,6 +610,49 @@ _VOICE_PREVIEW_SOURCE = (
 _VOICE_PREVIEW_TIMEOUT = 10.0  # seconds; preview must never block step progression
 
 
+_PREVIEW_PAIR = re.compile(r"<\s*preview\b[^>]*>(.*?)<\s*/\s*preview\s*>", re.IGNORECASE | re.DOTALL)
+_PREVIEW_OPEN = re.compile(r"<\s*preview\b[^>]*>", re.IGNORECASE)
+# A closing tag, or the start of one at the very end of a reply cut off at max_tokens.
+_PREVIEW_CLOSE = re.compile(r"<\s*/\s*preview\s*>|<\s*/\s*p?r?e?v?i?e?w?\s*$", re.IGNORECASE)
+# Introductions a model puts before the sample when it ignores the tags ("Sure!",
+# "Here's the rewritten version in that voice:"). Only these openers on a line of
+# their own: a hook such as "Here's the deal:" belongs to the sample and stays.
+_PREVIEW_INTRODUCTION = re.compile(
+    r"^[*_#\s]*(?:"
+    r"(?:sure|certainly|of course|absolutely|okay|ok)(?: thing)?[!.,]?"
+    r"|(?:(?:sure|certainly|of course|absolutely|okay|ok)\b[^\n:]{0,20})?"
+    r"(?:here(?:['\u2019]s| is| are)\b[^\n:]{0,60}\b(?:rewrit\w*|rewrote|revised|version|preview|sample)\b[^\n:]{0,60}"
+    r"|here (?:it is|you go)|(?:the )?(?:rewritten|rewrite|revised|preview)\b[^\n:]{0,60})[:.!]"
+    r")[*_]*[ \t\r]*(?:\n+|$)",
+    re.IGNORECASE,
+)
+
+
+def _extract_preview(raw: str) -> str:
+    """The voice sample alone, without the tags, an introduction or quotes.
+
+    Uses the last complete ``<preview>`` pair. A reply cut off at ``max_tokens``
+    has no closing tag; one that ignored the tags is used whole, minus known
+    introduction lines. Returns "" when nothing is left.
+    """
+    pairs = [_PREVIEW_OPEN.split(text)[-1].strip() for text in _PREVIEW_PAIR.findall(raw) if text.strip()]
+    if pairs:
+        text = pairs[-1]
+    else:
+        text = _PREVIEW_OPEN.split(raw)[-1]
+        text = _PREVIEW_CLOSE.split(text, maxsplit=1)[0].strip()
+        while True:
+            shorter = _PREVIEW_INTRODUCTION.sub("", text, count=1).strip()
+            if shorter == text:
+                break
+            text = shorter
+    for left, right in (('"', '"'), ("\u201c", "\u201d")):
+        inner = text[1:-1]
+        if text[:1] == left and text[-1:] == right and left not in inner and right not in inner:
+            text = inner.strip()
+    return text
+
+
 _gemini_client_instance = None  # module-level singleton
 
 
@@ -628,10 +672,12 @@ async def _call_llm_preview(voice_section: str) -> str:
     Raises on provider error so the endpoint can return 502 quickly.
     """
     prompt = (
-        f"Rewrite the following two sentences in the voice described below. "
-        f"Return 2-3 sentences of plain text only. No markdown, no bullet points, no em-dashes.\n\n"
+        f"Rewrite the source text in the voice described below. "
+        f"Write 2-3 plain sentences. No markdown, no bullet points, no em-dashes.\n\n"
         f"Voice:\n{voice_section}\n\n"
-        f"Source text:\n{_VOICE_PREVIEW_SOURCE}"
+        f"Source text:\n{_VOICE_PREVIEW_SOURCE}\n\n"
+        f"Reply with the rewritten sentences between <preview> and </preview> and nothing else: "
+        f"no introduction, label or comment."
     )
 
     if settings.LLM_PROVIDER == "anthropic":
@@ -699,8 +745,9 @@ async def get_voice_preview(
 
     # The prompt forbids em-dashes, but models still emit them; apply the same
     # output sanitization as every other generation path (project rule).
-    preview_text = preview_text.replace("—", ", ").replace("--", ", ").strip()
+    preview_text = re.sub(r"\s*(?:—|--+)\s*", ", ", _extract_preview(preview_text)).strip(" ,\n")
     if not preview_text:
+        logger.warning("voice-preview: no sample in the reply for client %s", client_id)
         raise HTTPException(status_code=502, detail={"error": {"code": "PROVIDER_ERROR", "message": "Voice preview unavailable.", "detail": {}}})
 
     return VoicePreviewResponse(preview=preview_text)

@@ -3,7 +3,7 @@
 Covers:
 - PATCH /auth/onboarding-step: validates input, persists step, returns ok
 - complete_onboarding clears onboarding_step (sets to None)
-- voice-preview: happy path, timeout (502), no BVP (404), ownership (404)
+- voice-preview: happy path, sample extraction, empty sample and timeout (502), no BVP (404), ownership (404)
 """
 import json
 import uuid
@@ -145,6 +145,105 @@ async def test_voice_preview_happy_path():
         resp = await get_voice_preview(request=_req(), client_id=client.id, current_user=current_user, db=db)
 
     assert resp.preview == "This is a test preview paragraph."
+
+
+_SAMPLE = "Plan the week first. Then write."
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (_SAMPLE, _SAMPLE),
+    (f"<preview>{_SAMPLE}</preview>", _SAMPLE),
+    (f"Sure!\n<Preview>\n{_SAMPLE}\n</Preview>\nHope that helps.", _SAMPLE),
+    (f"I use <preview> tags: <preview>{_SAMPLE}</preview>", _SAMPLE),
+    (f"<preview></preview><preview>{_SAMPLE}</preview>", _SAMPLE),
+    (f"< preview type='x'>{_SAMPLE}< /preview >", _SAMPLE),
+    (f"<preview>{_SAMPLE}", _SAMPLE),
+    (f"<preview>{_SAMPLE}</previ", _SAMPLE),
+    (f"{_SAMPLE}</preview>\nHope that helps.", _SAMPLE),
+    (f"Here's the rewritten version in that voice:\n\n{_SAMPLE}", _SAMPLE),
+    (f"Here\u2019s the rewritten version:\r\n\r\n{_SAMPLE}", _SAMPLE),
+    (f"Sure!\n\nHere it is:\n\n{_SAMPLE}", _SAMPLE),
+    (f"Sure! Here's the rewrite.\n\n{_SAMPLE}", _SAMPLE),
+    (f"**Rewritten:**\n{_SAMPLE}", _SAMPLE),
+    (f'"{_SAMPLE}"', _SAMPLE),
+    (f"\u201c{_SAMPLE}\u201d", _SAMPLE),
+    ('"Plan," they say. "Write."', '"Plan," they say. "Write."'),
+    ("Here's the deal:\nPlan first.", "Here's the deal:\nPlan first."),
+    ("<preview>Here's the deal:\nPlan first.</preview>", "Here's the deal:\nPlan first."),
+    ("Here's the truth: planning wins.", "Here's the truth: planning wins."),
+    ("Sure, planning takes time.", "Sure, planning takes time."),
+    ("Here's the rewritten version:", ""),
+    ("<preview> </preview>", ""),
+    ("", ""),
+])
+def test_voice_preview_keeps_only_the_sample(raw, expected):
+    from app.routers.clients import _extract_preview
+
+    assert _extract_preview(raw) == expected
+
+
+async def test_voice_preview_response_drops_the_introduction():
+    from app.routers.clients import get_voice_preview
+
+    user_id = uuid.uuid4()
+    client = _Client(user_id, brand_voice_profile={"voice_brief": "direct"})
+    reply = f"Here's the rewritten version in that voice:\n\n{_SAMPLE}"
+    with patch("app.routers.clients.get_client", return_value=client), \
+         patch("app.routers.clients._call_llm_preview", new=AsyncMock(return_value=reply)):
+        resp = await get_voice_preview(
+            request=_req(), client_id=client.id, current_user={"user_id": str(user_id)}, db=AsyncMock()
+        )
+    assert resp.preview == _SAMPLE
+
+
+async def test_voice_preview_empty_tags_return_502():
+    from fastapi import HTTPException
+    from app.routers.clients import get_voice_preview
+
+    user_id = uuid.uuid4()
+    client = _Client(user_id, brand_voice_profile={"voice_brief": "direct"})
+    with patch("app.routers.clients.get_client", return_value=client), \
+         patch("app.routers.clients._call_llm_preview", new=AsyncMock(return_value="<preview></preview>")):
+        with pytest.raises(HTTPException) as exc_info:
+            await get_voice_preview(
+                request=_req(), client_id=client.id, current_user={"user_id": str(user_id)}, db=AsyncMock()
+            )
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.detail["error"]["code"] == "PROVIDER_ERROR"
+
+
+async def test_voice_preview_tagged_reply_is_cleaned_end_to_end():
+    from app.routers.clients import get_voice_preview
+
+    user_id = uuid.uuid4()
+    client = _Client(user_id, brand_voice_profile={"voice_brief": "direct"})
+    reply = "<preview>Plan ahead \u2014 then write -- fast.</preview>"
+    with patch("app.routers.clients.get_client", return_value=client), \
+         patch("app.routers.clients._call_llm_preview", new=AsyncMock(return_value=reply)):
+        resp = await get_voice_preview(
+            request=_req(), client_id=client.id, current_user={"user_id": str(user_id)}, db=AsyncMock()
+        )
+    assert resp.preview == "Plan ahead, then write, fast."
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+async def test_voice_preview_prompt_asks_for_tags(provider):
+    from app.routers import clients
+
+    anthropic_call = AsyncMock(return_value="<preview>x</preview>")
+    gemini = MagicMock()
+    gemini.aio.models.generate_content = AsyncMock(return_value=MagicMock(text="<preview>x</preview>"))
+    with patch.object(clients.settings, "LLM_PROVIDER", provider), \
+         patch("app.integrations.anthropic_client._call", new=anthropic_call), \
+         patch("app.routers.clients._get_gemini_client", return_value=gemini):
+        await clients._call_llm_preview("my voice")
+    if provider == "anthropic":
+        prompt = anthropic_call.await_args.args[0]
+    else:
+        prompt = gemini.aio.models.generate_content.await_args.kwargs["contents"]
+    assert "my voice" in prompt
+    assert prompt.rstrip().endswith("no introduction, label or comment.")
+    assert "<preview>" in prompt and "</preview>" in prompt
 
 
 async def test_voice_preview_no_bvp_returns_404():
@@ -295,7 +394,7 @@ async def test_voice_preview_strips_em_dashes_from_model_output():
 
     assert "—" not in resp.preview
     assert "--" not in resp.preview
-    assert resp.preview == "Plan ahead ,  then write ,  fast."
+    assert resp.preview == "Plan ahead, then write, fast."
 
 
 def test_voice_preview_route_is_rate_limited():
