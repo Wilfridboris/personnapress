@@ -1,5 +1,22 @@
 import type { NextConfig } from "next";
 
+/**
+ * The media host of SUPABASE_PUBLIC_URL (same value as the backend), public
+ * storage objects only. Unset means the hosts below are enough.
+ */
+function publicMediaPatterns(origin: string | undefined) {
+  if (!origin) return [];
+  const { protocol, hostname, port } = new URL(origin);
+  return [
+    {
+      protocol: protocol === "https:" ? ("https" as const) : ("http" as const),
+      hostname,
+      port,
+      pathname: "/storage/v1/object/public/**",
+    },
+  ];
+}
+
 const nextConfig: NextConfig = {
   // Story 31.7: self-hosted face detector files (WASM about 14.7 MB). The
   // folder name carries the library version, so a day of caching is safe.
@@ -21,6 +38,7 @@ const nextConfig: NextConfig = {
       // DigitalOcean Droplet static image server (Nginx)
       { protocol: "http", hostname: "localhost" },
       { protocol: "https", hostname: "*.personnapress.com" },
+      ...publicMediaPatterns(process.env.SUPABASE_PUBLIC_URL),
     ],
   },
 };

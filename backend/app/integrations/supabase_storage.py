@@ -36,8 +36,7 @@ def _content_type_for_path(path: str) -> str:
 
 def public_object_url(bucket: str, object_path: str) -> str:
     """Return the public CDN URL for a stored object."""
-    base = settings.SUPABASE_URL.rstrip("/")
-    return f"{base}/storage/v1/object/public/{bucket}/{object_path}"
+    return f"{settings.public_storage_url}/storage/v1/object/public/{bucket}/{object_path}"
 
 
 def _headers() -> dict[str, str]:
@@ -64,15 +63,53 @@ async def _ensure_bucket(client: httpx.AsyncClient, bucket: str, public: bool = 
         logger.warning("_ensure_bucket: %s → %d %s", bucket, resp.status_code, resp.text)
 
 
+_buckets_known_public: set[str] = set()
+#: The check is a courtesy before the upload and must not hold it up.
+_BUCKET_CHECK_TIMEOUT_SECONDS = 5.0
+
+
+async def _ensure_existing_bucket_is_public(client: httpx.AsyncClient, bucket: str) -> None:
+    """Make an existing private bucket public (once per process; best effort).
+
+    Its objects are stored by public link: in a private bucket every such link
+    answers 400. Only the flag is sent, so limits set on the bucket stay. A
+    missing bucket is left to the upload, which creates it.
+    """
+    if bucket in _buckets_known_public:
+        return
+    try:
+        resp = await client.get(
+            _storage_url(f"/bucket/{bucket}"), headers=_headers(), timeout=_BUCKET_CHECK_TIMEOUT_SECONDS
+        )
+        if not resp.is_success:
+            return
+        info = resp.json()
+        if not (isinstance(info, dict) and info.get("public") is True):
+            logger.warning("upload_file: bucket %r is private but holds public links, making it public", bucket)
+            resp = await client.put(
+                _storage_url(f"/bucket/{bucket}"), json={"public": True}, headers=_headers(),
+                timeout=_BUCKET_CHECK_TIMEOUT_SECONDS,
+            )
+            if not resp.is_success:
+                logger.warning("upload_file: could not make bucket %r public (%d)", bucket, resp.status_code)
+                return
+        _buckets_known_public.add(bucket)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("upload_file: could not check bucket %r (%s)", bucket, type(exc).__name__)
+
+
 async def upload_file(bucket: str, path: str, file_bytes: bytes, public: bool = False) -> None:
     """Upload file_bytes to Supabase Storage at bucket/path.
 
-    Auto-creates the bucket on first use if it doesn't exist.
+    Auto-creates the bucket on first use if it doesn't exist; with ``public``
+    the bucket is public, also when it was created private before.
     Raises httpx.HTTPStatusError on failure.
     """
     url = _storage_url(f"/object/{bucket}/{path}")
     content_type = _content_type_for_path(path)
     async with httpx.AsyncClient(timeout=60.0) as client:
+        if public:
+            await _ensure_existing_bucket_is_public(client, bucket)
         resp = await client.post(
             url,
             content=file_bytes,
@@ -197,7 +234,7 @@ async def upload_image_from_url(replicate_url: str, storage_path: str) -> str:
         raise ValueError(f"storage_path must start with '{prefix}', got: {storage_path!r}")
     object_path = storage_path[len(prefix):]
 
-    await upload_file(bucket, object_path, image_bytes)
+    await upload_file(bucket, object_path, image_bytes, public=True)
 
     return public_object_url(bucket, object_path)
 
@@ -218,7 +255,7 @@ async def upload_image_bytes(image_bytes: bytes, storage_path: str) -> str:
         raise ValueError(f"storage_path must start with '{prefix}', got: {storage_path!r}")
     object_path = storage_path[len(prefix):]
 
-    await upload_file(bucket, object_path, image_bytes)
+    await upload_file(bucket, object_path, image_bytes, public=True)
     return public_object_url(bucket, object_path)
 
 

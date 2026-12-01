@@ -72,8 +72,12 @@ def is_allowed_image_src(src: str) -> bool:
         return False
     try:
         parsed = urlparse(src)
-        base_parsed = urlparse(settings.SUPABASE_URL)
-        if parsed.scheme != base_parsed.scheme or parsed.netloc != base_parsed.netloc:
+        # Links made before SUPABASE_PUBLIC_URL was set keep the storage address.
+        own = {
+            (base.scheme, base.netloc)
+            for base in (urlparse(settings.SUPABASE_URL), urlparse(settings.public_storage_url))
+        }
+        if (parsed.scheme, parsed.netloc) not in own:
             return False
         normalized_path = posixpath.normpath(parsed.path)
     except Exception:

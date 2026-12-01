@@ -5,8 +5,9 @@ campaign image on feed posts and WordPress, a Document PDF by its public URL)
 goes through ``fetch_media``. The rules:
 
 - https only, no credentials in the URL, default port only;
-- the host must be on the media allow-list: the host of ``SUPABASE_URL`` (where
-  uploaded and generated images are stored) plus ``MEDIA_FETCH_EXTRA_HOSTS``;
+- the host must be on the media allow-list: the hosts of ``SUPABASE_URL`` (where
+  uploaded and generated images are stored) and ``SUPABASE_PUBLIC_URL`` (their
+  public address, when it differs) plus ``MEDIA_FETCH_EXTRA_HOSTS``;
 - the host must resolve only to public addresses (private, loopback,
   link-local, multicast, reserved and unspecified ranges are refused, IPv4 and
   IPv6, including IPv4-mapped IPv6);
@@ -61,9 +62,10 @@ class FetchedMedia:
 def allowed_media_hosts() -> frozenset[str]:
     """Hosts whose media the server may fetch: the storage host plus configured extras."""
     hosts: set[str] = set()
-    base = urlsplit(settings.SUPABASE_URL or "")
-    if base.hostname:
-        hosts.add(base.hostname.lower())
+    for origin in (settings.SUPABASE_URL, settings.SUPABASE_PUBLIC_URL):
+        base = urlsplit(origin or "")
+        if base.hostname:
+            hosts.add(base.hostname.lower())
     for raw in (settings.MEDIA_FETCH_EXTRA_HOSTS or "").split(","):
         host = raw.strip().lower()
         if host:

@@ -1,9 +1,18 @@
+import re
+
 from pydantic import field_validator
 from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: Transcription providers that exist (Story 31.3, decision D-3: OpenAI only).
 SUPPORTED_TRANSCRIPTION_PROVIDERS: tuple[str, ...] = ("openai",)
+
+
+#: "https://host" or "http://localhost[:port]", with at most a trailing slash.
+_PUBLIC_ORIGIN_RE = re.compile(
+    r"(https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|http://(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?)/?",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 class Settings(BaseSettings):
@@ -62,6 +71,11 @@ class Settings(BaseSettings):
     # Supabase Storage (for brand content files)
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
+    # Optional base of the links to public objects, when platforms and viewers
+    # reach Storage under another address than this server does (a media
+    # hostname in front of it). Used only to build and recognise public links;
+    # uploads and Storage API calls always use SUPABASE_URL.
+    SUPABASE_PUBLIC_URL: str = ""
     # Extra hosts (comma-separated, e.g. an older Supabase project) whose media
     # the server may still fetch for publishing. The SUPABASE_URL host is
     # always allowed; nothing else is (see app/core/safe_fetch.py).
@@ -103,6 +117,27 @@ class Settings(BaseSettings):
     # ANALYTICS_ENABLED is True. Flip true once users have reconnected LinkedIn to grant the
     # scope; connections lacking it degrade gracefully to the "not available" state.
     LINKEDIN_MEMBER_METRICS_ENABLED: bool = False
+
+    @field_validator("SUPABASE_PUBLIC_URL")
+    @classmethod
+    def _public_storage_origin(cls, value: str) -> str:
+        """Empty, or an origin the server itself can fetch from.
+
+        That is https on the default port (see ``safe_fetch``); plain http is
+        for this machine only. A wrong value would break every stored link.
+        """
+        origin = (value or "").strip()
+        if not origin:
+            return ""
+        match = _PUBLIC_ORIGIN_RE.fullmatch(origin)
+        if not match:
+            raise ValueError("SUPABASE_PUBLIC_URL must be an origin such as https://media.example.com")
+        return match.group(1)
+
+    @property
+    def public_storage_url(self) -> str:
+        """Base of public object links, without a trailing slash."""
+        return (self.SUPABASE_PUBLIC_URL or self.SUPABASE_URL).rstrip("/")
 
     @field_validator("TRANSCRIPTION_PROVIDER")
     @classmethod

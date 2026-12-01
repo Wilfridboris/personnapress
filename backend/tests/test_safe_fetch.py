@@ -15,6 +15,7 @@ GOOD_URL = f"{STORAGE}/storage/v1/object/public/generated-images/c/featured.png"
 @pytest.fixture(autouse=True)
 def _storage_settings(monkeypatch):
     monkeypatch.setattr(settings, "SUPABASE_URL", STORAGE)
+    monkeypatch.setattr(settings, "SUPABASE_PUBLIC_URL", "")
     monkeypatch.setattr(settings, "MEDIA_FETCH_EXTRA_HOSTS", "legacy.example-cdn.com")
 
 
