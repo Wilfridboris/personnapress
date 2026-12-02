@@ -203,17 +203,31 @@ Found, not fixed:
 
 Scheduled publish checked live (2026-12-02): an X video ("Scheduled publish test, please ignore.", the 40 s test video) scheduled 3 minutes ahead fired on time, passed the fire-time check, uploaded in chunks (about 20 s), waited for X processing (about 12 s) and posted 38 s after firing: https://x.com/fastiads/status/2127997629812367581. Publish now was refused while it was scheduled; afterwards the campaign was published with its schedule cleared and the scheduler entry gone; no token or upload address in the logs.
 
-Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
+Not walked: manual crop, MOV and 4K files, recording-audio file deletion, and any publish not listed above. Walked: 60 fps source, a real face, manual clip from the transcript, scheduled publish, and (2026-12-02, below) format switch during processing, trim handle drag, caption styles, word correction.
+
+Checked through the tunnel on 2026-12-02 (no post):
+
+- Format switch while a Reel is processing: a scratch campaign (removed afterwards) held an Instagram Reel leg with a processing continuation due in an hour. The page showed "Instagram: processing the video, 40 percent done". In edit mode the Feed choice is still clickable, but the PATCH answers 409 `MEDIA_PUBLISH_IN_PROGRESS`, the page shows "This post is being published. Wait for the result before changing it." and Reel stays selected; the leg was unchanged. Small gap: the format choices are not disabled while a leg is processing.
+- Clipping studio, on the accepted "Small Teams Are Your Advantage" clip: the trim handles drag and snap to words (end moved 2:29.1 to 2:25.5, saved); all six caption styles save, and Bold outline turns capitals on; correcting a word ("office" to "studio") saves as `{"311": "studio"}` and its undo button clears it. An unsaved trim on the exported clip was cancelled and left the clip unchanged.
+- Manual crop and face analysis stay disabled until the recording file is picked again on the computer, so they and the MOV and 4K files need a file pick in Chrome (the desktop browser pane cannot pick files).
+- LinkedIn company page: `backend/.env` had `LINKEDIN_ORG_POSTING_ENABLED` off and `frontend/.env` had `NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED=false`; both are now overridden to on in git-ignored local files (`backend/.env.tunnel.local`, `frontend/.env.production.local`, `frontend/.env.development.local`). The LinkedIn connection was redone and targets the FastiAds page (organization 119064214) with `w_organization_social` and `rw_organization_admin`. Production needs the same two flags on before company page posting works there.
+
+Live brand posts through the tunnel on 2026-12-02, each approved by the owner with its exact text, sent one platform at a time through the owner's session (`POST /campaigns/{id}/publish` with one platform), each job ran once and completed, and each leg kept only `publish_progress` in `meta`:
+
+- LinkedIn company page video (FastiAds): 14.5 s 1080x1920 H.264 with silent AAC, title from the file name ("FastiAds budget protection"): https://www.linkedin.com/feed/update/urn:li:ugcPost:7533947034345832448 (text and video checked on LinkedIn).
+- LinkedIn company page document (FastiAds): the 5 slides rendered by the app (6 pages with the cover) through the regenerate route without redraft: https://www.linkedin.com/feed/update/urn:li:ugcPost:7533947168282484736 (title, text and document viewer checked).
+- Facebook Page Reel (Travylgo): https://www.facebook.com/reel/4462068654017132/ . The page needs a login, so it was checked through the Graph API: published, ready, full description, 14.5 s, no copyright match.
+- X with 3 images (@fastiads): https://x.com/fastiads/status/2128181788006547833 (text and 3 images checked on X).
+- Campaigns `...f1` to `...f4` hold these posts and stay. Media was made locally (text slides, no logos), stored in `campaign-videos` and `generated-images`, videos checked with `verify_stored_video`.
+- Seen while uploading: `supabase_storage.upload_file` sends `.mp4` as `application/octet-stream`, which a bucket limited to video types refuses (415). The app's own video path uses signed uploads, so only server-side uploads of video would meet this.
+- Seen on X: the profile's display name reads "FasiAds" (missing t). That is the account's name on X, not the app.
 
 ### Not done yet (in order, updated 2026-12-02)
 
 1. Deferred by the owner on 2026-12-02 (resume with the tunnel, see `plan-cloudflare-tunnel-local-test.md`):
-   - Format switch while a video is processing (Reel to Feed must be refused; posts nothing).
-   - Facebook Page Reel (Travylgo).
    - Threads: connect it first (separate developer app), then a test post.
-   - LinkedIn tests (document, video), skipped by the owner.
-   - Limits only a real account shows: Instagram PNG refusal and carousel limit (10 or 20), X with 2 to 4 images, Threads mixed carousel order.
-   - Clipping studio leftovers: trim handle drag, manual crop, other caption styles, word correction, phone MOV and 4K files.
+   - Limits only a real account shows: Instagram PNG refusal and carousel limit (10 or 20), Threads mixed carousel order. (X with 3 images passed; 2 and 4 not tried.)
+   - Clipping studio leftovers: manual crop, phone MOV and 4K files (need the file picked in Chrome).
 2. Decide on finding 15 (pause gaps need silence detection) and on reaction videos (16).
 3. Before release: check the production server clock is UTC or deploy `f50f849`; check the production `generated-images`, `article-images` and `campaign-documents` buckets are public; check the LinkedIn app ids match between frontend and backend in Vercel and on the server.
 4. Phase 2 as listed in section 9.
