@@ -365,7 +365,7 @@ async def approve_roadmap(
     for job_id, campaign_id_str, run_date in pending_jobs:
         scheduler.add_job(
             run_publish,
-            trigger=DateTrigger(run_date=run_date),
+            trigger=DateTrigger(run_date=run_date, timezone=timezone.utc),
             args=[job_id, campaign_id_str, []],
             id=job_id,
             replace_existing=True,

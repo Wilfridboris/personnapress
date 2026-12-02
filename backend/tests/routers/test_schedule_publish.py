@@ -92,6 +92,42 @@ async def test_schedule_publish_success():
     mock_scheduler.add_job.assert_called_once()
 
 
+async def test_scheduled_run_time_is_utc_whatever_the_machine_time_zone(monkeypatch):
+    """A naive UTC time read as local time fired schedules hours late on a non-UTC host."""
+    import os
+    import time
+
+    from app.routers.publishing import schedule_campaign_publish, ScheduleRequest
+
+    if hasattr(time, "tzset"):
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+    user_id = uuid.uuid4()
+    campaign = _make_campaign()
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    mock_scheduler = MagicMock()
+    scheduled_at = _future_dt()
+    with (
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
+        patch("app.routers.publishing.create_job", AsyncMock(return_value=_make_job(campaign_id=campaign.id))),
+        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.scheduler", mock_scheduler),
+    ):
+        await schedule_campaign_publish(
+            campaign_id=campaign.id, body=ScheduleRequest(scheduled_at=scheduled_at),
+            current_user={"user_id": str(user_id)}, db=AsyncMock(),
+        )
+    if hasattr(time, "tzset"):
+        monkeypatch.delenv("TZ")
+        time.tzset()
+    run_date = mock_scheduler.add_job.call_args.kwargs["trigger"].run_date
+    assert run_date.utcoffset() == timedelta(0)
+    assert abs((run_date - scheduled_at).total_seconds()) < 1
+
+
 async def test_schedule_publish_past_time():
     from app.routers.publishing import schedule_campaign_publish, ScheduleRequest
 

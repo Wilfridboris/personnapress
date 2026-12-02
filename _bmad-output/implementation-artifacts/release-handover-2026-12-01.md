@@ -199,6 +199,10 @@ Found, not fixed:
     - The page locks Publish now and Schedule while a publish is open, hides Retry meanwhile, and labels a failed publish "Publishing Failed" (it said "Generation Failed").
     - Four independent reviews; tests in `tests/workers/test_interrupted_publish.py` and the route tests. Checked live with a simulated crash (no post).
 
+18. FIXED (2026-12-02): scheduled publishes fired hours late on any host not set to UTC. The schedule, reschedule, headless article and roadmap routes passed a naive UTC time to APScheduler's DateTrigger, which reads it as local time (here: 05:10 UTC stored as 10:10 UTC). Every trigger now carries `timezone=timezone.utc`; a test pins it. Production is unaffected only if its server clock is UTC: check before relying on it.
+
+Scheduled publish checked live (2026-12-02): an X video ("Scheduled publish test, please ignore.", the 40 s test video) scheduled 3 minutes ahead fired on time, passed the fire-time check, uploaded in chunks (about 20 s), waited for X processing (about 12 s) and posted 38 s after firing: https://x.com/fastiads/status/2127997629812367581. Publish now was refused while it was scheduled; afterwards the campaign was published with its schedule cleared and the scheduler entry gone; no token or upload address in the logs.
+
 Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
 
 ### Not done yet (in order)

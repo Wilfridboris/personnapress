@@ -1640,7 +1640,7 @@ async def schedule_campaign_publish(
     try:
         scheduler.add_job(
             run_publish,
-            trigger=DateTrigger(run_date=scheduled_at_utc),
+            trigger=DateTrigger(run_date=scheduled_at_utc, timezone=timezone.utc),
             args=[str(job.id), str(campaign_id), body.platforms or []],
             id=str(job.id),
             replace_existing=True,
@@ -1775,7 +1775,7 @@ async def reschedule_campaign_publish(
     try:
         scheduler.reschedule_job(
             str(job.id),
-            trigger=DateTrigger(run_date=scheduled_at_utc),
+            trigger=DateTrigger(run_date=scheduled_at_utc, timezone=timezone.utc),
         )
         # reschedule_job only updates the trigger; preserve the grace window
         # explicitly, and carry a changed platform list into the job args.
@@ -1787,7 +1787,7 @@ async def reschedule_campaign_publish(
         # If APScheduler lost the job, re-register it to avoid orphan DB row.
         scheduler.add_job(
             run_publish,
-            trigger=DateTrigger(run_date=scheduled_at_utc),
+            trigger=DateTrigger(run_date=scheduled_at_utc, timezone=timezone.utc),
             args=[str(job.id), str(campaign_id), platforms_to_use],
             id=str(job.id),
             replace_existing=True,
@@ -2028,7 +2028,7 @@ async def publish_headless(
         try:
             scheduler.add_job(
                 run_publish_headless,
-                trigger=DateTrigger(run_date=scheduled_at_utc),
+                trigger=DateTrigger(run_date=scheduled_at_utc, timezone=timezone.utc),
                 args=[str(campaign_id)],
                 id=f"headless_{campaign_id}",
                 replace_existing=True,
