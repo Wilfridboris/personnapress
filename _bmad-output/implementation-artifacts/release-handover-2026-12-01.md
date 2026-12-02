@@ -205,17 +205,20 @@ Scheduled publish checked live (2026-12-02): an X video ("Scheduled publish test
 
 Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
 
-### Not done yet (in order)
+### Not done yet (in order, updated 2026-12-02)
 
-1. Findings 2 and 3 are fixed.
-2. The local walk is done except the items under "Not walked" above. Decide on finding 15, and on reaction videos (16).
-3. Cloudflare Tunnel so Instagram, Facebook and Threads can fetch video and so platform sign-in callbacks work. Decisions and cautions:
-   - Hostname: the frontend image settings already trust `*.personnapress.com`; `personpress.com` (the domain the owner named) needs one line added to `frontend/next.config.ts`.
-   - Local Supabase uses its well-known default keys and this CLI version offers no supported way to change them. Before exposing it: restrict the storage hostname so that only public file reads are open to the internet and everything else is limited to the owner's IP.
-   - Show the owner the exact tunnel and DNS records before creating them.
-   - Register the dev callback addresses in the X, LinkedIn and Meta developer apps.
-4. Real test accounts on each platform for the publish step, then section 6.
-5. Phase 2 as listed in section 9.
+1. Deferred by the owner on 2026-12-02 (resume with the tunnel, see `plan-cloudflare-tunnel-local-test.md`):
+   - Format switch while a video is processing (Reel to Feed must be refused; posts nothing).
+   - Facebook Page Reel (Travylgo).
+   - Threads: connect it first (separate developer app), then a test post.
+   - LinkedIn tests (document, video), skipped by the owner.
+   - Limits only a real account shows: Instagram PNG refusal and carousel limit (10 or 20), X with 2 to 4 images, Threads mixed carousel order.
+   - Clipping studio leftovers: trim handle drag, manual crop, other caption styles, word correction, phone MOV and 4K files.
+2. Decide on finding 15 (pause gaps need silence detection) and on reaction videos (16).
+3. Before release: check the production server clock is UTC or deploy `f50f849`; check the production `generated-images`, `article-images` and `campaign-documents` buckets are public; check the LinkedIn app ids match between frontend and backend in Vercel and on the server.
+4. Phase 2 as listed in section 9.
+
+Done since 2026-12-01: the Cloudflare Tunnel (plan file), live posts on X (thread, crash resume, scheduled video) and Instagram (Reel), findings 17 and 18.
 
 ### Housekeeping left
 
