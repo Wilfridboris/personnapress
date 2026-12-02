@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { plainProviderError } from "@/lib/oauthError";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -33,14 +34,14 @@ export async function GET(request: NextRequest) {
       ? `${APP_URL}/clients/${oauthState.clientId}/connections`
       : `${APP_URL}/clients`;
     return clearCookieRedirect(
-      `${errorUrl}?error=${encodeURIComponent(`WordPress.com authorization failed — ${error}. Please try connecting again.`)}`
+      `${errorUrl}?error=${encodeURIComponent(`WordPress.com authorization failed: ${plainProviderError(error)}. Please try connecting again.`)}`
     );
   }
 
   // Validate state — redirect to safe /clients fallback to prevent open redirect on tampered cookie
   if (!oauthState || state !== oauthState.state) {
     return clearCookieRedirect(
-      `${APP_URL}/clients?error=${encodeURIComponent("Authorization failed — the request was tampered with. Please try connecting again.")}`
+      `${APP_URL}/clients?error=${encodeURIComponent("Authorization failed: the request was tampered with. Please try connecting again.")}`
     );
   }
 
@@ -53,7 +54,7 @@ export async function GET(request: NextRequest) {
   // Guard missing code (WP.com redirected without code and without error)
   if (!code) {
     return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("WordPress.com authorization failed — no authorization code received. Please try connecting again.")}`
+      `${errorBase}?error=${encodeURIComponent("WordPress.com authorization failed: no authorization code received. Please try connecting again.")}`
     );
   }
 

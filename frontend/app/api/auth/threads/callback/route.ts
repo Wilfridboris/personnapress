@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { plainProviderError } from "@/lib/oauthError";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
 
   if (error) {
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`Threads authorization failed: ${errorDescription ?? error}. Please try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`Threads authorization failed: ${plainProviderError(errorDescription ?? error)}. Please try connecting again.`)}`
     );
   }
 

@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { plainProviderError } from "@/lib/oauthError";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
   // Handle provider error and CSRF check before trusting the cookie's returnTo field
   if (error) {
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${errorDescription ?? error}. Please try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Please try connecting again.`)}`
     );
   }
 
