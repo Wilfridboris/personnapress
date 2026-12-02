@@ -6,6 +6,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+@pytest.fixture(autouse=True)
+def _no_open_publish():
+    """No other publish of the campaign is open (the routes refuse a second one)."""
+    from unittest.mock import AsyncMock, patch
+
+    with patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=None)):
+        yield
+
+
 
 @pytest.fixture(autouse=True)
 def _reschedule_gate_clear():
@@ -35,6 +44,7 @@ def _make_job(job_id=None, campaign_id=None):
     j.id = job_id or uuid.uuid4()
     j.campaign_id = campaign_id
     j.scheduled_at = None
+    j.status = "scheduled"  # what get_scheduled_job returns
     return j
 
 

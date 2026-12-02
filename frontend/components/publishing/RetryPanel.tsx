@@ -9,6 +9,8 @@ import type { Campaign } from "@/lib/types";
 
 interface RetryPanelProps {
   campaign: Campaign;
+  /** A publish of this campaign is still running: no retry may start a second one. */
+  publishRunning?: boolean;
   jobId: string;
   jobErrorDetails: Record<string, string> | null;
   attemptCount: number;
@@ -39,11 +41,15 @@ const PLATFORM_LABELS: Record<string, string> = {
 // live, or another publish of the same post is still running.
 const OUTCOME_UNKNOWN = "outcome_unknown";
 const ALREADY_PUBLISHING = "already_publishing";
+const INTERRUPTED = "interrupted";
 
 function getErrorCopy(platform: string, error: string): string {
   const label = PLATFORM_LABELS[platform] ?? platform;
   if (error === OUTCOME_UNKNOWN) {
     return `PersonnaPress sent this post to ${label} but did not get an answer, so it may already be live. Check your ${label} account first. If the post is not there, choose Post again anyway.`;
+  }
+  if (error === INTERRUPTED) {
+    return `Publishing to ${label} stopped part way. Posts that went out stay as they are; Retry ${label} sends only the rest.`;
   }
   if (error === ALREADY_PUBLISHING) {
     return `This post is already being published to ${label}. Wait a few minutes, then refresh to see the result.`;
@@ -65,6 +71,7 @@ export function RetryPanel({
   attemptCount,
   onRetrySuccess,
   onRetryActive,
+  publishRunning = false,
 }: RetryPanelProps) {
   const addToast = useUIStore((s) => s.addToast);
   const [isRetrying, setIsRetrying] = useState<Record<string, boolean>>({});
@@ -74,7 +81,7 @@ export function RetryPanel({
   const platforms = Object.entries(jobErrorDetails).map(([platform, result]) => ({
     platform,
     error: result,
-    isSuccess: result === "success",
+    isSuccess: result === "success" || result === "success_text_only" || result === "already_published",
   }));
 
   // A partial publish is one where at least one real platform succeeded while
@@ -142,7 +149,10 @@ export function RetryPanel({
               <p className="text-xs text-[#8B0000]">{getErrorCopy(platform, error)}</p>
             )}
           </div>
-          {!isSuccess && !SYNTHETIC_KEYS.has(platform) && (
+          {!isSuccess && !SYNTHETIC_KEYS.has(platform) && publishRunning && (
+            <p className="mt-2 text-sm text-graphite">Publishing is still running. Refresh in a few minutes to see the result.</p>
+          )}
+          {!isSuccess && !SYNTHETIC_KEYS.has(platform) && !publishRunning && (
             <div className="flex items-center gap-3">
               <span className="text-xs text-graphite">
                 Attempt {attemptCount} of {MAX_RETRIES}

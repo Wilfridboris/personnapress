@@ -100,14 +100,33 @@ async def get_scheduled_job(session: AsyncSession, campaign_id: uuid.UUID) -> Op
 async def get_publish_job_for_campaign(
     session: AsyncSession, campaign_id: uuid.UUID
 ) -> Optional[Job]:
-    """Get the most recent publish or scheduled_publish job for a campaign."""
+    """Get the most recent publish or scheduled_publish job for a campaign.
+
+    A publish that only found another run still holding every post (all
+    results ``already_publishing``) changed nothing; the run it met is the one
+    that counts, so it is passed over when an older job exists.
+    """
     result = await session.execute(
         select(Job)
         .where(Job.campaign_id == campaign_id, Job.job_type.in_(["publish", "scheduled_publish"]))
         .order_by(Job.created_at.desc())
-        .limit(1)
+        .limit(10)
     )
-    return result.scalar_one_or_none()
+    jobs = list(result.scalars().all())
+    for job in jobs:
+        if not _refused_only(job):
+            return job
+    return jobs[0] if jobs else None
+
+
+def _refused_only(job: Job) -> bool:
+    if job.status != "failed" or not job.error_details:
+        return False
+    try:
+        details = json.loads(job.error_details)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(details, dict) and bool(details) and all(v == "already_publishing" for v in details.values())
 
 
 async def get_published_platforms_for_campaign(

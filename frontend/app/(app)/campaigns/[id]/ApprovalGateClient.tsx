@@ -14,6 +14,7 @@ import { VoiceFidelityBadge } from "@/components/campaigns/VoiceFidelityBadge";
 import { useRouter } from "next/navigation";
 import { ApprovalPanel } from "./approval-panel";
 import { RetryPanel } from "@/components/publishing/RetryPanel";
+import { isPublishJobOpen } from "@/lib/publishJob";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { BookOpen, ArrowRight, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -117,7 +118,10 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
     }
   }, [campaign.status]);
 
-  const statusConfig = STATUS_CONFIG[displayStatus] ?? { label: displayStatus, className: "bg-border text-graphite" };
+  const baseStatus = STATUS_CONFIG[displayStatus] ?? { label: displayStatus, className: "bg-border text-graphite" };
+  // A campaign that failed while publishing has content; only one without a publish job failed to generate.
+  const statusConfig =
+    displayStatus === "failed" && campaign.publish_job ? { ...baseStatus, label: "Publishing Failed" } : baseStatus;
   const isPending = displayStatus === "pending_approval" && campaign.status === "pending_approval";
   const isEditableApproved = displayStatus === "approved" && campaign.status !== "published";
   const rawBlogHtml = campaign.blog_html ?? null;
@@ -385,6 +389,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
         <RetryPanel
           campaign={campaign}
           jobId={campaign.publish_job.id}
+          publishRunning={isPublishJobOpen(campaign.publish_job)}
           jobErrorDetails={parseErrorDetails(campaign.publish_job.error_details)}
           attemptCount={campaign.publish_job.attempt_count}
           onRetryActive={() => {

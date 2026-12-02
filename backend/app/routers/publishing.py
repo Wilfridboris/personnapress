@@ -28,7 +28,7 @@ from app.core.security import decrypt_credential, encrypt_credential
 from app.db.connection import get_session
 from app.db.repositories.campaigns import get_campaign, update_campaign_scheduled_at
 from app.db.repositories.clients import get_client
-from app.db.repositories.models import Client, PlatformConnection, User
+from app.db.repositories.models import Client, PlatformConnection, User, utcnow
 from app.db.repositories.jobs import create_job, get_publish_job_for_campaign, get_scheduled_job
 from app.db.repositories.platform_connections import (
     delete_connection,
@@ -1420,6 +1420,70 @@ def _raise_format_validation_failed(violations: list[dict]) -> None:
     )
 
 
+_PUBLISH_RUNNING = {
+    "error": {
+        "code": "PUBLISH_IN_PROGRESS",
+        "message": "This campaign is still being published. Refresh in a few minutes to see the result.",
+        "detail": {},
+    }
+}
+
+
+async def _locked_job(db: AsyncSession, job):
+    """``job`` re-read under a row lock (the same object when it cannot be re-read)."""
+    from app.db.repositories.models import Job
+
+    try:
+        result = await db.execute(
+            select(Job).where(Job.id == job.id).with_for_update().execution_options(populate_existing=True)
+        )
+        locked = result.scalar_one_or_none()
+    except Exception:
+        return job
+    return locked if isinstance(locked, Job) else job
+
+
+_PUBLISH_SCHEDULED = {
+    "error": {
+        "code": "PUBLISH_SCHEDULED",
+        "message": "This campaign is scheduled. Cancel the schedule first to publish it now.",
+        "detail": {},
+    }
+}
+
+
+async def _refuse_while_publishing(db: AsyncSession, campaign_id) -> None:
+    """A second run while one is open or scheduled could post twice (not every publisher takes a claim).
+
+    The campaign row is locked first and stays locked until the caller commits
+    its new job, so two requests at once cannot both pass.
+    """
+    from app.db.repositories.models import Campaign, Job
+
+    try:
+        await db.execute(select(Campaign.id).where(Campaign.id == campaign_id).with_for_update())
+    except Exception:
+        logger.warning("could not lock campaign=%s before publishing", campaign_id, exc_info=True)
+        raise
+    open_job = await get_publish_job_for_campaign(db, campaign_id)
+    if open_job is not None and getattr(open_job, "status", None) in ("pending", "in_progress"):
+        raise HTTPException(status_code=409, detail=_PUBLISH_RUNNING)
+    if open_job is not None and getattr(open_job, "status", None) == "scheduled":
+        raise HTTPException(status_code=409, detail=_PUBLISH_SCHEDULED)
+
+
+async def _record_targets(db: AsyncSession, job, campaign, platforms) -> None:
+    """Keep on the job the platforms this publish is for (crash recovery reads them)."""
+    from app.services.publishing import resolve_publish_targets
+
+    try:
+        targets = await resolve_publish_targets(db, campaign, list(platforms or []))
+        job.result = {**(job.result or {}), "targets": targets}
+        db.add(job)
+    except Exception:
+        logger.warning("could not record the publish targets job=%s", getattr(job, "id", None), exc_info=True)
+
+
 @router.post("/campaigns/{campaign_id}/publish", status_code=202)
 async def publish_campaign_now(
     campaign_id: uuid.UUID,
@@ -1484,8 +1548,11 @@ async def publish_campaign_now(
     if violations:
         _raise_format_validation_failed(violations)
 
+    await _refuse_while_publishing(db, campaign_id)
+
     # Create job record FIRST, then commit, then dispatch — critical invariant
     job = await create_job(db, job_type="publish", status="pending", campaign_id=campaign_id)
+    await _record_targets(db, job, campaign, platforms)
     await db.commit()
 
     background_tasks.add_task(run_publish, job.id, campaign_id, platforms)
@@ -1559,6 +1626,7 @@ async def schedule_campaign_publish(
     if violations:
         _raise_format_validation_failed(violations)
 
+    await _refuse_while_publishing(db, campaign_id)
     job = await create_job(
         db,
         job_type="scheduled_publish",
@@ -1616,6 +1684,18 @@ async def cancel_scheduled_publish(
         raise HTTPException(
             status_code=404,
             detail={"error": {"code": "NOT_FOUND", "message": "No scheduled publish job found.", "detail": {}}},
+        )
+    # Lock it and check again: a schedule that has just fired is publishing and
+    # cannot be cancelled any more (its run checks the same row before it starts).
+    job = await _locked_job(db, job)
+    if getattr(job, "status", "scheduled") != "scheduled":
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {
+                "code": "PUBLISH_IN_PROGRESS",
+                "message": "This scheduled publish has already started. Refresh in a few minutes to see the result.",
+                "detail": {},
+            }},
         )
 
     try:
@@ -1755,13 +1835,14 @@ async def retry_platform_publish(
 
     await check_trial_not_expired(user_id, db, "publish")
 
-    if campaign.status != "failed":
+    # A partial publish offers a retry of each failed platform too.
+    if campaign.status not in ("failed", "partially_published"):
         raise HTTPException(
             status_code=400,
             detail={
                 "error": {
                     "code": "INVALID_STATUS_TRANSITION",
-                    "message": "Only failed campaigns can be retried.",
+                    "message": "Only failed or partially published campaigns can be retried.",
                     "detail": {},
                 }
             },
@@ -1773,11 +1854,26 @@ async def retry_platform_publish(
             status_code=404,
             detail={"error": {"code": "NOT_FOUND", "message": "No publish job found for this campaign.", "detail": {}}},
         )
+    # Lock the job row: two retries at once must not both pass the checks below.
+    job = await _locked_job(db, job)
 
     # Verify the platform is actually failed (not already published)
     error_details = json.loads(job.error_details or "{}")
     platform_result = error_details.get(body.platform)
-    if platform_result == "success":
+    if job.status in ("pending", "in_progress") and not has_publish_continuation(error_details):
+        # A retry or publish of this campaign is already running (or was cut
+        # off and is not closed yet): a second run could post twice.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": {
+                    "code": "PUBLISH_IN_PROGRESS",
+                    "message": "This campaign is still being published. Refresh in a few minutes to see the result.",
+                    "detail": {},
+                }
+            },
+        )
+    if platform_result in ("success", "success_text_only", "already_published"):
         raise HTTPException(
             status_code=400,
             detail={
@@ -1818,6 +1914,18 @@ async def retry_platform_publish(
             },
         )
 
+    # Mark the job pending while the row lock is still held, and commit that
+    # first: a second request then finds the job open and is refused, before
+    # anything else (the attempt marker below) commits and frees the lock.
+    job.attempt_count = (job.attempt_count or 0) + 1
+    error_details[body.platform] = "retrying"
+    job.status = "pending"
+    # When the retry was queued: a retry whose run never starts is closed later.
+    job.started_at = utcnow()
+    job.error_details = json.dumps(error_details)
+    db.add(job)
+    await db.commit()
+
     if body.post_again_anyway:
         # The only way past an unknown outcome without a reconcile: drop the
         # attempt marker on every leg of this platform (commits on its own).
@@ -1826,14 +1934,6 @@ async def retry_platform_publish(
             "publish retry confirmed post again anyway campaign=%s platform=%s markers_cleared=%s",
             campaign_id, body.platform, cleared,
         )
-
-    # Increment attempt count and mark platform as retrying
-    job.attempt_count = (job.attempt_count or 0) + 1
-    error_details[body.platform] = "retrying"
-    job.status = "pending"
-    job.error_details = json.dumps(error_details)
-    db.add(job)
-    await db.commit()
 
     background_tasks.add_task(run_publish_retry, job.id, campaign_id, body.platform)
 

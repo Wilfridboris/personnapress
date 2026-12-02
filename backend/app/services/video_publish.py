@@ -313,14 +313,36 @@ def step_context(ctx: StepContext) -> Iterator[StepContext]:
         _CURRENT_STEP.reset(token)
 
 
+#: Publish jobs with a run in this process right now (the API runs one process;
+#: the interrupted-job sweep leaves these alone).
+_ACTIVE_PUBLISH_JOBS: dict[str, int] = {}
+
+
 @contextmanager
 def publish_job_context(job_id) -> Iterator[None]:
-    """Mark the ``jobs`` record a publish run belongs to (read when a continuation is recorded)."""
-    token = _CURRENT_JOB.set(str(job_id) if job_id is not None else None)
+    """Mark the ``jobs`` record a publish run belongs to (read when a continuation is recorded).
+
+    Also records that a run of this job is live in this process, so a job
+    that stays ``in_progress`` without one can be recognised as cut off.
+    """
+    key = str(job_id) if job_id is not None else None
+    token = _CURRENT_JOB.set(key)
+    if key is not None:
+        _ACTIVE_PUBLISH_JOBS[key] = _ACTIVE_PUBLISH_JOBS.get(key, 0) + 1
     try:
         yield
     finally:
         _CURRENT_JOB.reset(token)
+        if key is not None:
+            left = _ACTIVE_PUBLISH_JOBS.get(key, 1) - 1
+            if left > 0:
+                _ACTIVE_PUBLISH_JOBS[key] = left
+            else:
+                _ACTIVE_PUBLISH_JOBS.pop(key, None)
+
+
+def publish_job_running_here(job_id) -> bool:
+    return str(job_id) in _ACTIVE_PUBLISH_JOBS
 
 
 def current_publish_job_id() -> Optional[str]:

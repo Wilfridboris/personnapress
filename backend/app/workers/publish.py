@@ -179,22 +179,94 @@ async def hold_publish_for_continuation(db, job_id, campaign_id, results: dict) 
         logger.error("could not schedule the publish continuation job=%s", job_id, exc_info=True)
 
 
+async def _remember_targets(db, job_id: UUID, campaign_id: UUID, platforms: list[str]) -> None:
+    """Keep on the job the exact platforms this run will post to, for crash recovery."""
+    from app.db.repositories.jobs import get_job
+    from app.db.repositories.models import Job
+    from app.services.publishing import resolve_publish_targets
+
+    try:
+        job = await get_job(db, job_id)
+        campaign = await get_campaign(db, campaign_id)
+        if isinstance(job, Job) and campaign is not None:
+            targets = await resolve_publish_targets(db, campaign, platforms)
+            job.result = {**(job.result or {}), "targets": targets}
+            db.add(job)
+    except Exception:
+        # Recovery then judges only from recorded post state; never block the publish.
+        logger.warning("could not record the publish targets job=%s", job_id, exc_info=True)
+
+
+async def _start_allowed(db, job_id: UUID, campaign_id: UUID) -> bool:
+    """True when this run may start: its job is still waiting, and no other publish of the campaign is open.
+
+    Locks the job row; the caller marks it in progress in the same transaction.
+    A scheduled publish that fires while a publish-now runs (or after one
+    already ended the job) must not post a second time.
+    """
+    from sqlalchemy import select
+
+    from app.db.repositories.models import Job
+
+    job = (
+        await db.execute(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
+    ).scalar_one_or_none()
+    if job is None:
+        # The job is gone (a schedule cancelled as it fired): nothing may be sent.
+        logger.warning("run_publish: job=%s no longer exists, not starting", job_id)
+        return False
+    if not isinstance(job, Job):
+        return True  # a test double that cannot be checked; the publish proceeds as before
+    if job.status not in ("pending", "scheduled"):
+        logger.warning("run_publish: job=%s is %s, not starting", job_id, job.status)
+        return False
+    others = (
+        await db.execute(
+            select(Job.id).where(
+                Job.campaign_id == campaign_id,
+                Job.id != job_id,
+                Job.job_type.in_(["publish", "scheduled_publish"]),
+                Job.status.in_(["pending", "in_progress"]),
+            )
+        )
+    ).scalars().all()
+    if others:
+        logger.warning("run_publish: another publish of campaign=%s is open, job=%s not started", campaign_id, job_id)
+        job.status = "failed"
+        job.completed_at = utcnow()
+        job.error_details = json.dumps({"general": "Another publish of this campaign was running, so this one was not sent."})
+        db.add(job)
+        await db.commit()
+        return False
+    return True
+
+
 async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | None = None) -> None:
     """BackgroundTask entry point for multi-platform publishing."""
     if platforms is None:
         platforms = []
     async with get_session_context() as db:
+        try:
+            allowed = await _start_allowed(db, job_id, campaign_id)
+        except Exception:
+            logger.warning("run_publish: could not check job=%s before starting", job_id, exc_info=True)
+            allowed = True
+        if not allowed:
+            return
         await update_job(db, job_id, status="in_progress", started_at=utcnow())
+        await _remember_targets(db, job_id, campaign_id, platforms)
         await db.commit()
         try:
+            # The run stays registered until its outcome is written, so the
+            # interrupted-job sweep never closes it under a live run.
             with publish_job_context(job_id):
                 # Epic 29 retro FN-6: re-validate at fire time (a scheduled
                 # publish may have been edited since it was gated).
                 results = await dispatch_publish(db, campaign_id, job_id, platforms, fire_time_gate=True)
-            if has_publish_continuation(results):
-                await hold_publish_for_continuation(db, job_id, campaign_id, results)
-                return
-            await finalize_publish_results(db, job_id, campaign_id, results)
+                if has_publish_continuation(results):
+                    await hold_publish_for_continuation(db, job_id, campaign_id, results)
+                    return
+                await finalize_publish_results(db, job_id, campaign_id, results)
         except Exception as exc:
             logger.error("Fatal publish error job=%s: %s", job_id, exc, exc_info=True)
             await update_campaign_status(db, campaign_id, "failed")

@@ -1,5 +1,6 @@
 "use client";
 
+import { isPublishJobOpen } from "@/lib/publishJob";
 import { useState, useRef, useCallback, useEffect, useMemo, RefObject } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -338,7 +339,11 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   const [isApproving, setIsApproving] = useState(false);
   const [isRejecting, setIsRejecting] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
-  const [isPublishing, setIsPublishing] = useState(false);
+  const [isPublishingHere, setIsPublishing] = useState(false);
+  // A publish job still running (or cut off, until the server closes it):
+  // publishing again now would post to every platform a second time.
+  const publishJobOpen = isPublishJobOpen(campaign.publish_job);
+  const isPublishing = isPublishingHere || publishJobOpen;
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [showRejectDialog, setShowRejectDialog] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
@@ -1065,7 +1070,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
                 <button
                   type="button"
                   onClick={() => setShowSchedulePicker((v) => !v)}
-                  disabled={nothingSelected}
+                  disabled={nothingSelected || publishJobOpen}
                   className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Schedule
@@ -1431,7 +1436,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
                 <button
                   type="button"
                   onClick={() => { setScheduledAt(""); setShowSchedulePicker((v) => !v); }}
-                  disabled={nothingSelected}
+                  disabled={nothingSelected || publishJobOpen}
                   className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Schedule

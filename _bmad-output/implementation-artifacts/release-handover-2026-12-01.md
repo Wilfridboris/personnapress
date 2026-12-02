@@ -191,7 +191,13 @@ Found, not fixed:
 15. After pause removal above 0.6 s, gaps of about 0.9 s can remain: Whisper stretches word starts and ends into silence. A fix needs the sound itself (silence detection), not word times, or it would cut speech.
 16. The game stream gave no suggestions in four runs: the prompt asks for a complete thought that stands alone, and reactions are not. A run that finds nothing is now given back (up to three in a row per recording, then it counts, so paid model calls stay bounded) and says "This run was not counted."; checked live (2, then 3 while running, then 2). Tests: `tests/db/test_suggestion_usage_postgres.py` (2, opt-in like the other Postgres file).
 
-17. A publish cut off by a crash (tested on X, 2026-12-01): no duplicate post and a clean resume after the 15-minute lock, but the crashed job stays "in progress" for good, the campaign page gives no sign that part of it is live or that the user must wait, and "Publish now" would also post to every other connected platform.
+17. FIXED (2026-12-01): a publish cut off by a crash left its job "in progress" for good, gave no sign on the page, and "Publish now" would have posted to every platform again. Now:
+    - Every two minutes the recovery sweep closes such a job once nothing owns it any more (no run here, no continuation, no unexpired claim), re-checked under a row lock. Each platform gets a result only from proof: recorded steps without an open attempt resume ("stopped part way", Retry sends only the rest); otherwise "may already be live, check first" ("Post again anyway"). A publish that never started changes nothing.
+    - Each publish records the exact platforms it is for (same rules as the publisher); the sweep never guesses.
+    - Publish now and Schedule are refused (409) while a publish of the campaign is open or scheduled, under a lock on the campaign row; a run also refuses to start if another publish of the campaign is open or its job is gone; cancelling a schedule that already started is refused.
+    - Retry is refused while a job is open and for any platform that posted (including text-only and already published); it locks the job row first.
+    - The page locks Publish now and Schedule while a publish is open, hides Retry meanwhile, and labels a failed publish "Publishing Failed" (it said "Generation Failed").
+    - Four independent reviews; tests in `tests/workers/test_interrupted_publish.py` and the route tests. Checked live with a simulated crash (no post).
 
 Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
 
