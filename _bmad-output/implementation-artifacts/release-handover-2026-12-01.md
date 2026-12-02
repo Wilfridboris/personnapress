@@ -191,6 +191,8 @@ Found, not fixed:
 15. After pause removal above 0.6 s, gaps of about 0.9 s can remain: Whisper stretches word starts and ends into silence. A fix needs the sound itself (silence detection), not word times, or it would cut speech.
 16. The game stream gave no suggestions in four runs: the prompt asks for a complete thought that stands alone, and reactions are not. A run that finds nothing is now given back (up to three in a row per recording, then it counts, so paid model calls stay bounded) and says "This run was not counted."; checked live (2, then 3 while running, then 2). Tests: `tests/db/test_suggestion_usage_postgres.py` (2, opt-in like the other Postgres file).
 
+17. A publish cut off by a crash (tested on X, 2026-12-01): no duplicate post and a clean resume after the 15-minute lock, but the crashed job stays "in progress" for good, the campaign page gives no sign that part of it is live or that the user must wait, and "Publish now" would also post to every other connected platform.
+
 Not walked: trim handle drag, manual crop, the other caption styles, word correction, MOV and 4K files, recording-audio file deletion, scheduled publish, format switch during processing, and any publish. Walked now: 60 fps source, a real face, manual clip from the transcript.
 
 ### Not done yet (in order)
