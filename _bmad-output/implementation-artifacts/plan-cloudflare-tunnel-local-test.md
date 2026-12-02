@@ -42,6 +42,8 @@ Checked from outside with the tunnel stopped: `app` (page, API, callback, forged
 - Each post sent once, in order, replying to the first (checked on X). `publish_progress` stored as an array with both steps; no publish claim or attempt left behind; job complete; no token in the logs; no errors.
 - Thread text cannot be edited in the app; it was set in the local database for this test.
 - The campaign shows "published" although only X was published (only X was asked for).
+- Instagram Reel on Travylgo, approved by the owner: the 40 s 1080x1920 test video, caption "Test post, please ignore": https://www.instagram.com/reel/DgbRhrhv7_H/ (checked on Instagram). Instagram fetched the video through `media.personpress.com`. Container created, processing not finished on the first check, so the publish was saved as a continuation and the recovery sweep finished it about a minute later (about 70 s in total). Afterwards only `publish_progress` (an array) remains in `meta`: no continuation, checkpoint, claim or attempt; job complete; no token or media address in the logs.
+- A published campaign cannot change its Instagram format in the app; the Reel leg was set in the local database for this test.
 
 ## Design
 
