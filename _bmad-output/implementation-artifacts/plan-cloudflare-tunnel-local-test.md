@@ -35,6 +35,14 @@ Checked from outside with the tunnel stopped: `app` (page, API, callback, forged
 - Upload from `https://app.personpress.com` to `localhost:54321`: the desktop app's browser pane denies local network access, so it fails there. Not tried in Chrome, which asks first. The local test media was pointed at `media.personpress.com` in the local database instead (`campaigns.image_url`, `media_items.url`, `campaign_posts.meta`, `clips.export`), so it only loads while the tunnel runs; replace the address back for localhost mode.
 - Not checked: a real recording-audio object (none is stored; its path is refused).
 
+## First live publish (2026-12-01)
+
+- X connected as @fastiads through the tunnel. Meta connected as Travylgo (Instagram and Facebook Page); nothing posted there.
+- Two-post test thread ("Testing a scheduled post tool, please ignore. 1 of 2" and "2 of 2"), approved by the owner, published to X only: https://x.com/fastiads/status/2127922721631739918
+- Each post sent once, in order, replying to the first (checked on X). `publish_progress` stored as an array with both steps; no publish claim or attempt left behind; job complete; no token in the logs; no errors.
+- Thread text cannot be edited in the app; it was set in the local database for this test.
+- The campaign shows "published" although only X was published (only X was asked for).
+
 ## Design
 
 | Public name | Goes to | Who can reach it |
