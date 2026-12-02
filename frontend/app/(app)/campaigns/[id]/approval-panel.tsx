@@ -4,10 +4,20 @@ import { isPublishJobOpen } from "@/lib/publishJob";
 import { useState, useRef, useCallback, useEffect, useMemo, RefObject } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { GitBranch, Database, Loader2, CheckCircle2, XCircle, RefreshCw, Check } from "lucide-react";
+import { GitBranch, Loader2, CheckCircle2, XCircle, RefreshCw, Check, AlertCircle } from "lucide-react";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
+import {
+  NOT_READY_FALLBACK,
+  SOCIAL_PLATFORMS,
+  destinationFormat,
+  destinationLabel,
+  needsSentence,
+  platformName,
+  platformReadiness,
+  postSectionId,
+} from "@/lib/publishReadiness";
 import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
@@ -124,44 +134,155 @@ const PLATFORM_LABEL_MAP: Record<string, string> = {
   headless: "Headless Blog",
 };
 
+/**
+ * Why a chip cannot be toggled: its readiness is still loading ("checking"),
+ * could not be loaded ("unknown"), or the platform already has this post
+ * ("reached", republish only).
+ */
+type ChipBlock = "checking" | "unknown" | "reached";
+
+const CHIP_BLOCK_TEXT: Record<ChipBlock, { short: string; spoken: string }> = {
+  checking: { short: "Checking", spoken: "checking readiness" },
+  unknown: { short: "Readiness not loaded", spoken: "readiness not loaded" },
+  reached: { short: "Already published", spoken: "already published" },
+};
+
 function DestinationChip({
   platform,
   selected,
   onToggle,
   disabled,
-  disabledReason,
+  notReadyReason,
+  block,
+  format,
   label: labelOverride,
 }: {
   platform: string;
   selected: boolean;
   onToggle: () => void;
+  /** Temporarily locked (a publish is running); the chip keeps its look. */
   disabled?: boolean;
-  disabledReason?: string;
+  /** Set when the backend would skip this platform: the chip cannot be toggled. */
+  notReadyReason?: string;
+  block?: ChipBlock;
+  /** The format it will publish, for example "Reel"; omitted for a blog destination. */
+  format?: string | null;
   label?: string;
 }) {
   const label = labelOverride ?? PLATFORM_LABEL_MAP[platform] ?? platform;
+  const notReady = !!notReadyReason;
+  const locked = notReady || !!block;
+  const name = format ? `${label} ${format}` : label;
+  const ariaLabel = notReady
+    ? `${name}, not ready: ${notReadyReason}`
+    : block
+    ? `${name}, ${CHIP_BLOCK_TEXT[block].spoken}`
+    : undefined;
   return (
     <button
       type="button"
-      onClick={onToggle}
-      disabled={disabled}
-      aria-pressed={selected}
-      title={disabled && disabledReason ? disabledReason : undefined}
-      aria-label={disabled && disabledReason ? `${label}: ${disabledReason}` : undefined}
+      // A locked chip stays focusable (aria-disabled) so a screen reader hears
+      // why; it never toggles and is never selected.
+      onClick={locked ? undefined : onToggle}
+      disabled={!locked && disabled}
+      aria-disabled={locked ? true : undefined}
+      aria-pressed={locked ? false : selected}
+      aria-busy={block === "checking" ? true : undefined}
+      aria-label={ariaLabel}
       className={cn(
         "inline-flex items-center gap-1.5 px-3 py-1.5 max-md:min-h-[44px] text-sm border transition-colors duration-150",
         "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none",
         "disabled:opacity-50 disabled:cursor-not-allowed",
-        selected
+        notReady
+          ? "bg-paper border-dashed border-graphite text-graphite cursor-not-allowed"
+          : block
+          ? "bg-paper border-border text-graphite cursor-not-allowed"
+          : selected
           ? "bg-highlighter border-ink shadow-[2px_2px_0px_#111111] text-ink font-medium"
           : "bg-paper border-border text-graphite hover:border-ink hover:text-ink",
       )}
     >
-      {selected && <Check className="size-3" aria-hidden="true" />}
-      <PlatformIcon platform={platform} className="size-3.5" color={selected ? "brand" : "mono"} aria-hidden="true" />
-      {label}
+      {notReady || block === "unknown" ? (
+        <AlertCircle className="size-3" aria-hidden="true" />
+      ) : block === "checking" ? (
+        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+      ) : block === "reached" ? (
+        <CheckCircle2 className="size-3" aria-hidden="true" />
+      ) : (
+        selected && <Check className="size-3" aria-hidden="true" />
+      )}
+      <PlatformIcon platform={platform} className="size-3.5" color={selected && !locked ? "brand" : "mono"} aria-hidden="true" />
+      {/* The spaces keep the accessible name readable ("Instagram Reel"). */}
+      <span>{label}</span>
+      {format && <>{" "}<span className="font-mono text-xs">{format}</span></>}
+      {notReady && <>{" "}<span className="text-xs font-normal">{notReadyReason}</span></>}
+      {!notReady && block && <>{" "}<span className="text-xs font-normal">{CHIP_BLOCK_TEXT[block].short}</span></>}
     </button>
   );
+}
+
+type PublishRowStatus = "publishing" | "published" | "already" | "skipped" | "failed";
+
+interface PublishRow {
+  platform: string;
+  status: PublishRowStatus;
+  reason?: string | null;
+}
+
+/** One sent platform's outcome, from its value in the publish job's `error_details`. */
+function rowFromResult(platform: string, value: string | undefined): PublishRow {
+  if (value === "success") return { platform, status: "published" };
+  if (value === "already_published") return { platform, status: "already" };
+  if (value === "success_text_only") {
+    return { platform, status: "published", reason: "Image could not be attached" };
+  }
+  if (value === "skipped") return { platform, status: "skipped", reason: "Nothing to post for this format" };
+  if (value === "already_publishing") {
+    return { platform, status: "skipped", reason: "Another publish is still running" };
+  }
+  if (value === "over_limit") return { platform, status: "failed", reason: "Post text is over the limit" };
+  if (value === undefined) return { platform, status: "failed", reason: "No result was reported" };
+  const reason = value.length > 120 ? `${value.slice(0, 117)}...` : value;
+  return { platform, status: "failed", reason };
+}
+
+/** The per-platform results of a publish job; only string values are kept. */
+function parseJobResults(raw: string | null | undefined): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/** Result values that mean the post is on that platform. */
+const REACHED_RESULTS = new Set(["success", "success_text_only", "already_published"]);
+/** Keys of a job result that are not platforms. */
+const NON_PLATFORM_RESULT_KEYS = new Set(["general", "error"]);
+
+const ROW_STATUS_TEXT: Record<PublishRowStatus, string> = {
+  publishing: "Publishing",
+  published: "Published",
+  already: "Already published",
+  skipped: "Skipped",
+  failed: "Failed",
+};
+
+/** What a running video leg is doing now, for example "Uploading 40%". */
+function activityText(leg: CampaignPostFormatState | undefined): string | null {
+  const activity = leg?.publish_activity;
+  if (!activity || !activity.in_flight) return null;
+  if (activity.phase === "uploading") {
+    return activity.percent != null ? `Uploading ${Math.round(activity.percent)}%` : "Uploading";
+  }
+  if (activity.phase === "processing") return "Processing";
+  return null;
 }
 
 function getLocalDateTimeString(date: Date): string {
@@ -275,7 +396,7 @@ function SchedulePicker({
       {value && !isPastTime && (
         <p className="text-xs font-medium text-ink">
           Will publish:{" "}
-          {new Intl.DateTimeFormat("en-US", {
+          {new Intl.DateTimeFormat(undefined, {
             weekday: "short",
             month: "short",
             day: "numeric",
@@ -322,9 +443,21 @@ interface ApprovalPanelProps {
   socialEditorsRef?: RefObject<SocialPostEditorsHandle | null>;
   onOptimisticStatus?: (status: CampaignStatus) => void;
   jobIsActive?: boolean;
+  /** Platforms whose post section is on the page and editable now. */
+  editablePostSections?: readonly string[];
+  /** Shows a platform's post section (switching the mobile tab first). */
+  onGoToPost?: (platform: string) => void;
 }
 
-export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOptimisticStatus, jobIsActive = false }: ApprovalPanelProps) {
+export function ApprovalPanel({
+  campaign,
+  blogEditorRef,
+  socialEditorsRef,
+  onOptimisticStatus,
+  jobIsActive = false,
+  editablePostSections,
+  onGoToPost,
+}: ApprovalPanelProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
   // FN-7: router.refresh() re-renders server data only; the post-formats state
@@ -348,6 +481,8 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   const [showRejectDialog, setShowRejectDialog] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
   const [clientHasPlatforms, setClientHasPlatforms] = useState<boolean | null>(null);
+  // A failed connections fetch is shown as such, never as "nothing connected".
+  const [connectionsError, setConnectionsError] = useState(false);
   const [githubPublishReady, setGithubPublishReady] = useState(false);
   const [showSchedulePicker, setShowSchedulePicker] = useState(false);
   const [scheduledAt, setScheduledAt] = useState<string>("");
@@ -357,13 +492,63 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   const [rescheduleAt, setRescheduleAt] = useState<string>("");
   const [isRescheduling, setIsRescheduling] = useState(false);
   const [showRepublishControls, setShowRepublishControls] = useState(false);
-  const [publishedPlatforms, setPublishedPlatforms] = useState<string[]>([]);
   const [availablePlatforms, setAvailablePlatforms] = useState<string[]>([]);
   const [selectedPlatforms, setSelectedPlatforms] = useState<Set<string>>(new Set());
   const [platformLabels, setPlatformLabels] = useState<Record<string, string>>({});
+  // One row per platform sent by the last Publish now on this page; replaces
+  // the chips while it runs and after it ends, until dismissed.
+  const [publishRows, setPublishRows] = useState<PublishRow[] | null>(null);
+
+  const effectiveStatus = campaign.status;
+
+  // Per-platform leg state (format, verdict, video activity): the chips use it
+  // to judge each platform by the format it will actually publish.
+  const footerNeedsLegs =
+    effectiveStatus === "approved" ||
+    effectiveStatus === "published" ||
+    effectiveStatus === "partially_published";
+  const postFormatsQuery = useCampaignPostFormats(campaign.id, footerNeedsLegs);
+  const legs = postFormatsQuery.data?.posts ?? [];
+  // A social platform is never judged by the Feed rules just because its legs
+  // have not loaded. A failed refetch keeps the legs already loaded.
+  const legsLoaded = postFormatsQuery.data !== undefined;
+  const legsFailed = !legsLoaded && postFormatsQuery.isError;
+  const legFor = (platform: string) => legs.find((l) => l.platform === platform);
+  const readinessOf = (platform: string) => platformReadiness(platform, legFor(platform), campaign);
+  /** Chip and "needs" label: the account handle when known, else the platform name. */
+  const labelOf = (platform: string) =>
+    platformLabels[platform] ?? PLATFORM_LABEL_MAP[platform] ?? platformName(platform);
+
+  // Results of the campaign's last publish job. When republishing, a platform
+  // that already has the post is shown as such; on a partly published
+  // campaign, one that was sent and did not get it belongs to the Retry panel.
+  const lastJobResults = parseJobResults(campaign.publish_job?.error_details);
+  const republishing = effectiveStatus === "published" || effectiveStatus === "partially_published";
+  const reachedPlatforms: string[] = republishing
+    ? Object.entries(lastJobResults)
+        .filter(([, v]) => REACHED_RESULTS.has(v))
+        .map(([k]) => k)
+    : [];
+  const retryPlatforms: string[] =
+    effectiveStatus === "partially_published"
+      ? Object.entries(lastJobResults)
+          .filter(([k, v]) => !NON_PLATFORM_RESULT_KEYS.has(k) && !REACHED_RESULTS.has(v))
+          .map(([k]) => k)
+      : [];
+  const destinations = availablePlatforms.filter((p) => !retryPlatforms.includes(p));
+  const blockOf = (platform: string): ChipBlock | undefined => {
+    if (reachedPlatforms.includes(platform)) return "reached";
+    if (SOCIAL_PLATFORMS.has(platform) && !legsLoaded) return legsFailed ? "unknown" : "checking";
+    return undefined;
+  };
+  const readyPlatforms = destinations.filter((p) => !blockOf(p) && readinessOf(p).ready);
+  // Only ready chips are ever selected or sent.
+  const selectedReady = readyPlatforms.filter((p) => selectedPlatforms.has(p));
+  const notReadyPlatforms = destinations.filter((p) => !blockOf(p) && !readinessOf(p).ready);
+  // Publish and Schedule wait until every social chip has been judged.
+  const legsPending = !legsLoaded && destinations.some((p) => blockOf(p) === "checking" || blockOf(p) === "unknown");
 
   // Headless blog publish state
-  const [isHeadlessPublishing, setIsHeadlessPublishing] = useState(false);
   const [headlessResult, setHeadlessResult] = useState<{ articleId: string; slug: string } | null>(
     campaign.article_id && campaign.article_slug
       ? { articleId: campaign.article_id, slug: campaign.article_slug }
@@ -411,8 +596,6 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
   const rejectBtnRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const effectiveStatus = campaign.status;
-
   const blogTitle = useMemo(() => {
     if (campaign.blog_html) {
       if (typeof document === "undefined") return "Untitled";
@@ -427,8 +610,14 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     return "Social post";
   }, [campaign.blog_html, campaign.x_post]);
 
+  // Connections decide the destination chips (approved, published and
+  // partly published footers share them).
+  const showsPublishFooter =
+    effectiveStatus === "approved" ||
+    effectiveStatus === "published" ||
+    effectiveStatus === "partially_published";
   useEffect(() => {
-    if (effectiveStatus === "approved" && clientHasPlatforms === null) {
+    if (showsPublishFooter && clientHasPlatforms === null && !connectionsError) {
       fetchAPI<{ items: Array<{ platform: string; connected: boolean; account_identifier?: string; github_detection?: { detected_framework: string; publish_path?: string } | null; direct_commit_default?: boolean }> }>(`/clients/${campaign.client_id}/connections`)
         .then((connections) => {
           const items = connections?.items ?? [];
@@ -465,76 +654,26 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
             ? connectedPlatforms
             : [...connectedPlatforms, "headless"];
           setAvailablePlatforms(allDestinations);
+          // Not-ready platforms are left out by `selectedReady`, which reads the
+          // leg verdicts as they load, so a valid Reel is still preselected.
           setSelectedPlatforms(new Set(allDestinations));
         })
         .catch(() => {
-          setClientHasPlatforms(false);
           setGithubPublishReady(false);
-          const fallback = campaign.campaign_type === "social_only" ? [] : ["headless"];
-          setAvailablePlatforms(fallback);
-          setSelectedPlatforms(new Set(fallback));
+          setConnectionsError(true);
         });
     }
-  }, [effectiveStatus, campaign.client_id, campaign.campaign_type, clientHasPlatforms]);
+  }, [showsPublishFooter, campaign.client_id, campaign.campaign_type, clientHasPlatforms, connectionsError]);
 
-  useEffect(() => {
-    if (effectiveStatus === "published" && clientHasPlatforms === null) {
-      fetchAPI<{ items: Array<{ platform: string; connected: boolean; account_identifier?: string; github_detection?: { detected_framework: string; publish_path?: string } | null; direct_commit_default?: boolean }> }>(`/clients/${campaign.client_id}/connections`)
-        .then((connections) => {
-          const items = connections?.items ?? [];
-          // Read actual published platforms from the job results.
-          // Falls back to connected-platform list for campaigns published before this fix
-          // (when error_details was null on success).
-          const jobDetails = (() => {
-            try { const p = JSON.parse(campaign.publish_job?.error_details ?? "{}"); return (p && typeof p === "object" && !Array.isArray(p)) ? p : {}; } catch { return {}; }
-          })();
-          const actualPublished = (Object.entries(jobDetails) as [string, string][])
-            .filter(([, v]) => v === "success" || v === "already_published")
-            .map(([p]) => platformLabel(p));
-          setPublishedPlatforms(actualPublished);
-          setClientHasPlatforms(items.length > 0);
-          const ghConn = items.find((c) => c.platform === "github_pages" && c.connected);
-          const framework = ghConn?.github_detection?.detected_framework ?? "";
-          const ready = !!ghConn?.account_identifier && GITHUB_SUPPORTED_FRAMEWORKS.includes(framework);
-          setGithubPublishReady(ready);
-          if (ghConn) {
-            setRepoName(ghConn.account_identifier ?? null);
-            setDetectedFramework(framework);
-            setPublishPath(ghConn.github_detection?.publish_path ?? "");
-            const defaultCommit = ghConn.direct_commit_default ?? false;
-            setDirectCommitDefault(defaultCommit);
-            if (defaultCommit) setPublishMode("commit");
-          }
-          const igConn2 = items.find((c) => c.platform === "instagram" && c.connected);
-          if (igConn2?.account_identifier) {
-            setPlatformLabels((prev) => ({ ...prev, instagram: `@${igConn2.account_identifier}` }));
-          }
-          const fbConn2 = items.find((c) => c.platform === "facebook_page" && c.connected);
-          if (fbConn2?.account_identifier) {
-            setPlatformLabels((prev) => ({ ...prev, facebook_page: fbConn2.account_identifier! }));
-          }
-          const thConn2 = items.find((c) => c.platform === "threads" && c.connected);
-          if (thConn2?.account_identifier) {
-            setPlatformLabels((prev) => ({ ...prev, threads: `@${thConn2.account_identifier}` }));
-          }
-          const connectedPlatforms = items
-            .filter((c) => c.connected && c.platform !== "github_pages")
-            .map((c) => c.platform)
-            .filter((p) => campaign.campaign_type === "social_only" ? !BLOG_ONLY_PLATFORMS.has(p) : true);
-          const allDestinations = campaign.campaign_type === "social_only"
-            ? connectedPlatforms
-            : [...connectedPlatforms, "headless"];
-          setAvailablePlatforms(allDestinations);
-          setSelectedPlatforms(new Set(allDestinations));
-        })
-        .catch(() => {
-          setClientHasPlatforms(false);
-          const fallback = campaign.campaign_type === "social_only" ? [] : ["headless"];
-          setAvailablePlatforms(fallback);
-          setSelectedPlatforms(new Set(fallback));
-        });
-    }
-  }, [effectiveStatus, campaign.client_id, campaign.campaign_type, clientHasPlatforms]);
+  // Where the last publish actually went, from the job results. Campaigns
+  // published before results were kept show plain "Published".
+  const publishedPlatforms = useMemo(
+    () =>
+      Object.entries(parseJobResults(campaign.publish_job?.error_details))
+        .filter(([, v]) => REACHED_RESULTS.has(v))
+        .map(([p]) => platformLabel(p)),
+    [campaign.publish_job?.error_details],
+  );
 
   // Reset selectedPlatforms to all-selected when republish panel opens
   useEffect(() => {
@@ -604,13 +743,8 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
         });
         editsPatched = true;
       }
-      const result = await campaignsApi.approve(campaign.id);
-      try {
-        const connections = await fetchAPI<{ items: unknown[] }>(`/clients/${result.client_id ?? campaign.client_id}/connections`);
-        setClientHasPlatforms((connections?.items?.length ?? 0) > 0);
-      } catch {
-        setClientHasPlatforms(false);
-      }
+      // The approved footer loads the connections itself once the status changes.
+      await campaignsApi.approve(campaign.id);
       router.refresh();
     } catch (err) {
       onOptimisticStatus?.(previousStatus);
@@ -654,15 +788,36 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     }
   }, [campaign.id, router, addToast, showUpgradePrompt]);
 
-  const handlePublishNow = useCallback(async () => {
+  // The connected platforms the running publish job was sent to (headless is
+  // published inline), so its result rows list exactly what was sent.
+  const sentPlatformsRef = useRef<string[]>([]);
+  const sentHeadlessRef = useRef(false);
+
+  // Plain functions: the React Compiler memoizes them (the readiness values
+  // they read are derived on every render).
+  const handlePublishNow = async () => {
     setIsPublishing(true);
-    const connectedSelected = [...selectedPlatforms].filter((p) => p !== "headless");
-    const headlessSelected = selectedPlatforms.has("headless");
+    // Only ready chips are sent: the backend would skip the others.
+    const connectedSelected = selectedReady.filter((p) => p !== "headless");
+    const headlessSelected = selectedReady.includes("headless");
+    sentPlatformsRef.current = connectedSelected;
+    sentHeadlessRef.current = headlessSelected;
+    setPublishRows([
+      ...(headlessSelected ? [{ platform: "headless", status: "publishing" as const }] : []),
+      ...connectedSelected.map((platform) => ({ platform, status: "publishing" as const })),
+    ]);
+    // Which step failed, so the rows keep what is true: a Headless Blog that
+    // failed shows its reason, one already published stays published.
+    let step: "headless" | "social" = "headless";
     try {
       if (headlessSelected) {
         const result = await campaignsApi.publishHeadless(campaign.id);
         setHeadlessResult({ articleId: result.article_id, slug: result.slug });
+        setPublishRows((rows) =>
+          (rows ?? []).map((r) => (r.platform === "headless" ? { ...r, status: "published" } : r)),
+        );
       }
+      step = "social";
       if (connectedSelected.length > 0) {
         const { job_id } = await campaignsApi.publishNow(campaign.id, connectedSelected);
         setActiveJobId(job_id);
@@ -673,7 +828,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
         setIsPublishing(false);
         if (headlessSelected) {
           addToast("Published to Headless Blog.", "success");
-          router.push("/dashboard");
+          router.refresh();
         }
       }
     } catch (err) {
@@ -682,9 +837,17 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
       } else {
         addToast(err instanceof APIError ? err.message : "Publish failed.", "error");
       }
+      const reason = err instanceof APIError && err.message ? err.message : "Publish failed";
+      const failedStep = step;
+      setPublishRows((rows) => {
+        const headlessRow = (rows ?? []).find((r) => r.platform === "headless");
+        if (!headlessRow) return null;
+        // The social posts were not sent; only the Headless Blog row stays.
+        return [failedStep === "headless" ? { ...headlessRow, status: "failed", reason } : headlessRow];
+      });
       setIsPublishing(false);
     }
-  }, [campaign.id, selectedPlatforms, availablePlatforms, router, addToast, showUpgradePrompt, invalidatePublishViews]);
+  };
 
   const handleConfirmGitHubPublish = useCallback(async () => {
     setIsGitHubPublishing(true);
@@ -705,39 +868,55 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     }
   }, [campaign.id, publishMode, addToast, showUpgradePrompt]);
 
-  const nothingSelected = selectedPlatforms.size === 0;
-  const allPlatformsSelected =
-    availablePlatforms.length > 0 && availablePlatforms.every((p) => selectedPlatforms.has(p));
-  const approvedSubLabel = allPlatformsSelected
-    ? "Publishes to all platforms"
-    : `Publishes to ${selectedPlatforms.size} selected platform(s)`;
-  const republishSubLabel = allPlatformsSelected
-    ? "Publishes to platforms not yet reached"
-    : `Publishes to ${selectedPlatforms.size} selected platform(s) not yet reached`;
+  const nothingSelected = selectedReady.length === 0;
+  // Not-ready (and already published) chips are not counted.
+  const someNotReady = notReadyPlatforms.length > 0;
+  const selectionCount = legsPending
+    ? "Checking destinations"
+    : `${selectedReady.length} of ${readyPlatforms.length} ${someNotReady ? "ready selected" : "selected"}`;
+  // Every destination left is not ready: say so instead of "select one".
+  const noneReady = !legsPending && readyPlatforms.length === 0 && someNotReady;
+  const targetName =
+    selectedReady.length === 1 ? platformName(selectedReady[0]) : `${selectedReady.length} platforms`;
+  const publishButtonLabel = nothingSelected ? "Publish" : `Publish to ${targetName}`;
+  const scheduleConfirmLabel = nothingSelected ? "Schedule" : `Schedule ${targetName}`;
 
-  const handleConfirmSchedule = useCallback(async () => {
+  const invalidateCampaignViews = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["campaign", campaign.id] });
+    void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+  }, [queryClient, campaign.id]);
+
+  const handleConfirmSchedule = async () => {
     setIsScheduling(true);
-    const connectedSelected = [...selectedPlatforms].filter((p) => p !== "headless");
-    const headlessSelected = selectedPlatforms.has("headless");
-    const connectedPlatformCount = availablePlatforms.filter((p) => p !== "headless").length;
+    // Always the explicit list of ready platforms: an omitted list would run
+    // every connected platform, including the ones the backend skips.
+    const connectedSelected = selectedReady.filter((p) => p !== "headless");
+    const headlessSelected = selectedReady.includes("headless");
+    const settle = () => {
+      setShowSchedulePicker(false);
+      invalidateCampaignViews();
+      router.refresh();
+    };
     try {
       const isoAt = new Date(scheduledAt).toISOString();
-      if (headlessSelected) {
-        await campaignsApi.publishHeadless(campaign.id, isoAt);
-        addToast(
-          `Headless Blog scheduled for ${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(scheduledAt))}.`,
-          "success",
-        );
-      }
+      const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(scheduledAt));
+      // Social first: the page shows that schedule, so a Headless Blog failure
+      // after it still leaves the page consistent.
       if (connectedSelected.length > 0) {
-        const filterPlatforms = connectedSelected.length < connectedPlatformCount ? connectedSelected : undefined;
-        await campaignsApi.schedule(
-          campaign.id,
-          isoAt,
-          ...(filterPlatforms !== undefined ? [filterPlatforms] : []),
-        );
+        await campaignsApi.schedule(campaign.id, isoAt, connectedSelected);
+        const what = connectedSelected.length === 1 ? platformName(connectedSelected[0]) : `${connectedSelected.length} platforms`;
+        addToast(`Scheduled ${what} for ${when}.`, "success");
       }
-      router.push("/calendar");
+      if (headlessSelected) {
+        try {
+          await campaignsApi.publishHeadless(campaign.id, isoAt);
+          addToast(`Headless Blog scheduled for ${when}.`, "success");
+        } catch (err) {
+          if (connectedSelected.length === 0) throw err;
+          addToast("Social posts scheduled. Headless Blog could not be scheduled.", "error");
+        }
+      }
+      settle();
     } catch (err) {
       if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
         showUpgradePrompt(err.message);
@@ -747,26 +926,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     } finally {
       setIsScheduling(false);
     }
-  }, [campaign.id, scheduledAt, selectedPlatforms, availablePlatforms, router, addToast, showUpgradePrompt]);
-
-  const handleHeadlessPublish = useCallback(async () => {
-    setIsHeadlessPublishing(true);
-    try {
-      const result = await campaignsApi.publishHeadless(campaign.id);
-      setHeadlessResult({ articleId: result.article_id, slug: result.slug });
-      router.refresh();
-    } catch (err) {
-      if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
-        showUpgradePrompt(err.message);
-      } else if (err instanceof APIError && err.code === "INVALID_STATUS_TRANSITION") {
-        addToast(err.message, "error");
-      } else {
-        addToast(err instanceof APIError ? err.message : "Headless publish failed.", "error");
-      }
-    } finally {
-      setIsHeadlessPublishing(false);
-    }
-  }, [campaign.id, router, addToast, showUpgradePrompt]);
+  };
 
   const handleCancelSchedule = useCallback(async () => {
     try {
@@ -783,15 +943,17 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     setIsRescheduling(true);
     try {
       const isoAt = new Date(rescheduleAt).toISOString();
+      // No platform list: the backend keeps the one stored with the schedule.
       await campaignsApi.reschedule(campaign.id, isoAt);
       setShowReschedulePicker(false);
+      invalidateCampaignViews();
       router.refresh();
     } catch (err) {
       addToast(err instanceof APIError ? err.message : "Rescheduling failed.", "error");
     } finally {
       setIsRescheduling(false);
     }
-  }, [campaign.id, rescheduleAt, router, addToast]);
+  }, [campaign.id, rescheduleAt, router, addToast, invalidateCampaignViews]);
 
   // Poll regular publish job every 2s while in-flight
   useEffect(() => {
@@ -807,40 +969,61 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
         if (job.status !== "complete" && job.status !== "failed" && ticks % 5 === 0) {
           void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
         }
-        if (job.status === "complete") {
+        if (job.status === "complete" || job.status === "failed") {
           clearInterval(interval);
           setIsPublishing(false);
           setActiveJobId(null);
-          setClientHasPlatforms(null);
-          const jobResults = (() => { try { return JSON.parse(job.error_details ?? "{}"); } catch { return {}; } })();
-          const resultValues = Object.values(jobResults) as string[];
-          const nonSkippedValues = resultValues.filter((v) => v !== "skipped" && v !== "success_text_only");
-          const allAlready = nonSkippedValues.length > 0 && nonSkippedValues.every((v) => v === "already_published");
-          const skipped = (Object.entries(jobResults) as [string, string][])
-            .filter(([, v]) => v === "skipped")
-            .map(([k]) => platformLabel(k));
+          const jobResults = parseJobResults(job.error_details);
+          // One row per sent platform: Published, Already published, Skipped
+          // (with its reason) or Failed. A complete job with no results at all
+          // (older backends) succeeded everywhere; a complete job that reported
+          // other platforms but not this one had nothing new to post there.
+          const hasResults = Object.keys(jobResults).length > 0;
+          const resultRows = sentPlatformsRef.current.map((p): PublishRow => {
+            if (p in jobResults || job.status !== "complete") return rowFromResult(p, jobResults[p]);
+            return hasResults ? { platform: p, status: "already" } : { platform: p, status: "published" };
+          });
+          setPublishRows((rows) => [
+            ...(rows ?? []).filter((r) => r.platform === "headless"),
+            ...resultRows,
+          ]);
           // FN-7: the readiness verdict and the media pool reflect the new state.
           invalidatePublishViews();
-          const baseMsg = allAlready ? "Already published to all connected platforms." : "Published successfully.";
-          const toastMsg = skipped.length > 0
-            ? `${baseMsg} ${skipped.join(", ")} skipped - no content or image for that platform.`
-            : baseMsg;
-          addToast(toastMsg, "success");
-          if ((jobResults as Record<string, string>)["x"] === "success_text_only") {
-            addToast("X post published, image could not be attached.", "info");
+          if (job.status === "complete") {
+            const skipped = resultRows
+              .filter((r) => jobResults[r.platform] === "skipped")
+              .map((r) => platformLabel(r.platform));
+            // Newly published only: a Headless Blog published inline counts,
+            // a platform that already had the post does not.
+            const published = [
+              ...(sentHeadlessRef.current ? ["headless"] : []),
+              ...resultRows.filter((r) => r.status === "published").map((r) => r.platform),
+            ];
+            const allAlready =
+              resultRows.length > 0 && resultRows.every((r) => r.status === "already");
+            const baseMsg =
+              published.length > 0
+                ? `Published to ${published.length === 1 ? platformName(published[0]) : `${published.length} platforms`}.`
+                : allAlready
+                ? "Already published to all connected platforms."
+                : skipped.length > 0
+                ? ""
+                : "Nothing was published.";
+            const skippedMsg =
+              skipped.length > 0 ? `${skipped.join(", ")} skipped: nothing to post for that format.` : "";
+            addToast([baseMsg, skippedMsg].filter(Boolean).join(" "), "success");
+            if (jobResults["x"] === "success_text_only") {
+              addToast("X post published, image could not be attached.", "info");
+            }
+          } else {
+            addToast(
+              job.error_details
+                ? "Some platforms failed to publish. Check the retry panel."
+                : "Publish failed.",
+              "error",
+            );
           }
-          router.push("/dashboard");
-        } else if (job.status === "failed") {
-          clearInterval(interval);
-          setIsPublishing(false);
-          setActiveJobId(null);
-          addToast(
-            job.error_details
-              ? "Some platforms failed to publish. Check the retry panel."
-              : "Publish failed.",
-            "error",
-          );
-          invalidatePublishViews();
+          // Stay on the Campaign: the footer now lists each platform's result.
           router.refresh();
         }
       } catch {
@@ -886,33 +1069,299 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     return () => clearInterval(interval);
   }, [activeGitHubJobId, publishMode, repoName, router, addToast]);
 
+  const togglePlatform = (platform: string) =>
+    setSelectedPlatforms((prev) => {
+      const next = new Set(prev);
+      if (next.has(platform)) next.delete(platform);
+      else next.add(platform);
+      return next;
+    });
+
+  const hasSocialDestination = availablePlatforms.some((p) => SOCIAL_PLATFORMS.has(p));
+  const connectionsHref = `/clients/${campaign.client_id}/connections`;
+
+  /** "Go to X post", only when that post section is on the page and editable. */
+  const renderGoToPost = (platform: string) =>
+    onGoToPost && editablePostSections?.includes(platform) ? (
+      <>
+        {" "}
+        <a
+          href={`#${postSectionId(platform)}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onGoToPost(platform);
+          }}
+          className="text-ink underline underline-offset-2 hover:text-graphite focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+        >
+          Go to {platformName(platform)} post
+        </a>
+      </>
+    ) : null;
+
+  /** "X needs post text." for a not-ready platform, with the chip's own label. */
+  const needsLine = (platform: string) =>
+    needsSentence(platform, readinessOf(platform).reason ?? NOT_READY_FALLBACK, labelOf(platform));
+
+  const renderConnectionsError = () => (
+    <p className="font-mono text-xs text-danger flex items-center gap-2 flex-wrap" role="alert">
+      Couldn&apos;t load your connected accounts.
+      <button
+        type="button"
+        onClick={() => setConnectionsError(false)}
+        className="inline-flex items-center gap-1 text-ink underline underline-offset-2 hover:text-graphite focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+      >
+        <RefreshCw className="size-3" aria-hidden="true" />
+        Retry
+      </button>
+    </p>
+  );
+
+  /** One row per sent platform, during and after a Publish now. */
+  const renderPublishRows = (rows: PublishRow[]) => (
+    <div className="flex flex-col gap-2 w-full">
+      <ul aria-label="Publish results" aria-live="polite" className="space-y-1.5">
+        {rows.map((row) => {
+          const leg = legFor(row.platform);
+          const format = destinationFormat(row.platform, leg);
+          const activity = row.status === "publishing" ? activityText(leg) : null;
+          return (
+            <li key={row.platform} className="flex items-center gap-2 text-sm text-ink flex-wrap">
+              {row.status === "publishing" ? (
+                <Loader2 className="size-4 animate-spin shrink-0" aria-hidden="true" />
+              ) : row.status === "published" ? (
+                <CheckCircle2 className="size-4 shrink-0 text-success" aria-hidden="true" />
+              ) : row.status === "already" ? (
+                <CheckCircle2 className="size-4 shrink-0 text-graphite" aria-hidden="true" />
+              ) : row.status === "skipped" ? (
+                <AlertCircle className="size-4 shrink-0 text-graphite" aria-hidden="true" />
+              ) : (
+                <XCircle className="size-4 shrink-0 text-danger" aria-hidden="true" />
+              )}
+              <PlatformIcon platform={row.platform} className="size-3.5" color="mono" aria-hidden="true" />
+              <span className="font-medium">{platformName(row.platform)}</span>
+              {format && <>{" "}<span className="font-mono text-xs text-graphite">{format}</span></>}
+              {" "}
+              <span className={cn("text-sm", row.status === "failed" ? "text-danger" : "text-graphite")}>
+                {activity ?? ROW_STATUS_TEXT[row.status]}
+                {row.reason ? `: ${row.reason}` : ""}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {isPublishing ? (
+        <button
+          type="button"
+          disabled
+          className="self-end inline-flex items-center gap-2 px-5 py-2.5 bg-ink text-paper text-sm font-medium border border-transparent opacity-50 cursor-not-allowed"
+        >
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          Publishing...
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setPublishRows(null)}
+          className="self-start font-mono text-xs text-graphite underline underline-offset-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+        >
+          Back to publish options
+        </button>
+      )}
+    </div>
+  );
+
+  /** Destination chips, the "needs" list and the action row (approved and republish footers). */
+  const renderPublishControls = (mode: "approved" | "republish") => (
+    <div className="flex flex-col gap-3 w-full">
+      {connectionsError && renderConnectionsError()}
+      {destinations.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {destinations.map((p) => {
+            const block = blockOf(p);
+            const readiness = block ? null : readinessOf(p);
+            return (
+              <DestinationChip
+                key={p}
+                platform={p}
+                label={labelOf(p)}
+                format={block === "checking" || block === "unknown" ? null : destinationFormat(p, legFor(p))}
+                selected={!!readiness?.ready && selectedPlatforms.has(p)}
+                onToggle={() => togglePlatform(p)}
+                disabled={isPublishing || isGitHubPublishing}
+                block={block}
+                notReadyReason={readiness && !readiness.ready ? readiness.reason ?? NOT_READY_FALLBACK : undefined}
+              />
+            );
+          })}
+        </div>
+      )}
+      {legsFailed && (
+        <p className="font-mono text-xs text-danger flex items-center gap-2 flex-wrap" role="alert">
+          Couldn&apos;t check which posts are ready.
+          <button
+            type="button"
+            onClick={() => void postFormatsQuery.refetch()}
+            className="inline-flex items-center gap-1 text-ink underline underline-offset-2 hover:text-graphite focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+          >
+            <RefreshCw className="size-3" aria-hidden="true" />
+            Retry
+          </button>
+        </p>
+      )}
+      {noneReady && (
+        <p className="font-mono text-xs text-danger" role="alert">
+          No destination is ready yet. Fix the items below.
+        </p>
+      )}
+      {notReadyPlatforms.length > 0 && (
+        <ul aria-label="Not ready to publish" className="space-y-1">
+          {notReadyPlatforms.map((p) => (
+            <li key={p} className="font-mono text-xs text-graphite">
+              {needsLine(p)}
+              {renderGoToPost(p)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!hasSocialDestination && availablePlatforms.includes("headless") && (
+        <p className="font-mono text-xs text-graphite">
+          No social accounts connected yet.{" "}
+          <Link href={connectionsHref} className="text-ink underline underline-offset-2 hover:text-graphite">
+            Connect a platform
+          </Link>
+        </p>
+      )}
+      {nothingSelected && !noneReady && !legsPending && readyPlatforms.length > 0 && (
+        <p className="font-mono text-xs text-danger" role="alert">
+          Select at least one destination to publish.
+        </p>
+      )}
+      {/* Action row */}
+      <div className="flex items-center gap-3 flex-wrap">
+        <p className="font-mono text-xs text-graphite mr-auto" aria-live="polite">
+          {selectionCount}
+        </p>
+        {githubPublishReady && (
+          <button
+            type="button"
+            onClick={() => {
+              if (mode === "republish") setGithubResult(null);
+              setShowGitHubPanel((v) => !v);
+            }}
+            disabled={mode === "approved" && (isPublishing || isGitHubPublishing)}
+            className={cn(
+              "inline-flex items-center gap-2 px-5 py-2.5 border border-ink text-ink text-sm font-medium",
+              "hover:bg-ink hover:text-white transition-colors",
+              "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none",
+              "disabled:opacity-50 disabled:cursor-not-allowed",
+            )}
+          >
+            <GitBranch className="size-4" aria-hidden="true" />
+            Publish to GitHub
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            if (mode === "republish") setScheduledAt("");
+            setShowSchedulePicker((v) => !v);
+          }}
+          disabled={nothingSelected || legsPending || publishJobOpen}
+          className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          Schedule
+        </button>
+        <button
+          type="button"
+          onClick={handlePublishNow}
+          disabled={isPublishing || isGitHubPublishing || nothingSelected || legsPending}
+          className={cn(
+            "inline-flex items-center gap-2 px-5 py-2.5 bg-ink text-paper text-sm font-medium border border-transparent",
+            "shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink transition-all",
+            "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",
+            "disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none",
+          )}
+        >
+          {isPublishing ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+          {isPublishing ? "Publishing..." : publishButtonLabel}
+        </button>
+      </div>
+      {headlessResult && (
+        <Link
+          href={`/articles/${headlessResult.articleId}`}
+          className="font-mono text-xs text-graphite underline hover:text-ink"
+        >
+          View in Blog ({headlessResult.slug})
+        </Link>
+      )}
+    </div>
+  );
+
   // Post-approved state
   if (effectiveStatus === "approved") {
     const isScheduled = campaign.scheduled_at != null;
 
     if (isScheduled) {
+      // [] means every connected platform; null means the list is not known
+      // (the date is shown alone).
+      const scheduledList = campaign.scheduled_platforms;
+      const scheduledLine =
+        scheduledList == null
+          ? null
+          : scheduledList.length === 0
+          ? "All connected platforms"
+          : scheduledList.map((p) => destinationLabel(p, legFor(p))).join(", ");
+      // A stored platform that is no longer ready is skipped at run time.
+      const scheduledTargets =
+        scheduledList == null ? [] : scheduledList.length === 0 ? availablePlatforms : scheduledList;
+      const scheduledNeeds = legsLoaded
+        ? scheduledTargets.filter((p) => SOCIAL_PLATFORMS.has(p) && !readinessOf(p).ready)
+        : [];
       return (
         <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
           <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
-            <p className="text-sm text-graphite">
-              <span className="font-medium text-ink">Scheduled</span>
-              {" "}
-              <span>
-                {new Intl.DateTimeFormat("en-US", {
-                  weekday: "long",
-                  month: "long",
-                  day: "numeric",
-                  year: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                  timeZoneName: "short",
-                }).format(new Date(
-                  campaign.scheduled_at!.endsWith("Z") || campaign.scheduled_at!.includes("+")
-                    ? campaign.scheduled_at!
-                    : campaign.scheduled_at! + "Z"
-                ))}
-              </span>
-            </p>
+            <div className="flex flex-col gap-1">
+              <p className="text-sm text-graphite">
+                <span className="font-medium text-ink">Scheduled for</span>
+                {" "}
+                <span>
+                  {new Intl.DateTimeFormat(undefined, {
+                    weekday: "long",
+                    month: "long",
+                    day: "numeric",
+                    year: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                    timeZoneName: "short",
+                  }).format(new Date(
+                    campaign.scheduled_at!.endsWith("Z") || campaign.scheduled_at!.includes("+")
+                      ? campaign.scheduled_at!
+                      : campaign.scheduled_at! + "Z"
+                  ))}
+                </span>
+              </p>
+              {scheduledLine && (
+                <p className="font-mono text-xs text-graphite" data-scheduled-platforms="">
+                  {scheduledLine}
+                </p>
+              )}
+              {scheduledNeeds.length > 0 && (
+                <ul aria-label="Not ready to publish" className="space-y-1">
+                  {scheduledNeeds.map((p) => (
+                    <li key={p} className="font-mono text-xs text-danger">
+                      {needsLine(p)} It will be skipped unless fixed.
+                      {renderGoToPost(p)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <Link
+                href="/calendar"
+                className="self-start font-mono text-xs text-graphite underline underline-offset-2 hover:text-ink"
+              >
+                View in calendar
+              </Link>
+            </div>
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -977,131 +1426,27 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
             </p>
             {hasPrOpen && <StatusBadge status="pr_open" />}
           </div>
-          {clientHasPlatforms === null ? (
+          {publishRows ? (
+            renderPublishRows(publishRows)
+          ) : connectionsError ? (
+            renderConnectionsError()
+          ) : clientHasPlatforms === null ? (
             <div className="flex items-center gap-2">
               <div className="h-8 w-24 bg-border animate-pulse" />
               <div className="h-8 w-20 bg-border animate-pulse" />
             </div>
-          ) : clientHasPlatforms === false ? (
+          ) : availablePlatforms.length === 0 ? (
             <div className="flex items-center gap-4 flex-wrap">
               <p className="text-sm text-ink">Connect a platform to publish. Your campaign is approved and ready.</p>
               <Link
-                href={`/clients/${campaign.client_id}/connections`}
+                href={connectionsHref}
                 className="inline-flex items-center px-5 py-2.5 bg-ink text-paper text-sm font-medium border border-transparent shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink transition-all focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
               >
                 Connect a platform
               </Link>
             </div>
           ) : (
-            <div className="flex flex-col gap-3 w-full">
-              {/* Destination chip row */}
-              {availablePlatforms.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {availablePlatforms.map((p) => (
-                    <DestinationChip
-                      key={p}
-                      platform={p}
-                      selected={selectedPlatforms.has(p)}
-                      onToggle={() =>
-                        setSelectedPlatforms((prev) => {
-                          const next = new Set(prev);
-                          next.has(p) ? next.delete(p) : next.add(p);
-                          return next;
-                        })
-                      }
-                      disabled={isPublishing || isGitHubPublishing || (p === "instagram" && !campaign.image_url) || (p === "threads" && !((campaign.threads_post || campaign.x_post) || "").trim()) || (p === "facebook_page" && !((campaign.facebook_post || campaign.linkedin_post) || "").trim())}
-                      disabledReason={
-                        p === "instagram" && !campaign.image_url
-                          ? "Requires a featured image"
-                          : p === "threads" && !((campaign.threads_post || campaign.x_post) || "").trim()
-                          ? "Requires a Threads or X post"
-                          : p === "facebook_page" && !((campaign.facebook_post || campaign.linkedin_post) || "").trim()
-                          ? "Requires a Facebook or LinkedIn post"
-                          : undefined
-                      }
-                      label={platformLabels[p]}
-                    />
-                  ))}
-                </div>
-              )}
-              {availablePlatforms.includes("instagram") && !campaign.image_url && (
-                <p className="font-mono text-xs text-graphite">
-                  Instagram requires a featured image. Generate or upload one first.
-                </p>
-              )}
-              {selectedPlatforms.has("instagram") && campaign.image_url && (
-                <p className="font-mono text-xs text-graphite">
-                  {Math.min((campaign.instagram_caption ?? campaign.linkedin_post ?? "").length, 2200)}/2200 chars (Instagram caption)
-                </p>
-              )}
-              {availablePlatforms.includes("facebook_page") && !((campaign.facebook_post || campaign.linkedin_post) || "").trim() && (
-                <p className="font-mono text-xs text-graphite">
-                  Facebook Page requires a Facebook or LinkedIn post to be generated.
-                </p>
-              )}
-              {availablePlatforms.includes("threads") && !((campaign.threads_post || campaign.x_post) || "").trim() && (
-                <p className="font-mono text-xs text-graphite">
-                  Threads requires a Threads or X post to be generated.
-                </p>
-              )}
-              {nothingSelected && (
-                <p className="font-mono text-xs text-danger" role="alert">
-                  Select at least one destination to publish.
-                </p>
-              )}
-              {/* Action row */}
-              <div className="flex items-center gap-3 flex-wrap">
-                {githubPublishReady && (
-                  <button
-                    type="button"
-                    onClick={() => setShowGitHubPanel((v) => !v)}
-                    disabled={isPublishing || isGitHubPublishing}
-                    className={cn(
-                      "inline-flex items-center gap-2 px-5 py-2.5 border border-ink text-ink text-sm font-medium",
-                      "hover:bg-ink hover:text-white transition-colors",
-                      "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none",
-                      "disabled:opacity-50 disabled:cursor-not-allowed",
-                    )}
-                  >
-                    <GitBranch className="size-4" aria-hidden="true" />
-                    Publish to GitHub
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowSchedulePicker((v) => !v)}
-                  disabled={nothingSelected || publishJobOpen}
-                  className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Schedule
-                </button>
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={handlePublishNow}
-                    disabled={isPublishing || isGitHubPublishing || nothingSelected}
-                    className={cn(
-                      "inline-flex items-center gap-2 px-5 py-2.5 bg-ink text-paper text-sm font-medium border border-transparent",
-                      "shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink transition-all",
-                      "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",
-                      "disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none",
-                    )}
-                  >
-                    {isPublishing ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
-                    {isPublishing ? "Publishing..." : "Publish now"}
-                  </button>
-                  {!nothingSelected && <p className="font-mono text-xs text-graphite">{approvedSubLabel}</p>}
-                </div>
-              </div>
-              {headlessResult && (
-                <Link
-                  href={`/articles/${headlessResult.articleId}`}
-                  className="font-mono text-xs text-graphite underline hover:text-ink"
-                >
-                  View in Blog ({headlessResult.slug})
-                </Link>
-              )}
-            </div>
+            renderPublishControls("approved")
           )}
         </div>
 
@@ -1112,7 +1457,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
             onChange={setScheduledAt}
             onConfirm={handleConfirmSchedule}
             onCancel={() => setShowSchedulePicker(false)}
-            confirmLabel="Confirm schedule"
+            confirmLabel={scheduleConfirmLabel}
             isSubmitting={isScheduling}
           />
         )}
@@ -1321,11 +1666,18 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
     );
   }
 
-  // Published state
-  if (effectiveStatus === "published") {
-    const publishedLine = publishedPlatforms.length > 0
+  // Published (and partly published) state
+  if (effectiveStatus === "published" || effectiveStatus === "partially_published") {
+    const basePublishedLine = publishedPlatforms.length > 0
       ? `Published to ${publishedPlatforms.join(", ")}`
       : "Published";
+    // Partly published: name what did not get the post; the Retry panel
+    // above resends it, so "Publish to more platforms" leaves those out.
+    const failedNames = retryPlatforms.map((p) => platformLabel(p));
+    const publishedLine =
+      effectiveStatus === "partially_published" && failedNames.length > 0
+        ? `${basePublishedLine}. Failed: ${failedNames.join(", ")}. Use Retry above to resend ${failedNames.length === 1 ? "it" : "them"}.`
+        : basePublishedLine;
 
     const targetFilePath = buildTargetFilePath(detectedFramework, publishPath, blogTitle);
     const metaDescription = extractMetaDescription(campaign.blog_html);
@@ -1346,7 +1698,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
             <span className="font-medium text-ink">{publishedLine}</span>
             {" "}
             <span>
-              {new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(
+              {new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
                 new Date(campaign.updated_at),
               )}
             </span>
@@ -1360,114 +1712,14 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
           </button>
         </div>
 
-        {showRepublishControls && (
+        {publishRows && <div className="px-6 pb-4">{renderPublishRows(publishRows)}</div>}
+
+        {showRepublishControls && !publishRows && (
           <div className="px-6 pb-4 pt-0 border-t border-border">
             <p className="font-mono text-xs text-graphite uppercase tracking-wider mb-3 pt-3">
               Publish to additional platforms
             </p>
-            <div className="flex flex-col gap-3">
-              {/* Destination chip row */}
-              {availablePlatforms.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {availablePlatforms.map((p) => (
-                    <DestinationChip
-                      key={p}
-                      platform={p}
-                      selected={selectedPlatforms.has(p)}
-                      onToggle={() =>
-                        setSelectedPlatforms((prev) => {
-                          const next = new Set(prev);
-                          next.has(p) ? next.delete(p) : next.add(p);
-                          return next;
-                        })
-                      }
-                      disabled={isPublishing || isGitHubPublishing || (p === "instagram" && !campaign.image_url) || (p === "threads" && !((campaign.threads_post || campaign.x_post) || "").trim()) || (p === "facebook_page" && !((campaign.facebook_post || campaign.linkedin_post) || "").trim())}
-                      disabledReason={
-                        p === "instagram" && !campaign.image_url
-                          ? "Requires a featured image"
-                          : p === "threads" && !((campaign.threads_post || campaign.x_post) || "").trim()
-                          ? "Requires a Threads or X post"
-                          : p === "facebook_page" && !((campaign.facebook_post || campaign.linkedin_post) || "").trim()
-                          ? "Requires a Facebook or LinkedIn post"
-                          : undefined
-                      }
-                      label={platformLabels[p]}
-                    />
-                  ))}
-                </div>
-              )}
-              {availablePlatforms.includes("instagram") && !campaign.image_url && (
-                <p className="font-mono text-xs text-graphite">
-                  Instagram requires a featured image. Generate or upload one first.
-                </p>
-              )}
-              {selectedPlatforms.has("instagram") && campaign.image_url && (
-                <p className="font-mono text-xs text-graphite">
-                  {Math.min((campaign.instagram_caption ?? campaign.linkedin_post ?? "").length, 2200)}/2200 chars (Instagram caption)
-                </p>
-              )}
-              {availablePlatforms.includes("facebook_page") && !((campaign.facebook_post || campaign.linkedin_post) || "").trim() && (
-                <p className="font-mono text-xs text-graphite">
-                  Facebook Page requires a Facebook or LinkedIn post to be generated.
-                </p>
-              )}
-              {availablePlatforms.includes("threads") && !((campaign.threads_post || campaign.x_post) || "").trim() && (
-                <p className="font-mono text-xs text-graphite">
-                  Threads requires a Threads or X post to be generated.
-                </p>
-              )}
-              {nothingSelected && (
-                <p className="font-mono text-xs text-danger" role="alert">
-                  Select at least one destination to publish.
-                </p>
-              )}
-              {/* Action row */}
-              <div className="flex items-center gap-3 flex-wrap">
-                {githubPublishReady && (
-                  <button
-                    type="button"
-                    onClick={() => { setGithubResult(null); setShowGitHubPanel((v) => !v); }}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none"
-                  >
-                    <GitBranch className="size-4" aria-hidden="true" />
-                    Publish to GitHub
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => { setScheduledAt(""); setShowSchedulePicker((v) => !v); }}
-                  disabled={nothingSelected || publishJobOpen}
-                  className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  Schedule
-                </button>
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={handlePublishNow}
-                    disabled={isPublishing || isGitHubPublishing || nothingSelected}
-                    className={cn(
-                      "inline-flex items-center gap-2 px-5 py-2.5 bg-ink text-paper text-sm font-medium border border-transparent",
-                      "shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink transition-all",
-                      "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",
-                      "disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none",
-                    )}
-                  >
-                    {isPublishing ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
-                    {isPublishing ? "Publishing..." : "Publish now"}
-                  </button>
-                  {!nothingSelected && <p className="font-mono text-xs text-graphite">{republishSubLabel}</p>}
-                </div>
-              </div>
-              {headlessResult && (
-                <Link
-                  href={`/articles/${headlessResult.articleId}`}
-                  className="font-mono text-xs text-graphite underline hover:text-ink"
-                >
-                  View in Blog ({headlessResult.slug})
-                </Link>
-              )}
-            </div>
+            {renderPublishControls("republish")}
 
             {showGitHubPanel && !githubResult && (
               <div className="mt-4 border-t border-[#E5E5E5] bg-[#F9F9F6] px-0 py-6 space-y-4">
@@ -1614,7 +1866,7 @@ export function ApprovalPanel({ campaign, blogEditorRef, socialEditorsRef, onOpt
                   onChange={setScheduledAt}
                   onConfirm={handleConfirmSchedule}
                   onCancel={() => setShowSchedulePicker(false)}
-                  confirmLabel="Confirm schedule"
+                  confirmLabel={scheduleConfirmLabel}
                   isSubmitting={isScheduling}
                 />
               </div>

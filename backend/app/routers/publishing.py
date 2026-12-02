@@ -29,7 +29,13 @@ from app.db.connection import get_session
 from app.db.repositories.campaigns import get_campaign, update_campaign_scheduled_at
 from app.db.repositories.clients import get_client
 from app.db.repositories.models import Client, PlatformConnection, User, utcnow
-from app.db.repositories.jobs import create_job, get_publish_job_for_campaign, get_scheduled_job
+from app.db.repositories.jobs import (
+    create_job,
+    get_publish_job_for_campaign,
+    get_scheduled_job,
+    read_scheduled_platforms,
+    set_scheduled_platforms,
+)
 from app.db.repositories.platform_connections import (
     delete_connection,
     get_connection,
@@ -1634,6 +1640,9 @@ async def schedule_campaign_publish(
         campaign_id=campaign_id,
     )
     job.scheduled_at = scheduled_at_utc
+    # Keep the platform list on the job so the Campaign page can show which
+    # platforms will publish without asking APScheduler ([] means all connected).
+    set_scheduled_platforms(job, body.platforms or [])
     await update_campaign_scheduled_at(db, campaign_id, scheduled_at_utc)
 
     # Register scheduler job before committing so DB rolls back if registration fails.
@@ -1753,16 +1762,27 @@ async def reschedule_campaign_publish(
             detail={"error": {"code": "NOT_FOUND", "message": "No scheduled publish job found.", "detail": {}}},
         )
 
-    # Preserve the platforms filter from the original job args.
-    # APScheduler stores args as a list: [job_id, campaign_id, platforms]
-    try:
-        existing_job = scheduler.get_job(str(job.id))
-        existing_platforms = existing_job.args[2] if existing_job and len(existing_job.args) > 2 else []
-    except Exception:
-        logger.warning("reschedule: could not read existing job args for job %s; falling back to request platforms", job.id)
-        existing_platforms = body.platforms or []
+    # Preserve the platforms filter of the original schedule: the list stored on
+    # the job first, then (for a job scheduled before it was stored) the
+    # APScheduler args, which are a list: [job_id, campaign_id, platforms].
+    # When neither is known the list is not stored, so the page keeps showing
+    # the date only instead of a guessed "all connected".
+    existing_platforms = read_scheduled_platforms(job)
+    platforms_known = existing_platforms is not None
+    if existing_platforms is None:
+        try:
+            existing_job = scheduler.get_job(str(job.id))
+            if existing_job is not None and len(existing_job.args) > 2:
+                existing_platforms = existing_job.args[2] or []
+                platforms_known = True
+        except Exception:
+            logger.warning("reschedule: could not read existing job args for job %s", job.id)
+        if existing_platforms is None:
+            existing_platforms = []
 
     platforms_to_use = body.platforms if body.platforms is not None else existing_platforms
+    if body.platforms is not None:
+        platforms_known = True
 
     # Epic 29 retro FN-6: the same hard gate as schedule, for the platforms
     # this publish will run with (a new platform list was never gated).
@@ -1788,13 +1808,15 @@ async def reschedule_campaign_publish(
         scheduler.add_job(
             run_publish,
             trigger=DateTrigger(run_date=scheduled_at_utc, timezone=timezone.utc),
-            args=[str(job.id), str(campaign_id), platforms_to_use],
+            args=[str(job.id), str(campaign_id), platforms_to_use or []],
             id=str(job.id),
             replace_existing=True,
             misfire_grace_time=3600,
         )
 
     job.scheduled_at = scheduled_at_utc
+    if platforms_known:
+        set_scheduled_platforms(job, platforms_to_use or [])
     await update_campaign_scheduled_at(db, campaign_id, scheduled_at_utc)
     await db.commit()
 

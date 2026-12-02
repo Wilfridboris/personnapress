@@ -1835,3 +1835,18 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-fix-jsonb-double-encoding.md`
   summary: No CI job runs the backend tests, including the Postgres repository tests.
   evidence: `.github/workflows` holds only `frontend-deploy.yml`; nothing automated sets `TEST_POSTGRES_URL`.
+- source_spec: none
+  summary: Add password reset (forgot password link on login, reset email with a single-use token, reset page, backend endpoints).
+  evidence: Split from the UX review section 1 fixes (item 1, `_bmad-output/planning-artifacts/ux-review-whole-app-2026-12-02.md`); Boris chose one piece at a time on 2026-12-02. Next after Campaign publishing.
+- source_spec: none
+  summary: Account and Settings: add Delete account (reusing the cleanup anonymize-and-delete) and Export my data (JSON) to Account, remove the Settings placeholder, point the privacy and terms pages to Account, and stop Account bouncing to /login when the subscription request fails.
+  evidence: Split from UX review section 1 (items 4 and 5); Boris chose to build delete and export rather than point to support.
+- source_spec: none
+  summary: Plan My Week: save plan settings for real, save blog title edits, stop polling and disable "Approve All & Schedule" once a plan is approved.
+  evidence: Split from UX review section 1 (item 3).
+- source_spec: none
+  summary: Clip export dead end when the browser cannot encode and cloud export is off, plus dead links (`?mode=upload` on voice setup, Analytics `/connections` reconnect link, LinkedIn OAuth error lost when the state cookie is missing).
+  evidence: Split from UX review section 1 (items 6 and 10).
+- source_spec: `_bmad-output/implementation-artifacts/spec-fix-campaign-publish-readiness.md`
+  summary: The "Scheduled for" footer never lists Headless Blog when it was scheduled together with social platforms.
+  evidence: A scheduled headless publish goes through `publishHeadless(campaign.id, isoAt)` and is not part of the stored `scheduled_platforms` list, so the summary can only show social platforms; the spec kept Headless Blog scheduling unchanged.

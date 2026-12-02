@@ -22,6 +22,8 @@ from app.db.repositories.jobs import (
     get_active_format_generation_job,
     get_publish_job_for_campaign,
     get_published_platforms_for_campaigns,
+    get_scheduled_job,
+    read_scheduled_platforms,
 )
 from app.db.repositories.campaign_posts import (
     list_campaign_posts_for_campaign,
@@ -367,6 +369,36 @@ async def list_campaigns(
     )
 
 
+async def _scheduled_platforms(db: AsyncSession, campaign: Campaign) -> Optional[list[str]]:
+    """Platforms the pending scheduled publish will post to ([] means all connected).
+
+    Read from the scheduled job's ``result``; a job scheduled before the list was
+    stored falls back to the APScheduler args. Any failure reads as None, so the
+    page shows the date only.
+    """
+    if getattr(campaign, "scheduled_at", None) is None:
+        return None
+    job = await get_scheduled_job(db, campaign.id)
+    if job is None:
+        return None
+    stored = read_scheduled_platforms(job)
+    if stored is not None:
+        return stored
+    try:
+        from app.scheduler.scheduler import scheduler
+
+        aps_job = scheduler.get_job(str(job.id))
+        if aps_job is not None and len(aps_job.args) > 2:
+            args_platforms = aps_job.args[2]
+            if args_platforms is None:
+                return []
+            if isinstance(args_platforms, list):
+                return [str(p) for p in args_platforms]
+    except Exception:
+        _logger.warning("could not read the APScheduler job args job=%s", job.id, exc_info=True)
+    return None
+
+
 @router.get("/{campaign_id}", response_model=CampaignDetailResponse)
 async def get_campaign_by_id(
     campaign_id: uuid.UUID,
@@ -402,6 +434,7 @@ async def get_campaign_by_id(
             "article_id": article_row[0] if article_row else None,
             "article_slug": article_row[1] if article_row else None,
             "published_platforms": sorted(pub_map.get(campaign_id, set())),
+            "scheduled_platforms": await _scheduled_platforms(db, campaign),
         }
     )
 

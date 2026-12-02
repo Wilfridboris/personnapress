@@ -86,6 +86,30 @@ async def update_job(
     return job
 
 
+SCHEDULED_PLATFORMS_KEY = "scheduled_platforms"
+
+
+def set_scheduled_platforms(job: Job, platforms: Optional[list[str]]) -> None:
+    """Keep the platform list of a scheduled publish on its job (``[]`` means all connected).
+
+    The page reads it back without asking APScheduler. A new dict is assigned so
+    the JSONB change is tracked; any other key already in ``result`` is kept.
+    """
+    existing = job.result if isinstance(getattr(job, "result", None), dict) else {}
+    job.result = {**existing, SCHEDULED_PLATFORMS_KEY: list(platforms or [])}
+
+
+def read_scheduled_platforms(job: Optional[Job]) -> Optional[list[str]]:
+    """The platform list stored on a scheduled publish job, or None for an older job."""
+    result = getattr(job, "result", None) if job is not None else None
+    if not isinstance(result, dict):
+        return None
+    stored = result.get(SCHEDULED_PLATFORMS_KEY)
+    if not isinstance(stored, list):
+        return None
+    return [str(p) for p in stored]
+
+
 async def get_scheduled_job(session: AsyncSession, campaign_id: uuid.UUID) -> Optional[Job]:
     result = await session.execute(
         select(Job).where(

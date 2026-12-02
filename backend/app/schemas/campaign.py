@@ -117,6 +117,9 @@ class CampaignDetailResponse(CampaignResponse):
     publish_job: Optional[PublishJobInfo] = None
     article_id: Optional[uuid.UUID] = None
     article_slug: Optional[str] = None
+    # Platforms a pending scheduled publish will post to; [] means all
+    # connected platforms, None means not scheduled or not known.
+    scheduled_platforms: Optional[list[str]] = None
 
 
 class CampaignListResponse(BaseModel):

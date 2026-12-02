@@ -563,6 +563,11 @@ export interface Campaign {
   publish_job?: PublishJobInfo | null;
   article_id?: string | null;
   article_slug?: string | null;
+  /**
+   * Platforms a pending scheduled publish will post to (detail response only).
+   * `[]` means all connected platforms; null means not scheduled or not known.
+   */
+  scheduled_platforms?: string[] | null;
 }
 
 export interface VoiceScoreDimensions {

@@ -437,3 +437,316 @@ async def test_reschedule_no_duplicate_job_row():
     # reschedule_job used (not add_job), so no extra job row
     mock_scheduler.reschedule_job.assert_called_once()
     mock_scheduler.add_job.assert_not_called()
+
+
+# ── Stored platform list (spec-fix-campaign-publish-readiness) ────────────────
+
+def _schedule_patches(campaign, client, job, mock_scheduler):
+    return (
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
+        patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
+        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=job)),
+        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.scheduler", mock_scheduler),
+    )
+
+
+async def _run_with(patches, coro_factory):
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        return await coro_factory()
+
+
+@pytest.mark.parametrize(
+    "platforms, expected",
+    [(["instagram", "linkedin"], ["instagram", "linkedin"]), (None, [])],
+)
+async def test_schedule_stores_the_platform_list_on_the_job(platforms, expected):
+    from app.routers.publishing import schedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign()
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    job.result = {"other": 1}
+    await _run_with(
+        _schedule_patches(campaign, client, job, MagicMock()),
+        lambda: schedule_campaign_publish(
+            campaign_id=campaign.id,
+            body=ScheduleRequest(scheduled_at=_future_dt(), platforms=platforms),
+            current_user={"user_id": str(user_id)},
+            db=AsyncMock(),
+        ),
+    )
+    assert job.result == {"other": 1, "scheduled_platforms": expected}
+
+
+async def test_reschedule_keeps_the_stored_platform_list():
+    from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign(scheduled_at=_future_dt())
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    job.result = {"scheduled_platforms": ["instagram"]}
+    mock_scheduler = MagicMock()
+    # APScheduler disagrees; the stored list wins.
+    mock_scheduler.get_job.return_value = MagicMock(args=[str(job.id), str(campaign.id), ["x"]])
+    await _run_with(
+        _schedule_patches(campaign, client, job, mock_scheduler),
+        lambda: reschedule_campaign_publish(
+            campaign_id=campaign.id,
+            body=ScheduleRequest(scheduled_at=_future_dt() + timedelta(hours=1)),
+            current_user={"user_id": str(user_id)},
+            db=AsyncMock(),
+        ),
+    )
+    assert job.result == {"scheduled_platforms": ["instagram"]}
+    assert mock_scheduler.modify_job.call_args.kwargs["args"][2] == ["instagram"]
+
+
+async def test_reschedule_of_an_older_job_stores_the_apscheduler_list():
+    from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign(scheduled_at=_future_dt())
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    job.result = None
+    mock_scheduler = MagicMock()
+    mock_scheduler.get_job.return_value = MagicMock(args=[str(job.id), str(campaign.id), ["linkedin"]])
+    await _run_with(
+        _schedule_patches(campaign, client, job, mock_scheduler),
+        lambda: reschedule_campaign_publish(
+            campaign_id=campaign.id,
+            body=ScheduleRequest(scheduled_at=_future_dt() + timedelta(hours=1)),
+            current_user={"user_id": str(user_id)},
+            db=AsyncMock(),
+        ),
+    )
+    assert job.result == {"scheduled_platforms": ["linkedin"]}
+
+
+async def test_reschedule_with_a_new_list_stores_it():
+    from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign(scheduled_at=_future_dt())
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    job.result = {"scheduled_platforms": ["instagram"]}
+    await _run_with(
+        _schedule_patches(campaign, client, job, MagicMock()),
+        lambda: reschedule_campaign_publish(
+            campaign_id=campaign.id,
+            body=ScheduleRequest(
+                scheduled_at=_future_dt() + timedelta(hours=1), platforms=["x", "linkedin"]
+            ),
+            current_user={"user_id": str(user_id)},
+            db=AsyncMock(),
+        ),
+    )
+    assert job.result == {"scheduled_platforms": ["x", "linkedin"]}
+
+
+# ── GET /campaigns/{id} returns the scheduled platforms ──────────────────────
+
+def _detail_campaign(scheduled_at):
+    c = MagicMock()
+    c.id = uuid.uuid4()
+    c.client_id = uuid.uuid4()
+    c.brain_dump = "A brain dump long enough for the test."
+    for attr in (
+        "blog_html", "x_post", "linkedin_post", "image_url", "image_alt", "voice_score",
+        "rejection_reason", "github_pr_url", "roadmap_id", "target_word_count",
+        "article_template", "generation_mode", "client_name", "generation_job_status",
+        "instagram_caption", "facebook_post", "threads_post", "origin",
+    ):
+        setattr(c, attr, None)
+    c.status = "approved"
+    c.scheduled_at = scheduled_at
+    c.image_regen_count = 0
+    c.campaign_type = "social_only"
+    c.skip_image = False
+    c.created_at = datetime.now(timezone.utc)
+    c.updated_at = datetime.now(timezone.utc)
+    return c
+
+
+async def _get_detail(campaign, scheduled_job, aps_job=None, aps_error=False):
+    from app.routers.campaigns import get_campaign_by_id
+
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    db = AsyncMock()
+    article_result = MagicMock()
+    article_result.first.return_value = None
+    db.execute = AsyncMock(return_value=article_result)
+    mock_scheduler = MagicMock()
+    if aps_error:
+        mock_scheduler.get_job.side_effect = RuntimeError("scheduler down")
+    else:
+        mock_scheduler.get_job.return_value = aps_job
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.campaigns.get_publish_job_for_campaign", AsyncMock(return_value=None)),
+        patch("app.routers.campaigns.get_published_platforms_for_campaigns", AsyncMock(return_value={})),
+        patch("app.routers.campaigns.get_scheduled_job", AsyncMock(return_value=scheduled_job)),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
+    ):
+        return await get_campaign_by_id(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+        )
+
+
+async def test_get_campaign_returns_the_stored_scheduled_platforms():
+    campaign = _detail_campaign(_future_dt())
+    job = _make_job(campaign_id=campaign.id)
+    job.result = {"scheduled_platforms": ["instagram", "linkedin"], "targets": []}
+    result = await _get_detail(campaign, job)
+    assert result.scheduled_platforms == ["instagram", "linkedin"]
+
+
+async def test_get_campaign_returns_an_empty_list_for_all_connected():
+    campaign = _detail_campaign(_future_dt())
+    job = _make_job(campaign_id=campaign.id)
+    job.result = {"scheduled_platforms": []}
+    result = await _get_detail(campaign, job)
+    assert result.scheduled_platforms == []
+
+
+async def test_get_campaign_falls_back_to_the_apscheduler_args_for_an_older_job():
+    campaign = _detail_campaign(_future_dt())
+    job = _make_job(campaign_id=campaign.id)
+    job.result = None
+    aps_job = MagicMock(args=[str(job.id), str(campaign.id), []])
+    result = await _get_detail(campaign, job, aps_job=aps_job)
+    assert result.scheduled_platforms == []
+
+
+async def test_get_campaign_returns_none_when_the_apscheduler_lookup_fails():
+    campaign = _detail_campaign(_future_dt())
+    job = _make_job(campaign_id=campaign.id)
+    job.result = None
+    result = await _get_detail(campaign, job, aps_error=True)
+    assert result.scheduled_platforms is None
+
+
+async def test_get_campaign_returns_none_when_not_scheduled():
+    campaign = _detail_campaign(None)
+    result = await _get_detail(campaign, None)
+    assert result.scheduled_platforms is None
+
+
+async def test_get_campaign_reads_apscheduler_none_platforms_as_all_connected():
+    campaign = _detail_campaign(_future_dt())
+    job = _make_job(campaign_id=campaign.id)
+    job.result = None
+    aps_job = MagicMock(args=[str(job.id), str(campaign.id), None])
+    result = await _get_detail(campaign, job, aps_job=aps_job)
+    assert result.scheduled_platforms == []
+
+
+def test_set_scheduled_platforms_replaces_a_non_dict_result():
+    from app.db.repositories.jobs import set_scheduled_platforms
+
+    job = _make_job()
+    job.result = ["unexpected", "list"]
+    set_scheduled_platforms(job, ["x"])
+    assert job.result == {"scheduled_platforms": ["x"]}
+
+
+async def test_reschedule_of_an_older_job_without_apscheduler_args_stores_nothing():
+    from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign(scheduled_at=_future_dt())
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    job.result = None
+    mock_scheduler = MagicMock()
+    mock_scheduler.get_job.return_value = None
+    await _run_with(
+        _schedule_patches(campaign, client, job, mock_scheduler),
+        lambda: reschedule_campaign_publish(
+            campaign_id=campaign.id,
+            body=ScheduleRequest(scheduled_at=_future_dt() + timedelta(hours=1)),
+            current_user={"user_id": str(user_id)},
+            db=AsyncMock(),
+        ),
+    )
+    # Unknown list: nothing guessed is stored, the run still goes to all connected.
+    assert job.result is None
+    assert mock_scheduler.modify_job.call_args.kwargs["args"][2] == []
+
+
+async def test_reschedule_reregisters_a_lost_job_with_the_stored_list():
+    from apscheduler.jobstores.base import JobLookupError
+    from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign(scheduled_at=_future_dt())
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    job.result = {"scheduled_platforms": ["instagram"]}
+    mock_scheduler = MagicMock()
+    mock_scheduler.reschedule_job.side_effect = JobLookupError(str(job.id))
+    await _run_with(
+        _schedule_patches(campaign, client, job, mock_scheduler),
+        lambda: reschedule_campaign_publish(
+            campaign_id=campaign.id,
+            body=ScheduleRequest(scheduled_at=_future_dt() + timedelta(hours=1)),
+            current_user={"user_id": str(user_id)},
+            db=AsyncMock(),
+        ),
+    )
+    mock_scheduler.add_job.assert_called_once()
+    assert mock_scheduler.add_job.call_args.kwargs["args"][2] == ["instagram"]
+    assert job.result == {"scheduled_platforms": ["instagram"]}
+
+
+async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
+    from app.routers.roadmaps import approve_roadmap, RoadmapApproveRequest
+    from app.db.repositories.models import RoadmapStatus
+
+    user_id = uuid.uuid4()
+    roadmap = MagicMock()
+    roadmap.id = uuid.uuid4()
+    roadmap.status = RoadmapStatus.ready
+    roadmap.week_start_date = datetime.now(timezone.utc).date()
+    campaign = MagicMock()
+    campaign.id = uuid.uuid4()
+    campaign.status = "pending_approval"
+
+    roadmap_result = MagicMock()
+    roadmap_result.scalar_one_or_none.return_value = roadmap
+    campaigns_result = MagicMock()
+    campaigns_result.scalars.return_value.all.return_value = [campaign]
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=[roadmap_result, campaigns_result])
+    db.add = MagicMock()
+
+    job = _make_job(campaign_id=campaign.id)
+    job.result = None
+    mock_scheduler = MagicMock()
+    with (
+        patch("app.routers.roadmaps.distribute_schedule", return_value={campaign.id: _future_dt()}),
+        patch("app.db.repositories.jobs.create_job", AsyncMock(return_value=job)),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
+    ):
+        response = await approve_roadmap(
+            roadmap_id=roadmap.id,
+            body=RoadmapApproveRequest(excluded_campaign_ids=[]),
+            current_user={"user_id": str(user_id)},
+            db=db,
+        )
+    assert response.scheduled_count == 1
+    assert job.result == {"scheduled_platforms": []}
+    assert mock_scheduler.add_job.call_args.kwargs["args"][2] == []

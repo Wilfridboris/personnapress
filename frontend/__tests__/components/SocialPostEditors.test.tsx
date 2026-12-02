@@ -310,19 +310,28 @@ describe("SocialPostEditors", () => {
     expect(textarea).toHaveValue("");
   });
 
-  it("shows Instagram skip warning when instagram connected and no imageUrl", () => {
-    renderEditors({ imageUrl: null, metaContext: { instagram: true } });
-    expect(screen.getByText(/Instagram will be skipped at publish/i)).toBeInTheDocument();
+  it("shows the Instagram Feed warning when the Campaign has no featured image", () => {
+    renderEditors({ hasFeaturedImage: false, metaContext: { instagram: true } });
+    expect(screen.getByText(/needs a featured image/i)).toBeInTheDocument();
   });
 
-  it("does not render Instagram warning when imageUrl is provided", () => {
-    renderEditors({ imageUrl: "https://cdn.example.com/img.png", metaContext: { instagram: true } });
-    expect(screen.queryByText(/Instagram will be skipped at publish/i)).not.toBeInTheDocument();
+  it("does not warn when the Campaign has a featured image but no preview imageUrl (review item 11)", () => {
+    renderEditors({ imageUrl: null, hasFeaturedImage: true, metaContext: { instagram: true } });
+    expect(screen.queryByText(/needs a featured image/i)).not.toBeInTheDocument();
   });
 
-  it("does not render Instagram warning when instagram is false", () => {
-    renderEditors({ imageUrl: null, metaContext: { instagram: false } });
-    expect(screen.queryByText(/Instagram will be skipped at publish/i)).not.toBeInTheDocument();
+  it("does not render the Instagram warning when instagram is false", () => {
+    renderEditors({ hasFeaturedImage: false, metaContext: { instagram: false } });
+    expect(screen.queryByText(/needs a featured image/i)).not.toBeInTheDocument();
+  });
+
+  it("gives each platform section a stable id for the publish footer links", () => {
+    const { container } = renderEditors({
+      metaContext: { instagram: true, facebook_page: true, threads: true },
+    });
+    for (const id of ["post-x", "post-linkedin", "post-instagram", "post-facebook", "post-threads"]) {
+      expect(container.querySelector(`#${id}`)).not.toBeNull();
+    }
   });
 
   it("shows Facebook section when facebook_page connected", () => {
@@ -620,6 +629,23 @@ describe("SocialPostEditors", () => {
 
     expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
     expect(screen.getByText("X (Twitter)")).toBeInTheDocument();
+  });
+
+  it("shows an empty Feed X section while editable so its format can change (review item 8)", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
+    renderEditors({ readOnly: false, showXSection: false, initialXPost: "" });
+
+    expect(await screen.findByText("X (Twitter)")).toBeInTheDocument();
+    expect(screen.getByLabelText("X post content")).toHaveValue("");
+  });
+
+  it("shows an empty LinkedIn section while editable when its leg exists", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [{ platform: "linkedin", post_format: "feed", available_formats: ["feed", "video"], locked: false }],
+    } as never);
+    renderEditors({ readOnly: false, showLinkedInSection: false, initialLinkedInPost: "" });
+
+    expect(await screen.findByLabelText("LinkedIn post content")).toHaveValue("");
   });
 
   it("keeps the X section hidden in read-only when showXSection is false and the leg is feed", async () => {
@@ -1122,11 +1148,32 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByText("Poll content is drafted automatically.")).toBeInTheDocument();
     });
 
-    it("keeps a hidden LinkedIn section hidden for a poll with no draft", async () => {
+    it("shows a hidden LinkedIn section once its poll leg loads, while the post can change", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
       renderEditors({ showLinkedInSection: false });
+      // The leg has resolved: its format selector is on the page.
+      expect(await screen.findByRole("radiogroup", { name: /linkedin/i })).toBeInTheDocument();
+      expect(document.querySelector('[data-social-section="linkedin"]')).not.toBeNull();
+    });
+
+    it("keeps a hidden LinkedIn section hidden for a poll with no draft when read-only", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
+      const onEditableSectionsChange = vi.fn();
+      renderEditors({ showLinkedInSection: false, readOnly: true, onEditableSectionsChange });
       await waitFor(() => expect(campaignsApi.getPostFormats).toHaveBeenCalled());
+      // Let the resolved leg render before checking.
+      await vi.mocked(campaignsApi.getPostFormats).mock.results[0].value;
+      await waitFor(() => expect(onEditableSectionsChange).toHaveBeenCalled());
       expect(document.querySelector('[data-social-section="linkedin"]')).toBeNull();
+      expect(onEditableSectionsChange).toHaveBeenLastCalledWith([]);
+    });
+
+    it("reports the editable post sections", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
+      const onEditableSectionsChange = vi.fn();
+      renderEditors({ showLinkedInSection: false, onEditableSectionsChange });
+      await screen.findByRole("radiogroup", { name: /linkedin/i });
+      await waitFor(() => expect(onEditableSectionsChange).toHaveBeenLastCalledWith(["x", "linkedin"]));
     });
   });
 });

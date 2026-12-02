@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
 import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
 import { BlogHtmlRenderer } from "@/components/ui/BlogHtmlRenderer";
@@ -15,6 +15,7 @@ import { useRouter } from "next/navigation";
 import { ApprovalPanel } from "./approval-panel";
 import { RetryPanel } from "@/components/publishing/RetryPanel";
 import { isPublishJobOpen } from "@/lib/publishJob";
+import { postSectionId } from "@/lib/publishReadiness";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { BookOpen, ArrowRight, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -128,7 +129,14 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
   const isRoadmapSocialPost = !!campaign.roadmap_id && campaign.blog_html === null;
   const isSocialOnly = campaign.campaign_type === "social_only";
   const hideBlogSection = isRoadmapSocialPost || isSocialOnly;
-  const showXSection = hideBlogSection ? !!campaign.x_post : true;
+  const socialReadOnly = !isPending && !isEditing;
+  // X and LinkedIn sections follow their leg, not their drafted text: while the
+  // post can still change, a leg with empty text stays visible so its format
+  // can be switched (UX review item 8). Shares the editors' query cache.
+  // Only read when that rule applies (a social campaign whose posts can change).
+  const { data: postFormatsData } = useCampaignPostFormats(campaign.id, hideBlogSection && !socialReadOnly);
+  const hasLeg = (platform: string) => (postFormatsData?.posts ?? []).some((p) => p.platform === platform);
+  const showXSection = hideBlogSection ? !!campaign.x_post || (!socialReadOnly && hasLeg("x")) : true;
 
   // Mobile (< md) tab strip: one pane visible at a time. Panes are hidden with
   // CSS only (never unmounted) so editor state and imperative refs survive.
@@ -140,7 +148,9 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
   ];
   // The second social tab hosts LinkedIn plus the Meta sections; when the
   // campaign has no LinkedIn section it is labelled "Social" instead.
-  const showLinkedInSection = hideBlogSection ? !!campaign.linkedin_post : true;
+  const showLinkedInSection = hideBlogSection
+    ? !!campaign.linkedin_post || (!socialReadOnly && hasLeg("linkedin"))
+    : true;
   const linkedInTabLabel = showLinkedInSection ? MOBILE_TAB_LABELS.linkedin : "Social";
   const [mobileTab, setMobileTab] = useState<MobileTab>(mobileTabs[0]);
   const activeMobileTab: MobileTab = mobileTabs.includes(mobileTab) ? mobileTab : mobileTabs[0];
@@ -158,6 +168,19 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
     const nextTab = mobileTabs[nextIndex];
     setMobileTab(nextTab);
     mobileTabRefs.current[nextTab]?.focus();
+  }
+
+  // Post sections that are on the page and editable, so the publish footer
+  // can link a not-ready platform to its post.
+  const [editablePostSections, setEditablePostSections] = useState<string[]>([]);
+  function goToPost(platform: string) {
+    // On mobile the section lives in a tab pane: show that pane first.
+    setMobileTab(platform === "x" && mobileTabs.includes("x") ? "x" : "linkedin");
+    requestAnimationFrame(() => {
+      const section = document.getElementById(postSectionId(platform));
+      section?.scrollIntoView({ behavior: "smooth", block: "start" });
+      section?.querySelector<HTMLElement>("textarea, input, button")?.focus({ preventScroll: true });
+    });
   }
 
   const blogPaneHidden = activeMobileTab !== "blog";
@@ -374,11 +397,13 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
                 initialInstagramCaption={campaign.instagram_caption ?? null}
                 initialFacebookPost={campaign.facebook_post ?? null}
                 initialThreadsPost={campaign.threads_post ?? null}
-                readOnly={!isPending && !isEditing}
-                showXSection={hideBlogSection ? !!campaign.x_post : true}
-                showLinkedInSection={hideBlogSection ? !!campaign.linkedin_post : true}
+                readOnly={socialReadOnly}
+                showXSection={showXSection}
+                showLinkedInSection={showLinkedInSection}
                 metaContext={(isPending || isEditing || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)) ? metaContext : undefined}
                 imageUrl={isRoadmapSocialPost ? (campaign.image_url ?? null) : null}
+                hasFeaturedImage={!!campaign.image_url}
+                onEditableSectionsChange={setEditablePostSections}
               />
             </div>
           </div>
@@ -412,6 +437,8 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
         socialEditorsRef={socialEditorsRef}
         onOptimisticStatus={setDisplayStatus}
         jobIsActive={jobIsActive}
+        editablePostSections={editablePostSections}
+        onGoToPost={goToPost}
       />
     </>
   );

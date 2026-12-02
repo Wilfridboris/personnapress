@@ -298,7 +298,7 @@ async def approve_roadmap(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> RoadmapApproveResponse:
-    from app.db.repositories.jobs import create_job
+    from app.db.repositories.jobs import create_job, set_scheduled_platforms
     from app.scheduler.scheduler import scheduler
     from app.workers.publish import run_publish
     from apscheduler.triggers.date import DateTrigger
@@ -350,6 +350,7 @@ async def approve_roadmap(
                 campaign_id=campaign.id,
             )
             job.scheduled_at = scheduled_at
+            set_scheduled_platforms(job, [])
             await db.flush()
 
             pending_jobs.append((str(job.id), str(campaign.id), scheduled_at))

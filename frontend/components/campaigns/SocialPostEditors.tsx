@@ -136,7 +136,12 @@ interface SocialPostEditorsProps {
   showXSection?: boolean;
   showLinkedInSection?: boolean;
   metaContext?: MetaContext;
+  /** Shown as a preview at the top (a Plan My Week post); never used for the Instagram warning. */
   imageUrl?: string | null;
+  /** True when the Campaign has a featured image: an Instagram Feed post needs one. */
+  hasFeaturedImage?: boolean;
+  /** Told which platforms have an editable post section on the page now. */
+  onEditableSectionsChange?: (platforms: string[]) => void;
 }
 
 export interface SocialPostEditorsHandle {
@@ -165,6 +170,8 @@ export const SocialPostEditors = forwardRef<
   showLinkedInSection = true,
   metaContext,
   imageUrl,
+  hasFeaturedImage,
+  onEditableSectionsChange,
 }, ref) => {
   const [xPost, setXPost] = useState(initialXPost ?? "");
   const [linkedinPost, setLinkedInPost] = useState(initialLinkedInPost ?? "");
@@ -365,16 +372,41 @@ export const SocialPostEditors = forwardRef<
   // visible whenever a non-feed X leg has drafted content.
   // A media-format X leg is always shown: its editor lives here even before any
   // image is selected (the legacy x_post is not its content).
-  const showXSectionEffective = showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia || xIsVideo;
+  // While the post can still change, a section shows whenever its leg exists,
+  // even with empty text, so its format can be switched (UX review item 8).
+  const showXSectionEffective =
+    showXSection !== false || (xIsNonFeed && xHasDraft) || xIsMedia || xIsVideo || (!readOnly && !!xFormatState);
   // Same rule as X for a drafted LinkedIn Poll leg: the legacy linkedin_post is
   // not its content, so a social-only poll is never hidden.
   const showLinkedInSectionEffective =
-    showLinkedInSection !== false || (linkedinIsPoll && linkedinHasDraft) || linkedinIsDocument || linkedinIsVideo;
+    showLinkedInSection !== false ||
+    (linkedinIsPoll && linkedinHasDraft) ||
+    linkedinIsDocument ||
+    linkedinIsVideo ||
+    linkedinIsMedia ||
+    (!readOnly && !!linkedinFormatState);
 
   // Show new sections based on platform connection state
   const showInstagram = metaContext?.instagram === true;
   const showFacebook = metaContext?.facebook_page === true;
   const showThreads = metaContext?.threads === true;
+
+  // The publish footer links a not-ready platform to its post section only
+  // when that section is here and editable.
+  const editableSectionsKey = readOnly
+    ? ""
+    : [
+        showXSectionEffective && "x",
+        showLinkedInSectionEffective && "linkedin",
+        showInstagram && "instagram",
+        showFacebook && "facebook_page",
+        showThreads && "threads",
+      ]
+        .filter(Boolean)
+        .join(",");
+  useEffect(() => {
+    onEditableSectionsChange?.(editableSectionsKey ? editableSectionsKey.split(",") : []);
+  }, [editableSectionsKey, onEditableSectionsChange]);
 
   async function handleSave(): Promise<boolean> {
     setIsSaving(true);
@@ -458,7 +490,7 @@ export const SocialPostEditors = forwardRef<
       {/* Story 29.11: single-video legs show this line in their preview instead. */}
       <VideoPublishStatus formatStates={formatStates} skipPreviewedLegs />
       {showXSectionEffective && (
-        <div data-social-section="x">
+        <div id="post-x" data-social-section="x" className="scroll-mt-24">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={xIsNonFeed ? undefined : "x-post"}
@@ -587,7 +619,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showLinkedInSectionEffective && (
-        <div data-social-section="linkedin">
+        <div id="post-linkedin" data-social-section="linkedin" className="scroll-mt-24">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={linkedinIsMedia || linkedinIsPoll || linkedinIsDocument || linkedinIsVideo ? undefined : "linkedin-post"}
@@ -711,7 +743,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showInstagram && (
-        <div data-social-section="instagram">
+        <div id="post-instagram" data-social-section="instagram" className="scroll-mt-24">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={instagramIsMedia || instagramIsVideo ? undefined : "instagram-caption"}
@@ -758,10 +790,10 @@ export const SocialPostEditors = forwardRef<
             />
           ) : (
             <>
-              {!imageUrl && (
+              {!(hasFeaturedImage ?? !!imageUrl) && (
                 <p className="flex items-center gap-1 text-[10px] font-mono text-graphite -mt-1 mb-2">
                   <Info className="size-3 shrink-0" aria-hidden="true" />
-                  Instagram will be skipped at publish - no image attached to this campaign
+                  An Instagram Feed post needs a featured image. Add one, or pick another format.
                 </p>
               )}
               <textarea
@@ -794,7 +826,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showFacebook && (
-        <div data-social-section="facebook">
+        <div id="post-facebook" data-social-section="facebook" className="scroll-mt-24">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={facebookIsMedia || facebookIsVideo ? undefined : "facebook-post"}
@@ -873,7 +905,7 @@ export const SocialPostEditors = forwardRef<
       )}
 
       {showThreads && (
-        <div data-social-section="threads">
+        <div id="post-threads" data-social-section="threads" className="scroll-mt-24">
           <div className="flex items-center justify-between mb-2">
             <label
               htmlFor={threadsIsVideo || threadsIsMedia ? undefined : "threads-post"}

@@ -45,6 +45,7 @@ def _job(job_id=None, campaign_id=None):
     j.campaign_id = campaign_id or uuid.uuid4()
     j.job_type = "scheduled_publish"
     j.status = "scheduled"
+    j.result = None  # an older job: no stored platform list, so all connected
     return j
 
 
@@ -131,6 +132,22 @@ async def test_social_orphaned_v2():
     run_publish_headless.assert_not_awaited()
     assert campaign.scheduled_at is None
     session.commit.assert_awaited()
+
+
+async def test_social_orphaned_runs_with_the_stored_platform_list():
+    """A job that stored its platform list is dispatched with that list, not all connected."""
+    campaign = _campaign()
+    job = _job(campaign_id=campaign.id)
+    job.result = {"scheduled_platforms": ["instagram", "linkedin"]}
+
+    run_publish, _headless, _sched, _session = await _catchup(
+        campaigns=[campaign],
+        scheduled_job=job,
+        article=None,
+        scheduler_get_job_return=None,
+    )
+
+    run_publish.assert_awaited_once_with(job.id, campaign.id, ["instagram", "linkedin"])
 
 
 # ── 2. Social within grace ────────────────────────────────────────────────────

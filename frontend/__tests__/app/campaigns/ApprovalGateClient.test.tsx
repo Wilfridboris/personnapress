@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
+import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
+import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
+import { campaignsApi } from "@/lib/api";
 import type { Campaign } from "@/lib/types";
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -31,7 +35,11 @@ vi.mock("@/lib/stores/useClientStore", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  campaignsApi: { regenerateImage: vi.fn(), patchImage: vi.fn() },
+  campaignsApi: {
+    regenerateImage: vi.fn(),
+    patchImage: vi.fn(),
+    getPostFormats: vi.fn().mockResolvedValue({ posts: [] }),
+  },
   imagesApi: { upload: vi.fn() },
   publishingApi: { listConnections: vi.fn().mockResolvedValue({ items: [] }) },
   APIError: class APIError extends Error {},
@@ -260,6 +268,95 @@ describe("Mobile tab strip (Story 22.3)", () => {
     );
     expect(tabNames()).toEqual(["LinkedIn", "Image"]);
     expect(screen.getByRole("tab", { name: "LinkedIn" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  function seededWrapper(platforms: string[]) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), {
+      posts: platforms.map((platform) => ({
+        platform,
+        post_format: "feed",
+        available_formats: ["feed", "video"],
+        locked: false,
+      })),
+    });
+    return function Seeded({ children }: { children: React.ReactNode }) {
+      return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+    };
+  }
+
+  it("keeps the X and LinkedIn tabs while their legs exist, even with empty text (review item 8)", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({ campaign_type: "social_only", x_post: null, linkedin_post: null })}
+      />,
+      { wrapper: seededWrapper(["x", "linkedin"]) },
+    );
+    expect(tabNames()).toEqual(["X", "LinkedIn", "Image"]);
+    const props = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(props.showXSection).toBe(true);
+    expect(props.showLinkedInSection).toBe(true);
+  });
+
+  it("reads the post formats only for a social campaign whose posts can change", () => {
+    vi.mocked(campaignsApi.getPostFormats).mockClear();
+    render(<ApprovalGateClient campaign={makeCampaign({ campaign_type: "blog_full" })} />, { wrapper });
+    expect(campaignsApi.getPostFormats).not.toHaveBeenCalled();
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", status: "published" })} />,
+      { wrapper },
+    );
+    expect(campaignsApi.getPostFormats).not.toHaveBeenCalled();
+    render(<ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only" })} />, { wrapper });
+    expect(campaignsApi.getPostFormats).toHaveBeenCalledWith("campaign-123");
+  });
+
+  it("passes the editable post sections to the publish footer", () => {
+    render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    const editorProps = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    act(() => editorProps.onEditableSectionsChange(["x", "instagram"]));
+    const panelProps = (ApprovalPanel as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(panelProps.editablePostSections).toEqual(["x", "instagram"]);
+  });
+
+  it("switches to the social tab before scrolling to a post section", () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    const section = document.createElement("div");
+    section.id = "post-instagram";
+    section.scrollIntoView = vi.fn();
+    document.body.appendChild(section);
+    try {
+      render(<ApprovalGateClient campaign={makeCampaign({ linkedin_post: "li" })} />, { wrapper });
+      expect(screen.getByRole("tab", { name: "Blog" })).toHaveAttribute("aria-selected", "true");
+      const panelProps = (ApprovalPanel as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+      act(() => panelProps.onGoToPost("instagram"));
+      expect(screen.getByRole("tab", { name: "LinkedIn" })).toHaveAttribute("aria-selected", "true");
+      expect(section.scrollIntoView).toHaveBeenCalled();
+    } finally {
+      section.remove();
+      raf.mockRestore();
+    }
+  });
+
+  it("hides an empty X section once the post is read-only", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({ campaign_type: "social_only", status: "published", x_post: null, linkedin_post: "li" })}
+      />,
+      { wrapper: seededWrapper(["x", "linkedin"]) },
+    );
+    expect(tabNames()).toEqual(["LinkedIn", "Image"]);
+  });
+
+  it("tells the editors whether the Campaign has a featured image (review item 11)", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ image_url: "https://img/a.png" })} />, { wrapper });
+    const props = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(props.hasFeaturedImage).toBe(true);
+    // The preview image stays limited to roadmap posts.
+    expect(props.imageUrl).toBeNull();
   });
 
   it("keeps a non-feed X section reachable when there is no X tab", () => {

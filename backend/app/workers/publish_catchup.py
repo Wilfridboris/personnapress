@@ -18,7 +18,7 @@ import sentry_sdk
 from app.db.connection import async_session_factory
 from app.db.repositories.articles import get_article_by_campaign_id
 from app.db.repositories.campaigns import get_due_scheduled_campaigns
-from app.db.repositories.jobs import get_scheduled_job
+from app.db.repositories.jobs import get_scheduled_job, read_scheduled_platforms
 from app.db.repositories.models import ArticleStatus, utcnow
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,8 @@ async def scheduled_publish_catchup() -> None:
             # Classification pass — decide what to do with each campaign before
             # committing so the single commit is as small as possible.
             to_dispatch: list[tuple[str, UUID | None, UUID, float]] = []
+            # The platform list each social dispatch runs with ([] = all connected).
+            dispatch_platforms: dict[UUID, list[str]] = {}
             # Each entry: (kind, job_id_or_None, campaign_id, lateness_seconds)
 
             for campaign in campaigns:
@@ -70,6 +72,7 @@ async def scheduled_publish_catchup() -> None:
                         # Job row present but APScheduler entry gone → orphaned.
                         campaign.scheduled_at = None
                         campaign.updated_at = now_naive
+                        dispatch_platforms[campaign.id] = read_scheduled_platforms(sched_job) or []
                         to_dispatch.append(("social", sched_job.id, campaign.id, lateness))
                         continue
 
@@ -129,7 +132,7 @@ async def scheduled_publish_catchup() -> None:
         for kind, job_id, campaign_id, lateness in to_dispatch:
             try:
                 if kind == "social":
-                    await run_publish(job_id, campaign_id, [])
+                    await run_publish(job_id, campaign_id, dispatch_platforms.get(campaign_id, []))
                 else:
                     await run_publish_headless(str(campaign_id))
                 recovered.append((kind, job_id, campaign_id, lateness))
