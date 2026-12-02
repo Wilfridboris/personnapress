@@ -201,6 +201,21 @@ Not needed for this test: Google, WordPress.com, GitHub.
 | Any other `*.personpress.com` name | Does not resolve |
 | `personnapress.com` records | Same as before |
 
+## Lessons for the next session (2026-12-01)
+
+1. **Start order:** Supabase; the API with `.env.test.local` then `.env.tunnel.local`; the frontend as a production build (`npx next build`, then `next start -H 127.0.0.1 -p 3000`); then `cloudflared tunnel --no-autoupdate run`, which reads `TUNNEL_TOKEN` from the user environment. Stop the localhost dev servers first (same ports).
+2. **Rebuild and restart:** `NEXT_PUBLIC_*` values are fixed at build time, so rebuild after any frontend env change. The API reads `backend/.env` once at start, so restart it after editing that file.
+3. **Server-side calls:** frontend server code must use `BACKEND_URL`. The public API address is behind the Cloudflare login and answers with a login page (this broke the client, brand voice and account pages; fixed in `d8e7180`).
+4. **Same OAuth app on both sides:** the frontend sign-in request and the backend token exchange must use the same app id. LinkedIn failed when only `backend/.env` was changed; the local frontend override files now carry the id.
+5. **LinkedIn scope:** the old LinkedIn app lacked `r_member_postAnalytics` and LinkedIn refused the whole sign-in. `NEXT_PUBLIC_LINKEDIN_MEMBER_ANALYTICS_SCOPE=false` can leave it out; it is on (the new app has it).
+6. **Uploads:** the desktop app's browser pane denies local network access, so uploads from `https://app.personpress.com` to `localhost:54321` fail there. Use Chrome (it asks), or reuse stored media.
+7. **Stored media links** were rewritten to `https://media.personpress.com/...` in the local database (`campaigns.image_url`, `media_items.url`, `campaign_posts.meta`, `clips.export`). They load only while the tunnel runs; replace the address back for localhost mode.
+8. **Publish one platform at a time** with `POST /api/v1/campaigns/{id}/publish` and `{"platforms": ["x"]}` through the signed-in session. A publish without a platform list also targets placeholder connections.
+9. **App gaps met while testing:** thread text cannot be edited in the app, and a campaign counted as published cannot change a platform's format. For the tests these were set in the local database after checking them with the app's own rules.
+10. **Lost answers:** when a publish call returns nothing, check the job and `campaign_posts` before doing anything; never resend.
+11. **Real accounts:** X @fastiads and Instagram and Facebook Page Travylgo are real brand accounts. Post only clearly marked test content, with the owner approving the exact text and platform each time. LinkedIn is on the new app; Threads is not connected.
+12. **Sign-in:** the Cloudflare login lasts 24 hours; the PersonnaPress test login is `LOCAL_TEST_EMAIL` and `LOCAL_TEST_PASSWORD` in `backend/.env.test.local`. Typing either is the owner's step.
+
 ## Risks and limits
 
 - **Local network ports:** Docker publishes 54321 (Supabase API) and 54322 (Postgres, default password) on every network interface. The tunnel does not expose them, but other devices on the same network may reach them unless Windows Firewall blocks it. Check before testing on shared Wi-Fi.
