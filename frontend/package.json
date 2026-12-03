@@ -11,7 +11,8 @@
     "prebuild": "node scripts/copy-reframe-assets.mjs",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "eslint --pass-on-unpruned-suppressions",
+    "lint:prune-hex": "eslint --prune-suppressions",
     "test": "vitest run",
     "test:watch": "vitest"
   },

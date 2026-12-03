@@ -4,6 +4,7 @@
 @theme {
   /* Paper Style brand colors */
   --color-paper: #F9F9F6;
+  --color-paper-deep: #F0F0ED;
   --color-ink: #111111;
   --color-graphite: #555555;
   --color-border: #E5E5E5;
@@ -11,15 +12,21 @@
   --color-danger: #8B0000;
   --color-danger-muted: #FEE2E2;
   --color-success: #2E4F2E;
+  /* Deprecated: not used by the kit. Remove once PostCard and the Blog API docs page stop using it. */
   --color-success-muted: #DCFCE7;
   --color-white: #FFFFFF;
-  --color-highlight: #FFF1B8;
 
   /* Typography font stacks */
   --font-display: var(--font-playfair), Georgia, serif;
   --font-heading: var(--font-playfair), Georgia, serif;
   --font-body: var(--font-inter), system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), "Courier New", monospace;
+
+  /* Label text: Inter 12px, weight 500, sentence case, no tracking, no transform */
+  --text-label: 0.75rem;
+  --text-label--line-height: 1.4;
+  --text-label--font-weight: 500;
+  --text-label--letter-spacing: 0;
 
   /* Spacing tokens */
   --sidebar-width: 240px;
@@ -97,6 +104,29 @@ body {
   background-color: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-body);
+}
+
+/* Focus: one style for every interactive element. Unlayered, so it wins over
+   layered Tailwind utilities such as focus-visible:outline-none. */
+:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+/* Ink surfaces: bg-ink, its opacity variants (bg-ink/90), the raw ink hex, or an explicit marker */
+/* White outline for elements inside an ink surface */
+:is(.bg-ink, [class^="bg-ink/"], [class*=" bg-ink/"], .bg-\[\#111111\], [data-surface="ink"]) :focus-visible {
+  outline-color: var(--color-white);
+}
+
+/* A light surface nested inside an ink surface goes back to ink */
+:is(.bg-ink, [class^="bg-ink/"], [class*=" bg-ink/"], .bg-\[\#111111\], [data-surface="ink"]) [data-surface="light"] :focus-visible {
+  outline-color: var(--color-ink);
+}
+
+/* An ink surface nested inside that light surface turns white again */
+[data-surface="light"] :is(.bg-ink, [class^="bg-ink/"], [class*=" bg-ink/"], .bg-\[\#111111\], [data-surface="ink"]) :focus-visible {
+  outline-color: var(--color-white);
 }
 
 /* Subtle dot paper texture */

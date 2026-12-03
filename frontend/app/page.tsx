@@ -244,7 +244,7 @@ export default function LandingPage() {
               <span className="relative">
                 That Publishes in Your Brand Voice.
                 <span
-                  className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlight"
+                  className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlighter"
                   aria-hidden="true"
                 />
               </span>

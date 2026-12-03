@@ -238,7 +238,7 @@ export function ClipExportPanel({
 
   return (
     <section aria-labelledby={headingId} className={PANEL + " space-y-4"}>
-      <h3 id={headingId} className="font-serif text-lg text-ink text-balance">
+      <h3 id={headingId} className="font-display text-lg text-ink text-balance">
         Export clip
       </h3>
 

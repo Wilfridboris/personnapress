@@ -92,7 +92,7 @@ export function ClipsLibrary({
         <p className="font-mono text-xs uppercase tracking-widest text-graphite">
           {clientName ? <span className="break-words">{clientName}</span> : "Client"}
         </p>
-        <h1 className="mt-1 font-serif text-[2.25rem] font-bold leading-tight tracking-[-0.01em] text-ink text-balance">
+        <h1 className="mt-1 font-display text-[2.25rem] font-bold leading-tight tracking-[-0.01em] text-ink text-balance">
           Clips
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-graphite text-pretty">

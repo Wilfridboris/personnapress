@@ -176,7 +176,7 @@ export function PlatformConnectionsClient({ clientId }: Props) {
 
   return (
     <>
-      <h1 className="font-serif text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
+      <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
         Platform Connections
       </h1>
       <p className="text-[#555555] text-sm mb-8">{client?.name ?? " "}</p>

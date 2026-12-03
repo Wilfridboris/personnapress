@@ -20,7 +20,7 @@ export function FaqAccordion({ items }: { items: FaqItem[] }) {
           <div key={question}>
             <button
               onClick={() => setOpen(isOpen ? null : question)}
-              className="w-full flex items-center justify-between px-8 py-6 text-left hover:bg-highlight transition-colors group"
+              className="w-full flex items-center justify-between px-8 py-6 text-left hover:bg-highlighter transition-colors group"
               aria-expanded={isOpen}
               aria-controls={panelId}
             >

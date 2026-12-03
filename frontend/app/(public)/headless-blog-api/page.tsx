@@ -363,7 +363,7 @@ export default function HeadlessBlogApiPage() {
               <span className="relative">
                 for Custom Web Apps.
                 <span
-                  className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlight"
+                  className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlighter"
                   aria-hidden="true"
                 />
               </span>
@@ -410,7 +410,7 @@ export default function HeadlessBlogApiPage() {
             {HOW_IT_WORKS.map(({ step, icon: Icon, title, description }) => (
               <li
                 key={step}
-                className="bg-paper p-8 group hover:bg-highlight transition-colors"
+                className="bg-paper p-8 group hover:bg-highlighter transition-colors"
               >
                 <div className="flex items-start justify-between mb-6">
                   <span className="font-mono text-xs text-graphite uppercase tracking-widest">
@@ -634,7 +634,7 @@ export default function HeadlessBlogApiPage() {
               </thead>
               <tbody>
                 {COMPARISON_ROWS.map((row) => (
-                  <tr key={row.feature} className="group hover:bg-highlight transition-colors">
+                  <tr key={row.feature} className="group hover:bg-highlighter transition-colors">
                     <th
                       scope="row"
                       className="font-body text-sm text-ink px-6 py-4 border border-border text-left font-normal"

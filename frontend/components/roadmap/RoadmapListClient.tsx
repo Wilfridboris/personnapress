@@ -8,9 +8,9 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import type { RoadmapListItem } from "@/lib/types";
 
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  pending: { label: "Generating", className: "bg-highlight text-ink border-border" },
-  generating: { label: "Generating", className: "bg-highlight text-ink border-border" },
-  ready: { label: "Ready to review", className: "bg-highlight text-ink border-ink" },
+  pending: { label: "Generating", className: "bg-highlighter text-ink border-border" },
+  generating: { label: "Generating", className: "bg-highlighter text-ink border-border" },
+  ready: { label: "Ready to review", className: "bg-highlighter text-ink border-ink" },
   approved: { label: "Scheduled", className: "bg-success/10 text-success border-success/20" },
   failed: { label: "Failed", className: "bg-danger/10 text-danger border-danger/20" },
 };

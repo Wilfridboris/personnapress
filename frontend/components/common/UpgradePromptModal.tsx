@@ -75,7 +75,7 @@ export function UpgradePromptModal() {
         </button>
         <h2
           id="upgrade-modal-title"
-          className="font-serif text-xl text-[#111111] mb-3 max-md:pr-12"
+          className="font-display text-xl text-[#111111] mb-3 max-md:pr-12"
         >
           Subscription required
         </h2>

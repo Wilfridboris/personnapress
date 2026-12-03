@@ -86,7 +86,7 @@ export function PersonaPage({ data }: { data: PersonaPageData }) {
           {data.solutions.map(({ iconName, title, description }, i) => {
             const Icon: LucideIcon = ICON_MAP[iconName] ?? ArrowRight;
             return (
-              <li key={title} className="bg-paper p-8 group hover:bg-highlight transition-colors">
+              <li key={title} className="bg-paper p-8 group hover:bg-highlighter transition-colors">
                 <div className="flex items-start justify-between mb-6">
                   <span className="font-mono text-xs text-graphite uppercase tracking-widest">
                     {String(i + 1).padStart(2, "0")}

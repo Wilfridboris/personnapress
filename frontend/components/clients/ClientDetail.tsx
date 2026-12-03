@@ -323,7 +323,7 @@ export function ClientDetail({ client }: Props) {
       <section aria-labelledby="edit-heading" className="mb-10">
         <h2
           id="edit-heading"
-          className="font-serif text-lg font-bold text-ink mb-4"
+          className="font-display text-lg font-bold text-ink mb-4"
         >
           Edit client
         </h2>

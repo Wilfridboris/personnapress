@@ -410,7 +410,7 @@ export function VoiceSetupPage({ client, initialMode }: Props) {
 
       {/* Page header */}
       <header className="mb-10">
-        <h1 className="font-serif text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
+        <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
           Brand Voice
         </h1>
         <p className="text-sm text-[#555555]">{client.name}</p>

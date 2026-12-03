@@ -103,7 +103,7 @@ export default function AboutPage() {
             </p>
           </div>
 
-          <blockquote className="my-10 px-6 py-5 bg-highlight border-l-2 border-ink">
+          <blockquote className="my-10 px-6 py-5 bg-highlighter border-l-2 border-ink">
             <p className="font-display text-xl text-ink leading-snug text-balance">
               The bottleneck is not the idea. It is everything that comes after
               the idea.

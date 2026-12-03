@@ -114,7 +114,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
             </thead>
             <tbody>
               {data.comparisonRows.map((row) => (
-                <tr key={row.feature} className="group hover:bg-highlight transition-colors">
+                <tr key={row.feature} className="group hover:bg-highlighter transition-colors">
                   <th
                     scope="row"
                     className="font-body text-sm text-ink px-6 py-4 border border-border text-left font-normal"
@@ -188,7 +188,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
           {data.differentiators.map(({ iconName, title, description }, i) => {
             const Icon: LucideIcon = ICON_MAP[iconName] ?? ArrowRight;
             return (
-              <li key={title} className="bg-paper p-8 group hover:bg-highlight transition-colors">
+              <li key={title} className="bg-paper p-8 group hover:bg-highlighter transition-colors">
                 <div className="flex items-start justify-between mb-6">
                   <span className="font-mono text-xs text-graphite uppercase tracking-widest">
                     {String(i + 1).padStart(2, "0")}

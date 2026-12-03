@@ -26,7 +26,7 @@ import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
 
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  pending_approval: { label: "Pending Review", className: "bg-highlight text-ink border-highlight" },
+  pending_approval: { label: "Pending Review", className: "bg-highlighter text-ink border-highlighter" },
   approved: { label: "APPROVED", className: "bg-success/10 text-success border-success/20" },
   published: { label: "PUBLISHED", className: "bg-success/10 text-success border-success/20" },
   partially_published: { label: "PARTIALLY PUBLISHED", className: "bg-highlighter text-ink border-ink" },

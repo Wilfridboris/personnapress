@@ -58,7 +58,7 @@ export default async function ClientDetailPage({ params }: Props) {
   return (
     <>
       <header className="mb-10">
-        <h1 className="font-serif text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1 break-words">
+        <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1 break-words">
           {client.name}
         </h1>
         {client.website_url && (

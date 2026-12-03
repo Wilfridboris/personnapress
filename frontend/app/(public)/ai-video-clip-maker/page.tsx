@@ -206,7 +206,7 @@ export default function AiVideoClipMakerPage() {
               The AI Video Clip Maker That Turns Long Recordings Into Vertical Clips for{" "}
               <span className="relative">
                 Instagram, LinkedIn and X
-                <span className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlight" aria-hidden="true" />
+                <span className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlighter" aria-hidden="true" />
               </span>
             </h1>
             <p className="text-xl text-graphite leading-relaxed text-pretty mb-10 max-w-xl">

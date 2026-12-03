@@ -163,7 +163,7 @@ export default function BrandVoiceGeneratorPage() {
               <span className="relative">
                 Keep It Everywhere.
                 <span
-                  className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlight"
+                  className="absolute -bottom-1 left-0 w-full h-0.5 bg-highlighter"
                   aria-hidden="true"
                 />
               </span>
@@ -209,7 +209,7 @@ export default function BrandVoiceGeneratorPage() {
             {HOW_IT_WORKS_STEPS.map(({ step, icon: Icon, title, description }) => (
               <div
                 key={step}
-                className="bg-paper p-8 group hover:bg-highlight transition-colors"
+                className="bg-paper p-8 group hover:bg-highlighter transition-colors"
               >
                 <div className="flex items-start justify-between mb-6">
                   <span className="font-mono text-xs text-graphite">{step}</span>
@@ -259,7 +259,7 @@ export default function BrandVoiceGeneratorPage() {
                   </th>
                   <th
                     scope="col"
-                    className="p-4 text-left font-display font-bold text-ink w-1/3 border-l border-border bg-highlight"
+                    className="p-4 text-left font-display font-bold text-ink w-1/3 border-l border-border bg-highlighter"
                   >
                     PersonnaPress
                   </th>
@@ -272,7 +272,7 @@ export default function BrandVoiceGeneratorPage() {
                       {row.label}
                     </th>
                     <td className="p-4 text-sm text-graphite border-l border-border">{row.manual}</td>
-                    <td className="p-4 text-sm text-ink font-medium border-l border-border bg-highlight/30">
+                    <td className="p-4 text-sm text-ink font-medium border-l border-border bg-highlighter/30">
                       {row.personnapress}
                     </td>
                   </tr>

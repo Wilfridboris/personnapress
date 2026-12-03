@@ -1,0 +1,327 @@
+{
+  "app/(app)/account/PlanPickerClient.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "app/(app)/account/support/page.tsx": {
+    "no-restricted-syntax": {
+      "count": 5
+    }
+  },
+  "app/(app)/blog/[id]/article-editor.tsx": {
+    "no-restricted-syntax": {
+      "count": 72
+    }
+  },
+  "app/(app)/blog/blog-list.tsx": {
+    "no-restricted-syntax": {
+      "count": 27
+    }
+  },
+  "app/(app)/campaigns/[id]/ApprovalGateClient.tsx": {
+    "no-restricted-syntax": {
+      "count": 11
+    }
+  },
+  "app/(app)/campaigns/[id]/approval-panel.tsx": {
+    "no-restricted-syntax": {
+      "count": 45
+    }
+  },
+  "app/(app)/campaigns/new/page.tsx": {
+    "no-restricted-syntax": {
+      "count": 12
+    }
+  },
+  "app/(app)/clients/[id]/page.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "app/(app)/clients/loading.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "app/(app)/dashboard/DashboardEmptyState.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "app/(app)/dashboard/NudgeCard.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "app/(public)/pricing/page.tsx": {
+    "no-restricted-syntax": {
+      "count": 8
+    }
+  },
+  "app/(public)/privacy/page.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "app/(public)/terms/page.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "app/onboarding/layout.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/calendar/ContentCalendar.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "components/campaigns/BlogEditor.tsx": {
+    "no-restricted-syntax": {
+      "count": 25
+    }
+  },
+  "components/campaigns/CampaignList.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "components/campaigns/FormatSelector.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "components/campaigns/GenerationModeSelector.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/campaigns/ImagePanel.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/campaigns/LegVideoPicker.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/campaigns/LengthSelector.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/campaigns/MediaItemsManager.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "components/campaigns/RevoiceButton.tsx": {
+    "no-restricted-syntax": {
+      "count": 6
+    }
+  },
+  "components/campaigns/SocialPostEditors.tsx": {
+    "no-restricted-syntax": {
+      "count": 5
+    }
+  },
+  "components/campaigns/TemplateSelector.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/clients/ClientCard.tsx": {
+    "no-restricted-syntax": {
+      "count": 5
+    }
+  },
+  "components/clients/ClientCardSkeleton.tsx": {
+    "no-restricted-syntax": {
+      "count": 5
+    }
+  },
+  "components/clients/ClientDetail.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/clients/CreateClientForm.tsx": {
+    "no-restricted-syntax": {
+      "count": 7
+    }
+  },
+  "components/clients/ExpandedProfileReview.tsx": {
+    "no-restricted-syntax": {
+      "count": 36
+    }
+  },
+  "components/clients/FileUploadPanel.tsx": {
+    "no-restricted-syntax": {
+      "count": 8
+    }
+  },
+  "components/clients/LowConfidenceBanner.tsx": {
+    "no-restricted-syntax": {
+      "count": 4
+    }
+  },
+  "components/clients/VoiceQuestionnaire.tsx": {
+    "no-restricted-syntax": {
+      "count": 13
+    }
+  },
+  "components/clients/VoiceSetupPage.tsx": {
+    "no-restricted-syntax": {
+      "count": 19
+    }
+  },
+  "components/clipping/library/ClipsLibrary.tsx": {
+    "no-restricted-syntax": {
+      "count": 7
+    }
+  },
+  "components/clipping/library/RecordingPage.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "components/common/UpgradePromptModal.tsx": {
+    "no-restricted-syntax": {
+      "count": 5
+    }
+  },
+  "components/layout/AppShell.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/layout/ClientSwitcher.tsx": {
+    "no-restricted-syntax": {
+      "count": 26
+    }
+  },
+  "components/layout/MobileDrawer.tsx": {
+    "no-restricted-syntax": {
+      "count": 6
+    }
+  },
+  "components/layout/MobileTopBar.tsx": {
+    "no-restricted-syntax": {
+      "count": 3
+    }
+  },
+  "components/layout/NavItem.tsx": {
+    "no-restricted-syntax": {
+      "count": 6
+    }
+  },
+  "components/layout/SidebarSkeleton.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/layout/TrialBanner.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "components/layout/TrialNudgeToast.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/layout/sidebar.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "components/onboarding/OnboardingFlow.tsx": {
+    "no-restricted-syntax": {
+      "count": 43
+    }
+  },
+  "components/onboarding/OnboardingPlatformStep.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  },
+  "components/onboarding/ProgressIndicator.tsx": {
+    "no-restricted-syntax": {
+      "count": 4
+    }
+  },
+  "components/onboarding/SkipLink.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/publishing/DeliveryTokensCard.tsx": {
+    "no-restricted-syntax": {
+      "count": 30
+    }
+  },
+  "components/publishing/GitHubConnect.tsx": {
+    "no-restricted-syntax": {
+      "count": 41
+    }
+  },
+  "components/publishing/PlatformConnectionCard.tsx": {
+    "no-restricted-syntax": {
+      "count": 78
+    }
+  },
+  "components/publishing/PlatformConnectionsClient.tsx": {
+    "no-restricted-syntax": {
+      "count": 20
+    }
+  },
+  "components/publishing/RetryPanel.tsx": {
+    "no-restricted-syntax": {
+      "count": 4
+    }
+  },
+  "components/roadmap/PlanMyWeekClient.tsx": {
+    "no-restricted-syntax": {
+      "count": 10
+    }
+  },
+  "components/roadmap/PostCard.tsx": {
+    "no-restricted-syntax": {
+      "count": 8
+    }
+  },
+  "components/roadmap/PostEditPanel.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/roadmap/RoadmapReviewClient.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/roadmap/StickyApproveFooter.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/roadmap/WeekGrid.tsx": {
+    "no-restricted-syntax": {
+      "count": 5
+    }
+  },
+  "components/ui/StatusBadge.tsx": {
+    "no-restricted-syntax": {
+      "count": 1
+    }
+  },
+  "components/ui/TagChip.tsx": {
+    "no-restricted-syntax": {
+      "count": 2
+    }
+  }
+}

@@ -357,7 +357,7 @@ export default function BestAiBlogWritersPage() {
               <Link
                 key={href}
                 href={href}
-                className="bg-paper p-8 group hover:bg-highlight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset"
+                className="bg-paper p-8 group hover:bg-highlighter transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset"
               >
                 <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-3">Compare</p>
                 <h3 className="font-display text-xl font-bold text-ink mb-3 text-balance group-hover:underline underline-offset-2">

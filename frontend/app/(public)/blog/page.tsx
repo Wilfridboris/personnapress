@@ -165,7 +165,7 @@ export default async function BlogListPage({
               <article className="border border-border bg-paper mb-px">
                 <div className="md:grid md:grid-cols-2">
                   {/* Image side */}
-                  <div className="relative overflow-hidden min-h-[240px] bg-highlight">
+                  <div className="relative overflow-hidden min-h-[240px] bg-highlighter">
                     {featured.featured_image_url ? (
                       <Image
                         src={featured.featured_image_url}
@@ -215,7 +215,7 @@ export default async function BlogListPage({
                     className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
                   >
                     <article
-                      className="bg-paper group hover:bg-highlight transition-colors flex flex-col h-full [animation:none] motion-safe:[animation:card-in_0.35s_ease-out_both]"
+                      className="bg-paper group hover:bg-highlighter transition-colors flex flex-col h-full [animation:none] motion-safe:[animation:card-in_0.35s_ease-out_both]"
                       style={{ animationDelay: `${index * 60}ms` }}
                     >
                       {article.featured_image_url && (

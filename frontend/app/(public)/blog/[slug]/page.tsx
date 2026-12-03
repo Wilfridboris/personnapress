@@ -236,7 +236,7 @@ export default async function BlogDetailPage({
             prose-a:text-ink prose-a:underline prose-a:underline-offset-2
             prose-img:border prose-img:border-border prose-img:rounded-none
             prose-blockquote:border-l-ink prose-blockquote:text-graphite
-            prose-code:bg-highlight prose-code:text-ink prose-code:px-1 prose-code:rounded-none
+            prose-code:bg-highlighter prose-code:text-ink prose-code:px-1 prose-code:rounded-none
             max-md:prose-table:block max-md:prose-table:overflow-x-auto max-md:break-words"
           dangerouslySetInnerHTML={{
             __html: article.html

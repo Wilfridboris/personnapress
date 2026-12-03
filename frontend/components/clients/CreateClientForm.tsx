@@ -68,7 +68,7 @@ export function CreateClientForm() {
 
   return (
     <form action={dispatch} noValidate>
-      <h1 className="font-serif text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-6">
+      <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-6">
         New client
       </h1>
 

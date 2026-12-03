@@ -193,7 +193,7 @@ export function RecordingPage({
       )}
       <div className="min-w-0">
         {back}
-        <h1 className="mt-2 break-words font-serif text-[1.75rem] font-bold leading-tight tracking-[-0.01em] text-ink [overflow-wrap:anywhere] sm:text-[2.25rem]">
+        <h1 className="mt-2 break-words font-display text-[1.75rem] font-bold leading-tight tracking-[-0.01em] text-ink [overflow-wrap:anywhere] sm:text-[2.25rem]">
           {recording.file_name}
         </h1>
         <p className="mt-1 font-mono text-xs text-graphite">
