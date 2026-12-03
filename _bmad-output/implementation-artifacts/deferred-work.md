@@ -1884,3 +1884,6 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-screens.md`
   summary: A Plan My Week post can still be approved, regenerated or edited on its own Campaign page while its plan is being written or after the plan is scheduled; only reject and restore check the plan's status.
   evidence: Review of spec 2 found `approve_campaign`, regenerate and PATCH in `backend/app/routers/campaigns.py` have no plan-status guard; this predates spec 2 and needs its own decision on what single-post actions a plan allows.
+- source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-timezone.md`
+  summary: Snapshot the Plan My Week zone on each plan (and show it on the review screen), so a Save or a new plan from a browser in another zone cannot shift the times of a plan already in review, and an agency can see which zone a client's plan runs in.
+  evidence: Review found `_plan` reads `clients.roadmap_config["timezone"]` on every preview and approve, and the last browser to create or Save sets it; the review grid labels times in the browser zone. Storing the zone per plan needs a `roadmaps` column (a migration, an ask-first item), so it was left out of this spec.

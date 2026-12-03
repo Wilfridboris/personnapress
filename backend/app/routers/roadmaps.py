@@ -25,10 +25,14 @@ from app.db.repositories.models import Campaign, CampaignStatus, Roadmap, Roadma
 from app.db.repositories.jobs import get_campaign_ids_with_live_publish_job
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.services.roadmap import (
+    ZoneName,
     _campaign_platform,
+    client_zone,
     distribute_schedule,
     effective_week_start,
     generate_roadmap,
+    local_today,
+    with_zone,
 )
 from app.services.subscription_service import check_roadmap_limit, check_trial_not_expired
 
@@ -80,6 +84,8 @@ class RoadmapCreateRequest(BaseModel):
     blog_enabled: bool = True
     generate_images: bool = True
     week_start_date: Optional[date] = None
+    # The browser's IANA zone; the plan's slot hours run in it.
+    timezone: Optional[ZoneName] = None
 
     @model_validator(mode="after")
     def at_least_one_post(self) -> "RoadmapCreateRequest":
@@ -218,9 +224,11 @@ async def _plan(
     now: datetime,
     excluded_ids: frozenset | set = frozenset(),
 ) -> _Plan:
-    """The one schedule shared by the review preview and approve."""
+    """The one schedule shared by the review preview and approve, in the
+    client's zone (UTC when none is stored)."""
+    tz = client_zone(await get_client(db, roadmap.client_id))
     plan = _Plan(
-        week_start=effective_week_start(roadmap.week_start_date, now) if roadmap.week_start_date else None
+        week_start=effective_week_start(roadmap.week_start_date, now, tz) if roadmap.week_start_date else None
     )
     live_job_ids = await get_campaign_ids_with_live_publish_job(db, [c.id for c in campaigns])
     connected = {
@@ -237,7 +245,7 @@ async def _plan(
         plan.targets[c.id] = _targets_for(c, connected)
     with_targets = [c for c in plan.eligible if plan.targets[c.id]]
     if plan.week_start and with_targets:
-        plan.schedule = distribute_schedule(with_targets, roadmap.week_start_date, now=now)
+        plan.schedule = distribute_schedule(with_targets, roadmap.week_start_date, now=now, tz=tz)
     return plan
 
 
@@ -326,18 +334,19 @@ async def create_roadmap(
     await check_trial_not_expired(user_id, db, "create roadmaps")
     await check_roadmap_limit(db, user_id)
 
-    # Upsert roadmap_config on the client
-    client.roadmap_config = {
+    # Upsert roadmap_config on the client; a request without a zone keeps
+    # the stored one.
+    client.roadmap_config = with_zone({
         "linkedin_count": body.linkedin_count,
         "twitter_count": body.twitter_count,
         "facebook_count": body.facebook_count,
         "instagram_count": body.instagram_count,
         "blog_enabled": body.blog_enabled,
         "images_enabled": body.generate_images,
-    }
+    }, body.timezone, client.roadmap_config)
     client.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
-    ref_date = body.week_start_date or datetime.now(timezone.utc).date()
+    ref_date = body.week_start_date or local_today(client_zone(client), utcnow())
     week_start = _next_monday(ref_date)
 
     roadmap = Roadmap(

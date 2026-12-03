@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { asUtcDate } from "@/lib/utcDate";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { asUtcDate, browserTimeZone } from "@/lib/utcDate";
 
 describe("asUtcDate", () => {
   it("reads a naive server datetime as UTC", () => {
@@ -36,5 +36,31 @@ describe("asUtcDate other server forms", () => {
     const d = asUtcDate("2026-12-07");
     expect(Number.isNaN(d.getTime())).toBe(false);
     expect(d.toISOString()).toBe("2026-12-07T00:00:00.000Z");
+  });
+});
+
+describe("browserTimeZone", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("returns the IANA zone the browser reports", () => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
+      timeZone: "America/New_York",
+    } as Intl.ResolvedDateTimeFormatOptions);
+    expect(browserTimeZone()).toBe("America/New_York");
+  });
+
+  it("returns undefined when the browser reports none or throws", () => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
+      timeZone: "",
+    } as Intl.ResolvedDateTimeFormatOptions);
+    expect(browserTimeZone()).toBeUndefined();
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
+      timeZone: "Etc/Unknown",
+    } as Intl.ResolvedDateTimeFormatOptions);
+    expect(browserTimeZone()).toBeUndefined();
+    vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(() => {
+      throw new RangeError("no zone");
+    });
+    expect(browserTimeZone()).toBeUndefined();
   });
 });

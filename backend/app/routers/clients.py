@@ -3,7 +3,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Union
+from typing import Optional, Union
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.models import Roadmap, RoadmapStatus, utcnow
+from app.services.roadmap import ZoneName, with_zone
 from app.db.repositories.clients import (
     create_client,
     delete_client,
@@ -515,6 +516,8 @@ class RoadmapConfigRequest(BaseModel):
     instagram_count: int = Field(default=0, ge=0, le=14)
     blog_enabled: bool
     images_enabled: bool
+    # The browser's IANA zone; absent keeps the stored one.
+    timezone: Optional[ZoneName] = None
 
 
 class RoadmapConfigResponse(BaseModel):
@@ -561,14 +564,14 @@ async def patch_roadmap_config(
             }},
         )
 
-    client.roadmap_config = {
+    client.roadmap_config = with_zone({
         "linkedin_count": body.linkedin_count,
         "twitter_count": body.twitter_count,
         "facebook_count": body.facebook_count,
         "instagram_count": body.instagram_count,
         "blog_enabled": body.blog_enabled,
         "images_enabled": body.images_enabled,
-    }
+    }, body.timezone, client.roadmap_config)
     client.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     await db.commit()
 

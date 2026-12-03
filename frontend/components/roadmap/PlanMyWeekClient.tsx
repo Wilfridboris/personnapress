@@ -10,6 +10,7 @@ import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
+import { browserTimeZone } from "@/lib/utcDate";
 import { VoiceBrainDump } from "@/components/campaigns/VoiceBrainDump";
 import type { ClientResponse, RoadmapConfig } from "@/lib/types";
 
@@ -147,6 +148,31 @@ function Spinner({
       </button>
     </div>
   );
+}
+
+/** `{ timezone }` when the browser reports a zone, else nothing (no key). */
+function zoneField(): { timezone?: string } {
+  const zone = browserTimeZone();
+  return zone ? { timezone: zone } : {};
+}
+
+/**
+ * Send a create or Save body. When it carried a zone the server does not know
+ * (a 422: an old server zone list, an odd browser name), send it once more
+ * without the zone so the request is never stuck.
+ */
+async function sendWithZoneFallback<B extends { timezone?: string }, T>(
+  body: B,
+  send: (body: B) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(body);
+  } catch (err: unknown) {
+    if (!(err instanceof APIError && err.status === 422 && "timezone" in body)) throw err;
+    const withoutZone = { ...body };
+    delete withoutZone.timezone;
+    return send(withoutZone);
+  }
 }
 
 export function PlanMyWeekClient() {
@@ -297,6 +323,9 @@ export function PlanMyWeekClient() {
       blog_enabled: config.blogOn,
       // The stored preference: the quota lock only applies when a plan is created.
       images_enabled: config.generateImages,
+      // The plan's slot hours run in the browser's zone (the server keeps the
+      // stored one when the key is absent).
+      ...zoneField(),
     };
   }
 
@@ -306,12 +335,15 @@ export function PlanMyWeekClient() {
     setError(null);
     try {
       const { images_enabled, ...counts } = toRoadmapConfig();
-      const { roadmap_id } = await roadmapsApi.create({
-        brain_dump: brainDump,
-        client_id: activeClientId,
-        ...counts,
-        generate_images: images_enabled && !imageQuotaLocked,
-      });
+      const { roadmap_id } = await sendWithZoneFallback(
+        {
+          brain_dump: brainDump,
+          client_id: activeClientId,
+          ...counts,
+          generate_images: images_enabled && !imageQuotaLocked,
+        },
+        roadmapsApi.create
+      );
       // The plan reads its lanes from this config: keep the cached copy fresh.
       void queryClient.invalidateQueries({ queryKey: ["client", activeClientId] });
       router.push(`/roadmap/${roadmap_id}/review`);
@@ -328,7 +360,9 @@ export function PlanMyWeekClient() {
     const clientId = activeClientId;
     setSaveState("saving");
     try {
-      const { roadmap_config } = await roadmapsApi.patchConfig(clientId, toRoadmapConfig());
+      const { roadmap_config } = await sendWithZoneFallback(toRoadmapConfig(), (body) =>
+        roadmapsApi.patchConfig(clientId, body)
+      );
       queryClient.setQueryData<ClientResponse>(["client", clientId], (prev) =>
         prev ? { ...prev, roadmap_config } : prev
       );

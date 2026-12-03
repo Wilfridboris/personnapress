@@ -85,7 +85,15 @@ def _connections(*names):
     return [SimpleNamespace(platform=n) for n in names]
 
 
-async def _approve(roadmap, campaigns, *, connected=(), now=None, excluded=(), claim_rowcount=1, live=()):
+def _client(zone=None):
+    """The roadmap's client; ``zone`` is the stored browser zone (None: UTC)."""
+    config = {"timezone": zone} if zone else None
+    return SimpleNamespace(id=uuid.uuid4(), roadmap_config=config)
+
+
+async def _approve(
+    roadmap, campaigns, *, connected=(), now=None, excluded=(), claim_rowcount=1, live=(), zone=None,
+):
     """Run approve_roadmap; return (response, jobs, scheduler mock)."""
     from app.routers.roadmaps import RoadmapApproveRequest, approve_roadmap
 
@@ -100,6 +108,7 @@ async def _approve(roadmap, campaigns, *, connected=(), now=None, excluded=(), c
     mock_scheduler = MagicMock()
     with (
         patch("app.routers.roadmaps.utcnow", return_value=now or datetime(2026, 12, 1, 12, 0)),
+        patch("app.routers.roadmaps.get_client", AsyncMock(return_value=_client(zone))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=_connections(*connected))),
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set(live))),
         patch("app.db.repositories.jobs.create_job", side_effect=_create_job),
@@ -286,12 +295,13 @@ async def test_approve_after_the_week_moves_the_plan_to_the_coming_monday():
 _ALL = ("wordpress", "linkedin", "x", "instagram", "facebook_page")
 
 
-async def _get(roadmap, campaigns, now, connected=_ALL, live=()):
+async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None):
     from app.routers.roadmaps import get_roadmap_status
 
     db = _db(_scalar(roadmap), _rows(campaigns))
     with (
         patch("app.routers.roadmaps.utcnow", return_value=now),
+        patch("app.routers.roadmaps.get_client", AsyncMock(return_value=_client(zone))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=_connections(*connected))),
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set(live))),
     ):

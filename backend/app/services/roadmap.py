@@ -6,10 +6,14 @@ Delegates text generation to services/generation.py and image generation
 to services/image.py. No business logic in routers. (AR-19)
 """
 
+import functools
 import logging
 import uuid
-from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from typing import Annotated, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+
+from pydantic import AfterValidator, StringConstraints
 
 import sentry_sdk
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -322,25 +326,115 @@ def _campaign_platform(c) -> str:
 
 
 # Plan My Week fixes (amended rule): a slot is never earlier than this long
-# after ``now``; a moved slot is never later than 23:00 UTC on its day and,
-# when it overflows, the next day starts at this hour.
+# after ``now``; a moved slot is never later than 23:00 local time on its day
+# and, when it overflows, the next day starts at this hour.
 _MIN_LEAD = timedelta(minutes=5)
 _LAST_HOUR = 23
 _OVERFLOW_START_HOUR = 8
 _ONE_HOUR = timedelta(hours=1)
 _ONE_MINUTE = timedelta(minutes=1)
 
+# Longest IANA zone name accepted from the browser.
+MAX_ZONE_NAME_LENGTH = 64
 
-def effective_week_start(week_start_date: date, now: Optional[datetime] = None) -> date:
+# Stored zone names that mean UTC: they take the exact UTC path.
+_UTC_NAMES = frozenset({"UTC", "Etc/UTC"})
+
+
+@functools.lru_cache(maxsize=1)
+def _known_zone_names() -> frozenset[str]:
+    """The canonical IANA keys (case as published). ``ZoneInfo`` alone accepts
+    a wrong-case name on Windows that then fails on Linux."""
+    return frozenset(available_timezones())
+
+
+def load_zone(name: Optional[str]) -> Optional[ZoneInfo]:
+    """The IANA zone called ``name``, or None when it is not a string, empty,
+    too long, not a canonical IANA key or not loadable."""
+    if not isinstance(name, str) or not name or len(name) > MAX_ZONE_NAME_LENGTH:
+        return None
+    if name not in _known_zone_names():
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+
+
+def _check_zone_name(value: str) -> str:
+    if load_zone(value) is None:
+        raise ValueError("Unknown time zone.")
+    return value
+
+
+# A browser IANA zone in a request body: unknown, wrong-case, empty or
+# too-long names fail validation (a 422).
+ZoneName = Annotated[
+    str,
+    StringConstraints(max_length=MAX_ZONE_NAME_LENGTH),
+    AfterValidator(_check_zone_name),
+]
+
+
+def with_zone(config: dict, requested: Optional[str], previous: Optional[dict]) -> dict:
+    """``config`` plus the client's zone: the requested one, else the stored
+    one from ``previous`` when it still loads. A create or Save never wipes a
+    good stored zone, and never carries a bad one forward."""
+    stored = previous.get("timezone") if isinstance(previous, dict) else None
+    zone_name = requested if load_zone(requested) else (stored if load_zone(stored) else None)
+    merged = dict(config)
+    if zone_name:
+        merged["timezone"] = zone_name
+    return merged
+
+
+def client_zone(client) -> tzinfo:
+    """The zone a client's Plan My Week runs in: the browser zone stored in
+    ``roadmap_config["timezone"]``, or UTC when none is stored, it no longer
+    loads, or it names UTC."""
+    config = getattr(client, "roadmap_config", None)
+    name = config.get("timezone") if isinstance(config, dict) else None
+    if name in _UTC_NAMES:
+        return timezone.utc
+    return load_zone(name) or timezone.utc
+
+
+def _naive_utc(now: datetime) -> datetime:
+    """``now`` as naive UTC (a naive value already is)."""
+    if now.tzinfo is None:
+        return now
+    return now.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _to_local(now: datetime, tz: tzinfo) -> datetime:
+    """Naive local wall time for ``now`` (naive means UTC)."""
+    return _naive_utc(now).replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
+
+
+def _to_utc(local: datetime, tz: tzinfo) -> datetime:
+    """Naive UTC for a naive local wall time (fold 0 on a DST change)."""
+    return local.replace(tzinfo=tz, fold=0).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def local_today(tz: tzinfo, now: Optional[datetime] = None) -> date:
+    """Today's date in ``tz``; ``now`` is naive UTC (default: the clock)."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    return _to_local(now, tz).date()
+
+
+def effective_week_start(
+    week_start_date: date, now: Optional[datetime] = None, tz: tzinfo = timezone.utc
+) -> date:
     """The week a plan is scheduled in.
 
-    The plan keeps its week while any day of it is left (today counts). When
-    its Sunday has passed, the whole plan moves to the coming Monday (today,
-    when today is a Monday).
+    The plan keeps its week while any day of it is left (today counts, in
+    ``tz``). When its Sunday has passed, the whole plan moves to the coming
+    Monday (today, when today is a Monday).
     """
     if now is None:
         return week_start_date
-    today = now.date()
+    today = local_today(tz, now)
     if today <= week_start_date + timedelta(days=6):
         return week_start_date
     return today + timedelta(days=(0 - today.weekday()) % 7)
@@ -357,7 +451,7 @@ def _next_free_slot(
     taken: list[tuple[str, datetime]],
 ) -> datetime:
     """The first time from ``start`` with no post of ``platform`` within the
-    hour and no post at the same minute, by 23:00 UTC; later ones go to the
+    hour and no post at the same minute, by 23:00 (wall time); later ones go to the
     next day from 08:00, even past the plan's Sunday (a post is never dropped)."""
     t = start
     while True:  # ends: each step moves t forward and ``taken`` is finite
@@ -376,7 +470,10 @@ def _next_free_slot(
 
 
 def distribute_schedule(
-    campaigns: list, week_start_date: date, now: Optional[datetime] = None
+    campaigns: list,
+    week_start_date: date,
+    now: Optional[datetime] = None,
+    tz: tzinfo = timezone.utc,
 ) -> dict[uuid.UUID, datetime]:
     """Distribute approved roadmap campaigns across the week deterministically.
 
@@ -396,9 +493,40 @@ def distribute_schedule(
     - the plan's week is ``effective_week_start`` (the coming Monday once the
       week is over); posts spread over the days left in it, starting today;
     - a slot earlier than now plus 5 minutes moves to the next free time from
-      then: one post per platform per hour, never past 23:00 UTC (later ones
-      go to the next day from 08:00, even past the plan's Sunday).
+      then: one post per platform per hour, never past 23:00 (later ones go
+      to the next day from 08:00, even past the plan's Sunday).
+
+    ``tz`` is the client's zone: every rule above (slot hours, 23:00, 08:00,
+    today, the days left) runs on its wall time, and each slot is returned as
+    naive UTC. A re-check on the UTC result then guarantees only the two UTC
+    invariants: no slot before now plus 5 minutes, and no two posts at the
+    same minute. It only changes anything for wall times on a DST change (a
+    skipped or repeated hour); it does not re-apply the other rules.
     """
+    local_now = _to_local(now, tz) if now is not None else None
+    local = _distribute_local(campaigns, week_start_date, local_now)
+    if tz is timezone.utc:
+        return local
+
+    floor = _round_up_to_minute(_naive_utc(now) + _MIN_LEAD) if now is not None else None
+    converted = {cid: _to_utc(slot, tz) for cid, slot in local.items()}
+    result: dict[uuid.UUID, datetime] = {}
+    used: set[datetime] = set()
+    for cid, slot in sorted(converted.items(), key=lambda item: item[1]):
+        if floor is not None and slot < floor:
+            slot = floor
+        while slot in used:
+            slot += _ONE_MINUTE
+        used.add(slot)
+        result[cid] = slot
+    return result
+
+
+def _distribute_local(
+    campaigns: list, week_start_date: date, now: Optional[datetime] = None
+) -> dict[uuid.UUID, datetime]:
+    """``distribute_schedule`` on naive wall time: ``now`` and every slot are
+    in the same (local) clock."""
     start = effective_week_start(week_start_date, now)
     week_end = start + timedelta(days=6)
 
