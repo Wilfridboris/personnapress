@@ -1,0 +1,635 @@
+# Build order for the PersonnaPress UX rollout. Stories run top to bottom.
+# "Kit" = planning-artifacts/ux-design-kit-names-statuses-2026-12-03.md
+# "EXP" = planning-artifacts/ux-designs/ux-PersonnaPress-2026-06-14/EXPERIENCE.md
+# "Review" = planning-artifacts/ux-review-whole-app-2026-12-02.md
+# Paths are relative to frontend/ unless they start with backend/.
+
+# ---------- Phase 1: shared kit, tokens, names and statuses ----------
+
+- id: "s01"
+  title: Design tokens, one heading face and one focus style
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: put the token and type foundation in place so every later story styles from tokens, not raw hex.
+    Implements: Kit "0. Design direction for this layer" (Tokens, Type, Focus, Motion); Review "10. Shared building blocks" (raw hex, five reds, serif headings).
+    Files: app/globals.css (@theme: add paper-deep, remove highlight and replace bg-highlight with bg-highlighter, keep one danger, deprecate success-muted, label style sentence case with no tracking, one focus-visible outline); replace font-serif with font-display in the ten files listed in Kit section 0 Type; replace text uses of #999999, #888888 and #BBBBBB with graphite in those same files; add the lint rule that rejects new /\[#[0-9A-Fa-f]{6}\]/ className values (existing files are not swept).
+    Out of scope: migrating the ~800 existing raw hex uses outside the files above; component changes.
+    Acceptance:
+    - Given the app builds, When grep runs for bg-highlight (not highlighter) and font-serif in frontend/, Then there are no matches.
+    - Given a new className with a raw hex colour, When lint runs, Then it fails.
+    - Given any interactive element, When reached by keyboard, Then it shows a 2px ink outline with 2px offset (white on ink surfaces).
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s02"
+  title: Shared Button with variants, sizes, loading, links and disabled reasons
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: one Button that replaces hand-copied primary styles.
+    Implements: Kit "4.1 Button"; Review "10. Shared building blocks" (buttons); Kit "7. Accessibility checklist" (touch targets).
+    Files: components/ui/Button.tsx (variant primary|secondary|danger|quiet, size sm|md|lg with 44px minimum below md, loading with aria-busy, loadingLabel, href rendering Next Link, iconStart/iconEnd aria-hidden, iconOnly requiring aria-label, disabledReason via aria-disabled plus aria-describedby, fullWidth); migrate the hand-copied hard-shadow primaries in app/(app)/dashboard/page.tsx, app/(app)/campaigns/page.tsx, components/campaigns/CampaignList.tsx, components/clients/ClientCard.tsx, components/clients/CreateClientForm.tsx, components/roadmap/PostCard.tsx, components/roadmap/RoadmapListClient.tsx, components/analytics/MetricsSummaryCards.tsx, components/analytics/PlatformUnavailableState.tsx, app/(auth)/reset-password/ResetPasswordClient.tsx.
+    Out of scope: Campaign page, article editor and clipping buttons (migrated by their own stories).
+    Acceptance:
+    - Given a Button with loading, When clicked, Then it shows Loader2, keeps its width, sets aria-busy and ignores clicks.
+    - Given a Button with disabledReason, When focused by keyboard, Then it is reachable and the reason is announced through aria-describedby.
+    - Given a viewport below 768px, When any Button size renders, Then it is at least 44px tall.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s03"
+  title: One status set with lib/status.ts and a single StatusBadge
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: every status in the app renders through one badge with one mapping per object.
+    Implements: Kit "2. One status set" (2.1 to 2.8) and "4.2 StatusBadge"; EXP "Status Set"; Review "2. Navigation, names and statuses" (six badge implementations); D7 (Writing).
+    Files: new lib/status.ts (mapping tables and campaignDisplayStatus, postDisplayStatus, planDisplayStatus, recordingDisplayStatus, subscriptionDisplayStatus); components/ui/StatusBadge.tsx (domains, families, sizes, detail, dashed Moving border, spinner stops under reduced motion); delete components/ui/SubscriptionStatusBadge.tsx; migrate app/(app)/campaigns/[id]/ApprovalGateClient.tsx:28-35 (plus the "Writing failed" reason line under the title), app/(app)/blog/blog-list.tsx:22-37, components/roadmap/RoadmapListClient.tsx:10-19, components/publishing/RetryPanel.tsx:92, the filter labels in components/campaigns/CampaignList.tsx:17-22, app/(app)/account/PlanPickerClient.tsx ("Current trial" after trial end). pr_open becomes a "Pull request open" link next to the badge.
+    Out of scope: clip, recording and connection badges (migrated in s41, s42 and s32); Content row redesign (s26).
+    Acceptance:
+    - Given a Campaign with status approved and a future scheduled_at, When its badge renders, Then it reads "Scheduled" with the time as detail.
+    - Given a week plan with status approved, When listed, Then it reads "Approved", never "Scheduled".
+    - Given an article with status hidden, When listed, Then the badge reads "Hidden" and no string "Draft" exists in the article UI.
+    - Given grep for STATUS_CONFIG in frontend/, When run, Then only lib/status.ts matches.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s04"
+  title: Dialog and ConfirmDialog with automatic focus return and stated consequences
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: one dialog pair that always returns focus and makes destructive actions explicit.
+    Implements: Kit "4.4 Dialog and ConfirmDialog"; Kit "7. Accessibility checklist" (focus return); Review "11. Accessibility" and "8. Clients, brand voice and connections" (destructive dialogs, native confirm).
+    Files: components/ui/Modal.tsx and ConfirmModal.tsx renamed to Dialog and ConfirmDialog with old names kept as aliases (auto focus return, size sm|md|lg, variant dialog|sheet; ConfirmDialog consequences, irreversible, confirmLabel, tone danger focusing Cancel first, typeToConfirm); migrate components/campaigns/RevoiceButton.tsx, components/common/UpgradePromptModal.tsx, the window.confirm in components/publishing/DeliveryTokensCard.tsx:253 (copy per Kit 4.4), the two re-analyze dialogs into one "Update brand voice" ConfirmDialog, revoke token as tone danger; verify focus return in the blog editor, video panel, media manager, tokens and connections dialogs.
+    Out of scope: ClientSwitcher sheet and WeekGrid drawer (s13, s39); delete-client dialog copy (s31).
+    Acceptance:
+    - Given any Dialog opened from a button, When closed with Esc, Then focus returns to that button.
+    - Given a danger ConfirmDialog, When it opens, Then focus is on Cancel and the last line reads "This cannot be undone." when irreversible.
+    - Given grep for window.confirm in frontend/, When run, Then there are no matches.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s05"
+  title: Field, FieldError and InlineAlert so errors are labelled and announced
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: forms and pages report errors in one announced, accessible way.
+    Implements: Kit "4.7 Field, FieldError and InlineAlert"; Kit "7. Accessibility checklist" (errors not announced); Review "11. Accessibility".
+    Files: new components/ui/Field.tsx, FieldError.tsx, InlineAlert.tsx (aria-describedby for hint, counter and error; aria-invalid; "(required)" in label text; counter warns at 95% and says "N characters over"; InlineAlert tones danger|info|act with role="alert" for danger); migrate the unannounced errors in components/roadmap/PlanMyWeekClient.tsx, components/roadmap/StickyApproveFooter.tsx, components/roadmap/PostEditPanel.tsx and the Meta page picker in components/publishing/PlatformConnectionsClient.tsx; retire the five ad hoc reds in those files.
+    Out of scope: Campaign page readiness errors (s22); sign-up, onboarding and account forms (s34 to s36).
+    Acceptance:
+    - Given a Field with an error, When a screen reader focuses the control, Then the error text is read with it and aria-invalid is true.
+    - Given Plan My Week approval fails, When the error appears, Then it is announced through role="alert" in an InlineAlert.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s06"
+  title: Toast timing, sticky-footer placement and one trial reminder
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: toasts that are not missed, never cover footers and use one system.
+    Implements: Kit "4.8 Toast"; Review "10. Shared building blocks" (toasts); EXP "State Patterns" (trial expiring).
+    Files: components/ui/Toast.tsx (info and success 6 s, errors persist until dismissed, Undo action variant 10 s); new useStickyFooter() hook setting --toast-bottom, used by the Campaign page publish bar, StickyApproveFooter and the Plan My Week footer; components/layout/TrialNudgeToast.tsx becomes a normal info toast with "See plans" (to /account#choose-plan), once per day; toast copy past tense naming the object in the files touched.
+    Out of scope: new Undo flows (s39 and s42 use the variant).
+    Acceptance:
+    - Given a success toast, When 6 s pass without hover, Then it closes; Given an error toast, Then it stays until dismissed.
+    - Given a page with a sticky footer, When a toast shows, Then it sits above the footer.
+    - Given trial day 10, When the user loads two pages the same day, Then the trial toast shows once with "See plans".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s07"
+  title: PageHeader on every app page with one H1 and page announcements
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: one heading style, back link and document title pattern across the app.
+    Implements: Kit "4.5 PageHeader"; Kit "3. Sidebar and navigation" (back links, no breadcrumbs); EXP "Accessibility Floor" (page announcements, document titles).
+    Files: new components/ui/PageHeader.tsx (title as Playfair H1 with tabIndex -1 and focus on client navigation, subtitle, back link with ArrowLeft, status, actions, meta); migrate the hand-written H1s in about 20 files including app/(app)/campaigns/page.tsx:17, app/(app)/dashboard/page.tsx:17, app/(app)/campaigns/new/page.tsx:355, components/roadmap/RoadmapListClient.tsx:57, components/roadmap/PlanMyWeekClient.tsx:399 and the six font-serif headings; document titles "{title} | PersonnaPress"; back links "Back to Content", "Back to Blog", "Back to Clips", "Back to Plan My Week", "Back to Client".
+    Out of scope: renaming page titles to glossary nouns beyond what PageHeader adoption needs (s14, s15); Campaign page header (s17).
+    Acceptance:
+    - Given any app page, When it renders, Then it has exactly one h1, rendered by PageHeader.
+    - Given client-side navigation to a page, When it completes, Then focus is on the H1 and the document title is "{title} | PersonnaPress".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s08"
+  title: EmptyState and Card across lists
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: every list shows one empty-state pattern with the approved copy, and bordered boxes use one Card.
+    Implements: Kit "4.3 EmptyState" (copy table) and "4.6 Card"; EXP "Component Patterns" (Empty state).
+    Files: new components/ui/EmptyState.tsx; extend components/ui/Card.tsx (as, tone default|active|sunken|moving|problem, interactive with one stretched title link, padding); migrate the eleven empty states listed in Kit 4.3 (dashboard/DashboardEmptyState.tsx, CampaignList.tsx:116, blog-list.tsx:74, ClipsLibrary.tsx:151, ClipReviewWorkspace.tsx:340, ContentCalendar.tsx:423,517, RoadmapReviewClient.tsx:372, WeekGrid.tsx:228, RoadmapListClient.tsx, PostMetricsTable.tsx:178, DeliveryTokensCard.tsx); migrate ClientCard.tsx and PostCard.tsx to Card.
+    Out of scope: Create choice cards inside empty states (added by s12); connection cards (s32); Content rows (s26).
+    Acceptance:
+    - Given an empty Blog, When the page loads, Then it shows "No articles yet." with the body and action from Kit 4.3 in a dashed box.
+    - Given an interactive Card, When focused by keyboard, Then it shows the hard shadow and has one accessible name (its title).
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s09"
+  title: Skeleton variants plus loading and error screens for every main section
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: every main section holds its shape while loading and recovers when it fails.
+    Implements: Kit "4.9 Skeleton, loading.tsx and error.tsx"; EXP "State Patterns" (initial load, page failed to load).
+    Files: components/ui/Skeleton.tsx (add SkeletonText, SkeletonRow, SkeletonCard; aria-busy container with one hidden "Loading {section}" text); replace the hand-made animate-pulse placeholders; add loading.tsx and error.tsx to dashboard, campaigns, campaigns/[id], articles, calendar, clients/[id], clients/[id]/clips, roadmap, analytics, account; error.tsx renders H2 "This page did not load." with "Try again" (reset) and "Go to Dashboard".
+    Out of scope: data fetching changes.
+    Acceptance:
+    - Given a section whose server render throws, When the page loads, Then the error screen shows with "Try again" and no stack trace.
+    - Given grep for animate-pulse outside components/ui/Skeleton.tsx, When run, Then there are no matches.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s10"
+  title: ChoiceGroup for every radio group drawn as buttons or cards
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: one keyboard-correct choice control where arrows move focus and only Enter, Space or click chooses.
+    Implements: Kit "4.10 ChoiceGroup"; Kit "7. Accessibility checklist" (arrow keys); EXP "Interaction Primitives" (radio groups).
+    Files: new components/ui/ChoiceGroup.tsx (segmented|cards, multiple, per-option disabledReason in text, group disabledReason); migrate components/campaigns/FormatSelector.tsx, the "Blog + Social" / "Social only" radios in app/(app)/campaigns/new/page.tsx:466-512 (labels "Article and posts" / "Posts only"), GenerationModeSelector.tsx, LengthSelector.tsx, TemplateSelector.tsx, the LinkedIn Personal Account / Company Page radios in PlatformConnectionCard.tsx, and the platform tick list in components/clipping/export/ClipCampaignAction.tsx (multiple).
+    Out of scope: the destination-card format layout (s20 consumes ChoiceGroup).
+    Acceptance:
+    - Given focus in a ChoiceGroup, When the user presses arrow keys, Then focus moves and nothing is saved or started.
+    - Given a disabled option, When focused, Then its reason is read through aria-describedby.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s11"
+  title: NumberStepper, Tooltip and Disclosure
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: close the remaining accessibility gaps from small hand-built controls.
+    Implements: Kit "4.11 NumberStepper" and "4.12 Tooltip and Disclosure"; Kit "7. Accessibility checklist" (steppers, chevron, tooltips on hover only, Company Page reason in a title tooltip).
+    Files: new components/ui/NumberStepper.tsx (44x44 Minus/Plus labelled with the counted thing, visible label and min/max hint), Tooltip.tsx (hover and focus, Esc, stays while hovered), Disclosure.tsx (aria-expanded, aria-controls, rotating ChevronDown); migrate the Plan My Week steppers and the settings chevron in components/roadmap/PlanMyWeekClient.tsx:446, the tips toggle in app/(app)/campaigns/new/page.tsx:603, and the LinkedIn Company Page reason in PlatformConnectionCard.tsx to inline text.
+    Out of scope: collapsed sidebar tooltips (s13 uses Tooltip).
+    Acceptance:
+    - Given the Plan My Week stepper, When a screen reader reads it, Then the buttons are named "Fewer LinkedIn posts" / "More LinkedIn posts" and are 44px.
+    - Given a Disclosure, When toggled, Then aria-expanded reflects its state.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s12"
+  title: Create dialog with starting-point choices and Blog "New article"
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: one front door for creating, chosen by what the user arrives with.
+    Implements: Kit "5. Create choices" (5.1, 5.2, 5.4); EXP "Create Choices"; Review "3. Creating: one front door"; D4 (dialog plus inline cards).
+    Files: new components/create/CreateDialog.tsx (Dialog md, title "Create", subtitle "For {Client}", cards Write from my notes, Make clips from a recording, Plan my week; usage line when a limit applies; states no Client, trial ended or past due, Campaign limit, week plan allowance); the same cards inline on the empty Dashboard and empty Content states; app/(app)/campaigns/new/page.tsx reads ?type=blog_full to preselect "Article and posts"; Blog list gets "New article" linking there. Upgrade buttons say "See plans" to /account#choose-plan.
+    Out of scope: the "Post my media" card (added by s29 with its route); the sidebar button (s13).
+    Acceptance:
+    - Given an active Client within limits, When the Create dialog opens, Then it lists the three choices as focusable card links with descriptions linked by aria-describedby.
+    - Given the trial has ended, When the dialog opens, Then every card is aria-disabled, focusable, and an InlineAlert offers "See plans".
+    - Given the Blog page, When "New article" is clicked, Then the notes page opens with "Article and posts" selected.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s13"
+  title: Sidebar, drawer and client switcher from one nav source
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: users can find every main list and the Create button from one consistent sidebar.
+    Implements: Kit "3. Sidebar and navigation"; EXP "Navigation"; Review "2. Navigation, names and statuses" (sidebar, Settings/Account); D9 (one Client item).
+    Files: components/layout/nav-items.ts as the single source for sidebar.tsx, the collapsed sidebar and MobileDrawer.tsx (Create button opening CreateDialog, Dashboard, Content, Calendar, Clips, Blog, Plan My Week with CalendarRange, Analytics, active Client group label, Client item to /clients/{id}, Help, Account with UserRound); remove the hand-coded My Blog, Connections and Clips entries; collapsed sidebar Tooltip on hover and focus; MobileTopBar gets a 44px Create icon button; ClientSwitcher becomes a menu with arrow keys in the Dialog sheet variant, ending with "All clients" and "New client"; aria-current on the active item, Client current on /clients/{id}/* except Clips.
+    Out of scope: the Client page tabs (s31); Dashboard content (s16).
+    Acceptance:
+    - Given desktop, When the sidebar renders, Then it shows the items in Kit section 3 order and no "My Blog" or "Connections" entry.
+    - Given the collapsed sidebar, When an icon is focused by keyboard, Then its label tooltip shows and Esc hides it.
+    - Given the client switcher open, When arrow keys are pressed, Then focus moves through clients, "All clients" and "New client".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s14"
+  title: "Glossary copy part 1: Notes, Campaign, Post, Format and Post text"
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: users read one name per concept in the create and Campaign flows.
+    Implements: Kit "1. Glossary" rows Notes, Campaign, Campaign page, Post, Format, Post text, Captions, Alt text, Media, Article; D1 (Notes), D2 ("Post" for feed); EXP "Glossary" and "Voice and Tone".
+    Files: user-facing strings only in app/(app)/campaigns/new/page.tsx (H1, aria-label, "Article and posts" copy), components/campaigns/VoiceBrainDump.tsx, onboarding step 3 notes copy, ApprovalGateClient.tsx and page.tsx titles ("Social Campaign", "Campaign Review", "Generation Failed"), CampaignList.tsx and ContentCalendar.tsx ("Untitled Campaign"), FormatSelector.tsx labels and backend/app/services/post_formats.py FORMAT_DISPLAY_NAMES ("Post" for feed), MediaItemsManager.tsx, LegVideoPicker.tsx, MediaFormatPreview.tsx, VideoFormatPreview.tsx ("Post text", "Alt text"), SocialPostEditors.tsx and approval-panel.tsx ("Save social posts" wording). Sentence case in all touched labels. Backend change limited to display names; no migration.
+    Out of scope: internal code names and routes; Campaign page layout changes (s17 onward).
+    Acceptance:
+    - Given grep in frontend/ for user-facing "Brain Dump", "Social Campaign", "Campaign Review", "Untitled post", "Feed" as a format label, When run, Then there are no matches in rendered strings.
+    - Given the notes page, When it loads, Then the H1 and field label use "notes".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s15"
+  title: "Glossary copy part 2: Blog, Plan My Week, Brand voice, Connections, Clips and See plans"
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: the remaining retired names disappear and every upgrade action reads "See plans".
+    Implements: Kit "1. Glossary" rows Brand voice, Update brand voice, Connection, Platform, Blog, Search description, Plan My Week, Week plan (D3), Recording, Clip (Keep/Kept), Content, Subscription plan, Upgrade action; Review "2." (one vocabulary, one upgrade destination).
+    Files: user-facing strings in clients/[id]/voice/page.tsx, ClientDetail.tsx, VoiceSetupPage.tsx, FileUploadPanel.tsx, ExpandedProfileReview.tsx ("Update brand voice"), GitHubConnect.tsx ("Check again"), PlatformConnectionsClient.tsx ("Connections"), PlatformIcon.tsx and approval-panel.tsx ("Blog", not "Headless Blog"), blog-list.tsx and article-editor.tsx ("Blog", "Search description", developer section "Blog API"), roadmap page metadata and RoadmapListClient/RoadmapReviewClient ("Plan My Week", "week plan"), ClipReviewList.tsx and ClipReviewWorkspace.tsx ("Keep"/"Kept" labels only), campaigns/page.tsx title "Content", UpgradePromptModal.tsx, PlanMyWeekClient.tsx:314,509 and campaigns/new/page.tsx:446 ("See plans" to /account#choose-plan, no in-app /pricing links).
+    Out of scope: clip "Keep" behaviour change and grouping (s42); Client tab structure (s31).
+    Acceptance:
+    - Given grep for user-facing "My Blog", "Article Manager", "Headless Blog", "Roadmap", "Re-analyze", "Rescan", "Platform Connections", "Upgrade now", When run in frontend/, Then there are no rendered matches.
+    - Given any upgrade button in the app, When clicked, Then it goes to /account#choose-plan and is labelled "See plans".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s16"
+  title: Dashboard as a summary of what needs review, what goes out next and recent results
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: the Dashboard stops duplicating the Campaign list and tells the user what to do now.
+    Implements: Kit "3. Sidebar and navigation" (Dashboard row); EXP "Information Architecture" (Dashboard) and "Key Flows" Flow 3.
+    Files: app/(app)/dashboard/page.tsx and its client components: sections "Needs review" (up to 5 Campaigns), "Going out next" (next 5 scheduled posts with time), "Recent results" (last 5 published with "View live"); empty state "Nothing needs review." plus inline Create cards; uses StatusBadge, Card, EmptyState, PageHeader. Uses existing list APIs with filters; backend change only if no existing endpoint can return scheduled items in order (no migration).
+    Out of scope: Content list redesign (s26); analytics charts.
+    Acceptance:
+    - Given 7 Campaigns needing review, When the Dashboard loads, Then "Needs review" shows 5 and links to Content filtered to Needs review.
+    - Given no Campaigns, When the Dashboard loads, Then it shows the empty state with the Create choices inline.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+# ---------- Phase 2: Campaign page media model ----------
+
+- id: "s17"
+  title: Campaign page layout with header, Article and Posts tabs and mobile tabs
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: posts are no longer squeezed next to the article, and every included platform is reachable on mobile.
+    Implements: Kit "6.1 Page order"; EXP "Responsive & Platform" and "Destination Card" (page structure); Review "4. The Campaign review page" (squeezed editing, missing mobile tabs); D11 (tabs).
+    Files: app/(app)/campaigns/[id]/page.tsx, ApprovalGateClient.tsx: PageHeader with "Back to Content", title, StatusBadge, source line ("From notes, 3 Dec") and meta slot; 1080px content width for this page only; desktop tabs "Article" and "Posts (N)" only when the Campaign has an article, otherwise posts show directly; mobile tabs "Article", "Media", then one per included platform, horizontally scrollable with edge fades, 44px tall. Existing social editors move into the Posts tab unchanged; a placeholder band marks where the Media tray goes.
+    Out of scope: Media tray (s18), destination cards (s20), publish bar (s22).
+    Acceptance:
+    - Given a social-only Campaign, When the page loads on desktop, Then posts render without tabs at 1080px width.
+    - Given a Campaign with Instagram, Facebook and Threads posts on a 375px viewport, When the page loads, Then each has its own tab.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s18"
+  title: MediaThumb and the Media tray replacing the image panel, image pool and video pool
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: one place on the Campaign page for every image and video.
+    Implements: Kit "4.14 MediaThumb" and "6.2 Media tray" (layout, item states, featured image, empty tray, read-only, copy rules); EXP "Media Tray"; Review "4." (three separate media stores), item 19 (Replace).
+    Files: new components/ui/MediaThumb.tsx (sizes xs|sm|md|lg, states uploading|processing|ready|failed|expired, featured tab, video Play and duration, alt rule "Image 3 of 5, no alt text"); new components/campaigns/MediaTray.tsx replacing ImagePanel.tsx, the image pool in MediaItemsManager.tsx and CampaignVideoPanel.tsx on the Campaign page: header "Media", count, "Add media", "Generate image" with remaining count, wrapping grid, "Show all N" after two rows, "Used in:" line, drop-to-upload with button alternative, polite upload announcements, expiring/expired lines. Frontend composes existing media and video APIs; backend change only if no endpoint returns which posts use an item (no migration).
+    Out of scope: item menu actions beyond display (s19); PDF (D6).
+    Acceptance:
+    - Given a Campaign with a featured image and a video, When the page loads, Then both appear in one tray, the image with the "Featured" tab and the video with its duration.
+    - Given no image generations left, When the tray renders, Then "Generate image" is disabled with "No image generations left this month." and "Add media" stays enabled.
+    - Given a published Campaign, When the tray renders, Then add, generate, replace and remove are hidden.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s19"
+  title: Media tray item menu for featured image, alt text, replace and remove
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: users manage each media item from the tray, with removal stating which posts it affects.
+    Implements: Kit "6.2 Media tray" (item menu, remove confirm, featured image rule); EXP "Media Tray" (item menu); Review item 19.
+    Files: components/campaigns/MediaTray.tsx and a new item menu (44px MoreHorizontal button named "Options for image 2, {name}"): "Make featured image" (images only, moves the tab without changing posts), "Edit alt text" (Field in a Dialog), "Replace" (upload, never blocked by AI allowance), "Remove" (ConfirmDialog naming the posts that use it, confirm "Remove video"); "Retry" for failed uploads. Uses existing media endpoints.
+    Out of scope: per-post media selection (s21).
+    Acceptance:
+    - Given a video used by Instagram Reel and LinkedIn Video, When the user chooses Remove, Then the dialog says "It is used by Instagram Reel and LinkedIn Video. Those posts will need new media." and confirm reads "Remove video".
+    - Given AI image regenerations are used up, When the user opens an image menu, Then "Replace" is enabled.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s20"
+  title: Destination card with header, Not included state and format choice built from backend limits
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: one card per connected platform that is always present and sets the post's format with an accurate hint.
+    Implements: Kit "6.3 Destination card" (Header, Format, Not included, Not connected line, format lock); EXP "Destination Card"; Review "4." and items 8, 16; D2, D10.
+    Files: new components/campaigns/DestinationCard.tsx replacing the per-platform blocks of SocialPostEditors.tsx: PlatformIcon, platform name, account line, post StatusBadge, overflow "Remove from Campaign"; ChoiceGroup segmented of PUBLISHABLE_FORMATS_BY_PLATFORM with a one-line hint built from backend limits (video_constraints.py, platform_limits.py via the API constraint_map); lock with "Format is locked while the video is processing." while processing or publishing; Not included collapsed card with "Add {Platform}"; one quiet line "Connect Facebook or Threads to post there." for unconnected platforms. Backend change in scope if the API does not yet expose the hint values (no migration).
+    Out of scope: media picker (s21), post text autosave (s21, s22), ready line (s22).
+    Acceptance:
+    - Given a connected platform with no post, When the page loads, Then its card shows "Not included", "Not in this Campaign." and "Add Instagram".
+    - Given an Instagram Reel selected, When the hint renders, Then its duration limit matches backend video_constraints.py.
+    - Given a processing video on the post, When the user tries to change format, Then the group is disabled with the written reason.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s21"
+  title: Destination card media picker, ordering and post text fields
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: each card chooses its media from the tray and edits its post text in place.
+    Implements: Kit "6.3 Destination card" (Media, Post text); EXP "Destination Card" items 3 and 4; Review "4." (video pool far from picker).
+    Files: components/campaigns/DestinationCard.tsx; new "Choose from media" Dialog lg listing tray items with non-fitting items disabled and a reason ("Too long for a Facebook Reel: 2:10, limit 1:30") from backend fit results; "Upload new" adds to the tray and selects; selected items as MediaThumb sm with "Move earlier" / "Move later" buttons for Carousel and Multi-image; Post text Field with platform counter; Thread one field per part with "Add part"; Poll question plus choices; Document keeps DocumentSlidePreview. Retire LegVideoPicker.tsx and the pool-based selectors on this page.
+    Out of scope: autosave mechanics (s22 wires SaveStatus; until then the card keeps the existing save call behind one button).
+    Acceptance:
+    - Given a Carousel with three images, When the user activates "Move later" on the first, Then the order changes and is saved for that post.
+    - Given a 2:10 video and a Facebook Reel, When the picker opens, Then the video is disabled with the reason text.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s22"
+  title: Autosave with SaveStatus and one readiness source for ready lines and the publish bar
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: no Save buttons except Approve, and the card, the publish bar and Publish now always agree on what is ready.
+    Implements: Kit "4.13 SaveStatus", "6.3 Destination card" (Ready line, Publish bar); EXP "Component Patterns" (Save status, Publish bar); Review "4." (four save models, readiness three ways) and item 9.
+    Files: new components/ui/SaveStatus.tsx (Saving, Saved, "Saved at 10:42", "Not saved. Retry"; 800 ms debounce and on blur; one role="status" region; leave prompt with unsaved changes); wire it into DestinationCard post text and the article editor; remove "Save social posts", "Save caption", "Save captions"; ready line at each card foot from the backend validation on each post (backend/app/routers/campaigns.py:1080-1091), in a per-card polite status region; approval-panel.tsx publish bar: one chip per included post (MediaThumb xs, "Instagram Reel", state icon), not-ready chips disabled with reason via Disclosure, chips can be unticked, "Publish now" disabled with "N posts are not ready"; scroll-padding-bottom equals the bar height. Changes publishing gating, so checkpoint.
+    Out of scope: post-publish progress (s23); edit-after-approval rules (s24).
+    Acceptance:
+    - Given a Reel post with a ready video and text, When the page loads, Then the card reads "Ready: Reel with a 0:24 video." and its chip is enabled.
+    - Given one post not ready, When the user views the publish bar, Then Publish now is disabled with "1 post is not ready" until that chip is unticked.
+    - Given typing stops for 800 ms, When the save succeeds, Then "Saved" shows and is announced at most once per 10 s.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s23"
+  title: Publishing stays on the Campaign page with per-post progress, failures and retry
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: after Publish now the user watches each post go live and can fix failures on the card.
+    Implements: Kit "6.3 Destination card" (card states Writing, Publishing, Published, Failed; Publish bar after publishing); EXP "State Patterns" (Published, Failed or Partly published) and "Component Patterns" (Retry panel); Review items 9 and 23.
+    Files: approval-panel.tsx and DestinationCard.tsx: no redirect to /dashboard after publishing; chips show Publishing then Published with "View live" (permalink); card tones moving (dashed) while Writing or Publishing with the typewriter line "Writing the Instagram post"; Published read-only with "Published Thu 18 Jun, 9:02 AM." and "View live"; Failed problem tone with an InlineAlert carrying the platform's message and fix and "Retry {Platform}"; RetryPanel.tsx with "Attempt 1 of 3"; published Campaign replaces the bar with a summary per platform.
+    Out of scope: changing publish job logic.
+    Acceptance:
+    - Given Publish now is clicked, When publishing runs, Then the page stays and each chip moves Publishing to Published with a "View live" link.
+    - Given LinkedIn fails, When the job ends, Then the LinkedIn card shows the platform message and "Retry LinkedIn", and the Campaign badge reads "Partly published".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s24"
+  title: Editing after approval returns the Campaign to Needs review and holds the scheduled publish
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: users can edit an Approved or Scheduled Campaign without an Edit toggle, and nothing changed goes out unreviewed.
+    Implements: Kit "6.3 Destination card" (Editing after approval); EXP "Destination Card" and "State Patterns" (Scheduled); Review "4." (Edit toggle, editing after approval); D5.
+    Files: backend: the Campaign and post update routes in backend/app/routers/campaigns.py set status back to pending_approval on a text, format or media change to an approved Campaign, keep scheduled_at, and the scheduler and publish dispatch skip Campaigns not approved at fire time (hold, not drop), with tests; frontend: remove the Edit toggle in approval-panel.tsx, show the act InlineAlert "You changed the LinkedIn post, so this Campaign needs review again. It stays scheduled for Thu 18 Jun, 9:00 AM, but will not go out until you approve it."; header shows "Scheduled, Thu 18 Jun, 9:00 AM" with "Change time" and "Unschedule". Backend change in scope; a migration is not expected, and if one is needed it is in scope and must be reviewed for unintended drops. Changes publishing behaviour.
+    Out of scope: re-review of Plan My Week posts.
+    Acceptance:
+    - Given a Scheduled Campaign, When the user edits LinkedIn post text, Then status becomes Needs review, scheduled_at is unchanged and the note shows.
+    - Given that Campaign is not re-approved, When the scheduled time passes, Then nothing publishes and the Campaign stays Needs review with its time.
+    - Given it is re-approved before the time, When the time passes, Then it publishes as scheduled.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation. Apply fastapi-backend-architect for the backend change.
+
+# ---------- Phase 3: Content list and Calendar (includes Review item 18) ----------
+
+- id: "s25"
+  title: Campaign list API returns publish time, source, per-post chips, thumbnail and filters
+  ui: false
+  needs_human_checkpoint: false
+  description: |
+    Goal: the backend gives Content and Calendar what they need to show posts truthfully.
+    Implements: Review "7. Finding and showing content" (Content page, Calendar), item 18 (deferred-work: Calendar publish time); Kit "2.2 Campaign" (filters) and "2.3 Post"; brownfield.md "Campaign data".
+    Files: backend/app/routers/campaigns.py list endpoint and its schema: add published_at (from published_posts or publish jobs, None when unpublished), source derived from origin and roadmap_id (notes|media|clip|plan), posts[] (platform, format, display status inputs, permalink, scheduled time), thumbnail (featured image or first media thumbnail); filters status (incl. partially_published), platform, format, source, q (title search); stable pagination with total; scoped by client_id. Frontend types in lib/types.ts and hooks/useCampaigns.ts follow. Backend change in scope; no migration expected (source and time are derived); if one proves needed it is in scope and must be reviewed for unintended drops.
+    Out of scope: UI (s26, s27).
+    Acceptance:
+    - Given a Campaign published Tuesday and edited Friday, When listed, Then published_at is Tuesday's publish time.
+    - Given filters platform=instagram and status=partially_published, When listed, Then only matching Campaigns for the active client return.
+    - Given a clip-origin Campaign, When listed, Then source is "clip".
+  invoke_dev_with: Apply fastapi-backend-architect for the backend change.
+
+- id: "s26"
+  title: Content page with thumbnails, sources, post chips, times, View live and filters
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: one list shows everything going out for the active Client.
+    Implements: Review "7." (Content page) and item 17; EXP "Component Patterns" (Content row) and "Interaction Primitives" (20 per page, no infinite scroll); Kit "2.2 Campaign" (filter options), "4.3 EmptyState" (Content copy).
+    Files: app/(app)/campaigns/page.tsx (H1 "Content"), components/campaigns/CampaignList.tsx: rows as interactive Card with MediaThumb sm, title link, source ("From notes", "From media", "From a clip", "Plan My Week"), one chip per post ("Instagram Reel, Published") replacing the current-connections icons, scheduled or published time, "View live" links raised above the stretched link; filters status, platform, format, source and search; pagination 20 per page; SkeletonRow while loading; empty state with Create choices.
+    Out of scope: Calendar (s27); bulk actions.
+    Acceptance:
+    - Given a published Campaign that went only to X, When the Client has since connected LinkedIn, Then its row shows only an X chip.
+    - Given 45 Campaigns, When the list loads, Then it shows 20 with pagination, no infinite scroll.
+    - Given keyboard focus on a row, When Tab moves, Then the title link and each "View live" link are reachable in order.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s27"
+  title: Calendar shows posts at their real time with a Waiting for review list and platform filter
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: the Calendar shows what actually went or goes out, and when, plus what is waiting for review (Review item 18).
+    Implements: Review "7." (Calendar) and item 18; deferred-work entries "UX review item 18 as its own story" and the Calendar accessible-label entry; EXP "Component Patterns" (Content Calendar) and "Accessibility Floor" (Calendar).
+    Files: components/calendar/ContentCalendar.tsx, hooks/useCalendarCampaigns.ts: place published posts by published_at and scheduled posts by their scheduled time (not updated_at); one entry per post with platform icon and format; remove the per_page 100 cap (fetch by month range or page through); a separate "Waiting for review" list beside or under the month for pending_approval and partially_published Campaigns (faint entries with "Needs review" badge where they have a scheduled time); platform filter; entry aria-label names platforms ("Published to X, Threads"); day cell aria-label "June 17, 2026, 2 posts scheduled."; empty month copy from Kit 4.3.
+    Out of scope: drag to reschedule; backend (s25 supplies published_at).
+    Acceptance:
+    - Given a Campaign published on the 3rd and edited on the 10th, When the month renders, Then its posts sit on the 3rd at their publish time.
+    - Given two Campaigns needing review, When the Calendar loads, Then both appear in "Waiting for review".
+    - Given more than 100 Campaigns in a month, When the Calendar loads, Then all posts in that month render.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s28"
+  title: Blog list and Clips library with thumbnails, live links and search
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: the other two content lists show what each item is and where it lives.
+    Implements: Review "7." (Blog list, Clips library); Kit "2.5 Clip and recording" (In a Campaign link), "2.6 Article"; EXP "Information Architecture" (Blog, Clips).
+    Files: app/(app)/blog/blog-list.tsx (MediaThumb sm of the featured image, live link when published, title search, StatusBadge Published/Hidden, SkeletonRow); components/clipping/library/ClipsLibrary.tsx (video thumbnails with duration, "In a Campaign: {title}" as a link to the Campaign page, recording StatusBadge). Backend change only if the article list lacks a public URL or the clips list lacks a thumbnail (no migration).
+    Out of scope: clip studio steps (s41, s42).
+    Acceptance:
+    - Given a published article, When the Blog list loads, Then its row shows a thumbnail and a working "View live" link; a hidden article shows "Hidden" and no live link.
+    - Given a clip used by a Campaign, When the library loads, Then "In a Campaign: Spring launch" links to that Campaign page.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+# ---------- Phase 4: Post my media ----------
+
+- id: "s29"
+  title: "Post my media step 1: add media on a new route with its own progress"
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: people who start from a video or images begin there, not with notes.
+    Implements: Kit "5.3 Post my media flow" step 1 and "5.2 Layout" (Post my media card); EXP "Create Choices" (Post my media); Review "3. Creating: one front door".
+    Files: new app/(app)/campaigns/new/media/page.tsx with a three-step indicator ("1 Add media, 2 Choose where it goes, 3 Review"); drop zone plus "Choose files" (JPEG, PNG, WebP, MP4, MOV), each file a MediaThumb with its own progress and failure retry; "Continue" enabled when at least one file uploaded (videos may still process); uploads held as pre-Campaign media using existing upload endpoints, backend change in scope if media must attach to a Campaign created at step 2 (no migration expected); add the "Post my media" card (ImagePlay) to CreateDialog.
+    Out of scope: platform choice and writing (s30).
+    Acceptance:
+    - Given the Create dialog, When the user picks "Post my media", Then /campaigns/new/media opens on step 1.
+    - Given a 20-second MP4 dropped, When upload completes, Then its thumbnail shows "Processing" and Continue is enabled.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s30"
+  title: "Post my media steps 2 and 3: choose where it goes, write posts, open the set Campaign page"
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: the app preselects platforms and formats the media fits, explains the rest, and writes post text in the Client's voice.
+    Implements: Kit "5.3 Post my media flow" steps 2 and 3; EXP "Create Choices" and "Key Flows" Flow 2; Review "3." (reuse the clip dialog pattern).
+    Files: step 2 on the media route: one row per connected platform built on ChoiceGroup multiple (pattern of components/clipping/export/ClipCampaignAction.tsx:202-330), ticked rows with the chosen format ("Instagram, Reel"), unfit rows unticked with the backend fit reason (VideoAsset.fits), "Text only" where text can still post, per-row segmented format limited to fitting formats, unconnected line linking to Connections (OAuth returns here), optional "Anything to say about it?" (0 to 2,000 characters), "Write posts"; backend: create a social-only Campaign with origin.type "media", attach the media, create one post per chosen platform with format and media set, start post text generation; step 3 opens the Campaign page with cards Writing. Backend change in scope; no migration expected, and any needed migration is in scope and reviewed for unintended drops.
+    Out of scope: PDF (D6); blog part.
+    Acceptance:
+    - Given a 0:20 vertical video and Instagram, LinkedIn connected, When step 2 loads, Then Instagram is ticked as Reel and LinkedIn as Video.
+    - Given a 6:10 video, When step 2 loads, Then Threads is unticked with "Threads: this video is 6:10; Threads takes up to 5:00."
+    - Given "Write posts", When the Campaign page opens, Then each chosen card already has its format and media and shows Writing, and Content lists it as "From media".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation. Apply fastapi-backend-architect for the backend change.
+
+# ---------- Phase 5: Clients and connections, then onboarding and account ----------
+
+- id: "s31"
+  title: Client area with Profile, Brand voice and Connections tabs, All clients and honest delete
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: a Client's profile, voice and connections live in one place, and deleting a Client says what it removes.
+    Implements: Review "8. Clients, brand voice and connections" (Client area, voice link, Skip for now, destructive dialogs, deleting the active client); Kit "3." (Client item, D9), "4.4" (typeToConfirm); EXP "Information Architecture" (Client, Brand voice, All clients).
+    Files: components/clients/ClientDetailTabs.tsx from 2 tabs to 3 (Profile, Brand voice, Connections) with arrow-key tabs; Brand voice tab shows a preview sentence and "Edit" when ready (replacing "Voice profile has been generated."); /clients becomes "All clients" with New client; new-client "Skip for now" goes where it says; delete client ConfirmDialog with consequences ("12 Campaigns", "The brand voice and its samples", "3 connections and their tokens"), irreversible, typeToConfirm; deleting the active client shows a toast naming the client switched to.
+    Out of scope: connection card redesign (s32).
+    Acceptance:
+    - Given a Client with a ready brand voice, When the Brand voice tab opens, Then a preview sentence and "Edit" show.
+    - Given the user deletes the active Client, When it completes, Then a toast says which Client is now active.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s32"
+  title: One connection card pattern with clean OAuth returns
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: every platform connection looks and behaves the same, and OAuth returns the user where they started.
+    Implements: Review "8." (one connection card pattern, LinkedIn Company Page only when it can work, OAuth values in URL, return to origin); Kit "2.7 Connection" (Connected, Not connected), "4.6 Card"; EXP "Component Patterns" (Connection card) and "State Patterns" (OAuth pending); brownfield.md (LinkedIn org gating).
+    Files: components/publishing/PlatformConnectionCard.tsx, PlatformConnectionsClient.tsx, GitHubConnect.tsx and inline-form cards unified on Card: PlatformIcon, account name and where it posts ("LinkedIn, FastiAds page"), StatusBadge connection domain, one primary action, quiet "Disconnect" with ConfirmDialog; Meta as three cards sharing one sign-in; LinkedIn Company Page shown only when both the frontend sign-in scope gate and backend LINKEDIN_ORG_POSTING_ENABLED allow it, otherwise an inline explanation; OAuth success and error query values cleared after the toast; a return-to value so OAuth lands back on the originating page (Connections tab, Post my media step 2, Campaign page).
+    Out of scope: Reconnect needed and Missing permission states (s33).
+    Acceptance:
+    - Given an OAuth success redirect, When the toast shows, Then the URL no longer carries the success value and a reload shows no toast.
+    - Given OAuth started from Post my media step 2, When it completes, Then the user returns to step 2.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s33"
+  title: Connection health with Reconnect needed and Missing permission
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: users see a connection is broken before a publish fails.
+    Implements: Kit "2.7 Connection" (new fields) and D8; EXP "Status Set" (Connection) and "Key Flows" Flow 3 failure.
+    Files: backend: platform connection storage gains token expiry and granted scopes (Alembic migration, reviewed for unintended drops), set on OAuth callback and token refresh, a refresh failure or expired token marks reconnect needed, required-scope comparison per platform, exposed on the connection status API; frontend lib/types.ts PlatformConnectionStatus and the connection card render "Reconnect needed" (primary action "Reconnect {Platform}") and "Missing permission" (explains which permission and reconnects). Backend change and migration in scope.
+    Out of scope: email notifications.
+    Acceptance:
+    - Given a LinkedIn token past expiry with failed refresh, When Connections loads, Then the card shows "Reconnect needed" with "Reconnect LinkedIn".
+    - Given the migration runs on a copy of production schema, When reviewed, Then it only adds columns and drops nothing.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation. Apply fastapi-backend-architect for the backend change and migration.
+
+- id: "s34"
+  title: Check your inbox page after sign-up
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: after sign-up the user knows where the email went and can resend or fix the address.
+    Implements: Review "9. Sign-up, onboarding and account" (after sign-up); EXP "Voice and Tone".
+    Files: app/(auth)/register flow and app/(auth)/verify-email: a full "Check your inbox" page showing the address, a resend button (honest success or error, cooldown), and "Wrong email?" returning to sign-up with the address prefilled; arriving at verify without an address offers a Field to enter it.
+    Out of scope: email template changes.
+    Acceptance:
+    - Given a new sign-up, When it succeeds, Then the page shows the address and a resend button.
+    - Given resend fails, When the response returns, Then an InlineAlert says it was not sent.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s35"
+  title: Onboarding with one progress indicator, headings, Back, Skip this step and Finish later
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: onboarding counts, names and skips its steps consistently.
+    Implements: Review "9." (onboarding steps, skip links, 20-character minimum, missing back button); EXP "Onboarding Flow" (steps 1 to 4).
+    Files: app onboarding route and its step components: one "N of 4" indicator on all steps, an H1 or H2 per step with the EXP copy, Back from step 2, one "Skip this step" per step and one "Finish later" (step 1 "Finish later" creates the default client as specified), voice questionnaire without its own step counter inside onboarding, notes hint "At least 20 characters." with the submit's disabled reason, the "Go back to Step 1." error replaced by a working Back. Uses Field, Button, PageHeader patterns.
+    Out of scope: voice extraction logic.
+    Acceptance:
+    - Given onboarding step 2, When it renders, Then it shows "2 of 4", a heading and a Back button.
+    - Given fewer than 20 characters of notes, When the user focuses the submit, Then its reason "At least 20 characters." is announced.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s36"
+  title: Account with Profile, Plan and usage, and Billing
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: users manage their email, password, data and plan in one Account page.
+    Implements: Review "2." (Account sections) and "9."; Kit "3." (Account row, anchors #profile, #choose-plan, #billing), "4.4" (typeToConfirm); EXP "Monetization UX" (Account contents).
+    Files: app/(app)/account/AccountClient.tsx and page.tsx: Profile (email, change password, "Export data" using GET /account/export, "Delete account" ConfirmDialog with typeToConfirm using POST /account/delete), Plan and usage (plan name, every allowance incl. Campaigns, Clients, images, week plans and clipping, renewal date; keep the shipped #choose-plan), Billing ("Manage billing" to the Stripe portal); legal pages (public)/privacy and terms point to /account#profile. Backend: a new authenticated change-password endpoint in backend/app/routers/auth.py or account.py (verifies the current password, rate limited, no migration).
+    Out of scope: email change flow (display only).
+    Acceptance:
+    - Given a signed-in user, When they change password with the correct current password, Then it succeeds and the old one no longer works.
+    - Given /account#profile, When opened from the privacy page, Then the Profile section is in view.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation. Apply fastapi-backend-architect for the change-password endpoint.
+
+- id: "s37"
+  title: Plan state before actions with usage lines and a banner for every blocked state
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: a refusal is never a surprise, and past due and canceled users see the same banner as an ended trial.
+    Implements: Review "9." (plan state before actions); EXP "Monetization UX", "Component Patterns" (Upgrade banner), "State Patterns" (Trial ended, payment due, canceled); Kit "2.8 Subscription".
+    Files: components/layout/TrialBanner.tsx becomes the upgrade banner for trial_expired, past_due and canceled (inside the shell, non-dismissible, "See plans"); quiet usage lines ("7 of 10 Campaigns used this month.") next to Create choices, Generate image, New client and Plan My Week where limits apply; publish and create CTAs disabled with the reason when blocked. Uses existing subscription and usage APIs.
+    Out of scope: pricing changes.
+    Acceptance:
+    - Given a past_due subscription, When any app page loads, Then the banner shows with "See plans" to /account#choose-plan.
+    - Given 7 of 10 Campaigns used, When the Create dialog opens, Then the usage line shows.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+# ---------- Phase 6: Plan My Week and the clip studio ----------
+
+- id: "s38"
+  title: "Plan My Week: honest progress lines and a week grid that fits the page"
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: the generation screen names only enabled platforms and desktop users never scroll sideways.
+    Implements: Review "5. Plan My Week" (progress lines, week grid width); Kit "2.4 Week plan".
+    Files: components/roadmap/PlanMyWeekClient.tsx progress lines only for enabled platforms, including Facebook and Instagram; components/roadmap/WeekGrid.tsx and RoadmapReviewClient.tsx: a list per day below a breakpoint and a layout that fits the 1024px content area; week plan StatusBadge (Writing, Needs review, Approved, Failed) and the count line "12 posts scheduled, 3 published"; MediaThumb for post images with the alt rule.
+    Out of scope: settings saving (already fixed in section 1); removals and summary (s39).
+    Acceptance:
+    - Given only Instagram and LinkedIn enabled, When generating, Then progress lines mention only those platforms.
+    - Given a 1280px window, When the review page loads, Then there is no horizontal scroll.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s39"
+  title: "Plan My Week: removals saved with Undo and a summary before scheduling"
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: removing a post sticks, published posts cannot be removed, and the user sees what will be scheduled before confirming.
+    Implements: Review "5." (removals in browser only, Remove on published posts, no summary); Kit "4.8 Toast" (Undo copy "Removed from this week plan. Undo").
+    Files: components/roadmap/WeekGrid.tsx drawer on Dialog sheet variant, PostCard.tsx, StickyApproveFooter.tsx, RoadmapReviewClient.tsx; backend/app/routers/roadmaps.py: persist a removal immediately and restore on Undo (no migration expected; any needed migration is in scope and reviewed for unintended drops); hide Remove on published posts; button area summary "12 posts: 5 LinkedIn, 7 X, Mon to Fri, 9:00 AM" before "Approve all and schedule".
+    Out of scope: formats (s40).
+    Acceptance:
+    - Given the user removes a post and reloads, When the page loads, Then the post is still removed; Given Undo within 10 s, Then it is restored.
+    - Given a published post, When the plan renders, Then it has no Remove action.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation. Apply fastapi-backend-architect for the backend change.
+
+- id: "s40"
+  title: "Plan My Week: format on each planned post and Add a video for Reel and Video"
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: week plan posts can be more than text plus one image, starting with video.
+    Implements: Review "3." (In Plan My Week, show the format and allow the same formats over time; start with "Add a video" for Reel and Video); Kit "6.3" format hints (reuse).
+    Files: backend: roadmap post storage gains format and media references (Alembic migration in scope, reviewed for unintended drops), the Campaign created at approval carries the format and video into its post, readiness from the same validation as Campaigns; frontend: PostCard.tsx shows the format, PostEditPanel.tsx gets "Add a video" (upload or choose) for Instagram/Facebook Reel and X/LinkedIn/Threads Video with backend fit reasons. Changes what gets published, migration, so checkpoint.
+    Out of scope: Carousel, Story, Document, Poll and Thread in week plans.
+    Acceptance:
+    - Given a planned LinkedIn post, When the user adds a fitting video, Then the card shows "LinkedIn, Video" and the scheduled publish posts it as a video.
+    - Given an unfit video, When chosen, Then it is refused with the backend reason.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation. Apply fastapi-backend-architect for the backend change and migration.
+
+- id: "s41"
+  title: Clip studio stepper with one visible next action
+  ui: true
+  needs_human_checkpoint: true
+  description: |
+    Goal: the twelve-panel recording page becomes six steps with one next action.
+    Implements: Review "6. The clip studio" (stepper, one-button transcribe and find, Post step visible); Kit "2.5 Clip and recording" (recording statuses); EXP "Information Architecture" (Recording).
+    Files: components/clipping/library/RecordingPage.tsx and the clipping panels regrouped into a stepper: 1 Prepare, 2 Transcribe and find clips (one button that runs both), 3 Pick clips, 4 Edit (tabs Trim, Clean up, Reframe, Captions), 5 Export, 6 Post (visible from the start, says "Export the clip first" until an export exists, then offers "Make a Campaign from this clip"); recording StatusBadge; migrate clipping buttons to Button. No backend change expected; chaining find-clips after transcription may call existing endpoints in sequence.
+    Out of scope: file-needed banner, disabled reasons, Keep grouping (s42).
+    Acceptance:
+    - Given a transcribed recording, When the page loads, Then step 3 is current and only its primary action is emphasised.
+    - Given no export yet, When the user views step 6, Then it reads "Export the clip first".
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s42"
+  title: "Clip studio: file-needed banner, reasons on disabled controls, Keep groups kept clips"
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: users never wonder why a clip control is unavailable or how to give the file back.
+    Implements: Review "6." (file kept in memory only, disabled without a reason, Accept changes nothing); Kit "2.5" (To review, Kept, Discarded; export statuses), "4.8 Toast" (Undo for clip discard).
+    Files: components/clipping/*: one sticky banner with a file picker when the recording file is needed (reframe and export included), remembering the file handle where the browser allows (File System Access API with fallback); a one-line reason next to every disabled control (Button disabledReason); ClipReviewList.tsx and ClipReviewWorkspace.tsx "Keep"/"Kept" with kept clips grouped at the top, StatusBadge clip domain, discard with Undo toast; export StatusBadge (Exporting, Exported, Export failed).
+    Out of scope: cloud export.
+    Acceptance:
+    - Given a reload on the Edit step, When the file is needed, Then the sticky banner offers the picker and, where supported, reopens the remembered file after permission.
+    - Given the user keeps a clip, When the list renders, Then it appears in the Kept group at the top.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
+
+- id: "s43"
+  title: WCAG 2.2 AA pass across the main pages after the kit
+  ui: true
+  needs_human_checkpoint: false
+  description: |
+    Goal: confirm and fix accessibility on every main page once the kit is in place.
+    Implements: Review "11. Accessibility" (check every page against WCAG 2.2 AA once the kit is in place); Kit "7. Accessibility checklist" (final paragraph); EXP "Accessibility Floor".
+    Files: an axe check (Playwright or equivalent already in the repo) over Dashboard, Content, Campaign page, Create, Blog, article editor, Clips, Plan My Week, Client tabs and Account; keyboard-only walk of each; fixes in the pages found failing, using kit components, not page-level patches.
+    Out of scope: public marketing pages.
+    Acceptance:
+    - Given the axe check runs on the listed pages, When it completes, Then it reports no serious or critical violations.
+    - Given keyboard only, When a user walks each listed page, Then every action is reachable, focus is always visible and never hidden by a sticky bar.
+  invoke_dev_with: Apply the frontend-design:frontend-design skill for design direction and web-uiux-architect for implementation.
