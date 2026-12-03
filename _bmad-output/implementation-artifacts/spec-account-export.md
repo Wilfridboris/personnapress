@@ -2,7 +2,8 @@
 title: 'Account: export my data'
 type: 'feature'
 created: '2026-12-02'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'd1e5a5898a315292c0d4653ee8ab4a1a19e40eae'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md']
 ---
@@ -106,18 +107,18 @@ context: ['{project-root}/_bmad-output/project-context.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/services/account_export.py` -- new. Add `export_account(db, user_id) -> dict`, which loads each table once with `IN` queries and assembles the shape. Add a module constant listing the omitted fields, documented once. Log the byte size and the user id, never the email.
-- [ ] `backend/app/routers/account.py` -- add `GET /account/export` with a 5/hour limit, returning `Response` with the attachment headers.
-- [ ] `backend/tests/db/` -- move `_seed`, `_TABLES` and the `db` fixture into a shared helper (for example `tests/db/account_seed.py`) and import it from `test_account_deletion.py`.
+- [x] `backend/app/services/account_export.py` -- new. Add `export_account(db, user_id) -> dict`, which loads each table once with `IN` queries and assembles the shape. Add a module constant listing the omitted fields, documented once. Log the byte size and the user id, never the email.
+- [x] `backend/app/routers/account.py` -- add `GET /account/export` with a 5/hour limit, returning `Response` with the attachment headers.
+- [x] `backend/tests/db/` -- move `_seed`, `_TABLES` and the `db` fixture into a shared helper (for example `tests/db/account_seed.py`) and import it from `test_account_deletion.py`.
   - Extend the seed to cover SourceTranscript, Clip, `stripe_customer_id`, `meta.storage_path`, `export.storage_path`, `audio_parts` and `Job.result`, each with a distinctive planted value.
-- [ ] `backend/tests/db/test_account_export.py` -- cover the full export, no clients, no subscription and the other-users rows.
+- [x] `backend/tests/db/test_account_export.py` -- cover the full export, no clients, no subscription and the other-users rows.
   - Assert that no planted secret or internal value appears anywhere in the serialized body.
   - Run on SQLite, and on Postgres when it is configured.
-- [ ] `backend/tests/routers/test_account.py` -- cover the attachment headers, the 401, the 6th call returning 429, and the mount check for `GET /api/v1/account/export`.
-- [ ] `frontend/lib/api.ts` -- add `accountApi.exportData(): Promise<Blob>` as a raw fetch. On an error, throw `apiErrorFromBody`.
-- [ ] `frontend/app/(app)/account/AccountClient.tsx` -- add the "Your data" section from Design Notes, with an injectable object URL helper.
-- [ ] `frontend/app/(public)/privacy/page.tsx` -- add the portability wording from Design Notes.
-- [ ] `frontend/__tests__/lib/accountApi.test.ts`, `__tests__/app/account/AccountClient.test.tsx` -- cover the request, the blob download with its file name, the busy state, the 429 message and the failure message.
+- [x] `backend/tests/routers/test_account.py` -- cover the attachment headers, the 401, the 6th call returning 429, and the mount check for `GET /api/v1/account/export`.
+- [x] `frontend/lib/api.ts` -- add `accountApi.exportData(): Promise<Blob>` as a raw fetch. On an error, throw `apiErrorFromBody`.
+- [x] `frontend/app/(app)/account/AccountClient.tsx` -- add the "Your data" section from Design Notes, with an injectable object URL helper.
+- [x] `frontend/app/(public)/privacy/page.tsx` -- add the portability wording from Design Notes.
+- [x] `frontend/__tests__/lib/accountApi.test.ts`, `__tests__/app/account/AccountClient.test.tsx` -- cover the request, the blob download with its file name, the busy state, the 429 message and the failure message.
 
 **Acceptance Criteria:**
 - Given an export file, when it is parsed, then every client's campaigns, articles with revisions, roadmaps, recordings with transcripts and clips are present with their text content.
@@ -145,3 +146,55 @@ context: ['{project-root}/_bmad-output/project-context.md']
 
 **Manual checks:**
 - Sign in as a scratch user, click Export my data, open the file, and confirm the sections are there and no secret is present.
+
+## Suggested Review Order
+
+**What goes in the file**
+
+- Entry point: one snapshot, every table scoped through the user's clients or user id.
+  [`account_export.py:274`](../../backend/app/services/account_export.py#L274)
+
+- Explicit allow-list per section; nothing new reaches the file by accident.
+  [`account_export.py:91`](../../backend/app/services/account_export.py#L91)
+
+- Omitted fields documented once and checked by a test.
+  [`account_export.py:74`](../../backend/app/services/account_export.py#L74)
+
+- Post meta keeps only public document render facts.
+  [`account_export.py:206`](../../backend/app/services/account_export.py#L206)
+
+- Clip export records cut to public keys; drops fingerprint and render facts.
+  [`account_export.py:225`](../../backend/app/services/account_export.py#L225)
+
+- A bad legacy row is skipped and logged by id, not fatal.
+  [`account_export.py:171`](../../backend/app/services/account_export.py#L171)
+
+- Read-only REPEATABLE READ on Postgres for a consistent export.
+  [`account_export.py:256`](../../backend/app/services/account_export.py#L256)
+
+**Delivery**
+
+- Attachment with no-store, 5 per hour per signed-in user.
+  [`account.py:80`](../../backend/app/routers/account.py#L80)
+
+- Serialised once; size and user id logged, never the email.
+  [`account_export.py:448`](../../backend/app/services/account_export.py#L448)
+
+**Account page**
+
+- Raw fetch: 401, non-JSON and body-read failures become typed errors.
+  [`api.ts:328`](../../frontend/lib/api.ts#L328)
+
+- One export at a time, UTC file name, delayed URL revoke, status line.
+  [`AccountClient.tsx:187`](../../frontend/app/(app)/account/AccountClient.tsx#L187)
+
+- Privacy page Portability points to the Account page.
+  [`privacy/page.tsx:246`](../../frontend/app/(public)/privacy/page.tsx#L246)
+
+**Tests**
+
+- Shared seed plants a recognisable value in every secret and internal field.
+  [`account_seed.py`](../../backend/tests/db/account_seed.py)
+
+- Export sections, key sets, other users, deleted account, bad rows.
+  [`test_account_export.py`](../../backend/tests/db/test_account_export.py)

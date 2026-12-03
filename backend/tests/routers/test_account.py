@@ -113,8 +113,10 @@ async def test_me_requires_a_session():
     async with _client(test_app) as client:
         resp = await client.get("/api/v1/account/me")
         resp_delete = await client.post("/api/v1/account/delete", json=BODY)
+        resp_export = await client.get("/api/v1/account/export")
     assert resp.status_code == 401
     assert resp_delete.status_code == 401
+    assert resp_export.status_code == 401
 
 
 # ── POST /account/delete ─────────────────────────────────────────────────────
@@ -174,6 +176,62 @@ async def test_delete_sixth_attempt_in_a_minute_is_429(account_app):
     assert last.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
 
 
+# ── GET /account/export ──────────────────────────────────────────────────────
+
+EXPORT = {"format_version": 1, "account": {"email": "owner@example.com"}, "clients": []}
+
+
+async def test_export_is_a_json_attachment(account_app):
+    import json
+    from datetime import datetime, timezone
+
+    import app.services.account_export as export_mod
+
+    fixed = datetime(2026, 12, 2, 23, 59, 59, tzinfo=timezone.utc)
+    real_filename = export_mod.export_filename
+    with (
+        patch.object(account_app.mod, "export_account", AsyncMock(return_value=EXPORT)) as svc,
+        # Frozen clock: a run across midnight cannot change the expected date.
+        patch.object(account_app.mod, "export_filename", lambda: real_filename(fixed)),
+    ):
+        async with _client(account_app.app) as client:
+            resp = await client.get("/api/v1/account/export")
+    assert resp.status_code == 200
+    svc.assert_awaited_once_with(account_app.db, USER_ID)
+    today = "2026-12-02"
+    assert resp.headers["content-disposition"] == f'attachment; filename="personnapress-export-{today}.json"'
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["content-type"].startswith("application/json")
+    assert json.loads(resp.content) == EXPORT
+
+
+async def test_export_unknown_user_is_404(account_app):
+    with patch.object(account_app.mod, "export_account", AsyncMock(return_value=None)):
+        async with _client(account_app.app) as client:
+            resp = await client.get("/api/v1/account/export")
+    assert resp.status_code == 404
+
+
+async def test_export_sixth_call_in_an_hour_is_429(account_app):
+    with patch.object(account_app.mod, "export_account", AsyncMock(return_value=EXPORT)):
+        statuses = []
+        async with _client(account_app.app) as client:
+            for _ in range(6):
+                last = await client.get("/api/v1/account/export")
+                statuses.append(last.status_code)
+    assert statuses == [200] * 5 + [429]
+    assert last.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+
+def test_export_filename_uses_the_utc_date():
+    from datetime import datetime, timedelta, timezone
+
+    from app.services.account_export import export_filename
+
+    late = datetime(2026, 12, 2, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
+    assert export_filename(late) == "personnapress-export-2026-12-03.json"
+
+
 # ── Mounting and rate-limit key ──────────────────────────────────────────────
 
 def test_routes_are_registered():
@@ -183,6 +241,7 @@ def test_routes_are_registered():
     routes = {(r.path, frozenset(getattr(r, "methods", None) or ())) for r in app.routes}
     assert ("/api/v1/account/me", frozenset({"GET"})) in routes
     assert ("/api/v1/account/delete", frozenset({"POST"})) in routes
+    assert ("/api/v1/account/export", frozenset({"GET"})) in routes
 
 
 def _request(cookie: str | None = None, ip: str = "203.0.113.7") -> Request:

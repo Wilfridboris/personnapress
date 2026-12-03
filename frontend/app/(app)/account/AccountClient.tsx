@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, RotateCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Download, RotateCw, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
@@ -30,6 +30,26 @@ export function safeDeletedRedirect(url: unknown): string {
 }
 
 const RATE_LIMITED_MESSAGE = "Too many attempts. Wait a minute and try again.";
+
+export const EXPORT_DESCRIPTION =
+  "Download a copy of your account, clients, campaigns, articles, plans, transcripts and clips as a JSON file. Images, videos and documents are included as links. Recording audio and uploaded brand files are not included.";
+export const EXPORT_FAILED_MESSAGE = "We could not prepare your export. Try again.";
+export const EXPORT_RATE_LIMITED_MESSAGE = "Too many exports. Try again in an hour.";
+
+export const EXPORT_STARTED_MESSAGE = "Your download has started.";
+/** How long the object URL stays alive after the click, so every browser can start the download. */
+export const EXPORT_REVOKE_DELAY_MS = 1000;
+const LOGIN_PATH = "/login";
+
+/** `personnapress-export-YYYY-MM-DD.json` for the UTC date (the same name the server sends). */
+export function exportFileName(now: Date = new Date()): string {
+  return `personnapress-export-${now.toISOString().slice(0, 10)}.json`;
+}
+
+function exportErrorMessage(err: unknown): string {
+  if (err instanceof APIError && err.status === 429) return EXPORT_RATE_LIMITED_MESSAGE;
+  return EXPORT_FAILED_MESSAGE;
+}
 
 function sameEmail(typed: string, actual: string | undefined): boolean {
   return Boolean(actual) && typed.trim().toLowerCase() === actual!.trim().toLowerCase();
@@ -86,7 +106,16 @@ function PlanDetails({ subscription }: { subscription: SubscriptionInfo }) {
   );
 }
 
-export function AccountClient() {
+interface AccountClientProps {
+  /** Injected in tests. */
+  createObjectUrl?: (blob: Blob) => string;
+  revokeObjectUrl?: (url: string) => void;
+}
+
+export function AccountClient({
+  createObjectUrl = (b) => URL.createObjectURL(b),
+  revokeObjectUrl = (u) => URL.revokeObjectURL(u),
+}: AccountClientProps = {}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [portalLoading, setPortalLoading] = useState(false);
@@ -102,6 +131,11 @@ export function AccountClient() {
   // Enter plus a click must send one request only.
   const deleteInFlight = useRef(false);
   const emailInputRef = useRef<HTMLInputElement>(null);
+
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportStarted, setExportStarted] = useState(false);
+  const exportInFlight = useRef(false);
 
   const planQuery = useQuery<SubscriptionInfo>({
     queryKey: ["subscription"],
@@ -147,6 +181,40 @@ export function AccountClient() {
       // A failed logout request must not block the UI.
     } finally {
       setLogoutLoading(false);
+    }
+  }
+
+  async function handleExport() {
+    if (exportInFlight.current) return;
+    exportInFlight.current = true;
+    setExporting(true);
+    setExportError(null);
+    setExportStarted(false);
+    try {
+      const blob = await accountApi.exportData();
+      const url = createObjectUrl(blob);
+      try {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = exportFileName();
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        // Revoking right after the click can cancel the download in some browsers.
+        setTimeout(() => revokeObjectUrl(url), EXPORT_REVOKE_DELAY_MS);
+      }
+      setExportStarted(true);
+    } catch (err) {
+      if (err instanceof APIError && err.status === 401) {
+        // Expired session: log in again, as for any other request.
+        router.replace(LOGIN_PATH);
+        return;
+      }
+      setExportError(exportErrorMessage(err));
+    } finally {
+      setExporting(false);
+      exportInFlight.current = false;
     }
   }
 
@@ -256,6 +324,28 @@ export function AccountClient() {
       >
         Help &amp; Support
       </Link>
+
+      <hr className="border-border my-6" />
+
+      <section aria-labelledby="export-data-heading">
+        <h2 id="export-data-heading" className={`${SECTION_LABEL} mb-2`}>
+          Your data
+        </h2>
+        <p className="font-body text-sm text-graphite mb-4 text-pretty">{EXPORT_DESCRIPTION}</p>
+        {exportError && (
+          <p role="alert" className="font-body text-sm text-danger mb-4">
+            {exportError}
+          </p>
+        )}
+        {/* Always rendered so screen readers announce the text when it appears. */}
+        <p role="status" className={exportStarted ? "font-body text-sm text-graphite mb-4" : undefined}>
+          {exportStarted ? EXPORT_STARTED_MESSAGE : ""}
+        </p>
+        <Button variant="secondary" onClick={handleExport} disabled={exporting} aria-busy={exporting}>
+          <Download className="size-4" aria-hidden="true" />
+          {exporting ? "Preparing..." : "Export my data"}
+        </Button>
+      </section>
 
       <hr className="border-border my-6" />
 

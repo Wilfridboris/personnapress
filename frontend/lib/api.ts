@@ -310,6 +310,8 @@ export interface AccountMe {
   has_password: boolean;
 }
 
+const EXPORT_FAILED = "We could not prepare your export. Try again.";
+
 export const accountApi = {
   getMe: () => apiFetch<AccountMe>("/account/me"),
   deleteAccount: (email: string, password: string | null) =>
@@ -317,6 +319,38 @@ export const accountApi = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  /**
+   * Download the signed-in user's data export (one JSON file) as a Blob.
+   *
+   * Errors are APIErrors like fetchAPI's: a 401 (expired session) keeps its
+   * status so the caller sends the user to log in, as for any other request.
+   */
+  exportData: async (): Promise<Blob> => {
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}/account/export`, { method: "GET", credentials: "include" });
+    } catch {
+      throw new APIError(EXPORT_FAILED, "NETWORK_ERROR", 0);
+    }
+    if (!res.ok) {
+      let data: Record<string, unknown> | undefined;
+      try {
+        data = (await res.json()) as Record<string, unknown>;
+      } catch {
+        data = undefined;
+      }
+      throw apiErrorFromBody(data, res.status, EXPORT_FAILED);
+    }
+    const contentType = res.headers?.get("content-type") ?? "";
+    if (!contentType.toLowerCase().startsWith("application/json")) {
+      throw new APIError(EXPORT_FAILED, "UNEXPECTED_CONTENT_TYPE", res.status);
+    }
+    try {
+      return await res.blob();
+    } catch {
+      throw new APIError(EXPORT_FAILED, "NETWORK_ERROR", 0);
+    }
+  },
 };
 
 export const subscriptionsApi = {

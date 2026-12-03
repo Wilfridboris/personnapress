@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from jose import JWTError, jwt
 from slowapi.util import get_remote_address
 from sqlalchemy import select
@@ -13,6 +13,7 @@ from app.core.rate_limit import limiter
 from app.db.connection import get_session
 from app.db.repositories.models import User
 from app.schemas.account import AccountMeResponse, DeleteAccountRequest, DeleteAccountResponse
+from app.services.account_export import export_account, export_filename, render_export
 from app.services.account_service import delete_account
 from app.services.auth_service import clear_session_cookie
 
@@ -74,3 +75,26 @@ async def delete_account_endpoint(
     payload = DeleteAccountResponse(redirect_url=DELETED_REDIRECT_URL)
     # Same cookie deletion as logout.
     return clear_session_cookie(JSONResponse(payload.model_dump()))
+
+
+@router.get("/export")
+@limiter.limit("5/hour", key_func=session_rate_limit_key)
+async def export_account_endpoint(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> Response:
+    """Download everything the signed-in user owns as one JSON file."""
+    user_id = _user_id(current_user)
+    data = await export_account(db, user_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    body = render_export(data, user_id)
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{export_filename()}"',
+            "Cache-Control": "no-store",
+        },
+    )

@@ -1,7 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AccountClient, DELETE_ACCOUNT_DESCRIPTION, safeDeletedRedirect } from "@/app/(app)/account/AccountClient";
+import {
+  AccountClient,
+  DELETE_ACCOUNT_DESCRIPTION,
+  EXPORT_DESCRIPTION,
+  EXPORT_REVOKE_DELAY_MS,
+  exportFileName,
+  safeDeletedRedirect,
+} from "@/app/(app)/account/AccountClient";
 
 const mockReplace = vi.hoisted(() => vi.fn());
 const mockPush = vi.hoisted(() => vi.fn());
@@ -21,6 +28,7 @@ const api = vi.hoisted(() => ({
   getPlan: vi.fn(),
   getMe: vi.fn(),
   deleteAccount: vi.fn(),
+  exportData: vi.fn(),
   fetchAPI: vi.fn(),
 }));
 
@@ -38,7 +46,7 @@ vi.mock("@/lib/api", () => {
     APIError,
     fetchAPI: api.fetchAPI,
     subscriptionsApi: { getMe: api.getPlan },
-    accountApi: { getMe: api.getMe, deleteAccount: api.deleteAccount },
+    accountApi: { getMe: api.getMe, deleteAccount: api.deleteAccount, exportData: api.exportData },
   };
 });
 
@@ -63,11 +71,14 @@ const PLAN = {
 
 let queryClient: QueryClient;
 
+const createObjectUrl = vi.fn<(blob: Blob) => string>(() => "blob:export-1");
+const revokeObjectUrl = vi.fn<(url: string) => void>();
+
 function renderAccount() {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <AccountClient />
+      <AccountClient createObjectUrl={createObjectUrl} revokeObjectUrl={revokeObjectUrl} />
     </QueryClientProvider>
   );
 }
@@ -282,5 +293,128 @@ describe("AccountClient", () => {
     renderAccount();
     expect(await screen.findByText("Growth")).toBeInTheDocument();
     expect(screen.queryByText(/Renews/)).not.toBeInTheDocument();
+  });
+  describe("Your data", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    function stubAnchorClick() {
+      const clicked: { href: string; download: string }[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        clicked.push({ href: this.getAttribute("href") ?? "", download: this.download });
+      });
+      return clicked;
+    }
+
+    it("shows the export section", async () => {
+      renderAccount();
+      expect(await screen.findByRole("heading", { name: "Your data" })).toBeInTheDocument();
+      expect(screen.getByText(EXPORT_DESCRIPTION)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Export my data" })).toBeEnabled();
+    });
+
+    it("downloads the blob under the UTC file name, says so, and revokes the URL after a delay", async () => {
+      const blob = new Blob(["{}"], { type: "application/json" });
+      api.exportData.mockResolvedValue(blob);
+      const clicked = stubAnchorClick();
+      renderAccount();
+      const button = await screen.findByRole("button", { name: "Export my data" });
+      // Fake timers only from here, so the queries above can still wait.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      fireEvent.click(button);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("status")).toHaveTextContent("Your download has started.");
+      expect(api.exportData).toHaveBeenCalledTimes(1);
+      expect(createObjectUrl).toHaveBeenCalledWith(blob);
+      expect(clicked).toEqual([{ href: "blob:export-1", download: exportFileName() }]);
+      expect(document.querySelector("a[download]")).toBeNull();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      expect(revokeObjectUrl).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(EXPORT_REVOKE_DELAY_MS - 1);
+      });
+      expect(revokeObjectUrl).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(revokeObjectUrl).toHaveBeenCalledWith("blob:export-1");
+    });
+
+    it("reads Preparing..., is disabled and aria-busy while busy", async () => {
+      let resolve: (v: Blob) => void = () => {};
+      api.exportData.mockReturnValue(new Promise<Blob>((r) => (resolve = r)));
+      stubAnchorClick();
+      renderAccount();
+      fireEvent.click(await screen.findByRole("button", { name: "Export my data" }));
+      const busy = await screen.findByRole("button", { name: "Preparing..." });
+      expect(busy).toBeDisabled();
+      expect(busy).toHaveAttribute("aria-busy", "true");
+      resolve(new Blob(["{}"]));
+      const idle = await screen.findByRole("button", { name: "Export my data" });
+      expect(idle).toBeEnabled();
+      expect(idle).toHaveAttribute("aria-busy", "false");
+    });
+
+    it("sends one request when the handler runs twice before a re-render", async () => {
+      let resolve: (v: Blob) => void = () => {};
+      api.exportData.mockReturnValue(new Promise<Blob>((r) => (resolve = r)));
+      stubAnchorClick();
+      renderAccount();
+      const button = await screen.findByRole("button", { name: "Export my data" });
+      // Both clicks land in one act, so the button is not yet disabled for the
+      // second: only the in-flight ref can stop it.
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect(api.exportData).toHaveBeenCalledTimes(1);
+      resolve(new Blob(["{}"]));
+      expect(await screen.findByRole("button", { name: "Export my data" })).toBeEnabled();
+    });
+
+    it("sends an expired session to log in", async () => {
+      const { APIError } = await import("@/lib/api");
+      api.exportData.mockRejectedValue(new APIError("Session expired.", "INVALID_TOKEN", 401));
+      renderAccount();
+      fireEvent.click(await screen.findByRole("button", { name: "Export my data" }));
+      await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/login"));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(createObjectUrl).not.toHaveBeenCalled();
+    });
+
+    it("shows the rate limit message on 429", async () => {
+      const { APIError } = await import("@/lib/api");
+      api.exportData.mockRejectedValue(new APIError("Too many requests", "RATE_LIMIT_EXCEEDED", 429));
+      renderAccount();
+      fireEvent.click(await screen.findByRole("button", { name: "Export my data" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Too many exports. Try again in an hour.");
+      expect(createObjectUrl).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a 5xx", 502, "UNKNOWN_ERROR"],
+      ["a non-JSON response", 200, "UNEXPECTED_CONTENT_TYPE"],
+      ["a body read failure", 0, "NETWORK_ERROR"],
+    ])("shows the failure message and saves nothing on %s", async (_label, status, code) => {
+      const { APIError } = await import("@/lib/api");
+      api.exportData.mockRejectedValue(new APIError("We could not prepare your export. Try again.", code, status));
+      renderAccount();
+      fireEvent.click(await screen.findByRole("button", { name: "Export my data" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("We could not prepare your export. Try again.");
+      expect(createObjectUrl).not.toHaveBeenCalled();
+      expect(screen.getByRole("status")).toHaveTextContent("");
+      expect(screen.getByRole("button", { name: "Export my data" })).toBeEnabled();
+    });
+
+    it("names the file with the UTC date", () => {
+      expect(exportFileName(new Date(Date.UTC(2026, 0, 5, 23, 59)))).toBe("personnapress-export-2026-01-05.json");
+      // 23:30 in New York is already the next day in UTC.
+      expect(exportFileName(new Date("2026-01-05T23:30:00-05:00"))).toBe("personnapress-export-2026-01-06.json");
+    });
   });
 });

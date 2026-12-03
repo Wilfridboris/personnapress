@@ -243,8 +243,9 @@ export default function PrivacyPage() {
           <strong>Correction</strong>: request correction of inaccurate data
         </li>
         <li>
-          <strong>Portability</strong>: request a machine-readable export of
-          your data
+          <strong>Portability</strong>: download a machine-readable copy of
+          your data from the <Link href="/account">Account page</Link>, or ask
+          us for one
         </li>
         <li>
           <strong>Objection</strong>: object to certain processing of your data
