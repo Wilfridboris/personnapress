@@ -2,7 +2,7 @@
 process.env.TZ = "America/New_York";
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 vi.mock("@/lib/stores/useClientStore", () => ({
@@ -43,9 +43,7 @@ describe("PostCard time near midnight", () => {
       <PostCard
         campaign={campaign()}
         scheduledFor={campaign().scheduled_for}
-        isRemoved={false}
         onRemove={vi.fn()}
-        onUndo={vi.fn()}
         onEdit={vi.fn()}
         onUpdate={vi.fn()}
       />
@@ -59,13 +57,111 @@ describe("PostCard time near midnight", () => {
       <PostCard
         campaign={campaign()}
         scheduledFor={campaign().scheduled_for}
-        isRemoved={false}
-        onUndo={vi.fn()}
         onEdit={vi.fn()}
         onUpdate={vi.fn()}
       />
     );
     expect(screen.queryByRole("button", { name: /Remove/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Edit X post/ })).toBeInTheDocument();
+  });
+
+  it("shows a removed post with the Removed badge and a named Restore", () => {
+    const onRestore = vi.fn();
+    render(
+      <PostCard
+        campaign={{ ...campaign(), status: "rejected", scheduled_for: null }}
+        scheduledFor={null}
+        onRestore={onRestore}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    expect(screen.getByText("Removed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit/ })).not.toBeInTheDocument();
+    // No time: the name carries an excerpt of the text.
+    screen.getByRole("button", { name: "Restore X post: Late post" }).click();
+    expect(onRestore).toHaveBeenCalled();
+  });
+
+  it("uses the stored alt text, or names the platform", () => {
+    const { unmount } = render(
+      <PostCard
+        campaign={{ ...campaign(), status: "published", image_url: "https://img/a.png", image_alt: "A chart of sales" }}
+        scheduledFor={null}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("img")).toHaveAttribute("alt", "A chart of sales");
+    unmount();
+    render(
+      <PostCard
+        campaign={{ ...campaign(), status: "published", image_url: "https://img/a.png", image_alt: null }}
+        scheduledFor={null}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("img")).toHaveAttribute("alt", "Image for the X post");
+  });
+
+  it("is a focusable card named with its day and time", () => {
+    render(
+      <PostCard campaign={campaign()} scheduledFor={campaign().scheduled_for} onEdit={vi.fn()} onUpdate={vi.fn()} />
+    );
+    const card = screen.getByRole("group", { name: "X post, Tue 7 Jul 10:30 PM" });
+    expect(card).toHaveAttribute("data-card-id", "c1");
+    expect(card).toHaveAttribute("tabindex", "-1");
+    card.focus();
+    expect(card).toHaveFocus();
+  });
+
+  it("names a post with no time by an excerpt of up to 40 characters", () => {
+    const long = "Three lessons from shipping every week for a year";
+    render(
+      <PostCard
+        campaign={{ ...campaign(), x_post: long, scheduled_for: null, status: "rejected" }}
+        scheduledFor={null}
+        onRestore={vi.fn()}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    expect(
+      screen.getByRole("button", { name: "Restore X post: Three lessons from shipping every week f…" })
+    ).toBeInTheDocument();
+  });
+
+  it("shows Removing and disables Remove while the remove is in flight", () => {
+    render(
+      <PostCard
+        campaign={{ ...campaign(), status: "pending_approval" }}
+        scheduledFor={campaign().scheduled_for}
+        onRemove={vi.fn()}
+        pending="removing"
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    const remove = screen.getByRole("button", { name: /^Remove X post/ });
+    expect(remove).toBeDisabled();
+    expect(remove).toHaveTextContent("Removing...");
+  });
+
+  it("reports a keyboard Remove apart from a click", () => {
+    const onRemove = vi.fn();
+    render(
+      <PostCard
+        campaign={{ ...campaign(), status: "pending_approval" }}
+        scheduledFor={campaign().scheduled_for}
+        onRemove={onRemove}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    const remove = screen.getByRole("button", { name: /^Remove X post/ });
+    fireEvent.click(remove, { detail: 0 });
+    fireEvent.click(remove, { detail: 1 });
+    expect(onRemove.mock.calls).toEqual([[true], [false]]);
   });
 });

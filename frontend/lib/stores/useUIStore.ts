@@ -2,11 +2,25 @@ import { create } from "zustand";
 
 type ModalType = string | null;
 
-interface Toast {
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastOptions {
+  /** A button in the toast (Undo); clicking it also dismisses the toast. */
+  action?: ToastAction;
+  /** Milliseconds before the toast closes on its own (default 5000). */
+  duration?: number;
+}
+
+export interface Toast extends ToastOptions {
   id: string;
   message: string;
   type: "success" | "error" | "info";
 }
+
+export const DEFAULT_TOAST_DURATION = 5000;
 
 interface UIStore {
   isModalOpen: boolean;
@@ -15,7 +29,8 @@ interface UIStore {
   closeModal: () => void;
 
   toasts: Toast[];
-  addToast: (message: string, type?: Toast["type"]) => void;
+  /** Shows a toast and returns its id. */
+  addToast: (message: string, type?: Toast["type"], options?: ToastOptions) => string;
   removeToast: (id: string) => void;
 
   isMobileDrawerOpen: boolean;
@@ -34,13 +49,13 @@ export const useUIStore = create<UIStore>((set) => ({
   closeModal: () => set({ isModalOpen: false, modalType: null }),
 
   toasts: [],
-  addToast: (message, type = "info") =>
+  addToast: (message, type = "info", options = {}) => {
+    const id = `${Date.now()}-${Math.random()}`;
     set((state) => ({
-      toasts: [
-        ...state.toasts,
-        { id: `${Date.now()}-${Math.random()}`, message, type },
-      ],
-    })),
+      toasts: [...state.toasts, { id, message, type, ...options }],
+    }));
+    return id;
+  },
   removeToast: (id) =>
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
@@ -54,3 +69,8 @@ export const useUIStore = create<UIStore>((set) => ({
   showUpgradePrompt: (message) => set({ upgradePromptMessage: message }),
   hideUpgradePrompt: () => set({ upgradePromptMessage: null }),
 }));
+
+/** Close a toast from outside a component (for example after an Undo). */
+export function removeToast(id: string): void {
+  useUIStore.getState().removeToast(id);
+}

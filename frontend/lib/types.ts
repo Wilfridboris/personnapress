@@ -411,13 +411,17 @@ export interface RoadmapCampaignSummary {
   instagram_caption: string | null;
   blog_title: string | null;
   image_url: string | null;
+  image_alt?: string | null;
   status: string;
   scheduled_for: string | null;
   angle?: string | null;
+  /** Approve would schedule this post now (a waiting post of a ready plan). */
+  schedulable?: boolean;
 }
 
 export interface RoadmapStatusResponse {
   id: string;
+  client_id: string;
   status: RoadmapStatus;
   error_message: string | null;
   generate_images: boolean;

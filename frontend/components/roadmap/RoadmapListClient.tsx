@@ -54,21 +54,21 @@ export function RoadmapListClient() {
   return (
     <div>
       <header className="flex items-center justify-between mb-10">
-        <h1 className="font-display text-3xl font-bold text-ink">Roadmap</h1>
+        <h1 className="font-display text-3xl font-bold text-ink">Plan My Week</h1>
         <Link
           href="/roadmap/new"
-          className="inline-flex items-center gap-2 bg-ink text-white text-sm font-medium px-5 py-3 shadow-[4px_4px_0px_0px_#111111] hover:shadow-none transition-shadow"
+          className="inline-flex items-center gap-2 min-h-[44px] bg-ink text-white text-sm font-medium px-5 py-3 shadow-[4px_4px_0px_0px_#111111] hover:shadow-none transition-shadow"
         >
-          Plan My Week
+          Plan a new week
         </Link>
       </header>
 
       {!activeClientId && (
-        <p className="font-body text-sm text-graphite">Select a client to view roadmaps.</p>
+        <p className="font-body text-sm text-graphite">Select a client to see your plans.</p>
       )}
 
       {isError && (
-        <p className="font-body text-sm text-danger">Failed to load roadmaps. Please try again.</p>
+        <p className="font-body text-sm text-danger" role="alert">We could not load your plans. Try again.</p>
       )}
 
       {activeClientId && isLoading && (
@@ -93,9 +93,9 @@ export function RoadmapListClient() {
           <p className="font-body text-sm text-graphite mb-6">No week plans yet.</p>
           <Link
             href="/roadmap/new"
-            className="inline-flex items-center gap-2 bg-ink text-white text-sm font-medium px-5 py-3 shadow-[4px_4px_0px_0px_#111111] hover:shadow-none transition-shadow"
+            className="inline-flex items-center gap-2 min-h-[44px] bg-ink text-white text-sm font-medium px-5 py-3 shadow-[4px_4px_0px_0px_#111111] hover:shadow-none transition-shadow"
           >
-            Plan My Week
+            Plan a new week
           </Link>
         </div>
       )}
@@ -116,7 +116,8 @@ export function RoadmapListClient() {
                   <span className={`text-xs font-mono border px-2 py-0.5 ${className}`}>{label}</span>
                   <Link
                     href={getActionHref(item)}
-                    className="font-body text-xs text-graphite underline hover:text-ink transition-colors"
+                    aria-label={`${getActionLabel(item)}: ${formatWeekLabel(item)}`}
+                    className="inline-flex items-center min-h-[44px] font-body text-xs text-graphite underline hover:text-ink transition-colors"
                   >
                     {getActionLabel(item)}
                   </Link>

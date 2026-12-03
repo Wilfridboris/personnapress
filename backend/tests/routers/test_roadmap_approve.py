@@ -34,6 +34,7 @@ def _campaign(kind: str, status: str = "pending_approval", created_offset: int =
         id=uuid.uuid4(),
         status=status,
         image_url=None,
+        image_alt=None,
         angle=None,
         scheduled_at=None,
         created_at=datetime(2026, 12, 1, 12, 0, created_offset),
@@ -347,6 +348,32 @@ async def test_approved_plan_shows_the_stored_schedule():
     preview, _ = await _get(roadmap, [c], datetime(2026, 12, 1, 12, 0))
     assert preview.status == "approved"
     assert preview.campaigns[0].scheduled_for == datetime(2026, 12, 9, 14, 0)
+
+
+async def test_get_returns_image_alt_schedulable_and_client_id():
+    now = datetime(2026, 12, 1, 12, 0)
+    roadmap = _roadmap()
+    waiting = _campaign("linkedin", created_offset=0)
+    waiting.image_alt = "A chart of sales"
+    rejected = _campaign("linkedin", status="rejected", created_offset=1)
+    published = _campaign("x", status="published", created_offset=2)
+    own = _campaign("x", status="approved", created_offset=3)
+    own.scheduled_at = datetime(2026, 12, 8, 9, 0)  # scheduled on its own
+    preview, _ = await _get(roadmap, [waiting, rejected, published, own], now)
+    by_id = {c.id: c for c in preview.campaigns}
+    assert preview.client_id == roadmap.client_id
+    assert by_id[waiting.id].image_alt == "A chart of sales"
+    assert by_id[waiting.id].schedulable is True
+    assert by_id[rejected.id].schedulable is False
+    assert by_id[published.id].schedulable is False
+    assert by_id[own.id].schedulable is False
+
+
+async def test_approved_plan_has_no_schedulable_posts():
+    roadmap = _roadmap(status=RoadmapStatus.approved)
+    c = _campaign("linkedin", status="approved")
+    preview, _ = await _get(roadmap, [c], datetime(2026, 12, 1, 12, 0))
+    assert preview.campaigns[0].schedulable is False
 
 
 # ── Settings while a plan is generating ──────────────────────────────────────

@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ChevronDown, X } from "lucide-react";
+import { X } from "lucide-react";
 import clsx from "clsx";
 import { PostCard, getPlatformInfo } from "./PostCard";
 import { PostEditPanel } from "./PostEditPanel";
@@ -10,55 +10,151 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
 import { getFocusableElements, trapTabKey } from "@/lib/focus";
 import { MODAL_CLOSE_BUTTON_CLASSES } from "@/components/ui/Modal";
-import { asUtcDate } from "@/lib/utcDate";
+import {
+  dateFromKey,
+  formatDayLabel,
+  isSchedulable,
+  localDateKey,
+  postTime,
+  weekDays,
+} from "./planDates";
 import type { RoadmapCampaignSummary } from "@/lib/types";
-
-const DAY_ABBRS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-function getWeekDates(weekStartDate: string | null): Date[] {
-  const base = weekStartDate ? new Date(weekStartDate + "T00:00:00") : getMondayOfCurrentWeek();
-  return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(base);
-    d.setDate(d.getDate() + i);
-    return d;
-  });
-}
-
-function getMondayOfCurrentWeek(): Date {
-  const today = new Date();
-  const day = today.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  const monday = new Date(today);
-  monday.setDate(today.getDate() + diff);
-  return monday;
-}
-
-function getDayIndex(scheduledFor: string | null): number {
-  if (!scheduledFor) return -1;
-  const d = asUtcDate(scheduledFor);
-  const day = d.getDay();
-  return day === 0 ? 6 : day - 1;
-}
 
 interface WeekGridProps {
   campaigns: RoadmapCampaignSummary[];
   weekStartDate: string | null;
-  removedIds: Set<string>;
-  /** Omitted on an approved plan: posts can no longer be removed from it. */
-  onRemove?: (id: string) => void;
-  onUndo: (id: string) => void;
+  /** Given only on a ready plan: waiting posts can be removed. */
+  onRemove?: (id: string, fromKeyboard: boolean) => void;
+  /** Given only on a ready plan: removed posts can be restored. */
+  onRestore?: (id: string) => void;
+  /** Posts with a remove or restore in flight. */
+  pending?: ReadonlyMap<string, "removing" | "restoring">;
   onUpdateCampaign: (id: string, updates: Partial<RoadmapCampaignSummary>) => void;
+}
+
+interface DayRow {
+  key: string;
+  label: string;
+  posts: RoadmapCampaignSummary[];
+}
+
+/**
+ * One row per local day: the plan's 7 days always, then any later (or
+ * earlier) day a post falls on, in date order. Posts with no time and
+ * removed posts are returned apart.
+ */
+export function groupPostsByDay(
+  campaigns: RoadmapCampaignSummary[],
+  weekStartDate: string | null
+): { rows: DayRow[]; notScheduled: RoadmapCampaignSummary[]; removed: RoadmapCampaignSummary[] } {
+  const byKey = new Map<string, RoadmapCampaignSummary[]>();
+  for (const day of weekDays(weekStartDate)) byKey.set(localDateKey(day), []);
+  const notScheduled: RoadmapCampaignSummary[] = [];
+  const removed: RoadmapCampaignSummary[] = [];
+
+  for (const campaign of campaigns) {
+    if (campaign.status === "rejected") {
+      removed.push(campaign);
+      continue;
+    }
+    const time = postTime(campaign);
+    if (!time) {
+      notScheduled.push(campaign);
+      continue;
+    }
+    const key = localDateKey(time);
+    const list = byKey.get(key);
+    if (list) list.push(campaign);
+    else byKey.set(key, [campaign]);
+  }
+
+  const timeOf = (c: RoadmapCampaignSummary) => postTime(c)?.getTime() ?? 0;
+  const rows = [...byKey.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, posts]) => ({
+      key,
+      label: formatDayLabel(dateFromKey(key)),
+      posts: [...posts].sort((a, b) => timeOf(a) - timeOf(b)),
+    }));
+  return { rows, notScheduled, removed };
+}
+
+function PlanRow({
+  headingId,
+  label,
+  note,
+  children,
+}: {
+  headingId: string;
+  label: string;
+  note?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-labelledby={headingId}
+      data-testid="day-row"
+      className="flex gap-4 py-4 border-b border-[#E5E5E5] max-sm:flex-col max-sm:gap-2"
+    >
+      <div className="w-24 shrink-0 max-sm:w-auto">
+        <h2 id={headingId} className="m-0 pt-1 font-mono text-xs text-ink uppercase tracking-[0.08em]">
+          {label}
+        </h2>
+        {note && <p className="font-body text-xs text-graphite mt-1">{note}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function PostList({
+  posts,
+  onRemove,
+  onRestore,
+  pending,
+  onEdit,
+  onUpdateCampaign,
+}: {
+  posts: RoadmapCampaignSummary[];
+  onRemove?: (id: string, fromKeyboard: boolean) => void;
+  onRestore?: (id: string) => void;
+  pending?: ReadonlyMap<string, "removing" | "restoring">;
+  onEdit: (campaign: RoadmapCampaignSummary) => void;
+  onUpdateCampaign: (id: string, updates: Partial<RoadmapCampaignSummary>) => void;
+}) {
+  return (
+    <ul className="flex flex-wrap gap-3 min-w-0 flex-1 list-none m-0 p-0">
+      {posts.map((campaign) => (
+        <li key={campaign.id} className="w-[208px] max-w-full">
+          <PostCard
+            campaign={campaign}
+            scheduledFor={campaign.scheduled_for}
+            onRemove={
+              onRemove && campaign.status === "pending_approval"
+                ? (fromKeyboard) => onRemove(campaign.id, fromKeyboard)
+                : undefined
+            }
+            onRestore={
+              onRestore && campaign.status === "rejected" ? () => onRestore(campaign.id) : undefined
+            }
+            pending={pending?.get(campaign.id) ?? null}
+            onEdit={() => onEdit(campaign)}
+            onUpdate={(updates) => onUpdateCampaign(campaign.id, updates)}
+          />
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export function WeekGrid({
   campaigns,
   weekStartDate,
-  removedIds,
   onRemove,
-  onUndo,
+  onRestore,
+  pending,
   onUpdateCampaign,
 }: WeekGridProps) {
-  const weekDates = getWeekDates(weekStartDate);
   const [editingCampaign, setEditingCampaign] = useState<RoadmapCampaignSummary | null>(null);
   const isMobile = useIsMobile();
   const prefersReducedMotion = useReducedMotion();
@@ -68,47 +164,8 @@ export function WeekGrid({
   const drawerRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
-  const campaignsByDay: RoadmapCampaignSummary[][] = Array.from(
-    { length: 7 },
-    () => []
-  );
-  const unscheduled: RoadmapCampaignSummary[] = [];
-
-  for (const campaign of campaigns) {
-    const idx = getDayIndex(campaign.scheduled_for);
-    if (idx >= 0 && idx < 7) {
-      campaignsByDay[idx].push(campaign);
-    } else {
-      unscheduled.push(campaign);
-    }
-  }
-
-  // Distribute unscheduled campaigns across days evenly
-  let dayIdx = 0;
-  for (const campaign of unscheduled) {
-    campaignsByDay[dayIdx].push(campaign);
-    dayIdx = (dayIdx + 1) % 7;
-  }
-
-  // Mobile accordion: the first day with posts starts expanded, and again
-  // whenever a different week is shown (state adjusted during render).
-  const firstDayWithPosts = campaignsByDay.findIndex((day) => day.length > 0);
-  const initialExpanded = () => new Set<number>(firstDayWithPosts >= 0 ? [firstDayWithPosts] : []);
-  const [expandedDays, setExpandedDays] = useState<Set<number>>(initialExpanded);
-  const [expandedWeek, setExpandedWeek] = useState(weekStartDate);
-  if (expandedWeek !== weekStartDate) {
-    setExpandedWeek(weekStartDate);
-    setExpandedDays(initialExpanded());
-  }
-
-  function toggleDay(i: number) {
-    setExpandedDays((prev) => {
-      const next = new Set(prev);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
-  }
+  const { rows, notScheduled, removed } = groupPostsByDay(campaigns, weekStartDate);
+  const notScheduledWaiting = notScheduled.some(isSchedulable);
 
   function openEditor(campaign: RoadmapCampaignSummary) {
     const active = document.activeElement;
@@ -160,113 +217,35 @@ export function WeekGrid({
     };
   }, [isEditorOpen, isMobile]);
 
-  function renderPostCards(dayCampaigns: RoadmapCampaignSummary[]) {
-    return dayCampaigns.map((campaign) => (
-      <PostCard
-        key={campaign.id}
-        campaign={campaign}
-        scheduledFor={campaign.scheduled_for}
-        isRemoved={removedIds.has(campaign.id)}
-        onRemove={onRemove ? () => onRemove(campaign.id) : undefined}
-        onUndo={() => onUndo(campaign.id)}
-        onEdit={() => openEditor(campaign)}
-        onUpdate={(updates) => onUpdateCampaign(campaign.id, updates)}
-      />
-    ));
-  }
-
-  const emptyDay = (
-    <div className="border border-dashed border-[#E5E5E5] flex items-center justify-center py-6">
-      <p className="font-body text-xs text-graphite">No posts this day</p>
-    </div>
-  );
+  const listProps = { onRemove, onRestore, pending, onEdit: openEditor, onUpdateCampaign };
 
   return (
     <>
-    {isMobile ? (
-      <div className="border-t border-[#E5E5E5]" data-testid="week-accordion">
-        {weekDates.map((date, i) => {
-          const abbr = DAY_ABBRS[i];
-          const dateLabel = date.toLocaleDateString("en-US", {
-            month: "short",
-            day: "numeric",
-          });
-          const dayCampaigns = campaignsByDay[i];
-          const count = dayCampaigns.length;
-          const isExpanded = expandedDays.has(i);
-          const panelId = `${baseId}-day-${i}`;
-
-          return (
-            <div key={i} className="border-b border-[#E5E5E5]">
-              <h3 className="m-0">
-              <button
-                type="button"
-                id={`${panelId}-toggle`}
-                onClick={() => toggleDay(i)}
-                aria-expanded={isExpanded}
-                aria-controls={panelId}
-                className="w-full min-h-[44px] flex items-center justify-between gap-3 px-1 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset"
-              >
-                <span className="font-body text-xs text-ink uppercase tracking-[0.08em]">
-                  {abbr} {dateLabel}
-                </span>
-                <span className="flex items-center gap-2">
-                  <span className="font-mono text-xs text-graphite">
-                    {count} post{count === 1 ? "" : "s"}
-                  </span>
-                  <ChevronDown
-                    className={clsx(
-                      "size-4 text-ink transition-transform duration-200 motion-reduce:transition-none",
-                      isExpanded && "rotate-180"
-                    )}
-                    aria-hidden="true"
-                  />
-                </span>
-              </button>
-              </h3>
-              <div
-                id={panelId}
-                role="region"
-                aria-labelledby={`${panelId}-toggle`}
-                hidden={!isExpanded}
-                className="flex flex-col gap-2 pb-4"
-              >
-                {isExpanded && (count === 0 ? emptyDay : renderPostCards(dayCampaigns))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    ) : (
-    <div className="overflow-x-auto pb-3 -mx-4 px-4 lg:-mx-0 lg:px-0">
-      <div
-        className="grid gap-3"
-        style={{
-          gridTemplateColumns: "repeat(7, minmax(180px, 1fr))",
-          minWidth: "1260px",
-        }}
-      >
-      {weekDates.map((date, i) => {
-        const abbr = DAY_ABBRS[i];
-        const dateLabel = date.toLocaleDateString("en-US", {
-          month: "short",
-          day: "numeric",
-        });
-        const dayCampaigns = campaignsByDay[i];
-
-        return (
-          <div key={i} className="flex flex-col gap-2">
-            <p className="font-body text-xs text-graphite uppercase tracking-[0.08em] pb-1 border-b border-[#E5E5E5]">
-              {abbr} {dateLabel}
-            </p>
-
-            {dayCampaigns.length === 0 ? emptyDay : renderPostCards(dayCampaigns)}
-          </div>
-        );
-      })}
-      </div>
+    <div className="border-t border-[#E5E5E5] min-w-0" data-testid="week-grid">
+      {rows.map((row) => (
+        <PlanRow key={row.key} headingId={`${baseId}-row-${row.key}`} label={row.label}>
+          {row.posts.length === 0 ? (
+            <p className="font-body text-xs text-graphite pt-1 min-w-0 flex-1">No posts</p>
+          ) : (
+            <PostList posts={row.posts} {...listProps} />
+          )}
+        </PlanRow>
+      ))}
+      {notScheduled.length > 0 && (
+        <PlanRow
+          headingId={`${baseId}-row-not-scheduled`}
+          label="Not scheduled"
+          note={notScheduledWaiting ? "Connect an account or blog to schedule these." : undefined}
+        >
+          <PostList posts={notScheduled} {...listProps} />
+        </PlanRow>
+      )}
+      {removed.length > 0 && (
+        <PlanRow headingId={`${baseId}-row-removed`} label={`Removed (${removed.length})`}>
+          <PostList posts={removed} {...listProps} />
+        </PlanRow>
+      )}
     </div>
-    )}
 
     <AnimatePresence>
       {editingCampaign && (

@@ -2115,3 +2115,195 @@ async def test_patch_meta_and_threads_text_is_persisted(field):
     _, db = await _patch(campaign, CampaignPatch(**{field: "new text"}))
     assert getattr(campaign, field) == "new text"
     db.commit.assert_awaited_once()
+
+
+# ── Plan My Week: reject guard and POST /campaigns/{id}/restore ─────────────
+
+def _plan_db(roadmap_status, *, missing=False):
+    """A session whose locked plan-row query returns the post's roadmap."""
+    from app.db.repositories.models import RoadmapStatus
+
+    db = AsyncMock()
+    roadmap = None
+    if not missing:
+        roadmap = MagicMock()
+        roadmap.status = RoadmapStatus(roadmap_status)
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = roadmap
+    db.execute = AsyncMock(return_value=result)
+    return db
+
+
+def _plan_post(client, status):
+    campaign = _make_campaign(client_id=client.id)
+    campaign.roadmap_id = uuid.uuid4()
+    campaign.status = status
+    return campaign
+
+
+async def _call(action, campaign, client, user_id, db):
+    from app.routers.campaigns import RejectRequest, reject_campaign, restore_campaign
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+    ):
+        if action == "reject":
+            return await reject_campaign(
+                campaign_id=campaign.id,
+                body=RejectRequest(reason=None),
+                current_user={"user_id": str(user_id)},
+                db=db,
+            )
+        return await restore_campaign(
+            campaign_id=campaign.id,
+            current_user={"user_id": str(user_id)},
+            db=db,
+        )
+
+
+@pytest.mark.parametrize("action,start", [("reject", "pending_approval"), ("restore", "rejected")])
+@pytest.mark.parametrize(
+    "plan_status,message",
+    [
+        ("approved", "This plan is already scheduled."),
+        ("pending", "This plan is not ready yet."),
+        ("generating", "This plan is not ready yet."),
+        ("failed", "This plan is not ready yet."),
+    ],
+)
+async def test_plan_post_refused_with_409_when_plan_not_ready(action, start, plan_status, message):
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, start)
+    db = _plan_db(plan_status)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call(action, campaign, client, user_id, db)
+
+    assert exc_info.value.status_code == 409
+    error = exc_info.value.detail["error"]
+    assert error["code"] == "PLAN_NOT_EDITABLE"
+    assert error["message"] == message
+    assert error["detail"]["plan_status"] == plan_status
+    assert campaign.status == start
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action,start", [("reject", "pending_approval"), ("restore", "rejected")])
+async def test_plan_post_locks_the_plan_row(action, start):
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, start)
+    db = _plan_db("ready")
+
+    await _call(action, campaign, client, user_id, db)
+
+    sql = str(db.execute.await_args.args[0])
+    assert "FROM roadmaps" in sql
+    assert "FOR UPDATE" in sql
+    db.commit.assert_awaited_once()
+
+
+async def test_reject_plan_post_on_ready_plan_rejects():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, "pending_approval")
+
+    result = await _call("reject", campaign, client, user_id, _plan_db("ready"))
+
+    assert result.status == "rejected"
+    assert campaign.status == "rejected"
+
+
+async def test_reject_plan_post_with_missing_roadmap_row_rejects():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, "pending_approval")
+
+    result = await _call("reject", campaign, client, user_id, _plan_db("ready", missing=True))
+
+    assert result.status == "rejected"
+
+
+async def test_restore_moves_rejected_plan_post_back_to_pending():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, "rejected")
+    campaign.rejection_reason = "Removed from plan"
+    campaign.updated_at = None
+    db = _plan_db("ready")
+
+    result = await _call("restore", campaign, client, user_id, db)
+
+    assert campaign.status == "pending_approval"
+    assert campaign.rejection_reason is None
+    assert campaign.updated_at is not None
+    assert result.status == "pending_approval"
+    db.commit.assert_awaited_once()
+
+
+async def test_restore_with_missing_roadmap_row_restores():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, "rejected")
+
+    result = await _call("restore", campaign, client, user_id, _plan_db("ready", missing=True))
+
+    assert result.status == "pending_approval"
+
+
+async def test_restore_returns_400_when_post_not_rejected():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _plan_post(client, "pending_approval")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call("restore", campaign, client, user_id, _plan_db("ready"))
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["error"]["code"] == "INVALID_STATUS_TRANSITION"
+
+
+async def test_restore_returns_400_for_a_post_outside_a_plan():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _make_campaign(client_id=client.id)
+    campaign.roadmap_id = None
+    campaign.status = "rejected"
+    db = _plan_db("ready")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call("restore", campaign, client, user_id, db)
+
+    assert exc_info.value.status_code == 400
+    assert campaign.status == "rejected"
+    db.commit.assert_not_awaited()
+
+
+async def test_restore_returns_404_when_campaign_missing():
+    from app.routers.campaigns import restore_campaign
+
+    with patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=None)):
+        with pytest.raises(HTTPException) as exc_info:
+            await restore_campaign(
+                campaign_id=uuid.uuid4(),
+                current_user={"user_id": str(uuid.uuid4())},
+                db=AsyncMock(),
+            )
+
+    assert exc_info.value.status_code == 404
+
+
+async def test_restore_returns_404_when_not_owned():
+    user_id = uuid.uuid4()
+    other_client = _make_client(user_id=uuid.uuid4())
+    campaign = _plan_post(other_client, "rejected")
+    db = _plan_db("ready")
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call("restore", campaign, other_client, user_id, db)
+
+    assert exc_info.value.status_code == 404
+    assert campaign.status == "rejected"
+    db.execute.assert_not_awaited()

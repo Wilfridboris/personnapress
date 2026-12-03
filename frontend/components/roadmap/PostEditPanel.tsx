@@ -275,7 +275,7 @@ export function PostEditPanel({
       )}
 
       {saveError && (
-        <p className="font-body text-xs text-danger">{saveError}</p>
+        <p className="font-body text-xs text-danger" role="alert">{saveError}</p>
       )}
 
       {/* Footer: below md a full-width bar, sticky to the bottom of the

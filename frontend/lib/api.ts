@@ -161,6 +161,9 @@ export const campaignsApi = {
       method: "POST",
       body: JSON.stringify({ reason: reason ?? null }),
     }),
+  /** Undo a reject: the post goes back to pending approval (Plan My Week). */
+  restore: (id: string) =>
+    apiFetch<{ id: string; status: string }>(`/campaigns/${id}/restore`, { method: "POST" }),
   regenerate: (id: string) =>
     apiFetch<{ campaign_id: string; job_id: string }>(`/campaigns/${id}/regenerate`, { method: "POST" }),
   /** Draft (again) the post text of a Campaign made from a clip (Story 31.10); joins a running draft. */

@@ -1877,3 +1877,10 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-fixes.md`
   summary: For spec 2 (Plan My Week screens): recompute the preview times after a post is removed (Remove as reject plus refetch), add the scheduled summary to the bar, and place unscheduled posts outside the day rows instead of the grid's round-robin fallback.
   evidence: Review found the preview ignores client-only removals and that posts with no time are spread across days as if scheduled; both depend on the spec 2 Remove and grid redesign.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-screens.md`
+  summary: The ClipStudioWorkspace test "feeds the player into the crop overlay, saves through the slot, and keeps extra slots" fails now and then when the whole component suite runs, and passes on its own.
+  evidence: Seen once in three full runs of `vitest run __tests__/components` on 2026-12-03 and never in three solo runs; no clipping file changed in this spec, so it is a timing flake under load.
+- source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-screens.md`
+  summary: A Plan My Week post can still be approved, regenerated or edited on its own Campaign page while its plan is being written or after the plan is scheduled; only reject and restore check the plan's status.
+  evidence: Review of spec 2 found `approve_campaign`, regenerate and PATCH in `backend/app/routers/campaigns.py` have no plan-status guard; this predates spec 2 and needs its own decision on what single-post actions a plan allows.

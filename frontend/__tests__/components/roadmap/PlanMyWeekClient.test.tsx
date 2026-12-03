@@ -76,7 +76,7 @@ describe("PlanMyWeekClient Save settings", () => {
     patchConfig.mockReset();
     quota.limit = 10;
     quota.used = 0;
-    stored.config = { ...stored.config, linkedin_count: 2, blog_enabled: true, images_enabled: true };
+    stored.config = { ...stored.config, linkedin_count: 2, twitter_count: 0, blog_enabled: true, images_enabled: true };
   });
 
   it("saves the mapped config, shows Saved and updates the client query", async () => {
@@ -143,5 +143,55 @@ describe("PlanMyWeekClient Save settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(patchConfig).toHaveBeenCalled());
     expect(patchConfig.mock.calls[0][1]).toMatchObject({ images_enabled: true });
+  });
+
+  it("names the steppers by platform, at 44px, with the value announced", async () => {
+    renderClient();
+    await waitForConfigLoaded();
+    const fewer = screen.getByRole("button", { name: "Fewer LinkedIn posts" });
+    const more = screen.getByRole("button", { name: "More LinkedIn posts" });
+    expect(fewer.className).toContain("size-11");
+    expect(more.className).toContain("size-11");
+    // The value sits between the two named buttons and is announced politely.
+    const value = more.previousElementSibling as HTMLElement;
+    expect(value).toHaveAttribute("aria-live", "polite");
+    expect(value).not.toHaveAttribute("role");
+    expect(value).toHaveTextContent("2 LinkedIn posts");
+    fireEvent.click(more);
+    expect(value).toHaveTextContent("3 LinkedIn posts");
+    expect(screen.queryByRole("button", { name: "Decrease" })).not.toBeInTheDocument();
+  });
+
+  it("gives the toggles a 44px hit area and the chevron its expanded state", async () => {
+    renderClient();
+    await waitForConfigLoaded();
+    expect(screen.getByRole("switch", { name: "LinkedIn" }).className).toContain("min-h-[44px]");
+    const chevron = screen.getByRole("button", { name: "Plan settings" });
+    expect(chevron).toHaveAttribute("aria-expanded", "true");
+    const panel = document.getElementById(chevron.getAttribute("aria-controls")!);
+    expect(panel).not.toBeNull();
+    fireEvent.click(chevron);
+    expect(chevron).toHaveAttribute("aria-expanded", "false");
+    expect(panel).toHaveAttribute("hidden");
+  });
+
+  it("uses the Plan My Week names", async () => {
+    renderClient();
+    expect(screen.getByRole("heading", { level: 1, name: "Plan My Week" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to plans" })).toBeInTheDocument();
+  });
+
+  it("turns X off when it is not connected, and saves 0 X posts", async () => {
+    stored.config = { ...stored.config, twitter_count: 3 };
+    renderClient();
+    await waitForConfigLoaded();
+    const x = screen.getByRole("switch", { name: "X / Twitter" });
+    expect(x).toHaveAttribute("aria-checked", "false");
+    expect(x).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "More X posts" })).not.toBeInTheDocument();
+    patchConfig.mockResolvedValue({ roadmap_config: {} });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(patchConfig).toHaveBeenCalled());
+    expect(patchConfig.mock.calls[0][1]).toMatchObject({ twitter_count: 0, linkedin_count: 2 });
   });
 });

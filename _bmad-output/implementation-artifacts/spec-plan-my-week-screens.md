@@ -2,7 +2,8 @@
 title: 'Plan My Week: screens that fit and explain'
 type: 'feature'
 created: '2026-12-02'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'db4d9e40a1db654a79a98368650c52285f8b595b'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md']
 ---
@@ -114,26 +115,26 @@ context: ['{project-root}/_bmad-output/project-context.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/routers/campaigns.py`
+- [x] `backend/app/routers/campaigns.py`
   - Add `POST /campaigns/{id}/restore`: owner only; `rejected` to `pending_approval`; clear `rejection_reason`.
   - 409 `PLAN_NOT_EDITABLE` when its roadmap is not `ready`. 400 when the post is not rejected.
   - Reject also gets 409 `PLAN_NOT_EDITABLE` for a plan post whose roadmap is not ready.
-- [ ] `backend/app/routers/roadmaps.py`, `frontend/lib/types.ts`, `lib/api.ts` -- add `image_alt` to the summary, plus `campaignsApi.restore` and `reject`.
-- [ ] `Toast.tsx`, `useUIStore.ts`
+- [x] `backend/app/routers/roadmaps.py`, `frontend/lib/types.ts`, `lib/api.ts` -- add `image_alt` to the summary, plus `campaignsApi.restore` and `reject`.
+- [x] `Toast.tsx`, `useUIStore.ts`
   - Optional `action {label, onClick}` and `duration`; `addToast` returns the id; `removeToast` is exported.
   - Pause on hover and focus.
   - `role="status"` except for errors; 44 px close button labelled "Dismiss".
-- [ ] `RoadmapReviewClient.tsx` -- progress lines from the config with real per-lane counts, using lucide `Check` and `Loader2`. Remove and Undo through the API; new copy.
-- [ ] `WeekGrid.tsx`
+- [x] `RoadmapReviewClient.tsx` -- progress lines from the config with real per-lane counts, using lucide `Check` and `Loader2`. Remove and Undo through the API; new copy.
+- [x] `WeekGrid.tsx`
   - One row per local date. The week's 7 days always show, plus later dated rows, then "Not scheduled", then "Removed (N)" with Restore.
   - Drop the accordion and the scroller.
-- [ ] `PostCard.tsx` -- Remove only when allowed; Removed badge; alt text `image_alt`, or "Image for the {platform} post".
-- [ ] `StickyApproveFooter.tsx` -- the summary and the scheduled lines from the matrix; count only waiting posts that have a time; send an empty exclusion list.
-- [ ] `PlanMyWeekClient.tsx`, `PostEditPanel.tsx`, `RoadmapListClient.tsx`
+- [x] `PostCard.tsx` -- Remove only when allowed; Removed badge; alt text `image_alt`, or "Image for the {platform} post".
+- [x] `StickyApproveFooter.tsx` -- the summary and the scheduled lines from the matrix; count only waiting posts that have a time; send an empty exclusion list.
+- [x] `PlanMyWeekClient.tsx`, `PostEditPanel.tsx`, `RoadmapListClient.tsx`
   - Steppers 44 px, labelled "Fewer {platform} posts" and "More {platform} posts", with the value in a `role="status"`.
   - Chevron `aria-expanded` and `aria-controls`; Toggle hit area 44 px.
   - Alert roles; new copy.
-- [ ] Tests:
+- [x] Tests:
   - Backend: restore and reject guards.
   - Frontend: Toast action and pause; each matrix row; grid rows at 375 and 1280 px (no `scrollWidth` above `clientWidth` on the root); stepper names.
 
@@ -167,3 +168,50 @@ context: ['{project-root}/_bmad-output/project-context.md']
   - Remove, Undo, reload; Restore from "Removed".
   - Check the summary and keyboard focus.
   - Delete the scratch user afterwards.
+
+## Suggested Review Order
+
+**Remove and restore on the server**
+
+- Entry point: the new restore endpoint and the plan-status refusal it shares with reject.
+  [`campaigns.py:723`](../../backend/app/routers/campaigns.py#L723)
+- Reject locks the plan row before checking that it is still ready.
+  [`campaigns.py:653`](../../backend/app/routers/campaigns.py#L653)
+- One refusal shape, with the plan status so the page can pick its copy.
+  [`campaigns.py:607`](../../backend/app/routers/campaigns.py#L607)
+- The plan summary now carries `image_alt`, `schedulable` and `client_id`.
+  [`roadmaps.py:113`](../../backend/app/routers/roadmaps.py#L113)
+
+**The review page**
+
+- Progress lines built from the plan settings and real per-lane counts.
+  [`RoadmapReviewClient.tsx:75`](../../frontend/components/roadmap/RoadmapReviewClient.tsx#L75)
+- Remove, the Undo toast and where focus goes afterwards.
+  [`RoadmapReviewClient.tsx:270`](../../frontend/components/roadmap/RoadmapReviewClient.tsx#L270)
+- Undo and Restore, with focus back on the card after the refetch.
+  [`RoadmapReviewClient.tsx:244`](../../frontend/components/roadmap/RoadmapReviewClient.tsx#L244)
+
+**Layout and copy**
+
+- Date labels, times and grouping shared by the grid and the footer.
+  [`planDates.ts:8`](../../frontend/components/roadmap/planDates.ts#L8)
+- One row per day, then later dates, "Not scheduled" and "Removed (N)".
+  [`WeekGrid.tsx:150`](../../frontend/components/roadmap/WeekGrid.tsx#L150)
+- Summary and button counted from schedulable posts only.
+  [`StickyApproveFooter.tsx:75`](../../frontend/components/roadmap/StickyApproveFooter.tsx#L75)
+- Remove shown only when allowed, and whether it came from a keyboard.
+  [`PostCard.tsx:346`](../../frontend/components/roadmap/PostCard.tsx#L346)
+
+**Toasts**
+
+- Separate alert and status regions, the pause on hover or focus, and the action button.
+  [`Toast.tsx:29`](../../frontend/components/ui/Toast.tsx#L29)
+
+**Tests**
+
+- Restore and reject guards.
+  [`test_campaigns_router.py:2229`](../../backend/tests/test_campaigns_router.py#L2229)
+- Toast action and pause.
+  [`Toast.test.tsx`](../../frontend/__tests__/components/ui/Toast.test.tsx)
+- Day rows and groups.
+  [`WeekGrid.test.tsx`](../../frontend/__tests__/components/roadmap/WeekGrid.test.tsx)

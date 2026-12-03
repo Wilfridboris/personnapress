@@ -110,13 +110,17 @@ class CampaignSummary(BaseModel):
     instagram_caption: Optional[str] = None
     blog_title: Optional[str] = None
     image_url: Optional[str] = None
+    image_alt: Optional[str] = None
     status: str
     scheduled_for: Optional[datetime] = None
     angle: Optional[str] = None
+    # Approve would schedule this post now (a waiting post of a ready plan).
+    schedulable: bool = False
 
 
 class RoadmapStatusResponse(BaseModel):
     id: uuid.UUID
+    client_id: uuid.UUID
     status: str
     error_message: Optional[str] = None
     generate_images: bool
@@ -401,15 +405,18 @@ async def get_roadmap_status(
             instagram_caption=c.instagram_caption,
             blog_title=_blog_title(c),
             image_url=c.image_url,
+            image_alt=c.image_alt,
             status=_status_value(c.status),
             scheduled_for=_scheduled_for(c),
             angle=c.angle,
+            schedulable=c.id in waiting,
         )
         for c in campaigns
     ]
 
     return RoadmapStatusResponse(
         id=roadmap.id,
+        client_id=roadmap.client_id,
         status=roadmap.status.value if isinstance(roadmap.status, RoadmapStatus) else str(roadmap.status),
         error_message=roadmap.error_message,
         generate_images=roadmap.generate_images,

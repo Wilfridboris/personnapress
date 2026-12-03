@@ -30,7 +30,7 @@ from app.db.repositories.campaign_posts import (
     set_post_format,
 )
 from app.db.repositories.media_items import ensure_media_item_for_url, get_media_items_by_ids
-from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job, PostFormat
+from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job, PostFormat, Roadmap, RoadmapStatus, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.schemas.content_schemas import validate_content
 from app.schemas.campaign import (
@@ -600,6 +600,18 @@ async def regenerate_campaign_image(
 
 
 _INVALID_TRANSITION = {"error": {"code": "INVALID_STATUS_TRANSITION", "message": "Campaign can only be approved from pending_approval status.", "detail": {}}}
+_INVALID_RESTORE = {"error": {"code": "INVALID_STATUS_TRANSITION", "message": "Only a removed post can be restored.", "detail": {}}}
+_INVALID_RESTORE_NOT_PLAN = {"error": {"code": "INVALID_STATUS_TRANSITION", "message": "Only a post of a plan can be restored.", "detail": {}}}
+
+
+def _plan_not_editable(roadmap_status: str) -> dict:
+    """409 detail for a plan post that can no longer be removed or restored."""
+    message = (
+        "This plan is already scheduled."
+        if roadmap_status == RoadmapStatus.approved.value
+        else "This plan is not ready yet."
+    )
+    return {"error": {"code": "PLAN_NOT_EDITABLE", "message": message, "detail": {"plan_status": roadmap_status}}}
 
 
 @router.post("/{campaign_id}/approve", response_model=ApproveResponse)
@@ -657,6 +669,8 @@ async def reject_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
+    await _refuse_if_plan_not_editable(db, campaign)
+
     if campaign.status != "pending_approval":
         raise HTTPException(
             status_code=400,
@@ -664,6 +678,7 @@ async def reject_campaign(
         )
 
     campaign.status = "rejected"
+    campaign.updated_at = utcnow()
     stripped_reason = body.reason.strip() if body.reason else None
     campaign.rejection_reason = stripped_reason if stripped_reason else None
 
@@ -672,6 +687,74 @@ async def reject_campaign(
     await db.refresh(campaign)
 
     return RejectResponse(id=campaign.id, status=campaign.status, rejection_reason=campaign.rejection_reason)
+
+
+class RestoreResponse(BaseModel):
+    id: uuid.UUID
+    status: str
+
+
+async def _refuse_if_plan_not_editable(db: AsyncSession, campaign: Campaign) -> None:
+    """A Plan My Week post can only be removed or restored while its plan is
+    ready: once the plan is scheduled (or still generating) its posts are fixed.
+
+    The plan row is locked until the caller commits, so a concurrent approve
+    (a conditional UPDATE of the same row) waits and then sees the new post
+    status. A post whose plan row is gone is treated as a plain post.
+    """
+    if campaign.roadmap_id is None:
+        return
+    roadmap = (
+        await db.execute(
+            select(Roadmap)
+            .where(Roadmap.id == campaign.roadmap_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().first()
+    if roadmap is None:
+        return
+    status = roadmap.status.value if hasattr(roadmap.status, "value") else str(roadmap.status)
+    if status != RoadmapStatus.ready.value:
+        raise HTTPException(status_code=409, detail=_plan_not_editable(status))
+
+
+@router.post("/{campaign_id}/restore", response_model=RestoreResponse)
+async def restore_campaign(
+    campaign_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> RestoreResponse:
+    """Undo a reject: the post goes back to pending approval (Plan My Week)."""
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+
+    campaign = await get_campaign(db, campaign_id)
+    if not campaign:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    client = await get_client(db, campaign.client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    if campaign.roadmap_id is None:
+        raise HTTPException(status_code=400, detail=_INVALID_RESTORE_NOT_PLAN)
+
+    await _refuse_if_plan_not_editable(db, campaign)
+
+    if campaign.status != "rejected":
+        raise HTTPException(status_code=400, detail=_INVALID_RESTORE)
+
+    campaign.status = "pending_approval"
+    campaign.rejection_reason = None
+    campaign.updated_at = utcnow()
+    db.add(campaign)
+    await db.commit()
+    await db.refresh(campaign)
+
+    return RestoreResponse(id=campaign.id, status=campaign.status)
 
 
 @router.post("/{campaign_id}/regenerate", response_model=CampaignCreateResponse, status_code=202)

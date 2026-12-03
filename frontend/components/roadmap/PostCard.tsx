@@ -11,6 +11,7 @@ import { useClientStore } from "@/lib/stores/useClientStore";
 import { cn } from "@/lib/utils";
 import { getAngleLabel } from "@/lib/angles";
 import { asUtcDate } from "@/lib/utcDate";
+import { postDescriptor } from "./planDates";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -47,13 +48,24 @@ function formatScheduledTime(scheduledFor: string | null): string {
   });
 }
 
+/** The alt text of a post image: the stored one, or a plain description. */
+export function postImageAlt(campaign: RoadmapCampaignSummary): string {
+  const stored = campaign.image_alt?.trim();
+  return stored || `Image for the ${getPlatformInfo(campaign).label} post`;
+}
+
 interface PostCardProps {
   campaign: RoadmapCampaignSummary;
   scheduledFor: string | null;
-  isRemoved: boolean;
-  /** Omitted when the post can no longer be removed (an approved plan). */
-  onRemove?: () => void;
-  onUndo: () => void;
+  /**
+   * Given only when the post can be removed (waiting, on a ready plan).
+   * `fromKeyboard` is true when Remove was pressed with a key, not clicked.
+   */
+  onRemove?: (fromKeyboard: boolean) => void;
+  /** Given only when a removed post can be restored (a ready plan). */
+  onRestore?: () => void;
+  /** A remove or restore of this post is in flight. */
+  pending?: "removing" | "restoring" | null;
   onEdit: () => void;
   onUpdate: (updates: Partial<RoadmapCampaignSummary>) => void;
 }
@@ -61,12 +73,13 @@ interface PostCardProps {
 export function PostCard({
   campaign,
   scheduledFor,
-  isRemoved,
   onRemove,
-  onUndo,
+  onRestore,
+  pending = null,
   onEdit,
   onUpdate,
 }: PostCardProps) {
+  const isRemoved = campaign.status === "rejected";
   const { activeClientId } = useClientStore();
   const [pendingPreview, setPendingPreview] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -76,6 +89,9 @@ export function PostCard({
   const { label: platformLabel, postText, platformKey } = getPlatformInfo(campaign);
   const timeLabel = formatScheduledTime(scheduledFor);
   const angleLabel = getAngleLabel(campaign.angle);
+  const imageAlt = postImageAlt(campaign);
+  // ", Tue 8 Dec 9:00 AM" or ": Three lessons from..." so names tell posts apart.
+  const descriptor = postDescriptor(campaign, postText);
 
   // Instagram cannot publish without an image. Flag Instagram cards missing one
   // so the user can add an image before the post is scheduled.
@@ -110,7 +126,8 @@ export function PostCard({
         activeClientId,
         file
       );
-      onUpdate({ image_url });
+      // The upload replaces the image: the old (generated) alt no longer fits.
+      onUpdate({ image_url, image_alt: null });
     } catch (err: unknown) {
       setUploadError(err instanceof APIError ? err.message : "Image upload failed.");
     } finally {
@@ -123,13 +140,18 @@ export function PostCard({
 
   return (
     <div
+      data-card-id={campaign.id}
+      tabIndex={-1}
+      aria-label={`${platformLabel} post${descriptor}`}
+      role="group"
       className={cn(
         "bg-white border border-[#E5E5E5] p-3 flex flex-col gap-2",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink",
         "hover:shadow-[4px_4px_0px_#111111] transition-shadow duration-150",
         isRemoved && "opacity-50"
       )}
     >
-        {/* Platform chip + status badge — inline row, no absolute positioning */}
+        {/* Platform chip and status badge: one inline row */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <PlatformIcon platform={platformKey} className="size-3.5 text-graphite shrink-0" color="mono" aria-hidden="true" />
@@ -144,7 +166,7 @@ export function PostCard({
           </div>
           {isRemoved ? (
             <span className="font-body text-xs text-graphite uppercase tracking-[0.08em] bg-[#E5E5E5] px-2 py-0.5 shrink-0">
-              REMOVED
+              Removed
             </span>
           ) : campaign.status === "published" ? (
             <span className="font-body text-xs uppercase tracking-[0.08em] bg-success-muted text-success px-2 py-0.5 shrink-0">
@@ -190,7 +212,7 @@ export function PostCard({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isUploading}
-              aria-label="Replace image"
+              aria-label={`Replace the image of the ${platformLabel} post`}
               className={cn(
                 "group relative block h-20 w-full overflow-hidden border border-[#E5E5E5]",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1",
@@ -201,13 +223,13 @@ export function PostCard({
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={displayedImage}
-                  alt=""
+                  alt={imageAlt}
                   className="size-full object-cover"
                 />
               ) : (
                 <Image
                   src={displayedImage}
-                  alt=""
+                  alt={imageAlt}
                   width={240}
                   height={80}
                   className="size-full object-cover"
@@ -237,7 +259,7 @@ export function PostCard({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isUploading}
-              aria-label="Upload your own image"
+              aria-label={`Add your own image to the ${platformLabel} post`}
               className={cn(
                 "group relative flex h-20 w-full items-center justify-center",
                 "border border-dashed border-[#E5E5E5] bg-white",
@@ -259,7 +281,7 @@ export function PostCard({
             {campaign.image_url ? (
               <Image
                 src={campaign.image_url}
-                alt=""
+                alt={imageAlt}
                 width={240}
                 height={80}
                 className="size-full object-cover"
@@ -294,17 +316,22 @@ export function PostCard({
 
         {/* Action row */}
         {isRemoved ? (
-          <div className="flex gap-2 mt-1">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={onUndo}
-              className="text-xs px-3 py-1.5 min-h-[44px]"
-              aria-label="Undo removal"
-            >
-              Undo
-            </Button>
-          </div>
+          onRestore && (
+            <div className="flex gap-2 mt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                data-action="restore"
+                onClick={onRestore}
+                disabled={pending === "restoring"}
+                aria-busy={pending === "restoring" || undefined}
+                className="text-xs px-3 py-1.5 min-h-[44px]"
+                aria-label={`Restore ${platformLabel} post${descriptor}`}
+              >
+                {pending === "restoring" ? "Restoring..." : "Restore"}
+              </Button>
+            </div>
+          )
         ) : (
           <div className="flex flex-wrap gap-2 mt-1 items-center">
             <Button
@@ -320,11 +347,14 @@ export function PostCard({
               <Button
                 type="button"
                 variant="secondary"
-                onClick={onRemove}
+                data-action="remove"
+                onClick={(e) => onRemove(e.detail === 0)}
+                disabled={pending === "removing"}
+                aria-busy={pending === "removing" || undefined}
                 className="text-xs px-3 py-1.5 min-h-[44px]"
-                aria-label={`Remove ${platformLabel} post`}
+                aria-label={`Remove ${platformLabel} post${descriptor}`}
               >
-                Remove
+                {pending === "removing" ? "Removing..." : "Remove"}
               </Button>
             )}
             <Link

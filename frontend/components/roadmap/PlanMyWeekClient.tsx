@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronUp, Minus, Plus } from "lucide-react";
 import Link from "next/link";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
@@ -66,10 +66,11 @@ function Toggle({
     <label
       htmlFor={id}
       className={cn(
-        "flex items-center gap-3 select-none",
+        "flex items-center gap-1 min-h-[44px] select-none",
         disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"
       )}
     >
+      {/* A 44px hit area around the 20px track. */}
       <button
         type="button"
         id={id}
@@ -78,29 +79,43 @@ function Toggle({
         disabled={disabled}
         onClick={() => { if (!disabled) onChange(!checked); }}
         className={cn(
-          "relative inline-flex h-5 w-9 shrink-0 items-center border border-[#111111] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]",
-          "disabled:cursor-not-allowed",
-          checked ? "bg-[#111111]" : "bg-white"
+          "group inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center focus-visible:outline-none",
+          "disabled:cursor-not-allowed"
         )}
       >
         <span
           className={cn(
-            "inline-block h-3 w-3 transform transition-transform border border-[#111111]",
-            checked ? "translate-x-[18px] bg-white" : "translate-x-1 bg-[#111111]"
+            "relative inline-flex h-5 w-9 items-center border border-[#111111] transition-colors motion-reduce:transition-none",
+            "group-focus-visible:ring-2 group-focus-visible:ring-[#111111] group-focus-visible:ring-offset-1",
+            checked ? "bg-[#111111]" : "bg-white"
           )}
-        />
+          aria-hidden="true"
+        >
+          <span
+            className={cn(
+              "inline-block h-3 w-3 transform transition-transform motion-reduce:transition-none border border-[#111111]",
+              checked ? "translate-x-[18px] bg-white" : "translate-x-1 bg-[#111111]"
+            )}
+          />
+        </span>
       </button>
       <span className="font-body text-sm text-ink">{label}</span>
     </label>
   );
 }
 
+const STEPPER_BUTTON_CLASSES =
+  "size-11 flex items-center justify-center border border-[#111111] text-ink disabled:opacity-40 hover:bg-[#FFF1B8] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1";
+
 function Spinner({
+  platform,
   value,
   onChange,
   min,
   max,
 }: {
+  /** Names the buttons and the value: "Fewer LinkedIn posts". */
+  platform: string;
   value: number;
   onChange: (v: number) => void;
   min: number;
@@ -110,22 +125,25 @@ function Spinner({
     <div className="flex items-center gap-2">
       <button
         type="button"
-        aria-label="Decrease"
+        aria-label={`Fewer ${platform} posts`}
         disabled={value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
-        className="w-7 h-7 flex items-center justify-center border border-[#111111] text-ink disabled:opacity-40 hover:bg-[#FFF1B8] transition-colors"
+        className={STEPPER_BUTTON_CLASSES}
       >
-        <span className="font-mono text-sm leading-none">-</span>
+        <Minus className="size-4" aria-hidden="true" />
       </button>
-      <span className="font-mono text-sm text-ink w-4 text-center">{value}</span>
+      <span className="font-mono text-sm text-ink min-w-[2ch] text-center" aria-live="polite">
+        {value}
+        <span className="sr-only"> {platform} post{value === 1 ? "" : "s"}</span>
+      </span>
       <button
         type="button"
-        aria-label="Increase"
+        aria-label={`More ${platform} posts`}
         disabled={value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
-        className="w-7 h-7 flex items-center justify-center border border-[#111111] text-ink disabled:opacity-40 hover:bg-[#FFF1B8] transition-colors"
+        className={STEPPER_BUTTON_CLASSES}
       >
-        <span className="font-mono text-sm leading-none">+</span>
+        <Plus className="size-4" aria-hidden="true" />
       </button>
     </div>
   );
@@ -137,10 +155,11 @@ export function PlanMyWeekClient() {
   const { activeClientId } = useClientStore();
 
   const [panelOpen, setPanelOpen] = useState(true);
+  const panelId = useId();
   const [saveState, setSaveState] = useState<SaveState>("idle");
   // The client a save belongs to: a result that lands after a switch is dropped.
   const activeClientRef = useRef(activeClientId);
-  const [config, setConfig] = useState<PlanConfig>(DEFAULT_CONFIG);
+  const [storedConfig, setConfig] = useState<PlanConfig>(DEFAULT_CONFIG);
   const configPopulated = useRef(false);
 
   const [brainDump, setBrainDump] = useState("");
@@ -172,19 +191,14 @@ export function PlanMyWeekClient() {
   const hasFacebook = connectionsData ? connectedPlatforms.has("facebook_page") : true;
   const hasInstagram = connectionsData ? connectedPlatforms.has("instagram") : true;
 
-  useEffect(() => {
-    if (!connectionsData) return;
-    const connected = new Set(
-      connectionsData.items.filter((c) => c.connected).map((c) => c.platform)
-    );
-    setConfig((prev) => ({
-      ...prev,
-      linkedinOn: prev.linkedinOn && connected.has("linkedin"),
-      twitterOn: prev.twitterOn && connected.has("x"),
-      facebookOn: prev.facebookOn && connected.has("facebook_page"),
-      instagramOn: prev.instagramOn && connected.has("instagram"),
-    }));
-  }, [connectionsData]);
+  // A platform that is not connected is off, whatever the stored setting says.
+  const config: PlanConfig = {
+    ...storedConfig,
+    linkedinOn: storedConfig.linkedinOn && hasLinkedIn,
+    twitterOn: storedConfig.twitterOn && hasTwitter,
+    facebookOn: storedConfig.facebookOn && hasFacebook,
+    instagramOn: storedConfig.instagramOn && hasInstagram,
+  };
 
   useEffect(() => {
     configPopulated.current = false;
@@ -298,6 +312,8 @@ export function PlanMyWeekClient() {
         ...counts,
         generate_images: images_enabled && !imageQuotaLocked,
       });
+      // The plan reads its lanes from this config: keep the cached copy fresh.
+      void queryClient.invalidateQueries({ queryKey: ["client", activeClientId] });
       router.push(`/roadmap/${roadmap_id}/review`);
     } catch (err: unknown) {
       setError(
@@ -338,24 +354,21 @@ export function PlanMyWeekClient() {
     <div className="max-w-2xl mx-auto">
       <Link
         href="/roadmap"
-        className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10"
+        className="inline-flex items-center gap-2 min-h-[44px] text-sm text-graphite hover:text-ink transition-colors font-mono mb-6"
       >
         <ArrowLeft className="size-4" aria-hidden="true" />
-        Back to Roadmap
+        Back to plans
       </Link>
       <header className="mb-8">
-        <p className="font-body text-xs text-graphite uppercase tracking-[0.08em] mb-1">
-          Week Planning
-        </p>
         <h1 className="font-display text-3xl font-bold text-ink">
-          Plan My Week with Content
+          Plan My Week
         </h1>
       </header>
 
       {roadmapLimitHit && (
-        <div className="mb-6 border border-danger px-4 py-3">
+        <div className="mb-6 border border-danger px-4 py-3" role="alert">
           <p className="font-body text-sm text-danger">
-            You have reached your roadmap limit for this billing cycle.{" "}
+            You have used all your Plan My Week plans for this billing cycle.{" "}
             <Link href="/pricing" className="underline">
               Upgrade your plan
             </Link>
@@ -365,7 +378,7 @@ export function PlanMyWeekClient() {
 
       {/* Settings panel */}
       <div className="mb-6 bg-white border border-[#E5E5E5]">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E5E5E5]">
+        <div className="flex items-center justify-between px-4 py-1 border-b border-[#E5E5E5]">
           <p className="font-body text-xs text-graphite uppercase tracking-[0.08em]">
             This week&apos;s plan
           </p>
@@ -379,16 +392,18 @@ export function PlanMyWeekClient() {
               <button
                 type="button"
                 onClick={() => togglePanel(true)}
-                className="font-body text-xs text-graphite underline hover:text-ink transition-colors"
+                className="inline-flex items-center min-h-[44px] font-body text-xs text-graphite underline hover:text-ink transition-colors"
               >
                 Change plan
               </button>
             )}
             <button
               type="button"
-              aria-label={panelOpen ? "Collapse settings" : "Expand settings"}
+              aria-label="Plan settings"
+              aria-expanded={panelOpen}
+              aria-controls={panelId}
               onClick={() => togglePanel(!panelOpen)}
-              className="text-graphite hover:text-ink transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] -mr-3 text-graphite hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
             >
               {panelOpen ? (
                 <ChevronUp className="w-4 h-4" aria-hidden="true" />
@@ -399,7 +414,7 @@ export function PlanMyWeekClient() {
           </div>
         </div>
 
-        {panelOpen && (
+        <div id={panelId} hidden={!panelOpen}>
           <div className="px-4 py-4 space-y-4">
             {/* LinkedIn */}
             <div className="space-y-1">
@@ -411,8 +426,9 @@ export function PlanMyWeekClient() {
                   onChange={(v) => updateConfig({ linkedinOn: v })}
                   disabled={!hasLinkedIn}
                 />
-                {config.linkedinOn && hasLinkedIn && (
+                {config.linkedinOn && (
                   <Spinner
+                    platform="LinkedIn"
                     value={config.linkedinCount}
                     onChange={(v) => updateConfig({ linkedinCount: v })}
                     min={1}
@@ -440,8 +456,9 @@ export function PlanMyWeekClient() {
                   onChange={(v) => updateConfig({ twitterOn: v })}
                   disabled={!hasTwitter}
                 />
-                {config.twitterOn && hasTwitter && (
+                {config.twitterOn && (
                   <Spinner
+                    platform="X"
                     value={config.twitterCount}
                     onChange={(v) => updateConfig({ twitterCount: v })}
                     min={1}
@@ -469,8 +486,9 @@ export function PlanMyWeekClient() {
                   onChange={(v) => updateConfig({ facebookOn: v })}
                   disabled={!hasFacebook}
                 />
-                {config.facebookOn && hasFacebook && (
+                {config.facebookOn && (
                   <Spinner
+                    platform="Facebook"
                     value={config.facebookCount}
                     onChange={(v) => updateConfig({ facebookCount: v })}
                     min={1}
@@ -498,8 +516,9 @@ export function PlanMyWeekClient() {
                   onChange={(v) => updateConfig({ instagramOn: v })}
                   disabled={!hasInstagram}
                 />
-                {config.instagramOn && hasInstagram && (
+                {config.instagramOn && (
                   <Spinner
+                    platform="Instagram"
                     value={config.instagramCount}
                     onChange={(v) => updateConfig({ instagramCount: v })}
                     min={1}
@@ -567,7 +586,7 @@ export function PlanMyWeekClient() {
 
             {/* Instagram publish-safety warning */}
             {instagramImageShortfall && (
-              <div className="bg-[#FFF1B8] border border-[#111111] px-3 py-2">
+              <div className="bg-[#FFF1B8] border border-[#111111] px-3 py-2" role="status">
                 <p className="font-body text-xs text-ink">
                   Instagram posts need an image to publish. Turn on Generate images or they will be skipped.
                 </p>
@@ -591,7 +610,7 @@ export function PlanMyWeekClient() {
               )}
             </div>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Brain dump */}
@@ -625,7 +644,7 @@ export function PlanMyWeekClient() {
       </div>
 
       {error && (
-        <div className="mb-4 border border-danger/20 bg-danger/5 px-4 py-3">
+        <div className="mb-4 border border-danger/20 bg-danger/5 px-4 py-3" role="alert">
           <p className="font-body text-sm text-danger">{error}</p>
         </div>
       )}
