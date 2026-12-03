@@ -104,6 +104,9 @@ function renderEditors(overrides?: Partial<React.ComponentProps<typeof SocialPos
 describe("SocialPostEditors", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps a persistent mockResolvedValue from an earlier test;
+    // reset the post-formats default so it cannot leak between tests.
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [] } as never);
     // JSDOM does not implement CSS.supports — stub it to return false so JS fallback runs
     Object.defineProperty(globalThis, "CSS", {
       value: { supports: vi.fn().mockReturnValue(false) },
@@ -310,13 +313,30 @@ describe("SocialPostEditors", () => {
     expect(textarea).toHaveValue("");
   });
 
-  it("shows the Instagram Feed warning when the Campaign has no featured image", () => {
+  it("shows the Instagram Feed warning when the Campaign has no featured image", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        { platform: "instagram", post_format: "feed", available_formats: ["feed"], locked: false, media_refs: [] },
+      ],
+    } as never);
     renderEditors({ hasFeaturedImage: false, metaContext: { instagram: true } });
-    expect(screen.getByText(/needs a featured image/i)).toBeInTheDocument();
+    expect(await screen.findByText(/needs a featured image/i)).toBeInTheDocument();
   });
 
-  it("does not warn when the Campaign has a featured image but no preview imageUrl (review item 11)", () => {
+  it("does not warn when the Campaign has a featured image but no preview imageUrl (review item 11)", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
+      posts: [
+        {
+          platform: "instagram",
+          post_format: "feed",
+          available_formats: ["feed", "carousel"],
+          locked: false,
+          media_refs: [],
+        },
+      ],
+    } as never);
     renderEditors({ imageUrl: null, hasFeaturedImage: true, metaContext: { instagram: true } });
+    await screen.findByRole("radiogroup", { name: "Post format for instagram" });
     expect(screen.queryByText(/needs a featured image/i)).not.toBeInTheDocument();
   });
 
@@ -762,6 +782,40 @@ describe("SocialPostEditors", () => {
       expect(within(li).getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
       const x = screen.getByRole("radiogroup", { name: "Post format for x" });
       expect(within(x).getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
+    });
+
+    it("disables a leg's format choice while its post is publishing, and says why", async () => {
+      const states = mediaStates();
+      const posts = states.posts.map((post) =>
+        post.platform === "instagram"
+          ? { ...post, publish_activity: { phase: "uploading", in_flight: true } }
+          : post
+      );
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts } as never);
+      renderEditors({ metaContext: { instagram: true } });
+
+      const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+      const carousel = within(ig).getByRole("radio", { name: "Carousel" });
+      expect(carousel).toBeDisabled();
+      fireEvent.click(carousel);
+      expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
+      expect(screen.getByText("Format can't change while this post is publishing.")).toBeInTheDocument();
+      // Other legs stay choosable.
+      const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
+      expect(within(li).getByRole("radio", { name: "Multi-image" })).toBeEnabled();
+    });
+
+    it("hides the Instagram Feed image notice until the format is known", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockReturnValueOnce(new Promise(() => {}) as never);
+      renderEditors({ metaContext: { instagram: true }, hasFeaturedImage: false });
+      expect(screen.getByLabelText("Instagram caption content")).toBeInTheDocument();
+      expect(screen.queryByText(/An Instagram Feed post needs a featured image/)).toBeNull();
+    });
+
+    it("still shows the Instagram Feed image notice when the formats request fails", async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockRejectedValueOnce(new Error("boom"));
+      renderEditors({ metaContext: { instagram: true }, hasFeaturedImage: false });
+      expect(await screen.findByText(/An Instagram Feed post needs a featured image/)).toBeInTheDocument();
     });
 
     it("selecting Carousel calls the format endpoint for Instagram", async () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 
 import { FormatSelector } from "@/components/campaigns/FormatSelector";
 import type { PostFormat } from "@/lib/types";
@@ -110,7 +110,7 @@ describe("FormatSelector", () => {
     expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "0");
   });
 
-  it("moves selection with arrow keys (selection follows focus), wrapping at ends", () => {
+  it("moves focus only with arrow keys, wrapping at ends, without choosing a format", () => {
     const onSelect = vi.fn();
     render(
       <FormatSelector
@@ -122,25 +122,37 @@ describe("FormatSelector", () => {
       />
     );
     const feed = screen.getByRole("radio", { name: "Feed" });
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    const thread = screen.getByRole("radio", { name: "Thread" });
+    feed.focus();
 
-    // ArrowRight -> next (poll)
+    // ArrowRight twice -> two radios on (thread)
     fireEvent.keyDown(feed, { key: "ArrowRight" });
-    expect(onSelect).toHaveBeenLastCalledWith("poll");
+    expect(poll).toHaveFocus();
+    fireEvent.keyDown(poll, { key: "ArrowRight" });
+    expect(thread).toHaveFocus();
 
-    // ArrowDown behaves like ArrowRight
-    fireEvent.keyDown(feed, { key: "ArrowDown" });
-    expect(onSelect).toHaveBeenLastCalledWith("poll");
+    // ArrowDown behaves like ArrowRight and wraps from the last to the first
+    fireEvent.keyDown(thread, { key: "ArrowDown" });
+    expect(feed).toHaveFocus();
 
-    // ArrowLeft from the first wraps to the last (thread)
+    // ArrowLeft from the first wraps to the last
     fireEvent.keyDown(feed, { key: "ArrowLeft" });
-    expect(onSelect).toHaveBeenLastCalledWith("thread");
+    expect(thread).toHaveFocus();
 
     // ArrowUp behaves like ArrowLeft
-    fireEvent.keyDown(feed, { key: "ArrowUp" });
-    expect(onSelect).toHaveBeenLastCalledWith("thread");
+    fireEvent.keyDown(thread, { key: "ArrowUp" });
+    expect(poll).toHaveFocus();
+
+    expect(onSelect).not.toHaveBeenCalled();
+    // aria-checked follows the saved value, not focus; the tab stop follows focus.
+    expect(feed).toHaveAttribute("aria-checked", "true");
+    expect(poll).toHaveAttribute("aria-checked", "false");
+    expect(poll).toHaveAttribute("tabindex", "0");
+    expect(feed).toHaveAttribute("tabindex", "-1");
   });
 
-  it("still selects on Enter and Space", () => {
+  it("chooses the focused format on Enter or Space, once per key", () => {
     const onSelect = vi.fn();
     render(
       <FormatSelector
@@ -151,35 +163,201 @@ describe("FormatSelector", () => {
         onSelect={onSelect}
       />
     );
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    feed.focus();
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
     const poll = screen.getByRole("radio", { name: "Poll" });
-    fireEvent.keyDown(poll, { key: "Enter" });
+    // The default is prevented, so the native button click does not call onSelect again.
+    expect(fireEvent.keyDown(poll, { key: "Enter" })).toBe(false);
+    expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect).toHaveBeenLastCalledWith("poll");
-    fireEvent.keyDown(poll, { key: " " });
+    expect(fireEvent.keyDown(poll, { key: " " })).toBe(false);
+    expect(onSelect).toHaveBeenCalledTimes(2);
     expect(onSelect).toHaveBeenLastCalledWith("poll");
   });
 
-  it("does not move selection with arrows when locked", () => {
+  it("puts the tab stop on the saved format when the saved value changes", () => {
+    const props = {
+      platform: "x",
+      availableFormats: ALL,
+      locked: false,
+      onSelect: vi.fn(),
+    };
+    const { rerender } = render(<FormatSelector {...props} value="feed" />);
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    feed.focus();
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("radio", { name: "Poll" }), { key: "ArrowRight" });
+    expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("tabindex", "0");
+
+    rerender(<FormatSelector {...props} value="poll" />);
+    expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("disables the choice with a hint while the post is publishing", () => {
     const onSelect = vi.fn();
     render(
       <FormatSelector
         platform="x"
         value="feed"
         availableFormats={ALL}
-        locked={true}
+        locked={false}
+        publishing={true}
         onSelect={onSelect}
       />
     );
-    fireEvent.keyDown(screen.getByRole("radio", { name: "Feed" }), { key: "ArrowRight" });
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    expect(poll).toBeDisabled();
+    fireEvent.click(poll);
+    fireEvent.keyDown(poll, { key: "Enter" });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByText("Format can't change while this post is publishing.")).toBeInTheDocument();
+    expect(screen.queryByText("Format cannot change after publishing.")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "locked", locked: true, publishing: false },
+    { name: "publishing", locked: false, publishing: true },
+  ])("does not move focus or the tab stop with arrows when $name", ({ locked, publishing }) => {
+    const onSelect = vi.fn();
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={locked}
+        publishing={publishing}
+        onSelect={onSelect}
+      />
+    );
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
+    expect(poll).not.toHaveFocus();
+    expect(feed).toHaveAttribute("tabindex", "0");
+    expect(poll).toHaveAttribute("tabindex", "-1");
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("contains no em-dashes, double-dashes, or exclamation marks in copy", () => {
+  it("puts the tab stop back on the saved format when focus leaves the group", () => {
+    render(
+      <>
+        <FormatSelector
+          platform="x"
+          value="feed"
+          availableFormats={ALL}
+          locked={false}
+          onSelect={vi.fn()}
+        />
+        <button type="button">Outside</button>
+      </>
+    );
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    feed.focus();
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
+    expect(poll).toHaveAttribute("tabindex", "0");
+
+    act(() => screen.getByRole("button", { name: "Outside" }).focus());
+    expect(feed).toHaveAttribute("tabindex", "0");
+    expect(poll).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("keeps the tab stop on the saved format when the format list changes", () => {
+    const props = { platform: "x", value: "poll" as PostFormat, locked: false, onSelect: vi.fn() };
+    const { rerender } = render(<FormatSelector {...props} availableFormats={ALL} />);
+    expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("tabindex", "0");
+
+    rerender(<FormatSelector {...props} availableFormats={["thread", "feed", "poll", "multi_image"]} />);
+    expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("gives a radio the tab stop when it is focused by click or programmatically", () => {
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    const thread = screen.getByRole("radio", { name: "Thread" });
+
+    act(() => thread.focus());
+    expect(thread).toHaveAttribute("tabindex", "0");
+    expect(feed).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.focus(poll);
+    fireEvent.click(poll);
+    expect(poll).toHaveAttribute("tabindex", "0");
+    expect(thread).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("describes the group with the keyboard instruction when enabled", () => {
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={false}
+        onSelect={vi.fn()}
+      />
+    );
+    const instruction = screen.getByText(
+      "Use the arrow keys to move between formats, then press Enter or Space to choose."
+    );
+    expect(screen.getByRole("radiogroup")).toHaveAttribute(
+      "aria-describedby",
+      expect.stringContaining(instruction.id)
+    );
+  });
+
+  it.each([
+    { name: "locked", locked: true, publishing: false, hint: "Format cannot change after publishing." },
+    {
+      name: "publishing",
+      locked: false,
+      publishing: true,
+      hint: "Format can't change while this post is publishing.",
+    },
+  ])("describes the group with the $name hint and drops the instruction", ({ locked, publishing, hint }) => {
+    render(
+      <FormatSelector
+        platform="x"
+        value="feed"
+        availableFormats={ALL}
+        locked={locked}
+        publishing={publishing}
+        onSelect={vi.fn()}
+      />
+    );
+    const hintEl = screen.getByText(hint);
+    const group = screen.getByRole("radiogroup");
+    expect(group).toHaveAttribute("aria-describedby", hintEl.id);
+    expect(group).toHaveAccessibleDescription(hint);
+    expect(
+      screen.queryByText("Use the arrow keys to move between formats, then press Enter or Space to choose.")
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { locked: true, publishing: false },
+    { locked: false, publishing: true },
+  ])("contains no em-dashes, double-dashes, or exclamation marks in copy (%o)", ({ locked, publishing }) => {
     const { container } = render(
       <FormatSelector
         platform="x"
         value="feed"
         availableFormats={ALL}
-        locked={true}
+        locked={locked}
+        publishing={publishing}
         onSelect={vi.fn()}
       />
     );

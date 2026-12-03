@@ -250,7 +250,7 @@ export function ImagePanel({
         <Button
           variant="secondary"
           onClick={() => fileInputRef.current?.click()}
-          disabled={isUploading || isAtLimit || isRegenerating}
+          disabled={isUploading || isRegenerating}
           aria-busy={isUploading}
           className="w-full font-mono"
         >

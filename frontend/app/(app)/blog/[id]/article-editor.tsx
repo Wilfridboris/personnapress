@@ -454,7 +454,11 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
               )}
             >
               {isUploadingFeatured && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-              {isUploadingFeatured ? "Uploading..." : "Replace"}
+              {isUploadingFeatured
+                ? "Uploading..."
+                : article.featured_image_url
+                  ? "Replace"
+                  : "Upload image"}
             </button>
           </div>
 

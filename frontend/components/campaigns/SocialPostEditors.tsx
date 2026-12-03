@@ -506,6 +506,7 @@ export const SocialPostEditors = forwardRef<
               availableFormats={xFormatState.available_formats}
               publishableFormats={xFormatState.publishable_formats}
               locked={xFormatState.locked}
+              publishing={xFormatState.publish_activity?.in_flight === true}
               disabled={setPostFormatMutation.isPending}
               onSelect={(format) => handleSelectFormat("x", format)}
             />
@@ -635,6 +636,7 @@ export const SocialPostEditors = forwardRef<
               availableFormats={linkedinFormatState.available_formats}
               publishableFormats={linkedinFormatState.publishable_formats}
               locked={linkedinFormatState.locked}
+              publishing={linkedinFormatState.publish_activity?.in_flight === true}
               disabled={setPostFormatMutation.isPending}
               onSelect={(format) => handleSelectFormat("linkedin", format)}
             />
@@ -760,6 +762,7 @@ export const SocialPostEditors = forwardRef<
               availableFormats={instagramFormatState.available_formats}
               publishableFormats={instagramFormatState.publishable_formats}
               locked={instagramFormatState.locked}
+              publishing={instagramFormatState.publish_activity?.in_flight === true}
               disabled={setPostFormatMutation.isPending}
               onSelect={(format) => handleSelectFormat("instagram", format)}
             />
@@ -790,7 +793,7 @@ export const SocialPostEditors = forwardRef<
             />
           ) : (
             <>
-              {!(hasFeaturedImage ?? !!imageUrl) && (
+              {!isFormatsLoading && !(hasFeaturedImage ?? !!imageUrl) && (
                 <p className="flex items-center gap-1 text-[10px] font-mono text-graphite -mt-1 mb-2">
                   <Info className="size-3 shrink-0" aria-hidden="true" />
                   An Instagram Feed post needs a featured image. Add one, or pick another format.
@@ -844,6 +847,7 @@ export const SocialPostEditors = forwardRef<
               availableFormats={facebookFormatState.available_formats}
               publishableFormats={facebookFormatState.publishable_formats}
               locked={facebookFormatState.locked}
+              publishing={facebookFormatState.publish_activity?.in_flight === true}
               disabled={setPostFormatMutation.isPending}
               onSelect={(format) => handleSelectFormat("facebook_page", format)}
             />
@@ -923,6 +927,7 @@ export const SocialPostEditors = forwardRef<
               availableFormats={threadsFormatState.available_formats}
               publishableFormats={threadsFormatState.publishable_formats}
               locked={threadsFormatState.locked}
+              publishing={threadsFormatState.publish_activity?.in_flight === true}
               disabled={setPostFormatMutation.isPending}
               onSelect={(format) => handleSelectFormat("threads", format)}
             />

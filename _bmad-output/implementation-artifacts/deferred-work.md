@@ -1900,3 +1900,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-timezone.md`
   summary: Snapshot the Plan My Week zone on each plan (and show it on the review screen), so a Save or a new plan from a browser in another zone cannot shift the times of a plan already in review, and an agency can see which zone a client's plan runs in.
   evidence: Review found `_plan` reads `clients.roadmap_config["timezone"]` on every preview and approve, and the last browser to create or Save sets it; the review grid labels times in the browser zone. Storing the zone per plan needs a `roadmaps` column (a migration, an ask-first item), so it was left out of this spec.
+
+- source_spec: none
+  summary: UX review section 1, misleading items 12, 13, 14, 17, 18, 20, 21 and 22 (questionnaire "Skip this step" submits, "Resend" says sent on failure, disconnect failures swallowed, Campaign list shows current connections on published rows, Calendar places by updated_at and hides items in review, three upgrade destinations, LinkedIn Company Page and Personal Account save flaws, trial banner under the shell and read out on every load).
+  evidence: Split on 2026-12-03 from the items 11 to 23 build as Story B (account, lists and connections); each is independently shippable and shares no files with Story A (Campaign page items 11, 15, 16, 19, 23), which was done first.

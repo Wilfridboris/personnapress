@@ -70,3 +70,25 @@ describe("ImagePanel -- no-image states", () => {
     expect(screen.queryByRole("link", { name: "Upgrade your plan" })).not.toBeInTheDocument();
   });
 });
+
+describe("ImagePanel -- regeneration limit", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("keeps Replace image (an upload) enabled when regenerations run out", () => {
+    render(
+      <ImagePanel
+        campaignId="campaign-123"
+        clientId="client-456"
+        imageUrl="https://example.com/image.png"
+        imageRegenCount={3}
+        jobErrorDetails={null}
+        isGenerating={false}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Replace image" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "No regenerations remaining" })).toBeDisabled();
+  });
+});
