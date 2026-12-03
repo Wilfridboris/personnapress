@@ -1862,3 +1862,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-password-reset.md`
   summary: Registration and login accept passwords up to 128 characters, but bcrypt 5.x raises on more than 72 bytes, so a long password at sign-up can 500.
   evidence: `RegisterRequest` and `LoginRequest` allow 128 characters and `requirements.txt` does not pin bcrypt (5.0.0 installed); found while reviewing the reset schema, which now caps at 72 bytes.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-account-delete.md`
+  summary: Export my data on Account (GET /account/export JSON attachment, 5 per hour, no secrets, media as links, recording audio excluded) plus the privacy portability wording pointing to Account; build straight after account delete.
+  evidence: Split at planning (spec about 2,300 tokens); Boris chose to build Delete first and Export as its own spec right after.
