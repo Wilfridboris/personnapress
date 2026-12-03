@@ -1884,3 +1884,10 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-screens.md`
   summary: A Plan My Week post can still be approved, regenerated or edited on its own Campaign page while its plan is being written or after the plan is scheduled; only reject and restore check the plan's status.
   evidence: Review of spec 2 found `approve_campaign`, regenerate and PATCH in `backend/app/routers/campaigns.py` have no plan-status guard; this predates spec 2 and needs its own decision on what single-post actions a plan allows.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-clip-export-and-dead-links.md`
+  summary: Google sign-in failures redirect to `/register?error=oauth_failed`, which nothing displays, so the user gets no message.
+  evidence: Found while planning the OAuth dead-link fix; the Google sign-in callback was kept out of scope.
+- source_spec: `_bmad-output/implementation-artifacts/spec-clip-export-and-dead-links.md`
+  summary: The Connections page (`PlatformConnectionsClient.tsx` :87-104) decodes `?error=` a second time, so a message containing "%" can throw, and it toasts the raw query text.
+  evidence: Found while planning; the spec left the Connections page unchanged.
