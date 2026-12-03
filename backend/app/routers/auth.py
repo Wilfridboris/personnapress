@@ -8,7 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_current_user
 from app.core.rate_limit import limiter
 from app.db.connection import get_session
-from app.schemas.auth import GoogleCallbackRequest, LoginRequest, RegisterRequest, ResendVerificationRequest
+from app.schemas.auth import (
+    ForgotPasswordRequest,
+    GoogleCallbackRequest,
+    LoginRequest,
+    RegisterRequest,
+    ResendVerificationRequest,
+    ResetPasswordRequest,
+)
 from app.services.auth_service import (
     auth_google,
     complete_onboarding,
@@ -16,7 +23,9 @@ from app.services.auth_service import (
     logout_user,
     patch_onboarding_step,
     register_user,
+    request_password_reset,
     resend_verification,
+    reset_password,
     verify_email_token,
 )
 
@@ -40,6 +49,22 @@ async def resend_verification_email(
     request: Request, body: ResendVerificationRequest, db: AsyncSession = Depends(get_session)
 ) -> JSONResponse:
     return await resend_verification(body.email, db)
+
+
+@router.post("/forgot-password", response_model=None)
+@limiter.limit("5/minute")
+async def forgot_password(
+    request: Request, body: ForgotPasswordRequest, db: AsyncSession = Depends(get_session)
+) -> JSONResponse:
+    return await request_password_reset(body.email, db)
+
+
+@router.post("/reset-password", response_model=None)
+@limiter.limit("10/minute")
+async def reset_password_endpoint(
+    request: Request, body: ResetPasswordRequest, db: AsyncSession = Depends(get_session)
+) -> JSONResponse:
+    return await reset_password(body.token, body.password, db)
 
 
 @router.post("/login", response_model=None)

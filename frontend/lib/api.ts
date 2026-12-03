@@ -42,10 +42,14 @@ export function apiErrorFromBody(
     (typeof detail === "string" ? detail : undefined) ??
     fallbackMessage;
   const code = errShape?.code ?? "UNKNOWN_ERROR";
+  // FastAPI request validation (422) sends `detail` as a list of field errors;
+  // expose it as `detail.errors` so callers can map each field.
   const extra =
     errShape?.detail && typeof errShape.detail === "object" && !Array.isArray(errShape.detail)
       ? (errShape.detail as Record<string, unknown>)
-      : undefined;
+      : Array.isArray(detail)
+        ? { errors: detail as unknown[] }
+        : undefined;
   return new APIError(message, code, status, extra);
 }
 

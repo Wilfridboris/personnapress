@@ -33,6 +33,14 @@ describe("apiErrorFromBody detail (Story 31.11)", () => {
     expect(apiErrorFromBody({ detail: "plain" }, 400).detail).toBeUndefined();
   });
 
+  it("exposes a FastAPI validation list as detail.errors", () => {
+    const issues = [{ loc: ["body", "password"], type: "string_too_short", msg: "short" }];
+    const err = apiErrorFromBody({ detail: issues }, 422);
+    expect(err.status).toBe(422);
+    expect(err.code).toBe("UNKNOWN_ERROR");
+    expect(err.detail).toEqual({ errors: issues });
+  });
+
   it("offers no upgrade link when the plan could not be read", () => {
     const err = apiErrorFromBody(
       { detail: { error: { code: "SUGGESTION_LIMIT", message: "Try again.", detail: { plan: "unverified", resets_on: null } } } },

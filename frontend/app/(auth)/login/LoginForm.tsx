@@ -82,9 +82,17 @@ export function LoginForm() {
       </div>
 
       <div className="mb-6">
-        <label htmlFor="password" className="block text-sm text-ink mb-1">
-          Password
-        </label>
+        <div className="flex items-baseline justify-between mb-1">
+          <label htmlFor="password" className="block text-sm text-ink">
+            Password
+          </label>
+          <Link
+            href="/forgot-password"
+            className="text-sm text-graphite underline underline-offset-2 hover:no-underline"
+          >
+            Forgot password?
+          </Link>
+        </div>
         <Input
           id="password"
           type="password"

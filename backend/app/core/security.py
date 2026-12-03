@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import hmac
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -14,6 +16,8 @@ from app.core.config import settings
 ALGORITHM = "HS256"
 SESSION_EXPIRY_DAYS = 7
 VERIFICATION_EXPIRY_HOURS = 24
+PASSWORD_RESET_EXPIRY_MINUTES = 60
+PASSWORD_RESET_TOKEN_TYPE = "password_reset"
 
 
 def create_session_token(
@@ -63,6 +67,54 @@ def decode_verification_token(token: str) -> str:
     if not sub:
         raise JWTError("Missing subject")
     return sub
+
+
+_FINGERPRINT_KEY_PURPOSE = b"password-reset-fingerprint-v1"
+
+
+def _fingerprint_key() -> bytes:
+    """Purpose-bound subkey so the fingerprint never uses JWT_SECRET directly."""
+    return hmac.new(settings.JWT_SECRET.encode(), _FINGERPRINT_KEY_PURPOSE, hashlib.sha256).digest()
+
+
+def password_fingerprint(hashed_password: str) -> str:
+    """Short HMAC of the stored password hash.
+
+    Embedded in reset tokens so a token dies as soon as the password changes:
+    single use without any token storage.
+    """
+    digest = hmac.new(_fingerprint_key(), hashed_password.encode(), hashlib.sha256).hexdigest()
+    return digest[:16]
+
+
+def create_password_reset_token(user_id: uuid.UUID, hashed_password: str) -> str:
+    payload = {
+        "sub": str(user_id),
+        "type": PASSWORD_RESET_TOKEN_TYPE,
+        "pwf": password_fingerprint(hashed_password),
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_EXPIRY_MINUTES),
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=ALGORITHM)
+
+
+def decode_password_reset_token(token: str) -> tuple[str, str]:
+    """Return (user_id, password fingerprint).
+
+    Raises ExpiredSignatureError when expired, JWTError for any other problem
+    (bad signature, wrong type, missing claims).
+    """
+    payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[ALGORITHM])
+    if payload.get("type") != PASSWORD_RESET_TOKEN_TYPE:
+        raise JWTError("Invalid token type")
+    sub = payload.get("sub")
+    pwf = payload.get("pwf")
+    if not isinstance(sub, str) or not sub or not isinstance(pwf, str) or not pwf:
+        raise JWTError("Missing claims")
+    return sub, pwf
+
+
+def password_fingerprint_matches(hashed_password: str, pwf: str) -> bool:
+    return hmac.compare_digest(password_fingerprint(hashed_password), pwf)
 
 
 def set_session_cookie(response: JSONResponse, token: str) -> None:

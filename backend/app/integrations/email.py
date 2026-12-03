@@ -4,6 +4,7 @@ import logging
 import resend
 
 from app.core.config import settings
+from app.core.security import PASSWORD_RESET_EXPIRY_MINUTES
 
 resend.api_key = settings.RESEND_API_KEY
 
@@ -248,5 +249,55 @@ def send_reengagement_email(to_email: str, first_name: str | None) -> None:
         "to": [to_email],
         "reply_to": "support@personnapress.com",
         "subject": "Quick check-in from Boris at PersonnaPress",
+        "html": html,
+    })
+
+
+_RESET_IGNORE_LINE = "If you did not ask for this, ignore this email. Your password stays the same."
+
+
+def send_password_reset_email(to_email: str, token: str) -> None:
+    """Send the reset link. Never log the token or the URL."""
+    reset_url = f"{settings.APP_URL}/reset-password?token={token}"
+    safe_url = _html.escape(reset_url, quote=True)
+    html = build_email_html(
+        heading="Reset your password",
+        body_html=(
+            "<p>We received a request to reset the password for your PersonnaPress account. "
+            f"The link below works once and expires in {PASSWORD_RESET_EXPIRY_MINUTES} minutes.</p>"
+            f"<p>{_RESET_IGNORE_LINE}</p>"
+            "<p style=\"font-size: 13px; color: #555555; word-break: break-all;\">"
+            f"<a href=\"{safe_url}\" style=\"color: #555555;\">{safe_url}</a></p>"
+        ),
+        cta_text="Choose a new password",
+        cta_url=reset_url,
+    )
+    resend.Emails.send({
+        "from": settings.EMAIL_FROM,
+        "to": [to_email],
+        "reply_to": "support@personnapress.com",
+        "subject": "Reset your PersonnaPress password",
+        "html": html,
+    })
+
+
+def send_password_reset_google_email(to_email: str) -> None:
+    """Sent instead of a reset link when the account signs in with Google only."""
+    html = build_email_html(
+        heading="How to sign in",
+        body_html=(
+            "<p>We received a request to reset the password for your PersonnaPress account. "
+            "Your account signs in with Google, so there is no password to reset. "
+            "Use Sign in with Google on the login page.</p>"
+            f"<p>{_RESET_IGNORE_LINE}</p>"
+        ),
+        cta_text="Go to log in",
+        cta_url=f"{settings.APP_URL}/login",
+    )
+    resend.Emails.send({
+        "from": settings.EMAIL_FROM,
+        "to": [to_email],
+        "reply_to": "support@personnapress.com",
+        "subject": "How to sign in to PersonnaPress",
         "html": html,
     })

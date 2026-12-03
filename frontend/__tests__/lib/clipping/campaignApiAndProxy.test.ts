@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 
 const fetchAPI = vi.fn(async () => ({}));
@@ -45,6 +46,55 @@ describe("proxy public routes", () => {
     expect(open.headers.get("location")).toBeNull();
     const closed = await proxy(new NextRequest("http://localhost/clients/c1/clips"));
     expect(closed.headers.get("location")).toMatch(/\/login$/);
+    vi.unstubAllEnvs();
+  });
+});
+
+describe("proxy password reset routes", () => {
+  async function load() {
+    vi.stubEnv("JWT_SECRET", "test-only-secret");
+    const { proxy } = await import("@/proxy");
+    const { NextRequest } = await import("next/server");
+    // A real HS256 session cookie; this file runs in the node environment because jose rejects jsdom Uint8Arrays.
+    const { createHmac } = await import("node:crypto");
+    const b64 = (v: string | Buffer) => Buffer.from(v).toString("base64url");
+    const header = b64(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+    const body = b64(
+      JSON.stringify({
+        user_id: "u1",
+        plan_tier: "growth",
+        verified: true,
+        onboarding_completed: true,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    );
+    const sig = b64(createHmac("sha256", "test-only-secret").update(`${header}.${body}`).digest());
+    const session = `${header}.${body}.${sig}`;
+    const signedIn = (url: string) =>
+      new NextRequest(url, { headers: { cookie: `session=${session}` } });
+    return { proxy, NextRequest, signedIn };
+  }
+
+  it("lets a signed-out visitor open both pages", async () => {
+    const { proxy, NextRequest } = await load();
+    const forgot = await proxy(new NextRequest("http://localhost/forgot-password"));
+    expect(forgot.headers.get("location")).toBeNull();
+    const reset = await proxy(new NextRequest("http://localhost/reset-password?token=x"));
+    expect(reset.headers.get("location")).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
+  it("sends a signed-in user from forgot password to the dashboard", async () => {
+    const { proxy, signedIn } = await load();
+    const res = await proxy(signedIn("http://localhost/forgot-password"));
+    expect(res.headers.get("location")).toMatch(/\/dashboard$/);
+    vi.unstubAllEnvs();
+  });
+
+  it("keeps the reset page open for a signed-in user", async () => {
+    const { proxy, signedIn } = await load();
+    const res = await proxy(signedIn("http://localhost/reset-password?token=x"));
+    expect(res.headers.get("location")).toBeNull();
     vi.unstubAllEnvs();
   });
 });

@@ -17,6 +17,8 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/login") ||
     pathname.startsWith("/register") ||
     pathname.startsWith("/verify-email") ||
+    pathname.startsWith("/forgot-password") ||
+    pathname.startsWith("/reset-password") ||
     pathname.startsWith("/api/auth/") ||
     pathname.startsWith("/api/webhooks/") ||
     pathname.startsWith("/api/email-capture") ||
@@ -71,7 +73,10 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  if ((pathname === "/login" || pathname === "/register") && sessionCookie) {
+  if (
+    (pathname === "/login" || pathname === "/register" || pathname === "/forgot-password") &&
+    sessionCookie
+  ) {
     try {
       await jwtVerify(sessionCookie, secret);
       return NextResponse.redirect(new URL("/dashboard", request.url));

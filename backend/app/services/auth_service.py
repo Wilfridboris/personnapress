@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -8,18 +9,28 @@ from fastapi.responses import JSONResponse
 from jose import JWTError
 from jose.exceptions import ExpiredSignatureError
 import bcrypt as _bcrypt
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.core.config import settings
 from app.core.security import (
+    create_password_reset_token,
     create_session_token,
     create_verification_token,
+    decode_password_reset_token,
     decode_verification_token,
+    password_fingerprint_matches,
     set_session_cookie,
 )
 from app.db.repositories.models import Subscription, User
-from app.integrations.email import add_contact_to_audience, send_verification_email, send_welcome_email
+from app.integrations.email import (
+    add_contact_to_audience,
+    send_password_reset_email,
+    send_password_reset_google_email,
+    send_verification_email,
+    send_welcome_email,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +66,35 @@ def _schedule_welcome_email(email: str) -> None:
         except Exception:
             logger.warning("Failed to send welcome email to %s", email, exc_info=True)
     asyncio.create_task(_run())
+
+
+# Strong references so fire-and-forget tasks are not garbage collected mid-flight.
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_password_reset_email(user_id: uuid.UUID, email: str, token: str | None) -> None:
+    """Send the reset email (or the Google-only notice when token is None) without awaiting it.
+
+    Never logs the token or the reset URL.
+    """
+    async def _run() -> None:
+        try:
+            if token is None:
+                await asyncio.to_thread(send_password_reset_google_email, email)
+            else:
+                await asyncio.to_thread(send_password_reset_email, email, token)
+        except Exception as exc:
+            # Class name and provider status only: never the token, the URL or the message.
+            status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+            logger.warning(
+                "Failed to send password reset email for user %s: %s (provider status %s)",
+                user_id,
+                type(exc).__name__,
+                status if status is not None else "unknown",
+            )
+    task = asyncio.create_task(_run())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 def _err(code: str, message: str) -> dict:
@@ -175,6 +215,97 @@ async def resend_verification(email: str, db: AsyncSession) -> JSONResponse:
         except Exception:
             logger.exception("Failed to resend verification email to %s", email)
     return JSONResponse({"message": "If that address is registered and unverified, a new email is on its way."})
+
+
+PASSWORD_RESET_REQUEST_MESSAGE = "If an account uses that email, a reset link is on its way."
+RESET_LINK_EXPIRED_MESSAGE = "This reset link has expired. Request a new one."
+RESET_LINK_INVALID_MESSAGE = "This reset link no longer works. Request a new one."
+
+
+# One reset (or Google notice) email per address per minute, per process.
+PASSWORD_RESET_EMAIL_COOLDOWN_SECONDS = 60
+_reset_email_sent_at: dict[str, float] = {}
+
+
+def _reset_email_cooling_down(key: str) -> bool:
+    """True when an email went to this address in the last cooldown window.
+
+    Prunes expired entries on every call so the dict stays small.
+    """
+    now = time.monotonic()
+    for k, sent_at in list(_reset_email_sent_at.items()):
+        if now - sent_at >= PASSWORD_RESET_EMAIL_COOLDOWN_SECONDS:
+            del _reset_email_sent_at[k]
+    return key in _reset_email_sent_at
+
+
+async def request_password_reset(email: str, db: AsyncSession) -> JSONResponse:
+    """Always the same 200 body. The email goes out in a task that is never awaited,
+    so known, unknown and Google-only addresses answer in the same time."""
+    key = email.strip().lower()
+    stmt = (
+        select(User)
+        .where(func.lower(User.email) == key)
+        # Prefer the exact-case row should two rows differ only by case.
+        .order_by((User.email == email).desc())
+        .limit(1)
+    )
+    result = await db.execute(stmt)
+    user = result.scalar_one_or_none()
+    cooling_down = _reset_email_cooling_down(key)
+    if user is not None and not cooling_down:
+        _reset_email_sent_at[key] = time.monotonic()
+        if user.hashed_password:
+            token = create_password_reset_token(user.id, user.hashed_password)
+            _schedule_password_reset_email(user.id, user.email, token)
+        else:
+            _schedule_password_reset_email(user.id, user.email, None)
+    return JSONResponse({"message": PASSWORD_RESET_REQUEST_MESSAGE})
+
+
+def _invalid_reset_link() -> HTTPException:
+    return HTTPException(status_code=400, detail=_err("TOKEN_INVALID", RESET_LINK_INVALID_MESSAGE))
+
+
+async def reset_password(token: str, password: str, db: AsyncSession) -> JSONResponse:
+    try:
+        user_id_str, pwf = decode_password_reset_token(token)
+    except ExpiredSignatureError:
+        raise HTTPException(status_code=400, detail=_err("TOKEN_EXPIRED", RESET_LINK_EXPIRED_MESSAGE))
+    except JWTError:
+        raise _invalid_reset_link()
+
+    try:
+        user_id = uuid.UUID(user_id_str)
+    except ValueError:
+        raise _invalid_reset_link()
+
+    # Row lock: a second submission of the same link waits for this one to
+    # commit, then sees the new hash and fails the fingerprint check.
+    result = await db.execute(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    user = result.scalar_one_or_none()
+    # Google-only accounts never get a password through this flow, and a
+    # fingerprint mismatch means the password changed since the link was issued.
+    if user is None or not user.hashed_password:
+        raise _invalid_reset_link()
+    if not password_fingerprint_matches(user.hashed_password, pwf):
+        raise _invalid_reset_link()
+
+    newly_verified = not user.verified
+    user.hashed_password = _hash_password(password)
+    user.verified = True
+    await db.commit()
+    await db.refresh(user)
+    if newly_verified:
+        # Same side effects as verify_email_token: the reset proved inbox ownership.
+        _schedule_add_contact(user.email, "signup")
+        _schedule_welcome_email(user.email)
+    return await _issue_session(user, db)
 
 
 async def login_user(email: str, password: str, db: AsyncSession) -> JSONResponse:

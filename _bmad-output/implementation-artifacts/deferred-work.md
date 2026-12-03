@@ -1850,3 +1850,15 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-fix-campaign-publish-readiness.md`
   summary: The "Scheduled for" footer never lists Headless Blog when it was scheduled together with social platforms.
   evidence: A scheduled headless publish goes through `publishHeadless(campaign.id, isoAt)` and is not part of the stored `scheduled_platforms` list, so the summary can only show social platforms; the spec kept Headless Blog scheduling unchanged.
+- source_spec: `_bmad-output/implementation-artifacts/spec-password-reset.md`
+  summary: After a password reset, sign out every other session and send a "your password was changed" email.
+  evidence: Sessions are stateless JWTs with no version and `get_current_user` never reads the database, so a reset after a stolen password leaves the attacker's session valid for up to 7 days; Boris chose a follow-up story on 2026-12-02.
+- source_spec: `_bmad-output/implementation-artifacts/spec-password-reset.md`
+  summary: The welcome-email and audience-contact background tasks are started with bare `asyncio.create_task` and no strong reference, so they can be garbage collected before they finish.
+  evidence: `_schedule_add_contact` and `_schedule_welcome_email` in `backend/app/services/auth_service.py` predate the reset work; the reset email task now keeps its reference in `_background_tasks`, these two do not.
+- source_spec: `_bmad-output/implementation-artifacts/spec-password-reset.md`
+  summary: Opening a reset link while signed in as another account silently replaces the current session with the reset account's.
+  evidence: `/reset-password` stays open for signed-in users by design and its success sets a new session cookie; the page cannot tell which account the link belongs to before submitting.
+- source_spec: `_bmad-output/implementation-artifacts/spec-password-reset.md`
+  summary: Registration and login accept passwords up to 128 characters, but bcrypt 5.x raises on more than 72 bytes, so a long password at sign-up can 500.
+  evidence: `RegisterRequest` and `LoginRequest` allow 128 characters and `requirements.txt` does not pin bcrypt (5.0.0 installed); found while reviewing the reset schema, which now caps at 72 bytes.
