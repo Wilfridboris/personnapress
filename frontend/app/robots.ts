@@ -14,7 +14,6 @@ const DISALLOW = [
   "/dashboard",
   "/onboarding",
   "/roadmap",
-  "/settings",
 ];
 
 // Search and AI crawlers get their own explicit User-agent groups so intent is

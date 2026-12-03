@@ -101,8 +101,7 @@ def _err(code: str, message: str) -> dict:
     return {"error": {"code": code, "message": message, "detail": {}}}
 
 
-def logout_user() -> JSONResponse:
-    response = JSONResponse({"success": True})
+def clear_session_cookie(response: JSONResponse) -> JSONResponse:
     response.delete_cookie(
         key="session",
         path="/",
@@ -112,6 +111,10 @@ def logout_user() -> JSONResponse:
         domain=settings.COOKIE_DOMAIN,
     )
     return response
+
+
+def logout_user() -> JSONResponse:
+    return clear_session_cookie(JSONResponse({"success": True}))
 
 
 async def _new_subscription(user_id: uuid.UUID, db: AsyncSession) -> None:

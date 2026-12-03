@@ -15,6 +15,14 @@ interface ConfirmModalProps {
   isLoading?: boolean;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
   error?: string | null;
+  /** Extra content between the description and the actions, such as confirmation fields. */
+  children?: React.ReactNode;
+  /** Keeps the confirm button disabled, for example until a typed confirmation matches. */
+  confirmDisabled?: boolean;
+  /** Confirm button text while `isLoading`. */
+  loadingLabel?: string;
+  /** Element focused when the dialog opens; the confirm button by default. */
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 export function ConfirmModal({
@@ -28,6 +36,10 @@ export function ConfirmModal({
   isLoading = false,
   triggerRef,
   error,
+  children,
+  confirmDisabled = false,
+  loadingLabel = "Please wait...",
+  initialFocusRef,
 }: ConfirmModalProps) {
   const uid = useId();
   const titleId = `confirm-title-${uid}`;
@@ -42,7 +54,7 @@ export function ConfirmModal({
       titleId={titleId}
       descriptionId={descId}
       triggerRef={triggerRef}
-      initialFocusRef={confirmBtnRef}
+      initialFocusRef={initialFocusRef ?? confirmBtnRef}
     >
       <p
         id={descId}
@@ -50,8 +62,9 @@ export function ConfirmModal({
       >
         {description}
       </p>
+      {children}
       {error && (
-        <p role="alert" className="text-sm text-[#8B0000] mb-4">
+        <p role="alert" className="text-sm text-danger mb-4">
           {error}
         </p>
       )}
@@ -60,10 +73,10 @@ export function ConfirmModal({
           ref={confirmBtnRef}
           variant={confirmVariant}
           onClick={onConfirm}
-          disabled={isLoading}
+          disabled={isLoading || confirmDisabled}
           aria-busy={isLoading}
         >
-          {isLoading ? "Please wait..." : confirmLabel}
+          {isLoading ? loadingLabel : confirmLabel}
         </Button>
         <Button variant="secondary" onClick={onClose} disabled={isLoading}>
           Cancel

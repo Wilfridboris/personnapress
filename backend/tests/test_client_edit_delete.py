@@ -325,44 +325,58 @@ async def test_delete_client_wrong_owner_returns_403(mock_get_client):
     assert exc_info.value.status_code == 403
 
 
-@patch("app.routers.clients.delete_audio_objects", new_callable=AsyncMock)
-@patch("app.routers.clients.list_recording_ids_for_client", new_callable=AsyncMock)
+@patch("app.routers.clients.cleanup_after_wipe", new_callable=AsyncMock)
+@patch("app.routers.clients.collect_wipe_targets", new_callable=AsyncMock)
 @patch("app.routers.clients.delete_client")
 @patch("app.routers.clients.get_client")
-async def test_delete_client_success_returns_204(mock_get_client, mock_delete, mock_rec_ids, mock_del_audio):
+async def test_delete_client_success_returns_204(mock_get_client, mock_delete, mock_collect, mock_cleanup):
     from app.routers.clients import delete_client_detail
+
+    from app.services.account_service import WipeTargets
 
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     mock_get_client.return_value = client
-    mock_delete.return_value = None
+    deleted_campaign = uuid.uuid4()
+    mock_delete.return_value = [deleted_campaign]
+    mock_collect.return_value = WipeTargets(client_ids=[client.id], scheduler_job_ids=["job-1"])
     current_user = {"user_id": str(user_id)}
     db = AsyncMock()
 
     response = await delete_client_detail(client.id, current_user, db)
 
     assert response.status_code == 204
+    mock_collect.assert_awaited_once_with(db, [client.id])
     mock_delete.assert_called_once_with(db, client.id)
     db.commit.assert_called_once()
+    # Clean-up follows the Campaign ids the delete itself returned.
+    cleaned = mock_cleanup.await_args.args[0]
+    assert cleaned.campaign_ids == [deleted_campaign]
+    assert cleaned.scheduler_job_ids == ["job-1", f"headless_{deleted_campaign}"]
 
 
-@patch("app.routers.clients.delete_campaign_documents", new_callable=AsyncMock)
-@patch("app.routers.clients.delete_audio_objects", new_callable=AsyncMock)
-@patch("app.routers.clients.list_recording_ids_for_client", new_callable=AsyncMock)
+@patch("app.services.account_service._delete_prefix", new_callable=AsyncMock)
+@patch("app.services.account_service.delete_recording_exports", new_callable=AsyncMock)
+@patch("app.services.account_service.delete_campaign_documents", new_callable=AsyncMock)
+@patch("app.services.account_service.delete_audio_objects", new_callable=AsyncMock)
+@patch("app.routers.clients.collect_wipe_targets", new_callable=AsyncMock)
 @patch("app.routers.clients.delete_client", new_callable=AsyncMock)
 @patch("app.routers.clients.get_client")
 async def test_delete_client_removes_recording_audio_after_commit(
-    mock_get_client, mock_delete, mock_rec_ids, mock_del_audio, _mock_docs
+    mock_get_client, mock_delete, mock_collect, mock_del_audio, _mock_docs, _mock_exports, _mock_prefix
 ):
     """Story 31.2: each recording's stored audio is deleted after the rows go."""
     from app.routers.clients import delete_client_detail
+    from app.services.account_service import WipeTargets
 
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     mock_get_client.return_value = client
     mock_delete.return_value = []
     rec_a, rec_b = uuid.uuid4(), uuid.uuid4()
-    mock_rec_ids.return_value = [rec_a, rec_b]
+    mock_collect.return_value = WipeTargets(
+        client_ids=[client.id], recording_keys=[(client.id, rec_a), (client.id, rec_b)]
+    )
     db = AsyncMock()
     order = []
     db.commit = AsyncMock(side_effect=lambda: order.append("commit"))

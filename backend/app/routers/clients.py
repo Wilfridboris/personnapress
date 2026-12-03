@@ -10,16 +10,12 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Re
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.document_render import delete_campaign_documents
-from app.services.recordings import delete_audio_objects
-from app.services.clipping.clip_export import delete_recording_exports
-from app.services.video_assets import delete_campaign_videos
+from app.services.account_service import add_deleted_campaigns, cleanup_after_wipe, collect_wipe_targets
 
 logger = logging.getLogger(__name__)
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
-from app.db.repositories.source_recordings import list_recording_ids_for_client
 from app.db.repositories.clients import (
     create_client,
     delete_client,
@@ -316,19 +312,12 @@ async def delete_client_detail(
     if client.user_id != user_id:
         raise HTTPException(status_code=403, detail=_FORBIDDEN)
 
-    recording_ids = await list_recording_ids_for_client(db, client_id)
+    # Same wipe as account delete: stored files and scheduler jobs are read
+    # first and removed only after the rows are gone (best effort).
+    targets = await collect_wipe_targets(db, [client_id])
     campaign_ids = await delete_client(db, client_id)
     await db.commit()
-    # Rendered LinkedIn Document PDFs go with their Campaigns (Story 28.9),
-    # best effort and only after the rows are gone.
-    await delete_campaign_documents(campaign_ids)
-    # Extracted recording audio (Story 31.2) goes with the Client, best effort.
-    for recording_id in recording_ids:
-        await delete_audio_objects(client_id, recording_id)
-        # Clip exports (Story 31.9) go with their recording.
-        await delete_recording_exports(client_id, recording_id)
-    # Uploaded videos (Story 29.2) go with their Campaigns the same way.
-    await delete_campaign_videos(campaign_ids)
+    await cleanup_after_wipe(add_deleted_campaigns(targets, campaign_ids))
 
     return Response(status_code=204)
 

@@ -205,6 +205,24 @@ def send_deletion_warning_email(to_email: str, deletion_date: str) -> None:
     })
 
 
+def send_account_deleted_email(to_email: str) -> None:
+    """Confirm an account deletion. No call-to-action: the account is gone."""
+    html = build_email_html(
+        body_html=(
+            "<p>Your PersonnaPress account and its data are deleted. "
+            "Any paid subscription was cancelled.</p>"
+            "<p>If you did not do this, reply to this email.</p>"
+        ),
+    )
+    resend.Emails.send({
+        "from": settings.EMAIL_FROM,
+        "to": [to_email],
+        "reply_to": "support@personnapress.com",
+        "subject": "Your PersonnaPress account is deleted",
+        "html": html,
+    })
+
+
 def send_welcome_email(to_email: str, first_name: str | None) -> None:
     salutation = f"Hey {first_name}," if first_name else "Hey,"
     html = build_email_html(

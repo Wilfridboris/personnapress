@@ -52,6 +52,7 @@ from app.integrations import webflow as webflow_integration
 from app.integrations import wordpress as wordpress_integration
 from app.integrations import wordpress_com as wordpress_com_integration
 from app.scheduler.scheduler import scheduler
+from app.scheduler.job_ids import headless_job_id
 from app.schemas.publishing import PublishRequest, PublishHeadlessRequest
 from app.services.pre_publish_validation import validate_campaign_for_publish
 from app.services.subscription_service import check_trial_not_expired
@@ -2052,7 +2053,7 @@ async def publish_headless(
                 run_publish_headless,
                 trigger=DateTrigger(run_date=scheduled_at_utc, timezone=timezone.utc),
                 args=[str(campaign_id)],
-                id=f"headless_{campaign_id}",
+                id=headless_job_id(campaign_id),
                 replace_existing=True,
                 misfire_grace_time=3600,
             )

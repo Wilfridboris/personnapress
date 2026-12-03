@@ -16,6 +16,7 @@ from uuid import UUID
 import sentry_sdk
 
 from app.db.connection import async_session_factory
+from app.scheduler.job_ids import headless_job_id
 from app.db.repositories.articles import get_article_by_campaign_id
 from app.db.repositories.campaigns import get_due_scheduled_campaigns
 from app.db.repositories.jobs import get_scheduled_job, read_scheduled_platforms
@@ -79,7 +80,7 @@ async def scheduled_publish_catchup() -> None:
                     # ── Headless branch ─────────────────────────────────────────
                     article = await get_article_by_campaign_id(db, campaign.id)
                     if article is not None and article.status == ArticleStatus.hidden:
-                        live = scheduler.get_job(f"headless_{campaign.id}")
+                        live = scheduler.get_job(headless_job_id(campaign.id))
                         if live is not None:
                             # Still within APScheduler grace window — leave it alone.
                             logger.debug(

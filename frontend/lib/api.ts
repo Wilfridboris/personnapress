@@ -305,6 +305,20 @@ export const authApi = {
     }),
 };
 
+export interface AccountMe {
+  email: string;
+  has_password: boolean;
+}
+
+export const accountApi = {
+  getMe: () => apiFetch<AccountMe>("/account/me"),
+  deleteAccount: (email: string, password: string | null) =>
+    apiFetch<{ redirect_url: string }>("/account/delete", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+};
+
 export const subscriptionsApi = {
   getMe: () => apiFetch<SubscriptionInfo>("/subscriptions/me"),
   getStatus: () => apiFetch<{ status: string }>("/subscriptions/status"),

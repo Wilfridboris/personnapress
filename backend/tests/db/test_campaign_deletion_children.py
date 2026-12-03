@@ -18,7 +18,12 @@ from sqlalchemy.ext.compiler import compiles
 
 from app.db.repositories.clients import delete_client
 from app.db.repositories.models import (
+    Article,
+    ArticleRevision,
     Campaign,
+    ClipSuggestionUsage,
+    DeliveryToken,
+    TranscriptionUsage,
     CampaignPost,
     Client,
     GenerationLog,
@@ -37,6 +42,7 @@ from app.db.repositories.models import (
 _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording,
+    Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
 ]
 
 
@@ -120,26 +126,25 @@ async def test_without_the_child_deletes_the_campaign_delete_fails(session_facto
 
 @pytest.mark.asyncio
 async def test_account_deletion_removes_campaign_children_and_returns_ids(session_factory):
-    from app.workers.cleanup import _delete_user_data
+    from app.services.account_service import wipe_user
 
     async with session_factory() as session:
         client_id, campaign_id = await _seed(session)
         user_id = (await session.execute(select(Client.user_id).where(Client.id == client_id))).scalar_one()
-        ids = await _delete_user_data(session, user_id)
+        targets = await wipe_user(session, user_id)
         await session.commit()
-        assert ids == [campaign_id]
+        assert targets.campaign_ids == [campaign_id]
         for model in (Campaign, CampaignPost, MediaItem, PublishedPost, PostMetric, SourceRecording):
             assert await _count(session, model) == 0, model.__tablename__
 
 
 @pytest.mark.asyncio
-async def test_account_deletion_lists_recording_audio_keys(session_factory):
-    """Story 31.2: the keys whose stored audio account deletion removes after commit."""
-    from app.workers.cleanup import _recording_audio_keys
+async def test_collect_wipe_targets_lists_recording_audio_keys(session_factory):
+    """Story 31.2: the recording keys whose stored audio and exports a wipe removes after commit."""
+    from app.services.account_service import collect_wipe_targets
 
     async with session_factory() as session:
         client_id, _ = await _seed(session)
-        user_id = (await session.execute(select(Client.user_id).where(Client.id == client_id))).scalar_one()
         rec_id = (await session.execute(select(SourceRecording.id))).scalar_one()
-        assert await _recording_audio_keys(session, user_id) == [(client_id, rec_id)]
-        assert await _recording_audio_keys(session, uuid.uuid4()) == []
+        assert (await collect_wipe_targets(session, [client_id])).recording_keys == [(client_id, rec_id)]
+        assert (await collect_wipe_targets(session, [uuid.uuid4()])).recording_keys == []

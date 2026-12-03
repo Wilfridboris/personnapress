@@ -151,12 +151,14 @@ async def test_account_deletion_removes_clip_exports_after_commit():
     order = []
     db.commit = AsyncMock(side_effect=lambda: order.append("commit"))
     cid, rid = uuid.uuid4(), uuid.uuid4()
-    with patch.object(cleanup, "_delete_user_data", AsyncMock(return_value=[])), \
-         patch.object(cleanup, "_anonymize_user", AsyncMock()), \
-         patch.object(cleanup, "_recording_audio_keys", AsyncMock(return_value=[(cid, rid)])), \
-         patch.object(cleanup, "delete_campaign_documents", AsyncMock()), \
-         patch.object(cleanup, "delete_audio_objects", AsyncMock()), \
-         patch.object(cleanup, "delete_recording_exports", AsyncMock(side_effect=lambda *a: order.append("exports"))) as ex, \
+    from app.services import account_service
+
+    targets = account_service.WipeTargets(recording_keys=[(cid, rid)])
+    with patch.object(cleanup, "wipe_user", AsyncMock(return_value=targets)), \
+         patch.object(account_service, "delete_campaign_documents", AsyncMock()), \
+         patch.object(account_service, "_delete_prefix", AsyncMock()), \
+         patch.object(account_service, "delete_audio_objects", AsyncMock()), \
+         patch.object(account_service, "delete_recording_exports", AsyncMock(side_effect=lambda *a: order.append("exports"))) as ex, \
          patch.object(cleanup, "sentry_sdk"):
         await cleanup._phase2_delete(db)
     ex.assert_awaited_once_with(cid, rid)
@@ -200,14 +202,17 @@ async def test_client_delete_removes_clip_exports_after_commit():
     db = AsyncMock()
     order = []
     db.commit = AsyncMock(side_effect=lambda: order.append("commit"))
+    from app.services.account_service import WipeTargets
+
+    targets = WipeTargets(client_ids=[client.id], recording_keys=[(client.id, rec_a), (client.id, rec_b)])
     with patch("app.routers.clients.get_client", AsyncMock(return_value=client)), patch(
-        "app.routers.clients.list_recording_ids_for_client", AsyncMock(return_value=[rec_a, rec_b])
+        "app.routers.clients.collect_wipe_targets", AsyncMock(return_value=targets)
     ), patch("app.routers.clients.delete_client", AsyncMock(return_value=[])), patch(
-        "app.routers.clients.delete_campaign_documents", AsyncMock()
-    ), patch("app.routers.clients.delete_audio_objects", AsyncMock()), patch(
-        "app.routers.clients.delete_campaign_videos", AsyncMock()
-    ), patch(
-        "app.routers.clients.delete_recording_exports", AsyncMock(side_effect=lambda *a: order.append("exports"))
+        "app.services.account_service.delete_campaign_documents", AsyncMock()
+    ), patch("app.services.account_service.delete_audio_objects", AsyncMock()), patch(
+        "app.services.account_service.delete_campaign_videos", AsyncMock()
+    ), patch("app.services.account_service._delete_prefix", AsyncMock()), patch(
+        "app.services.account_service.delete_recording_exports", AsyncMock(side_effect=lambda *a: order.append("exports"))
     ) as exports:
         await delete_client_detail(client.id, {"user_id": str(user_id)}, db)
     assert [c.args for c in exports.await_args_list] == [(client.id, rec_a), (client.id, rec_b)]

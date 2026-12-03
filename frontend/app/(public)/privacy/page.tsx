@@ -214,14 +214,14 @@ export default function PrivacyPage() {
         <li>
           Meta may notify us when you remove PersonnaPress from your Facebook
           app settings. To fully remove all associated data, delete your
-          PersonnaPress account from{" "}
-          <Link href="/settings">Account Settings</Link>.
+          PersonnaPress account from the{" "}
+          <Link href="/account">Account page</Link>.
         </li>
       </ul>
       <p>
         To delete all data PersonnaPress holds from your Meta platform
-        connections, delete your PersonnaPress account from{" "}
-        <Link href="/settings">Account Settings</Link>.
+        connections, delete your PersonnaPress account from the{" "}
+        <Link href="/account">Account page</Link>.
       </p>
 
       <h2>6. Your Rights</h2>
@@ -236,8 +236,8 @@ export default function PrivacyPage() {
         </li>
         <li>
           <strong>Deletion</strong>: request that we delete your personal data.
-          You can do this immediately by deleting your account from the{" "}
-          <Link href="/settings">Settings page</Link>, or by contacting us.
+          You can do this at any time by deleting your account on the{" "}
+          <Link href="/account">Account page</Link>, or by contacting us.
         </li>
         <li>
           <strong>Correction</strong>: request correction of inaccurate data
@@ -257,9 +257,10 @@ export default function PrivacyPage() {
         within 30 days.
       </p>
       <p>
-        You can also delete your account at any time directly from the{" "}
-        <Link href="/settings">Settings page</Link>. Deleting your account
-        permanently removes all your data. This action cannot be undone.
+        You can also delete your account at any time from the{" "}
+        <Link href="/account">Account page</Link>. Deleting your account
+        removes your content, connections and files and cannot be undone. We
+        keep an anonymized record that the account existed.
       </p>
 
       <h2>7. Cookies</h2>

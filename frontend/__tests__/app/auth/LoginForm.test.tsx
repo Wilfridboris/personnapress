@@ -37,4 +37,29 @@ describe("LoginForm", () => {
     render(<LoginForm />);
     expect(screen.getByLabelText("Password")).toHaveAttribute("type", "password");
   });
+
+  it("shows the deleted notice as a status line", () => {
+    render(<LoginForm deleted />);
+    expect(screen.getByRole("status")).toHaveTextContent("Your account is deleted.");
+  });
+
+  it("shows no notice by default", () => {
+    render(<LoginForm />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("drops ?deleted=1 from the address but keeps the notice", () => {
+    const spy = vi.spyOn(window.history, "replaceState");
+    render(<LoginForm deleted />);
+    expect(spy).toHaveBeenCalledWith(window.history.state, "", "/login");
+    expect(screen.getByRole("status")).toHaveTextContent("Your account is deleted.");
+    spy.mockRestore();
+  });
+
+  it("leaves the address alone without the notice", () => {
+    const spy = vi.spyOn(window.history, "replaceState");
+    render(<LoginForm />);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
 });

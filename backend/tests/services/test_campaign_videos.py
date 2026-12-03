@@ -616,12 +616,15 @@ async def test_client_deletion_removes_campaign_videos():
 
     user_id = uuid.uuid4()
     db = _db()
+    from app.services import account_service
+
+    targets = account_service.WipeTargets(campaign_ids=[CAMPAIGN_ID])
     with patch.object(clients, "get_client", AsyncMock(return_value=SimpleNamespace(user_id=user_id))), patch.object(
         clients, "delete_client", AsyncMock(return_value=[CAMPAIGN_ID])
-    ), patch.object(clients, "delete_campaign_documents", AsyncMock()), patch.object(
-        clients, "list_recording_ids_for_client", AsyncMock(return_value=[])
-    ), patch.object(
-        clients, "delete_campaign_videos", AsyncMock()
+    ), patch.object(clients, "collect_wipe_targets", AsyncMock(return_value=targets)), patch.object(
+        account_service, "delete_campaign_documents", AsyncMock()
+    ), patch.object(account_service, "_delete_prefix", AsyncMock()), patch.object(
+        account_service, "delete_campaign_videos", AsyncMock()
     ) as videos:
         handler = next(
             r.endpoint for r in clients.router.routes
@@ -640,10 +643,13 @@ async def test_account_deletion_removes_campaign_videos():
     result = MagicMock()
     result.scalars.return_value.all.return_value = [sub]
     db.execute.return_value = result
-    with patch.object(cleanup, "_delete_user_data", AsyncMock(return_value=[CAMPAIGN_ID])), patch.object(
-        cleanup, "_anonymize_user", AsyncMock()
-    ), patch.object(cleanup, "delete_campaign_documents", AsyncMock()), patch.object(
-        cleanup, "delete_campaign_videos", AsyncMock()
+    from app.services import account_service
+
+    targets = account_service.WipeTargets(campaign_ids=[CAMPAIGN_ID])
+    with patch.object(cleanup, "wipe_user", AsyncMock(return_value=targets)), patch.object(
+        account_service, "delete_campaign_documents", AsyncMock()
+    ), patch.object(account_service, "_delete_prefix", AsyncMock()), patch.object(
+        account_service, "delete_campaign_videos", AsyncMock()
     ) as videos:
         await cleanup._phase2_delete(db)
     videos.assert_awaited_once_with([CAMPAIGN_ID])

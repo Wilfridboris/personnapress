@@ -108,7 +108,7 @@ export default function TermsPage() {
       <h2>8. Termination</h2>
       <p>
         You may delete your account at any time from the{" "}
-        <Link href="/settings">Settings page</Link>. We may suspend or
+        <Link href="/account">Account page</Link>. We may suspend or
         terminate accounts that violate these terms, with or without prior
         notice. Upon termination, your data will be deleted in accordance with
         our <Link href="/privacy">Privacy Policy</Link>.

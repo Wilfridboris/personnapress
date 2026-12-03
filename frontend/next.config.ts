@@ -18,6 +18,10 @@ function publicMediaPatterns(origin: string | undefined) {
 }
 
 const nextConfig: NextConfig = {
+  // Settings was a placeholder; Account holds the account controls now.
+  async redirects() {
+    return [{ source: "/settings", destination: "/account", permanent: true }];
+  },
   // Story 31.7: self-hosted face detector files (WASM about 14.7 MB). The
   // folder name carries the library version, so a day of caching is safe.
   async headers() {

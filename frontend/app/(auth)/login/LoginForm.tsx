@@ -2,12 +2,17 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchAPI, APIError } from "@/lib/api";
 
-export function LoginForm() {
+interface LoginFormProps {
+  /** True after an account delete (`/login?deleted=1`). */
+  deleted?: boolean;
+}
+
+export function LoginForm({ deleted = false }: LoginFormProps = {}) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -16,6 +21,14 @@ export function LoginForm() {
   const [verificationEmail, setVerificationEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [resendStatus, setResendStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  // Shown for this visit only; the query parameter is dropped below.
+  const [showDeleted] = useState(deleted);
+
+  useEffect(() => {
+    if (!deleted) return;
+    // A bookmarked or shared link must not show the notice again.
+    window.history.replaceState(window.history.state, "", "/login");
+  }, [deleted]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -66,6 +79,12 @@ export function LoginForm() {
 
   return (
     <form onSubmit={handleSubmit} noValidate>
+      {showDeleted && (
+        <p role="status" className="text-sm text-ink border border-ink bg-paper px-4 py-3 mb-6">
+          Your account is deleted.
+        </p>
+      )}
+
       <div className="mb-5">
         <label htmlFor="email" className="block text-sm text-ink mb-1">
           Email address

@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.account_service import WipeTargets
 from app.workers.cleanup import (
-    _delete_user_data,
     _phase1_warn,
     _phase2_delete,
     subscription_cleanup,
@@ -175,13 +175,15 @@ async def test_phase2_deletes_user_data():
         return_value=MagicMock(**{"scalars.return_value.all.return_value": [sub]})
     )
 
-    with patch("app.workers.cleanup._delete_user_data", new_callable=AsyncMock) as mock_del, \
-         patch("app.workers.cleanup._anonymize_user", new_callable=AsyncMock) as mock_anon, \
+    targets = WipeTargets(campaign_ids=[uuid.uuid4()])
+    with patch("app.workers.cleanup.wipe_user", new_callable=AsyncMock, return_value=targets) as mock_wipe, \
+         patch("app.workers.cleanup.cleanup_after_wipe", new_callable=AsyncMock) as mock_clean, \
          patch("app.workers.cleanup.sentry_sdk") as mock_sentry:
         await _phase2_delete(db)
 
-    mock_del.assert_awaited_once_with(db, user_id)
-    mock_anon.assert_awaited_once_with(db, user_id)
+    # The shared account wipe (account_service) deletes the rows and anonymizes the user.
+    mock_wipe.assert_awaited_once_with(db, user_id)
+    mock_clean.assert_awaited_once_with(targets)
     db.commit.assert_awaited_once()
     mock_sentry.capture_message.assert_called_once()
 
@@ -195,7 +197,7 @@ async def test_phase2_skips_user_with_future_deletion_date():
         return_value=MagicMock(**{"scalars.return_value.all.return_value": []})
     )
 
-    with patch("app.workers.cleanup._delete_user_data", new_callable=AsyncMock) as mock_del:
+    with patch("app.workers.cleanup.wipe_user", new_callable=AsyncMock) as mock_del:
         await _phase2_delete(db)
 
     mock_del.assert_not_awaited()
@@ -223,9 +225,10 @@ async def test_phase2_continues_on_single_failure():
         if user_id == uid2:
             raise RuntimeError("DB error")
         processed.append(user_id)
+        return WipeTargets()
 
-    with patch("app.workers.cleanup._delete_user_data", side_effect=_mock_del), \
-         patch("app.workers.cleanup._anonymize_user", new_callable=AsyncMock), \
+    with patch("app.workers.cleanup.wipe_user", side_effect=_mock_del), \
+         patch("app.workers.cleanup.cleanup_after_wipe", new_callable=AsyncMock), \
          patch("app.workers.cleanup.sentry_sdk") as mock_sentry:
         await _phase2_delete(db)
 
@@ -285,11 +288,12 @@ async def test_phase2_deletes_recording_audio_after_commit():
     db.commit = AsyncMock(side_effect=lambda: order.append("commit"))
     cid, rid = uuid.uuid4(), uuid.uuid4()
 
-    with patch("app.workers.cleanup._delete_user_data", new_callable=AsyncMock, return_value=[]), \
-         patch("app.workers.cleanup._anonymize_user", new_callable=AsyncMock), \
-         patch("app.workers.cleanup._recording_audio_keys", new_callable=AsyncMock, return_value=[(cid, rid)]), \
-         patch("app.workers.cleanup.delete_campaign_documents", new_callable=AsyncMock), \
-         patch("app.workers.cleanup.delete_audio_objects", new_callable=AsyncMock) as mock_audio, \
+    targets = WipeTargets(recording_keys=[(cid, rid)])
+    with patch("app.workers.cleanup.wipe_user", new_callable=AsyncMock, return_value=targets), \
+         patch("app.services.account_service.delete_campaign_documents", new_callable=AsyncMock), \
+         patch("app.services.account_service.delete_recording_exports", new_callable=AsyncMock), \
+         patch("app.services.account_service._delete_prefix", new_callable=AsyncMock), \
+         patch("app.services.account_service.delete_audio_objects", new_callable=AsyncMock) as mock_audio, \
          patch("app.workers.cleanup.sentry_sdk"):
         mock_audio.side_effect = lambda *a: order.append("audio")
         await _phase2_delete(db)

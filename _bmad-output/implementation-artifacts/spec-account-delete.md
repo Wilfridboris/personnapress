@@ -2,7 +2,8 @@
 title: 'Account: delete account and retire Settings'
 type: 'feature'
 created: '2026-12-02'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: 'b83627b911869659198fb99dac46266fa2f31240'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/planning-artifacts/ux-review-whole-app-2026-12-02.md', '{project-root}/_bmad-output/project-context.md']
 ---
@@ -87,7 +88,7 @@ context: ['{project-root}/_bmad-output/planning-artifacts/ux-review-whole-app-20
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/db/repositories/clients.py`: add `delete_client_rows(session, client_ids) -> campaign_ids`, deleting in this FK-safe order:
+- [x] `backend/app/db/repositories/clients.py`: add `delete_client_rows(session, client_ids) -> campaign_ids`, deleting in this FK-safe order:
   1. generation_logs
   2. jobs (by campaign and by client)
   3. platform_connections
@@ -99,24 +100,24 @@ context: ['{project-root}/_bmad-output/planning-artifacts/ux-review-whole-app-20
   9. clients
 
   `delete_client` calls it.
-- [ ] `backend/app/services/account_service.py` (new):
+- [x] `backend/app/services/account_service.py` (new):
   - `wipe_user(db, user_id)`: collect storage keys, call `delete_client_rows`, delete the user's remaining roadmaps, jobs, generation_logs and subscriptions, then anonymize.
   - `cleanup_after_wipe(...)`: clean all seven storage locations and remove the scheduler jobs.
   - `delete_account(user_id, email, password, db)`.
-- [ ] `backend/app/workers/cleanup.py`: `_phase2_delete` calls `wipe_user` and `cleanup_after_wipe`.
-- [ ] `backend/app/routers/account.py` and `main.py`: add `GET /account/me` (returns `{email, has_password}`) and `POST /account/delete` (5 per minute).
-- [ ] `backend/app/schemas/account.py`: `DeleteAccountRequest(email: EmailStr, password: str | None, max 128)`.
-- [ ] `backend/app/integrations/email.py`: add `send_account_deleted_email(to)`.
-- [ ] `backend/tests/test_account_service.py`, `tests/routers/test_account.py`, `tests/db/test_account_deletion.py`: cover every backend matrix row. The Postgres test seeds a client with every child table and checks client delete too.
-- [ ] `frontend/components/ui/ConfirmModal.tsx`: add optional `children` and `confirmDisabled` props.
-- [ ] `frontend/app/(app)/account/page.tsx` and `AccountClient.tsx`:
+- [x] `backend/app/workers/cleanup.py`: `_phase2_delete` calls `wipe_user` and `cleanup_after_wipe`.
+- [x] `backend/app/routers/account.py` and `main.py`: add `GET /account/me` (returns `{email, has_password}`) and `POST /account/delete` (5 per minute).
+- [x] `backend/app/schemas/account.py`: `DeleteAccountRequest(email: EmailStr, password: str | None, max 128)`.
+- [x] `backend/app/integrations/email.py`: add `send_account_deleted_email(to)`.
+- [x] `backend/tests/test_account_service.py`, `tests/routers/test_account.py`, `tests/db/test_account_deletion.py`: cover every backend matrix row. The Postgres test seeds a client with every child table and checks client delete too.
+- [x] `frontend/components/ui/ConfirmModal.tsx`: add optional `children` and `confirmDisabled` props.
+- [x] `frontend/app/(app)/account/page.tsx` and `AccountClient.tsx`:
   - The page only checks the session.
   - The client loads the plan and `/account/me` with TanStack Query and shows the error state.
   - Add the sections described in Design Notes.
-- [ ] `frontend/app/(auth)/login/LoginForm.tsx`: with `?deleted=1`, show "Your account is deleted." as a `role="status"` line.
-- [ ] `frontend/app/(app)/settings/`: delete it. Add a permanent `/settings` to `/account` redirect in `next.config.ts` (check the Next 16 docs in `node_modules/next/dist/docs/`), and drop `/settings` from `robots.ts`.
-- [ ] `frontend/app/(public)/privacy/page.tsx` and `terms/page.tsx`: apply the Design Notes wording.
-- [ ] `frontend/__tests__/app/account/` and `__tests__/components/ui/`:
+- [x] `frontend/app/(auth)/login/LoginForm.tsx`: with `?deleted=1`, show "Your account is deleted." as a `role="status"` line.
+- [x] `frontend/app/(app)/settings/`: delete it. Add a permanent `/settings` to `/account` redirect in `next.config.ts` (check the Next 16 docs in `node_modules/next/dist/docs/`), and drop `/settings` from `robots.ts`.
+- [x] `frontend/app/(public)/privacy/page.tsx` and `terms/page.tsx`: apply the Design Notes wording.
+- [x] `frontend/__tests__/app/account/` and `__tests__/components/ui/`:
   - dialog gating: confirm stays disabled until the email matches
   - the password field shows only when `has_password`
   - error copy
@@ -133,7 +134,7 @@ context: ['{project-root}/_bmad-output/planning-artifacts/ux-review-whole-app-20
 
 **Account page:**
 - Under the H1, a line: "Signed in as {email}".
-- Below the existing sections, separated by a rule, a "Delete account" section with this text: "Delete your account and everything in it: clients, content, connections, files and scheduled posts. Any paid subscription is cancelled now with no refund. This cannot be undone."
+- Below the existing sections, separated by a rule, a "Delete account" section with this text: "Delete your account and everything in it: clients, content, connections, files and scheduled posts. Posts already published on other platforms stay there. Any paid subscription is cancelled now with no refund. This cannot be undone."
 - A danger button, "Delete account", opens `ConfirmModal`:
   - title: "Delete your account?"
   - field: "Type your email to confirm"
@@ -156,7 +157,7 @@ context: ['{project-root}/_bmad-output/planning-artifacts/ux-review-whole-app-20
 ## Verification
 
 **Commands:**
-- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_account_service.py tests/routers/test_account.py tests/workers/test_cleanup.py tests/routers/test_client_edit_delete.py -q`: all pass.
+- `cd backend && .venv/Scripts/python.exe -m pytest tests/test_account_service.py tests/routers/test_account.py tests/workers/test_cleanup.py tests/test_client_edit_delete.py -q`: all pass.
 - `cd backend && .venv/Scripts/python.exe -m pytest tests/db -q` with `TEST_POSTGRES_URL` set and the backend stopped: all pass.
 - `cd backend && .venv/Scripts/python.exe -m pytest -q`: no new failures, and the drift test stays green.
 - `cd frontend && npx vitest run __tests__/app/account __tests__/components/ui && npx tsc --noEmit && npm run lint`: clean.
@@ -166,3 +167,80 @@ context: ['{project-root}/_bmad-output/planning-artifacts/ux-review-whole-app-20
   - A wrong email shows the inline error.
   - A real delete lands on /login with the notice, and the rows and storage prefixes are gone.
   - `/settings` lands on `/account`.
+
+## Suggested Review Order
+
+**Deleting an account**
+
+- Entry point: confirm without a lock, cancel Stripe, then lock, wipe, commit, clean up.
+  [`account_service.py:320`](../../backend/app/services/account_service.py#L320)
+
+- Every billing subscription is cancelled; partial failure marks the cancelled rows locally.
+  [`account_service.py:285`](../../backend/app/services/account_service.py#L285)
+
+- A wipe or commit failure after Stripe marks the plan canceled instead of leaving it active.
+  [`account_service.py:273`](../../backend/app/services/account_service.py#L273)
+
+- One wipe for account delete and the trial-expiry cron; anonymizes with a random address.
+  [`account_service.py:167`](../../backend/app/services/account_service.py#L167)
+
+- Storage and scheduler clean-up after commit, each step guarded so it never raises.
+  [`account_service.py:213`](../../backend/app/services/account_service.py#L213)
+
+**Shared row deletion**
+
+- FK-safe order now covers roadmaps, articles, revisions and delivery tokens.
+  [`clients.py:99`](../../backend/app/db/repositories/clients.py#L99)
+
+- Client delete cleans up with the campaign ids the delete actually removed.
+  [`clients.py:320`](../../backend/app/routers/clients.py#L320)
+
+- The cron reuses the same wipe and clean-up.
+  [`cleanup.py:121`](../../backend/app/workers/cleanup.py#L121)
+
+- Headless job ids come from one helper shared with publishing.
+  [`job_ids.py:6`](../../backend/app/scheduler/job_ids.py#L6)
+
+**API**
+
+- Delete endpoint, rate limited per signed-in user, clears the cookie on success.
+  [`account.py:64`](../../backend/app/routers/account.py#L64)
+
+- Rate-limit key from the session, falling back to the IP.
+  [`account.py:27`](../../backend/app/routers/account.py#L27)
+
+**Account page**
+
+- Delete flow: one request, navigate first, then clear the cache.
+  [`AccountClient.tsx:165`](../../frontend/app/(app)/account/AccountClient.tsx#L165)
+
+- Plan error state replaces the old redirect to /login.
+  [`AccountClient.tsx:200`](../../frontend/app/(app)/account/AccountClient.tsx#L200)
+
+- Only a /login path is accepted as the post-delete redirect.
+  [`AccountClient.tsx:27`](../../frontend/app/(app)/account/AccountClient.tsx#L27)
+
+- ConfirmModal gains children and a disabled confirm.
+  [`ConfirmModal.tsx:19`](../../frontend/components/ui/ConfirmModal.tsx#L19)
+
+- Login notice shown once, then dropped from the URL.
+  [`LoginForm.tsx:25`](../../frontend/app/(auth)/login/LoginForm.tsx#L25)
+
+**Settings and legal**
+
+- /settings redirects permanently to /account.
+  [`next.config.ts:22`](../../frontend/next.config.ts#L22)
+
+- Privacy page points to the Account page.
+  [`privacy/page.tsx:218`](../../frontend/app/(public)/privacy/page.tsx#L218)
+
+**Tests**
+
+- Postgres and SQLite: every child table, scheduler ids, other clients' articles kept.
+  [`test_account_deletion.py`](../../backend/tests/db/test_account_deletion.py)
+
+- Service paths: confirmation, Stripe order, compensation, clean-up, email.
+  [`test_account_service.py`](../../backend/tests/test_account_service.py)
+
+- Dialog gating, double submit, navigation order, error states.
+  [`AccountClient.test.tsx`](../../frontend/__tests__/app/account/AccountClient.test.tsx)
