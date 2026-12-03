@@ -6,6 +6,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Loader2, Map as MapIco
 import { useCampaigns } from "@/hooks/useCampaigns";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useUIStore } from "@/lib/stores/useUIStore";
+import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
@@ -117,13 +118,9 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
           <p className="text-sm text-graphite font-body mb-6">
             Start with a Brain Dump and publish your first post.
           </p>
-          <Link
-            href="/campaigns/new"
-            className="inline-flex items-center gap-2 bg-ink text-paper text-sm font-medium px-6 py-3 hover:bg-graphite transition-colors shadow-[4px_4px_0px_0px_var(--color-ink)] hover:shadow-none"
-          >
+          <Button href="/campaigns/new" iconEnd={ArrowRight}>
             New Campaign
-            <ArrowRight className="size-4" aria-hidden="true" />
-          </Link>
+          </Button>
           {/* Mobile-only floating New Campaign button: only for a truly empty
               account view (not a filtered or out-of-range page), and hidden
               while the mobile nav drawer is open so it never floats above it. */}

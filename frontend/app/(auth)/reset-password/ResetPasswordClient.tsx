@@ -164,12 +164,9 @@ export function ResetPasswordClient() {
         <p role="status" className="text-sm text-ink mb-6">
           {view.message}
         </p>
-        <Link
-          href="/forgot-password"
-          className="inline-flex w-full items-center justify-center rounded-none px-[1.25rem] py-[0.625rem] max-md:min-h-[44px] text-sm font-medium bg-ink text-white border border-transparent shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink hover:shadow-none transition-all duration-150 mb-6"
-        >
+        <Button href="/forgot-password" fullWidth className="mb-6">
           Request a new link
-        </Link>
+        </Button>
         <BackToLogin />
       </div>
     );
@@ -192,7 +189,7 @@ export function ResetPasswordClient() {
         <Button
           type="button"
           variant="primary"
-          className="w-full"
+          fullWidth
           onClick={() => handleContinue(view.redirect)}
         >
           Continue
@@ -263,8 +260,8 @@ export function ResetPasswordClient() {
         </p>
       )}
 
-      <Button type="submit" variant="primary" className="w-full mb-6" disabled={loading}>
-        {loading ? "Saving..." : "Save new password"}
+      <Button type="submit" variant="primary" fullWidth className="mb-6" loading={loading} loadingLabel="Saving">
+        Save new password
       </Button>
 
       <BackToLogin />

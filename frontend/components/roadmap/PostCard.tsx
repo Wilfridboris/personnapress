@@ -321,14 +321,14 @@ export function PostCard({
               <Button
                 type="button"
                 variant="secondary"
+                size="sm"
                 data-action="restore"
                 onClick={onRestore}
-                disabled={pending === "restoring"}
-                aria-busy={pending === "restoring" || undefined}
-                className="text-xs px-3 py-1.5 min-h-[44px]"
+                loading={pending === "restoring"}
+                loadingLabel="Restoring"
                 aria-label={`Restore ${platformLabel} post${descriptor}`}
               >
-                {pending === "restoring" ? "Restoring..." : "Restore"}
+                Restore
               </Button>
             </div>
           )
@@ -337,8 +337,8 @@ export function PostCard({
             <Button
               type="button"
               variant="secondary"
+              size="sm"
               onClick={onEdit}
-              className="text-xs px-3 py-1.5 min-h-[44px]"
               aria-label={campaign.status === "published" ? `View ${platformLabel} post` : `Edit ${platformLabel} post`}
             >
               {campaign.status === "published" ? "View" : "Edit"}
@@ -347,14 +347,14 @@ export function PostCard({
               <Button
                 type="button"
                 variant="secondary"
+                size="sm"
                 data-action="remove"
                 onClick={(e) => onRemove(e.detail === 0)}
-                disabled={pending === "removing"}
-                aria-busy={pending === "removing" || undefined}
-                className="text-xs px-3 py-1.5 min-h-[44px]"
+                loading={pending === "removing"}
+                loadingLabel="Removing"
                 aria-label={`Remove ${platformLabel} post${descriptor}`}
               >
-                {pending === "removing" ? "Removing..." : "Remove"}
+                Remove
               </Button>
             )}
             <Link

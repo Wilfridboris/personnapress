@@ -151,7 +151,7 @@
   },
   "components/clients/CreateClientForm.tsx": {
     "no-restricted-syntax": {
-      "count": 7
+      "count": 6
     }
   },
   "components/clients/ExpandedProfileReview.tsx": {

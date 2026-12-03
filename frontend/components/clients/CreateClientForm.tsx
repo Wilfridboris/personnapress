@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { Button } from "@/components/ui/Button";
 import { fetchAPI, APIError } from "@/lib/api";
 import type { ClientResponse } from "@/lib/types";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
@@ -125,14 +126,9 @@ export function CreateClientForm() {
       </div>
 
       <div className="mt-10 flex items-center gap-6">
-        <button
-          type="submit"
-          disabled={isPending}
-          className="bg-[#111111] text-white px-5 py-2.5 border border-[#111111] shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-[#111111] transition-colors rounded-none font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-          aria-label="Create client"
-        >
-          {isPending ? "Creating..." : "Create client"}
-        </button>
+        <Button type="submit" loading={isPending} loadingLabel="Creating">
+          Create client
+        </Button>
         <Link
           href="/clients"
           className="text-sm text-[#555555] hover:underline"

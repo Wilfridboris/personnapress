@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useId, useCallback } from "react";
 import Link from "next/link";
 import { Info } from "lucide-react";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { Button } from "@/components/ui/Button";
 
 type UnavailabilityReason =
   | "page_under_100_likes"
@@ -103,17 +104,18 @@ export function PlatformUnavailableState({ reason }: Props) {
       <span aria-label="Analytics not available">{GENERIC_COPY}</span>
       {tooltipCopy && (
         <span ref={wrapperRef} className="relative">
-          <button
+          <Button
             ref={buttonRef}
             type="button"
+            variant="quiet"
+            iconOnly
+            iconStart={<Info className="size-3.5 text-graphite" />}
             aria-label="Why is analytics unavailable?"
             aria-expanded={open}
             aria-controls={tooltipId}
             onClick={() => setOpen((v) => !v)}
-            className="inline-flex items-center justify-center w-4 h-4 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
-          >
-            <Info className="size-3.5 text-graphite" aria-hidden="true" />
-          </button>
+            className="-my-3.5 align-middle"
+          />
           {open && (
             <span
               id={tooltipId}

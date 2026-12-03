@@ -1,4 +1,5 @@
 export { Button } from "./Button";
+export type { ButtonProps, ButtonVariant, ButtonSize, ButtonIcon } from "./Button";
 export { Input, BrainDumpInput } from "./Input";
 export { Card } from "./Card";
 export { StatusBadge } from "./StatusBadge";

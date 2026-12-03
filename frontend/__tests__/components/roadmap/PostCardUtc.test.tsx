@@ -2,7 +2,7 @@
 process.env.TZ = "America/New_York";
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 vi.mock("@/lib/stores/useClientStore", () => ({
@@ -144,8 +144,39 @@ describe("PostCard time near midnight", () => {
       />
     );
     const remove = screen.getByRole("button", { name: /^Remove X post/ });
-    expect(remove).toBeDisabled();
-    expect(remove).toHaveTextContent("Removing...");
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    expect(remove).toHaveAttribute("aria-busy", "true");
+    // Both labels stay in the DOM (one grid cell keeps the width), so check which is shown.
+    const shown = within(remove).getByText("Removing");
+    expect(shown).not.toHaveAttribute("aria-hidden");
+    expect(shown).not.toHaveClass("invisible");
+    const idle = within(remove).getByText("Remove");
+    expect(idle).toHaveAttribute("aria-hidden", "true");
+    expect(idle).toHaveClass("invisible");
+  });
+
+  it("shows Restoring and ignores clicks while the restore is in flight", () => {
+    const onRestore = vi.fn();
+    render(
+      <PostCard
+        campaign={{ ...campaign(), status: "rejected" }}
+        scheduledFor={campaign().scheduled_for}
+        onRestore={onRestore}
+        pending="restoring"
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    const restore = screen.getByRole("button", { name: /^Restore X post/ });
+    expect(restore).toHaveAttribute("aria-busy", "true");
+    expect(restore).toHaveAttribute("aria-disabled", "true");
+    const shown = within(restore).getByText("Restoring");
+    expect(shown).not.toHaveAttribute("aria-hidden");
+    expect(shown).not.toHaveClass("invisible");
+    const idle = within(restore).getByText("Restore");
+    expect(idle).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(restore);
+    expect(onRestore).not.toHaveBeenCalled();
   });
 
   it("reports a keyboard Remove apart from a click", () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { ResetPasswordClient } from "@/app/(auth)/reset-password/ResetPasswordClient";
 
 const mockFetchAPI = vi.fn();
@@ -68,6 +68,20 @@ describe("ResetPasswordClient", () => {
     fill("long-enough-1", "long-enough-2");
     expect(screen.getByText("The passwords do not match.")).toBeInTheDocument();
     expect(mockFetchAPI).not.toHaveBeenCalled();
+  });
+
+  it("shows Saving and ignores a second click while the save is pending", async () => {
+    mockFetchAPI.mockReturnValue(new Promise(() => {}));
+    render(<ResetPasswordClient />);
+    fill("long-enough-1", "long-enough-1");
+    const submit = screen.getByRole("button", { name: "Saving" });
+    await waitFor(() => expect(submit).toHaveAttribute("aria-busy", "true"));
+    expect(submit).toHaveAttribute("aria-disabled", "true");
+    const shown = within(submit).getByText("Saving");
+    expect(shown).not.toHaveAttribute("aria-hidden");
+    expect(within(submit).getByText("Save new password")).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(submit);
+    expect(mockFetchAPI).toHaveBeenCalledTimes(1);
   });
 
   it("shows the invalid link state when the token is missing", () => {

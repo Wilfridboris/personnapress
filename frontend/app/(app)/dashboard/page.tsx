@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { ArrowRight } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { CampaignList } from "@/components/campaigns/CampaignList";
 
 export const metadata: Metadata = {
@@ -17,13 +17,9 @@ export default async function DashboardPage() {
           <h1 className="font-display text-3xl font-bold text-ink mb-1">Dashboard</h1>
           <p className="text-sm text-graphite font-mono">Your content pipeline at a glance.</p>
         </div>
-        <Link
-          href="/campaigns/new"
-          className="inline-flex items-center gap-2 bg-ink text-paper text-sm font-medium px-5 py-2.5 shadow-brutal hover:shadow-none hover:translate-x-0.5 hover:translate-y-0.5 transition-all shrink-0 focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-        >
-          <ArrowRight className="size-3.5" aria-hidden="true" />
+        <Button href="/campaigns/new" iconStart={<ArrowRight />} className="shrink-0">
           New Campaign
-        </Link>
+        </Button>
       </header>
       <Suspense fallback={null}>
         <CampaignList />

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { roadmapsApi } from "@/lib/api";
+import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import type { RoadmapListItem } from "@/lib/types";
 
@@ -55,12 +56,9 @@ export function RoadmapListClient() {
     <div>
       <header className="flex items-center justify-between mb-10">
         <h1 className="font-display text-3xl font-bold text-ink">Plan My Week</h1>
-        <Link
-          href="/roadmap/new"
-          className="inline-flex items-center gap-2 min-h-[44px] bg-ink text-white text-sm font-medium px-5 py-3 shadow-[4px_4px_0px_0px_#111111] hover:shadow-none transition-shadow"
-        >
+        <Button href="/roadmap/new">
           Plan a new week
-        </Link>
+        </Button>
       </header>
 
       {!activeClientId && (
@@ -91,12 +89,9 @@ export function RoadmapListClient() {
       {activeClientId && !isLoading && !isError && items.length === 0 && (
         <div className="border border-dashed border-graphite p-16 text-center">
           <p className="font-body text-sm text-graphite mb-6">No week plans yet.</p>
-          <Link
-            href="/roadmap/new"
-            className="inline-flex items-center gap-2 min-h-[44px] bg-ink text-white text-sm font-medium px-5 py-3 shadow-[4px_4px_0px_0px_#111111] hover:shadow-none transition-shadow"
-          >
+          <Button href="/roadmap/new">
             Plan a new week
-          </Link>
+          </Button>
         </div>
       )}
 
