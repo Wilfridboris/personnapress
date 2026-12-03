@@ -1897,3 +1897,6 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-clip-export-and-dead-links.md`
   summary: The Analytics tooltip for Meta's `permission_missing` reason tells the user to reconnect but offers no link, because it is not in `RECONNECT_REASONS` in `PlatformUnavailableState.tsx`.
   evidence: Found in review of piece 5; only the LinkedIn reconnect reason has a link.
+- source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-timezone.md`
+  summary: Snapshot the Plan My Week zone on each plan (and show it on the review screen), so a Save or a new plan from a browser in another zone cannot shift the times of a plan already in review, and an agency can see which zone a client's plan runs in.
+  evidence: Review found `_plan` reads `clients.roadmap_config["timezone"]` on every preview and approve, and the last browser to create or Save sets it; the review grid labels times in the browser zone. Storing the zone per plan needs a `roadmaps` column (a migration, an ask-first item), so it was left out of this spec.

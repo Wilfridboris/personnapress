@@ -486,6 +486,7 @@ export const roadmapsApi = {
     instagram_count: number;
     blog_enabled: boolean;
     generate_images: boolean;
+    timezone?: string;
   }) =>
     apiFetch<RoadmapCreateResponse>("/roadmaps", {
       method: "POST",

@@ -17,3 +17,19 @@ export function asUtcDate(iso: string): Date {
   const normalized = value.replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T");
   return new Date(HAS_ZONE.test(normalized) ? normalized : `${normalized}Z`);
 }
+
+// Some ICU builds report this when they cannot tell the zone.
+const UNKNOWN_ZONE = "Etc/Unknown";
+
+/**
+ * The browser's IANA time zone ("America/New_York"), or undefined when the
+ * browser does not report a real one. Plan My Week schedules posts in this zone.
+ */
+export function browserTimeZone(): string | undefined {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === "string" && zone.length > 0 && zone !== UNKNOWN_ZONE ? zone : undefined;
+  } catch {
+    return undefined;
+  }
+}

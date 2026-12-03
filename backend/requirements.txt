@@ -67,3 +67,6 @@ fonttools==4.69.1
 
 # Observability
 sentry-sdk
+
+# IANA zone data for zoneinfo (Windows has none; Plan My Week client zones)
+tzdata==2026.2

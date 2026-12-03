@@ -376,6 +376,8 @@ export interface RoadmapConfig {
   instagram_count: number;
   blog_enabled: boolean;
   images_enabled: boolean;
+  // The browser's IANA zone; the plan's slot hours run in it.
+  timezone?: string;
 }
 
 export interface VoiceSample {

@@ -4,6 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ClientResponse } from "@/lib/types";
 
 const patchConfig = vi.fn();
+const createRoadmap = vi.fn();
+// The browser zone the component reads (undefined: the browser reports none).
+const zone = vi.hoisted(() => ({ value: "America/New_York" as string | undefined }));
 const quota = vi.hoisted(() => ({ limit: 10, used: 0 }));
 // What the server stores: a save changes it, a refetch returns it.
 const stored = vi.hoisted(() => ({
@@ -27,6 +30,10 @@ vi.mock("@/hooks/usePlatformConnections", () => ({
   usePlatformConnections: () => connections,
 }));
 vi.mock("@/components/campaigns/VoiceBrainDump", () => ({ VoiceBrainDump: () => null }));
+vi.mock("@/lib/utcDate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utcDate")>()),
+  browserTimeZone: () => zone.value,
+}));
 vi.mock("@/lib/api", () => {
   class APIError extends Error {
     code: string;
@@ -49,7 +56,7 @@ vi.mock("@/lib/api", () => {
         roadmaps_used: 0,
       })),
     },
-    roadmapsApi: { patchConfig: (...args: unknown[]) => patchConfig(...args), create: vi.fn() },
+    roadmapsApi: { patchConfig: (...args: unknown[]) => patchConfig(...args), create: (...args: unknown[]) => createRoadmap(...args) },
   };
 });
 
@@ -74,6 +81,8 @@ async function waitForConfigLoaded() {
 describe("PlanMyWeekClient Save settings", () => {
   beforeEach(() => {
     patchConfig.mockReset();
+    createRoadmap.mockReset();
+    zone.value = "America/New_York";
     quota.limit = 10;
     quota.used = 0;
     stored.config = { ...stored.config, linkedin_count: 2, twitter_count: 0, blog_enabled: true, images_enabled: true };
@@ -90,6 +99,7 @@ describe("PlanMyWeekClient Save settings", () => {
       instagram_count: 0,
       blog_enabled: false,
       images_enabled: true,
+      timezone: "America/New_York",
     };
     patchConfig.mockImplementation(async (_id: string, config: Record<string, unknown>) => {
       stored.config = config;
@@ -193,5 +203,88 @@ describe("PlanMyWeekClient Save settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(patchConfig).toHaveBeenCalled());
     expect(patchConfig.mock.calls[0][1]).toMatchObject({ twitter_count: 0, linkedin_count: 2 });
+  });
+
+  it("sends no zone on Save when the browser reports none", async () => {
+    zone.value = undefined;
+    renderClient();
+    await waitForConfigLoaded();
+    patchConfig.mockResolvedValue({ roadmap_config: {} });
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(patchConfig).toHaveBeenCalled());
+    expect(patchConfig.mock.calls[0][1]).not.toHaveProperty("timezone");
+  });
+
+  it("saves again without the zone when the server refuses it", async () => {
+    renderClient();
+    await waitForConfigLoaded();
+    patchConfig
+      .mockRejectedValueOnce(new APIError("Unknown time zone.", "VALIDATION_ERROR", 422))
+      .mockImplementationOnce(async (_id: string, config: Record<string, unknown>) => ({ roadmap_config: config }));
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
+    expect(patchConfig).toHaveBeenCalledTimes(2);
+    expect(patchConfig.mock.calls[0][1]).toMatchObject({ timezone: "America/New_York" });
+    expect(patchConfig.mock.calls[1][1]).not.toHaveProperty("timezone");
+    expect(patchConfig.mock.calls[1][1]).toMatchObject({ linkedin_count: 2 });
+  });
+
+  it("does not retry a 422 Save that carried no zone", async () => {
+    zone.value = undefined;
+    renderClient();
+    await waitForConfigLoaded();
+    patchConfig.mockRejectedValue(new APIError("Bad", "VALIDATION_ERROR", 422));
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not save your settings. Try again.");
+    expect(patchConfig).toHaveBeenCalledTimes(1);
+  });
+
+  async function submitPlan() {
+    await waitForConfigLoaded();
+    fireEvent.change(screen.getByRole("textbox", { name: "What's on your mind this week?" }), {
+      target: { value: "A week of posts about our spring launch and the new pricing page." },
+    });
+    const submit = screen.getByRole("button", { name: "Plan My Week" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+  }
+
+  it("leaves the zone out of create when the browser reports none", async () => {
+    zone.value = undefined;
+    createRoadmap.mockResolvedValue({ roadmap_id: "roadmap-1", job_id: "roadmap-1" });
+    renderClient();
+    await submitPlan();
+    await waitFor(() => expect(createRoadmap).toHaveBeenCalled());
+    expect(createRoadmap.mock.calls[0][0]).not.toHaveProperty("timezone");
+  });
+
+  it("creates again without the zone when the server refuses it", async () => {
+    createRoadmap
+      .mockRejectedValueOnce(new APIError("Unknown time zone.", "VALIDATION_ERROR", 422))
+      .mockResolvedValueOnce({ roadmap_id: "roadmap-1", job_id: "roadmap-1" });
+    renderClient();
+    await submitPlan();
+    await waitFor(() => expect(createRoadmap).toHaveBeenCalledTimes(2));
+    expect(createRoadmap.mock.calls[0][0]).toMatchObject({ timezone: "America/New_York" });
+    expect(createRoadmap.mock.calls[1][0]).not.toHaveProperty("timezone");
+    expect(createRoadmap.mock.calls[1][0]).toMatchObject({ client_id: "client-1", linkedin_count: 2 });
+  });
+
+  it("sends the browser zone when it creates a plan", async () => {
+    createRoadmap.mockResolvedValue({ roadmap_id: "roadmap-1", job_id: "roadmap-1" });
+    renderClient();
+    await waitForConfigLoaded();
+    fireEvent.change(screen.getByRole("textbox", { name: "What's on your mind this week?" }), {
+      target: { value: "A week of posts about our spring launch and the new pricing page." },
+    });
+    const submit = screen.getByRole("button", { name: "Plan My Week" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(createRoadmap).toHaveBeenCalled());
+    expect(createRoadmap.mock.calls[0][0]).toMatchObject({
+      client_id: "client-1",
+      linkedin_count: 2,
+      timezone: "America/New_York",
+    });
   });
 });
