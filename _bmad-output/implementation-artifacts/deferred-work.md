@@ -1914,3 +1914,6 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-account-lists-connections-misleading-fixes.md`
   summary: For `past_due` accounts the Account button now reads "Change plan", although what they most need from the billing portal is to fix payment; consider past-due copy such as "Update payment or change plan".
   evidence: Raised by the Story B review on 2026-12-03; the approved spec labels the portal button "Change plan" for every paying status.
+- source_spec: `_bmad-output/implementation-artifacts/ux-rollout/SPEC.md`
+  summary: UX rollout stories s05 to s43 (Epic 34 in sprint-status.yaml, keys 34-5 to 34-43) are deferred to the backlog; s01 to s04 are done (86b17e7, a0e3cab, 49ffa33, 8bd62e0).
+  evidence: Boris stopped the unattended rollout on 2026-12-03 because each story took about 30 minutes; before resuming, agree a faster mode (group the small kit stories s05 to s11, one reviewer on small stories, targeted tests during builds, medium effort). Ten stories still pause for approval when built: s17, s18, s20, s22, s24, s29, s30, s33, s40, s41.

@@ -1,4 +1,5 @@
 # generated: 2026-06-14
+# last_updated: 2026-12-03  # epic-34 UX rollout added: 34-1 to 34-4 done (s01 to s04), 34-5 to 34-43 backlog
 # last_updated: 2026-11-30  # 29-11-format-aware-approval-gate-preview-for-reel-and-video-format backlog -> done (playable format-aware Approval Gate preview for every video format: VideoPreviewPlayer (native video, controls, playsInline, preload metadata, no autoplay or loop, pauses whenever its pane takes no space, plain unplayable and could-not-load messages with an open-the-file link) and VideoFormatPreview (9:16 Reels and video Stories, natural frame for X, LinkedIn, Threads, text where the platform shows it, Instagram Feed line, LinkedIn video title from the new video_title payload field, publish_activity line, PublishReadiness); read-only stands alone, editable sits above the picker with a short verdict; Threads Carousel video items play in place; caption saves on blur and warns on unload; post-formats refreshed when a publish or retry starts; epic-29 -> done)
 # last_updated: 2026-11-30  # 29-10-publish-threads-video-and-carousel backlog -> done ((threads, video) and (threads, carousel) selectable and publishable: thin Threads calls (VIDEO container, carousel items IMAGE or VIDEO, CAROUSEL parent, status, threads_publish) with the token in the form body (header auth undocumented); one registered step per pair; one readiness wait over every carousel item, then the parent and its wait; mixed image and video ordered selection (MIXED_MEDIA_PAIRS, THREADS_CAROUSEL_RANGE in MEDIA_COUNT_RANGES); per-item video fit and JPG or PNG image check at approval and in the gate; plain error mapping; MediaItemsManager mixed mode with Campaign videos; neutral video tile in the preview; Threads docs re-checked 2026-11-30, no new scope)
 # last_updated: 2026-11-30  # 29-9-publish-linkedin-native-video backlog -> done ((linkedin, video) selectable and publishable, the second PUSH format: thin Videos API initializeUpload, part PUT with ETag (no token sent, linkedin.com host only), finalizeUpload, status, rest/posts content.media; one registered step init/upload/finalize/ready/post; documented 4 MB part layout checked at init; upload URLs and token sealed (encrypted) in the init ref, ETags carried to finalize in the upload ref; split fingerprint; rebuild on expired or refused upload URLs, failed processing and timeout; member and organization authors with the Community Management message; seeded from linkedin_post; LegVideoPicker with Post text in the LinkedIn section; LinkedIn docs re-checked 2026-11-30, no new scope)
@@ -513,6 +514,51 @@ development_status:
   33-1-separate-worker-process-with-a-durable-job-queue: backlog
   33-2-cloudflare-r2-for-video-and-recording-files: backlog
   33-3-per-plan-concurrency-limits-for-cloud-jobs: backlog
+  # Epic 34: UX rollout of the whole-app review, sections 2 to 11. Stories and spec in ux-rollout/ (stories.yaml ids s01 to s43, built with bmad-build-auto folder+id). s05 to s43 deferred to backlog on 2026-12-03.
+  epic-34: in-progress
+  34-1-design-tokens-one-heading-face-and-one-focus-style: done
+  34-2-shared-button-with-variants-sizes-loading-links-and-disabled-reasons: done
+  34-3-one-status-set-with-lib-status-ts-and-a-single-statusbadge: done
+  34-4-dialog-and-confirmdialog-with-automatic-focus-return-and-stated-conseq: done
+  34-5-field-fielderror-and-inlinealert-so-errors-are-labelled-and-announced: backlog
+  34-6-toast-timing-sticky-footer-placement-and-one-trial-reminder: backlog
+  34-7-pageheader-on-every-app-page-with-one-h1-and-page-announcements: backlog
+  34-8-emptystate-and-card-across-lists: backlog
+  34-9-skeleton-variants-plus-loading-and-error-screens-for-every-main-sectio: backlog
+  34-10-choicegroup-for-every-radio-group-drawn-as-buttons-or-cards: backlog
+  34-11-numberstepper-tooltip-and-disclosure: backlog
+  34-12-create-dialog-with-starting-point-choices-and-blog-new-article: backlog
+  34-13-sidebar-drawer-and-client-switcher-from-one-nav-source: backlog
+  34-14-glossary-copy-part-1-notes-campaign-post-format-and-post-text: backlog
+  34-15-glossary-copy-part-2-blog-plan-my-week-brand-voice-connections-clips-a: backlog
+  34-16-dashboard-as-a-summary-of-what-needs-review-what-goes-out-next-and-rec: backlog
+  34-17-campaign-page-layout-with-header-article-and-posts-tabs-and-mobile-tab: backlog
+  34-18-mediathumb-and-the-media-tray-replacing-the-image-panel-image-pool-and: backlog
+  34-19-media-tray-item-menu-for-featured-image-alt-text-replace-and-remove: backlog
+  34-20-destination-card-with-header-not-included-state-and-format-choice-buil: backlog
+  34-21-destination-card-media-picker-ordering-and-post-text-fields: backlog
+  34-22-autosave-with-savestatus-and-one-readiness-source-for-ready-lines-and: backlog
+  34-23-publishing-stays-on-the-campaign-page-with-per-post-progress-failures: backlog
+  34-24-editing-after-approval-returns-the-campaign-to-needs-review-and-holds: backlog
+  34-25-campaign-list-api-returns-publish-time-source-per-post-chips-thumbnail: backlog
+  34-26-content-page-with-thumbnails-sources-post-chips-times-view-live-and-fi: backlog
+  34-27-calendar-shows-posts-at-their-real-time-with-a-waiting-for-review-list: backlog
+  34-28-blog-list-and-clips-library-with-thumbnails-live-links-and-search: backlog
+  34-29-post-my-media-step-1-add-media-on-a-new-route-with-its-own-progress: backlog
+  34-30-post-my-media-steps-2-and-3-choose-where-it-goes-write-posts-open-the: backlog
+  34-31-client-area-with-profile-brand-voice-and-connections-tabs-all-clients: backlog
+  34-32-one-connection-card-pattern-with-clean-oauth-returns: backlog
+  34-33-connection-health-with-reconnect-needed-and-missing-permission: backlog
+  34-34-check-your-inbox-page-after-sign-up: backlog
+  34-35-onboarding-with-one-progress-indicator-headings-back-skip-this-step-an: backlog
+  34-36-account-with-profile-plan-and-usage-and-billing: backlog
+  34-37-plan-state-before-actions-with-usage-lines-and-a-banner-for-every-bloc: backlog
+  34-38-plan-my-week-honest-progress-lines-and-a-week-grid-that-fits-the-page: backlog
+  34-39-plan-my-week-removals-saved-with-undo-and-a-summary-before-scheduling: backlog
+  34-40-plan-my-week-format-on-each-planned-post-and-add-a-video-for-reel-and: backlog
+  34-41-clip-studio-stepper-with-one-visible-next-action: backlog
+  34-42-clip-studio-file-needed-banner-reasons-on-disabled-controls-keep-group: backlog
+  34-43-wcag-2-2-aa-pass-across-the-main-pages-after-the-kit: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27
