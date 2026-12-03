@@ -151,29 +151,29 @@ export function PostCard({
         isRemoved && "opacity-50"
       )}
     >
-        {/* Platform chip and status badge: one inline row */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
+        {/* Platform, angle and status: one row that wraps rather than cutting a label short */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="post-card-labels">
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <PlatformIcon platform={platformKey} className="size-3.5 text-graphite shrink-0" color="mono" aria-hidden="true" />
-            <span className="font-body text-xs text-graphite uppercase tracking-[0.08em] truncate">
+            <span className="font-body text-xs text-graphite uppercase tracking-[0.08em]">
               {platformLabel}
             </span>
-            {angleLabel && platformLabel !== "Blog" && (
-              <span className="font-body text-xs uppercase tracking-[0.08em] text-graphite border border-[#E5E5E5] px-1.5 py-0.5 shrink-0 whitespace-nowrap">
-                {angleLabel}
-              </span>
-            )}
-          </div>
+          </span>
+          {angleLabel && platformLabel !== "Blog" && (
+            <span className="font-body text-xs uppercase tracking-[0.08em] text-graphite border border-[#E5E5E5] px-1.5 py-0.5 whitespace-nowrap">
+              {angleLabel}
+            </span>
+          )}
           {isRemoved ? (
-            <span className="font-body text-xs text-graphite uppercase tracking-[0.08em] bg-[#E5E5E5] px-2 py-0.5 shrink-0">
+            <span className="ml-auto font-body text-xs text-graphite uppercase tracking-[0.08em] bg-[#E5E5E5] px-2 py-0.5 whitespace-nowrap">
               Removed
             </span>
           ) : campaign.status === "published" ? (
-            <span className="font-body text-xs uppercase tracking-[0.08em] bg-success-muted text-success px-2 py-0.5 shrink-0">
+            <span className="ml-auto font-body text-xs uppercase tracking-[0.08em] bg-success-muted text-success px-2 py-0.5 whitespace-nowrap">
               PUBLISHED
             </span>
           ) : campaign.status === "failed" ? (
-            <span className="font-body text-xs uppercase tracking-[0.08em] bg-danger-muted text-danger px-2 py-0.5 shrink-0">
+            <span className="ml-auto font-body text-xs uppercase tracking-[0.08em] bg-danger-muted text-danger px-2 py-0.5 whitespace-nowrap">
               FAILED
             </span>
           ) : null}

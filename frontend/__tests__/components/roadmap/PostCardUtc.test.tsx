@@ -165,3 +165,29 @@ describe("PostCard time near midnight", () => {
     expect(onRemove.mock.calls).toEqual([[true], [false]]);
   });
 });
+
+describe("PostCard label row", () => {
+  it("keeps the platform name whole and lets the row wrap beside a long angle and a badge", () => {
+    render(
+      <PostCard
+        campaign={{
+          ...campaign(),
+          platform_hint: "instagram",
+          instagram_caption: "Caption",
+          angle: "contrarian",
+          status: "rejected",
+        }}
+        scheduledFor={null}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />
+    );
+    const row = screen.getByTestId("post-card-labels");
+    expect(row.className).toContain("flex-wrap");
+    const platform = screen.getByText("Instagram");
+    expect(platform.className).not.toContain("truncate");
+    expect(platform.parentElement?.className).toContain("whitespace-nowrap");
+    expect(screen.getByText("Contrarian take").className).toContain("whitespace-nowrap");
+    expect(screen.getByText("Removed")).toBeInTheDocument();
+  });
+});
