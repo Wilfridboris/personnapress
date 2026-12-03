@@ -10,7 +10,7 @@ import type { RoadmapListItem } from "@/lib/types";
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
   pending: { label: "Generating", className: "bg-highlight text-ink border-border" },
   generating: { label: "Generating", className: "bg-highlight text-ink border-border" },
-  ready: { label: "Ready to Review", className: "bg-highlight text-ink border-ink" },
+  ready: { label: "Ready to review", className: "bg-highlight text-ink border-ink" },
   approved: { label: "Scheduled", className: "bg-success/10 text-success border-success/20" },
   failed: { label: "Failed", className: "bg-danger/10 text-danger border-danger/20" },
 };
@@ -20,16 +20,13 @@ function getStatusConfig(status: string) {
 }
 
 function getActionHref(item: RoadmapListItem): string {
-  if (item.status === "approved") {
-    const month = item.week_start_date?.slice(0, 7); // "YYYY-MM"
-    return month ? `/calendar?month=${month}` : "/calendar";
-  }
+  // An approved plan opens read-only on its page (with an "Open calendar" link).
   if (item.status === "failed") return "/roadmap/new";
   return `/roadmap/${item.id}/review`;
 }
 
 function getActionLabel(item: RoadmapListItem): string {
-  if (item.status === "approved") return "View calendar";
+  if (item.status === "approved") return "View plan";
   if (item.status === "failed") return "Try again";
   return "Review";
 }

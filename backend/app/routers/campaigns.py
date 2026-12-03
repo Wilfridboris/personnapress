@@ -109,9 +109,18 @@ from app.services.clipping import clip_copy
 _ALLOWED_HTML_TAGS = {"h1", "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "a", "br", "blockquote", "code", "pre", "img", "figure", "figcaption"}
 _ALLOWED_HTML_ATTRS: dict[str, set[str]] = {"a": {"href", "title", "rel", "target"}, "img": {"src", "alt", "width", "height"}}
 _ALLOWED_URL_SCHEMES = {"http", "https", "mailto"}
-_PATCHABLE_FIELDS = frozenset({"blog_html", "x_post", "linkedin_post"})
+_PATCHABLE_FIELDS = frozenset({
+    "blog_html", "x_post", "linkedin_post", "facebook_post", "instagram_caption", "threads_post",
+})
 # The leg each editable post text feeds (Epic 29 retro FN-3 in-flight guard).
-_TEXT_FIELD_PLATFORMS = {"x_post": "x", "linkedin_post": "linkedin"}
+_BLOG_DESTINATION_PLATFORMS = ("wordpress", "wordpress-com", "webflow")
+_TEXT_FIELD_PLATFORMS = {
+    "x_post": "x",
+    "linkedin_post": "linkedin",
+    "facebook_post": "facebook_page",
+    "instagram_caption": "instagram",
+    "threads_post": "threads",
+}
 
 
 def _nh3_attribute_filter(tag: str, attr: str, value: str) -> Optional[str]:
@@ -121,6 +130,18 @@ def _nh3_attribute_filter(tag: str, attr: str, value: str) -> Optional[str]:
     if tag == "a" and attr == "target":
         return value if value == "_blank" else None
     return value
+
+
+def _retitle_blog_html(html: str, title: str) -> str:
+    """Replace the text of the first H1 with ``title`` (escaped), or insert one."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    h1 = soup.find("h1")
+    if h1 is None:
+        h1 = soup.new_tag("h1")
+        soup.insert(0, h1)
+    h1.clear()
+    h1.append(title)  # a NavigableString: BeautifulSoup escapes it on output
+    return str(soup)
 
 
 def _sanitize_blog_html(html: str) -> str:
@@ -466,7 +487,25 @@ async def patch_campaign(
         )
 
     patch_data = {k: v for k, v in body.model_dump(exclude_none=True).items() if k in _PATCHABLE_FIELDS}
+    if body.blog_title is not None:
+        title = body.blog_title.strip()
+        if not title:
+            raise HTTPException(
+                status_code=422,
+                detail={"error": {"code": "BLOG_TITLE_REQUIRED", "message": "Enter a title.", "detail": {}}},
+            )
+        # A blog_html sent in the same request is applied first, then the title.
+        base_html = patch_data.get("blog_html", campaign.blog_html)
+        if not base_html:
+            raise HTTPException(
+                status_code=422,
+                detail={"error": {"code": "NO_BLOG_POST", "message": "This post has no blog to title.", "detail": {}}},
+            )
+        patch_data["blog_html"] = _retitle_blog_html(base_html, title)
     edited_platforms = {_TEXT_FIELD_PLATFORMS[k] for k in patch_data if k in _TEXT_FIELD_PLATFORMS}
+    if "blog_html" in patch_data:
+        # The blog (and so its title) feeds every blog destination leg.
+        edited_platforms.update(_BLOG_DESTINATION_PLATFORMS)
     if edited_platforms:
         # Epic 29 retro FN-3: the post text is part of a publish in flight
         # (an X or LinkedIn video upload); changing it now would post a text

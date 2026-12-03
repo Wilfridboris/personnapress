@@ -2,12 +2,13 @@ import asyncio
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Union
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.account_service import add_deleted_campaigns, cleanup_after_wipe, collect_wipe_targets
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
+from app.db.repositories.models import Roadmap, RoadmapStatus, utcnow
 from app.db.repositories.clients import (
     create_client,
     delete_client,
@@ -502,6 +504,10 @@ async def revoke_client_delivery_token(
 # Roadmap config (Epic 20)
 # ---------------------------------------------------------------------------
 
+# A pending or generating plan older than this is stuck, not generating.
+_PLAN_GENERATING_WINDOW = timedelta(minutes=30)
+
+
 class RoadmapConfigRequest(BaseModel):
     linkedin_count: int = Field(ge=0, le=14)
     twitter_count: int = Field(ge=0, le=14)
@@ -530,6 +536,30 @@ async def patch_roadmap_config(
     client = await get_client(db, client_id)
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    # A plan being generated still reads these settings: refuse the change
+    # until it is ready (the next plan picks the new settings up). A plan stuck
+    # in generation for longer than the window never blocks Save.
+    generating = (
+        await db.execute(
+            sa_select(Roadmap.id)
+            .where(
+                Roadmap.client_id == client_id,
+                Roadmap.status.in_([RoadmapStatus.pending, RoadmapStatus.generating]),
+                Roadmap.updated_at >= utcnow() - _PLAN_GENERATING_WINDOW,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if generating is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {
+                "code": "PLAN_GENERATING",
+                "message": "Settings apply to your next plan. Wait until this one is ready.",
+                "detail": {},
+            }},
+        )
 
     client.roadmap_config = {
         "linkedin_count": body.linkedin_count,

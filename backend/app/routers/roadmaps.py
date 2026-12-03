@@ -6,6 +6,7 @@ GET  /api/v1/roadmaps/{id} — poll status and list child campaigns
 """
 
 import uuid
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -13,14 +14,22 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy import select as sa_select
+from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clients import get_client
-from app.db.repositories.models import Campaign, CampaignStatus, Roadmap, RoadmapStatus
-from app.services.roadmap import distribute_schedule, generate_roadmap
+from app.db.repositories.models import Campaign, CampaignStatus, Roadmap, RoadmapStatus, utcnow
+from app.db.repositories.jobs import get_campaign_ids_with_live_publish_job
+from app.db.repositories.platform_connections import get_connections_for_client
+from app.services.roadmap import (
+    _campaign_platform,
+    distribute_schedule,
+    effective_week_start,
+    generate_roadmap,
+)
 from app.services.subscription_service import check_roadmap_limit, check_trial_not_expired
 
 router = APIRouter(prefix="/roadmaps", tags=["roadmaps"])
@@ -28,6 +37,8 @@ router = APIRouter(prefix="/roadmaps", tags=["roadmaps"])
 _INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}}
 _NOT_FOUND = {"error": {"code": "ROADMAP_NOT_FOUND", "message": "Roadmap not found.", "detail": {}}}
 _FORBIDDEN = {"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}}
+_ALREADY_APPROVED = {"error": {"code": "ALREADY_APPROVED", "message": "This plan is already scheduled.", "detail": {}}}
+_NOT_READY = {"error": {"code": "ROADMAP_NOT_READY", "message": "This plan is not ready yet.", "detail": {}}}
 
 
 class RoadmapListItem(BaseModel):
@@ -49,6 +60,8 @@ class RoadmapApproveRequest(BaseModel):
 class RoadmapApproveResponse(BaseModel):
     scheduled_count: int
     excluded_count: int
+    # Posts left without a job because their account or blog is not connected.
+    unscheduled_count: int = 0
 
 
 def _next_monday(ref: date) -> date:
@@ -124,14 +137,117 @@ def _platform_hint(campaign: Campaign) -> str:
     return "x"
 
 
+# Blog destinations a blog campaign publishes to. GitHub Pages has its own
+# publish worker and is never auto-included (as in dispatch_publish).
+_BLOG_DESTINATIONS = ("wordpress", "wordpress-com", "webflow")
+# The publish platform of each social campaign lane (distribute_schedule names).
+_SOCIAL_PLATFORM = {
+    "x": "x",
+    "linkedin": "linkedin",
+    "instagram": "instagram",
+    "facebook": "facebook_page",
+}
+
+
+def _status_value(status: object) -> str:
+    return status.value if hasattr(status, "value") else str(status)
+
+
+async def _load_campaigns(db: AsyncSession, roadmap_id: uuid.UUID) -> list[Campaign]:
+    """The roadmap's campaigns in the one schedule order: created_at, then id."""
+    result = await db.execute(
+        select(Campaign)
+        .where(Campaign.roadmap_id == roadmap_id)
+        .order_by(Campaign.created_at, Campaign.id)
+    )
+    return list(result.scalars().all())
+
+
+# Plan My Week fixes: approve schedules only posts still waiting for it.
+_SCHEDULABLE_STATUSES = (CampaignStatus.pending_approval.value, CampaignStatus.approved.value)
+
+
+@dataclass
+class _Plan:
+    """What approve would do now; the review preview shows the same."""
+
+    week_start: Optional[date]
+    excluded: list[Campaign] = field(default_factory=list)
+    # Waiting posts: pending approval, or approved with no time and no live job.
+    eligible: list[Campaign] = field(default_factory=list)
+    targets: dict = field(default_factory=dict)  # campaign id -> platforms
+    schedule: dict = field(default_factory=dict)  # campaign id -> slot (naive UTC)
+
+    @property
+    def unscheduled(self) -> list[Campaign]:
+        """Waiting posts that get no job: no connected account or blog to
+        publish to, or (a safety net) no slot in the schedule."""
+        return [
+            c for c in self.eligible
+            if not self.targets.get(c.id) or c.id not in self.schedule
+        ]
+
+
+def _is_waiting(campaign: Campaign, live_job_ids: set) -> bool:
+    return (
+        _status_value(campaign.status) in _SCHEDULABLE_STATUSES
+        and campaign.scheduled_at is None
+        and campaign.id not in live_job_ids
+    )
+
+
+def _targets_for(campaign: Campaign, connected: set[str]) -> list[str]:
+    """The platforms a post publishes to: its own platform, or the blog
+    destinations, and only connected ones. Never [] meaning every account:
+    an empty list means the post gets no job."""
+    lane = _campaign_platform(campaign)
+    if lane == "blog_full":
+        return [p for p in _BLOG_DESTINATIONS if p in connected]
+    platform = _SOCIAL_PLATFORM.get(lane)
+    return [platform] if platform and platform in connected else []
+
+
+async def _plan(
+    db: AsyncSession,
+    roadmap: Roadmap,
+    campaigns: list[Campaign],
+    now: datetime,
+    excluded_ids: frozenset | set = frozenset(),
+) -> _Plan:
+    """The one schedule shared by the review preview and approve."""
+    plan = _Plan(
+        week_start=effective_week_start(roadmap.week_start_date, now) if roadmap.week_start_date else None
+    )
+    live_job_ids = await get_campaign_ids_with_live_publish_job(db, [c.id for c in campaigns])
+    connected = {
+        _status_value(conn.platform)
+        for conn in await get_connections_for_client(db, roadmap.client_id)
+    }
+    for c in campaigns:
+        if not _is_waiting(c, live_job_ids):
+            continue
+        if c.id in excluded_ids:
+            plan.excluded.append(c)
+            continue
+        plan.eligible.append(c)
+        plan.targets[c.id] = _targets_for(c, connected)
+    with_targets = [c for c in plan.eligible if plan.targets[c.id]]
+    if plan.week_start and with_targets:
+        plan.schedule = distribute_schedule(with_targets, roadmap.week_start_date, now=now)
+    return plan
+
+
 def _blog_title(campaign: Campaign) -> Optional[str]:
     if not campaign.blog_html:
         return None
+    import html
     import re
     h1 = re.search(r"<h1[^>]*>(.*?)</h1>", campaign.blog_html, re.IGNORECASE | re.DOTALL)
     if not h1:
         return None
-    return re.sub(r"<[^>]+>", "", h1.group(1)).strip() or None
+    # The H1 text as the user typed it ("&", not "&amp;"), so a re-save of the
+    # title does not escape it twice.
+    return html.unescape(re.sub(r"<[^>]+>", "", h1.group(1))).strip() or None
 
 
 async def _run_roadmap_generation(roadmap_id: uuid.UUID) -> None:
@@ -257,10 +373,22 @@ async def get_roadmap_status(
     if roadmap.user_id != user_id:
         raise HTTPException(status_code=403, detail=_FORBIDDEN)
 
-    campaigns_result = await db.execute(
-        select(Campaign).where(Campaign.roadmap_id == roadmap_id)
-    )
-    campaigns = campaigns_result.scalars().all()
+    campaigns = await _load_campaigns(db, roadmap_id)
+
+    # A ready plan shows the real schedule approve would create now, so the
+    # preview days and times match the scheduled ones. A waiting post that will
+    # get no job (nothing connected to publish it) shows no time.
+    plan: Optional[_Plan] = None
+    week_start = roadmap.week_start_date
+    if roadmap.status == RoadmapStatus.ready:
+        plan = await _plan(db, roadmap, campaigns, utcnow())
+        week_start = plan.week_start
+    waiting = {c.id for c in plan.eligible} if plan else set()
+
+    def _scheduled_for(c: Campaign) -> Optional[datetime]:
+        if c.id in waiting:
+            return plan.schedule.get(c.id)
+        return c.scheduled_at
 
     campaign_summaries = [
         CampaignSummary(
@@ -273,8 +401,8 @@ async def get_roadmap_status(
             instagram_caption=c.instagram_caption,
             blog_title=_blog_title(c),
             image_url=c.image_url,
-            status=c.status.value,
-            scheduled_for=c.scheduled_at,
+            status=_status_value(c.status),
+            scheduled_for=_scheduled_for(c),
             angle=c.angle,
         )
         for c in campaigns
@@ -286,7 +414,7 @@ async def get_roadmap_status(
         error_message=roadmap.error_message,
         generate_images=roadmap.generate_images,
         skip_blog=roadmap.skip_blog,
-        week_start_date=roadmap.week_start_date,
+        week_start_date=week_start,
         campaigns=campaign_summaries,
     )
 
@@ -315,61 +443,81 @@ async def approve_roadmap(
     if not roadmap:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
-    if roadmap.status == RoadmapStatus.approved:
-        raise HTTPException(status_code=409, detail={"error": {"code": "ALREADY_APPROVED", "message": "Roadmap is already approved."}})
-
-    excluded_ids = set(body.excluded_campaign_ids)
-    campaigns_result = await db.execute(
-        select(Campaign).where(Campaign.roadmap_id == roadmap_id)
+    # One conditional update claims the plan before any job exists: a second
+    # (concurrent) approve, or an approve of an unfinished plan, changes no row.
+    now = utcnow()
+    claim = await db.execute(
+        sa_update(Roadmap)
+        .where(Roadmap.id == roadmap_id, Roadmap.status == RoadmapStatus.ready)
+        .values(status=RoadmapStatus.approved, updated_at=now)
+        .execution_options(synchronize_session=False)
     )
-    all_campaigns = campaigns_result.scalars().all()
+    if not claim.rowcount:
+        current = (
+            await db.execute(sa_select(Roadmap.status).where(Roadmap.id == roadmap_id))
+        ).scalar_one_or_none()
+        if current is None:
+            raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        if _status_value(current) == RoadmapStatus.approved.value:
+            raise HTTPException(status_code=409, detail=_ALREADY_APPROVED)
+        raise HTTPException(status_code=409, detail=_NOT_READY)
 
-    included = [c for c in all_campaigns if c.id not in excluded_ids]
-    excluded_count = len(all_campaigns) - len(included)
+    all_campaigns = await _load_campaigns(db, roadmap_id)
+    plan = await _plan(db, roadmap, all_campaigns, now, set(body.excluded_campaign_ids))
 
-    week_start = roadmap.week_start_date
-    schedule_map = distribute_schedule(included, week_start) if week_start else {}
+    # The plan keeps its week, or moves to the coming Monday once it is over.
+    if plan.week_start and plan.week_start != roadmap.week_start_date:
+        roadmap.week_start_date = plan.week_start
+        db.add(roadmap)
 
-    pending_jobs: list[tuple[str, str, object]] = []
+    for campaign in plan.excluded:
+        campaign.status = CampaignStatus.rejected.value
+        campaign.updated_at = now
+        db.add(campaign)
+
+    pending_jobs: list[tuple[str, str, object, list[str]]] = []
     scheduled_count = 0
-    for campaign in included:
-        if campaign.status == CampaignStatus.published:
+    for campaign in plan.eligible:
+        campaign.status = CampaignStatus.approved.value
+        campaign.updated_at = now
+        scheduled_at = plan.schedule.get(campaign.id)
+        targets = plan.targets.get(campaign.id) or []
+        if not (scheduled_at and targets):
+            # No connected destination, or no room left in the week: the post
+            # stays approved without a job, for scheduling by hand.
+            db.add(campaign)
             continue
-        campaign.status = "approved"
-        scheduled_at = schedule_map.get(campaign.id)
-        if scheduled_at:
-            campaign.scheduled_at = scheduled_at
-            campaign.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            db.add(campaign)
-            await db.flush()
+        campaign.scheduled_at = scheduled_at
+        db.add(campaign)
+        await db.flush()
 
-            job = await create_job(
-                db,
-                job_type="scheduled_publish",
-                status="scheduled",
-                campaign_id=campaign.id,
-            )
-            job.scheduled_at = scheduled_at
-            set_scheduled_platforms(job, [])
-            await db.flush()
+        job = await create_job(
+            db,
+            job_type="scheduled_publish",
+            status="scheduled",
+            campaign_id=campaign.id,
+        )
+        job.scheduled_at = scheduled_at
+        set_scheduled_platforms(job, targets)
+        await db.flush()
 
-            pending_jobs.append((str(job.id), str(campaign.id), scheduled_at))
-            scheduled_count += 1
-        else:
-            campaign.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            db.add(campaign)
+        pending_jobs.append((str(job.id), str(campaign.id), scheduled_at, targets))
+        scheduled_count += 1
 
-    roadmap.status = RoadmapStatus.approved
-    roadmap.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     await db.commit()
 
-    for job_id, campaign_id_str, run_date in pending_jobs:
+    for job_id, campaign_id_str, run_date, targets in pending_jobs:
         scheduler.add_job(
             run_publish,
             trigger=DateTrigger(run_date=run_date, timezone=timezone.utc),
-            args=[job_id, campaign_id_str, []],
+            args=[job_id, campaign_id_str, targets],
             id=job_id,
             replace_existing=True,
+            misfire_grace_time=3600,
         )
 
-    return RoadmapApproveResponse(scheduled_count=scheduled_count, excluded_count=excluded_count)
+    return RoadmapApproveResponse(
+        scheduled_count=scheduled_count,
+        excluded_count=len(plan.excluded),
+        unscheduled_count=len(plan.unscheduled),
+    )

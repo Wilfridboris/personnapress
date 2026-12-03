@@ -176,7 +176,7 @@ export const campaignsApi = {
       `/campaigns/${id}/image/regenerate`,
       { method: "POST" }
     ),
-  patch: (id: string, data: { blog_html?: string; x_post?: string; linkedin_post?: string; instagram_caption?: string; facebook_post?: string; threads_post?: string }) =>
+  patch: (id: string, data: { blog_html?: string; blog_title?: string; x_post?: string; linkedin_post?: string; instagram_caption?: string; facebook_post?: string; threads_post?: string }) =>
     apiFetch<Campaign>(`/campaigns/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   schedule: (id: string, scheduledAt: string, platforms?: string[]) =>
     apiFetch<{ job_id: string; scheduled_at: string }>(`/campaigns/${id}/publish/schedule`, {
@@ -490,7 +490,7 @@ export const roadmapsApi = {
     }),
   get: (id: string) => apiFetch<RoadmapStatusResponse>(`/roadmaps/${id}`),
   approve: (id: string, excludedCampaignIds: string[]) =>
-    apiFetch<{ status: string }>(`/roadmaps/${id}/approve`, {
+    apiFetch<{ scheduled_count: number; excluded_count: number; unscheduled_count: number }>(`/roadmaps/${id}/approve`, {
       method: "POST",
       body: JSON.stringify({ excluded_campaign_ids: excludedCampaignIds }),
     }),

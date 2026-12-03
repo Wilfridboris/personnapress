@@ -1,5 +1,6 @@
 """Unit tests for routers/campaigns.py."""
 import uuid
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch, PropertyMock
 
@@ -424,6 +425,7 @@ async def test_patch_campaign_returns_200_for_owner():
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
         patch("app.routers.campaigns.nh3.clean", return_value="<p>Updated</p>"),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
     ):
         result = await patch_campaign(
             campaign_id=campaign.id,
@@ -1996,3 +1998,120 @@ def test_campaign_image_patch_allows_clearing_the_image(storage_url):
     from app.routers.campaigns import CampaignImagePatch
 
     assert CampaignImagePatch(image_url=None).image_url is None
+
+
+# ── PATCH /campaigns/{id}: Plan My Week fixes (blog title, Meta text) ────────
+
+async def _patch(campaign, body, legs=()):
+    from app.routers.campaigns import patch_campaign
+
+    client = _make_client(client_id=campaign.client_id)
+    db = AsyncMock()
+    db.add = MagicMock()
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.campaigns.list_campaign_posts_for_campaign", AsyncMock(return_value=list(legs))),
+    ):
+        result = await patch_campaign(
+            campaign_id=campaign.id,
+            body=body,
+            current_user={"user_id": str(client.user_id)},
+            db=db,
+        )
+    return result, db
+
+
+async def test_patch_blog_title_replaces_the_first_h1_escaped_and_sanitised():
+    campaign = _make_campaign()
+    campaign.blog_html = '<h1 class="x">Old <em>title</em></h1><p>Body</p><h1>Second</h1><script>bad()</script>'
+    _, db = await _patch(campaign, CampaignPatch(blog_title="  New <b>title</b> & more  "))
+    html = campaign.blog_html
+    assert html.startswith("<h1>New &lt;b&gt;title&lt;/b&gt; &amp; more</h1>")
+    assert "<h1>Second</h1>" in html
+    assert "<script" not in html
+    db.commit.assert_awaited_once()
+
+
+async def test_patch_blog_title_inserts_an_h1_when_there_is_none():
+    campaign = _make_campaign()
+    campaign.blog_html = "<p>Body</p>"
+    await _patch(campaign, CampaignPatch(blog_title="Fresh"))
+    assert campaign.blog_html == "<h1>Fresh</h1><p>Body</p>"
+
+
+@pytest.mark.parametrize("blog_html", [None, ""])
+async def test_patch_blog_title_without_a_blog_is_422_no_blog_post(blog_html):
+    campaign = _make_campaign()
+    campaign.blog_html = blog_html
+    with pytest.raises(HTTPException) as exc:
+        await _patch(campaign, CampaignPatch(blog_title="Title"))
+    assert exc.value.status_code == 422
+    assert exc.value.detail["error"]["code"] == "NO_BLOG_POST"
+
+
+def test_blog_title_longer_than_300_characters_is_refused():
+    from pydantic import ValidationError
+
+    CampaignPatch(blog_title="t" * 300)
+    with pytest.raises(ValidationError):
+        CampaignPatch(blog_title="t" * 301)
+
+
+async def test_patch_blog_html_and_title_together_applies_the_html_first():
+    campaign = _make_campaign()
+    campaign.blog_html = "<h1>Old</h1><p>Old body</p>"
+    await _patch(campaign, CampaignPatch(blog_html="<h1>Draft</h1><p>New body</p>", blog_title="Final"))
+    assert campaign.blog_html == "<h1>Final</h1><p>New body</p>"
+
+
+def _in_flight_leg(platform):
+    from app.services import video_publish as vp
+
+    return SimpleNamespace(
+        platform=platform, status="pending", post_format="video", media_refs=[],
+        meta={"publish_continuation": {"job_id": "j", "kind": "uploading", "next_run_at": vp.wall_now() + 5}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "leg_platform"),
+    [("facebook_post", "facebook_page"), ("instagram_caption", "instagram"), ("threads_post", "threads")],
+)
+async def test_patch_meta_text_is_refused_while_its_leg_publishes(field, leg_platform):
+    campaign = _make_campaign()
+    setattr(campaign, field, "old")
+    with pytest.raises(HTTPException) as exc:
+        await _patch(campaign, CampaignPatch(**{field: "new"}), legs=[_in_flight_leg(leg_platform)])
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["code"] == "MEDIA_PUBLISH_IN_PROGRESS"
+    assert getattr(campaign, field) == "old"
+
+
+@pytest.mark.parametrize("leg_platform", ["wordpress", "wordpress-com", "webflow"])
+async def test_patch_blog_title_is_refused_while_a_blog_leg_publishes(leg_platform):
+    campaign = _make_campaign()
+    campaign.blog_html = "<h1>Old</h1>"
+    with pytest.raises(HTTPException) as exc:
+        await _patch(campaign, CampaignPatch(blog_title="New"), legs=[_in_flight_leg(leg_platform)])
+    assert exc.value.status_code == 409
+    assert campaign.blog_html == "<h1>Old</h1>"
+
+
+async def test_patch_empty_blog_title_is_422():
+    campaign = _make_campaign()
+    campaign.blog_html = "<h1>Old</h1>"
+    with pytest.raises(HTTPException) as exc:
+        await _patch(campaign, CampaignPatch(blog_title="   "))
+    assert exc.value.status_code == 422
+    assert exc.value.detail["error"]["message"] == "Enter a title."
+    assert campaign.blog_html == "<h1>Old</h1>"
+
+
+@pytest.mark.parametrize("field", ["facebook_post", "instagram_caption", "threads_post"])
+async def test_patch_meta_and_threads_text_is_persisted(field):
+    campaign = _make_campaign()
+    setattr(campaign, field, "old")
+    _, db = await _patch(campaign, CampaignPatch(**{field: "new text"}))
+    assert getattr(campaign, field) == "new text"
+    db.commit.assert_awaited_once()

@@ -10,6 +10,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
 import { getFocusableElements, trapTabKey } from "@/lib/focus";
 import { MODAL_CLOSE_BUTTON_CLASSES } from "@/components/ui/Modal";
+import { asUtcDate } from "@/lib/utcDate";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 const DAY_ABBRS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -34,7 +35,7 @@ function getMondayOfCurrentWeek(): Date {
 
 function getDayIndex(scheduledFor: string | null): number {
   if (!scheduledFor) return -1;
-  const d = new Date(scheduledFor);
+  const d = asUtcDate(scheduledFor);
   const day = d.getDay();
   return day === 0 ? 6 : day - 1;
 }
@@ -43,7 +44,8 @@ interface WeekGridProps {
   campaigns: RoadmapCampaignSummary[];
   weekStartDate: string | null;
   removedIds: Set<string>;
-  onRemove: (id: string) => void;
+  /** Omitted on an approved plan: posts can no longer be removed from it. */
+  onRemove?: (id: string) => void;
   onUndo: (id: string) => void;
   onUpdateCampaign: (id: string, updates: Partial<RoadmapCampaignSummary>) => void;
 }
@@ -165,7 +167,7 @@ export function WeekGrid({
         campaign={campaign}
         scheduledFor={campaign.scheduled_for}
         isRemoved={removedIds.has(campaign.id)}
-        onRemove={() => onRemove(campaign.id)}
+        onRemove={onRemove ? () => onRemove(campaign.id) : undefined}
         onUndo={() => onUndo(campaign.id)}
         onEdit={() => openEditor(campaign)}
         onUpdate={(updates) => onUpdateCampaign(campaign.id, updates)}

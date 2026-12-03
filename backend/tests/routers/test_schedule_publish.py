@@ -724,13 +724,18 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
     campaign = MagicMock()
     campaign.id = uuid.uuid4()
     campaign.status = "pending_approval"
+    campaign.scheduled_at = None
+    campaign.blog_html = None
+    campaign.linkedin_post = "A LinkedIn post"
 
     roadmap_result = MagicMock()
     roadmap_result.scalar_one_or_none.return_value = roadmap
+    claim_result = MagicMock()
+    claim_result.rowcount = 1
     campaigns_result = MagicMock()
     campaigns_result.scalars.return_value.all.return_value = [campaign]
     db = AsyncMock()
-    db.execute = AsyncMock(side_effect=[roadmap_result, campaigns_result])
+    db.execute = AsyncMock(side_effect=[roadmap_result, claim_result, campaigns_result])
     db.add = MagicMock()
 
     job = _make_job(campaign_id=campaign.id)
@@ -738,6 +743,8 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
     mock_scheduler = MagicMock()
     with (
         patch("app.routers.roadmaps.distribute_schedule", return_value={campaign.id: _future_dt()}),
+        patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=[MagicMock(platform="linkedin")])),
+        patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set())),
         patch("app.db.repositories.jobs.create_job", AsyncMock(return_value=job)),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
@@ -748,5 +755,7 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
             db=db,
         )
     assert response.scheduled_count == 1
-    assert job.result == {"scheduled_platforms": []}
-    assert mock_scheduler.add_job.call_args.kwargs["args"][2] == []
+    # Never [] (every connected account): the LinkedIn post goes to LinkedIn only.
+    assert job.result == {"scheduled_platforms": ["linkedin"]}
+    assert mock_scheduler.add_job.call_args.kwargs["args"][2] == ["linkedin"]
+    assert mock_scheduler.add_job.call_args.kwargs["misfire_grace_time"] == 3600

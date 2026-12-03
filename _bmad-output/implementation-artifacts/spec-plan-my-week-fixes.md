@@ -2,8 +2,9 @@
 title: 'Plan My Week: fix what is broken'
 type: 'bugfix'
 created: '2026-12-02'
-status: 'ready-for-dev'
-review_loop_iteration: 0
+status: 'done'
+baseline_commit: 'dec88c2d29c56997bfa6fa978fb2e21aa87b6683'
+review_loop_iteration: 1
 context: ['{project-root}/_bmad-output/project-context.md']
 ---
 
@@ -29,7 +30,12 @@ context: ['{project-root}/_bmad-output/project-context.md']
 - **Approve:** one conditional `UPDATE roadmaps SET status='approved' WHERE id=:id AND status='ready'`, checked by rowcount, before any job is created. If no row changes, send a 409:
   - `ALREADY_APPROVED` when the plan is approved;
   - `ROADMAP_NOT_READY` otherwise.
-- **No slot in the past:** a computed slot earlier than now plus 5 minutes moves to now plus 5 minutes. Jobs get `misfire_grace_time=3600`.
+- **No slot in the past (amended by Boris after review):**
+  - The schedule keeps the plan's week. Posts are spread with the usual daily hours over the days left in it, starting today.
+  - Today's hours that have passed move to the next free hours from now plus 5 minutes, one post per platform per hour, and never past 23:00 UTC (later ones go to the next day).
+  - If the plan's week is over, the whole plan moves to the coming Monday, and `week_start_date` is updated on approve.
+  - Two posts never share a minute.
+  - Jobs get `misfire_grace_time=3600`.
 - **One schedule:** the preview and approve use the same function, the same campaign order (`created_at`, then `id`) and the same exclusions.
 - **Times:** server datetimes are naive UTC. The frontend parses them through one shared helper and shows local time.
 - **Copy:** sentence case. No em dashes, double dashes or emojis. Never "please" or "successfully".
@@ -55,7 +61,9 @@ context: ['{project-root}/_bmad-output/project-context.md']
 | Approve early | Status pending, generating or failed | 409, no jobs created | "This plan is not ready yet." |
 | Revisit approved plan | status approved | Polling stops; posts shown; footer reads "This plan is scheduled." with "Open calendar" | N/A |
 | Upload when approved | Image added on a card | Posts stay listed | N/A |
-| Approve on Monday 10:00 UTC | Slots at 08:00 and 09:00 today | Those slots run at about 10:05 | N/A |
+| Approve on Monday 10:00 UTC | Slots at 08:00 and 09:00 today | They move to the next free hours from 10:05, one per platform per hour | N/A |
+| Approve on Thursday | 7-day plan, Monday to Wednesday passed | All posts spread over Thursday to Sunday at the usual hours; no two at the same minute | N/A |
+| Approve after the week | The plan's Sunday has passed | The plan moves to the coming Monday; `week_start_date` updated | N/A |
 
 </frozen-after-approval>
 
@@ -107,30 +115,44 @@ context: ['{project-root}/_bmad-output/project-context.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/routers/roadmaps.py`, `services/roadmap.py`
+- [x] `backend/app/routers/roadmaps.py`, `services/roadmap.py`
   - Add the guarded approve with explicit per-campaign platforms, the no-past-slot rule and the grace time.
   - GET orders campaigns by created_at, then id. For a ready roadmap it fills `scheduled_for` from `distribute_schedule`, run over non-rejected campaigns with the same now.
-- [ ] `backend/app/routers/campaigns.py`, `schemas/campaign.py`
+- [x] `backend/app/routers/campaigns.py`, `schemas/campaign.py`
   - Optional `blog_title` that rewrites the first H1 (or inserts one), then sanitises.
   - Add the Facebook, Instagram and Threads text fields to the patchable sets.
-- [ ] `backend/app/routers/clients.py` -- 409 `PLAN_GENERATING` while the client has a pending or generating roadmap.
-- [ ] `frontend/lib/utcDate.ts` -- the shared `asUtcDate`. Use it in ContentCalendar, approval-panel, WeekGrid and PostCard.
-- [ ] `frontend/lib/types.ts`, `lib/api.ts` -- add the `approved` status, fix the `approve` return type, add `blog_title` to the patch type.
-- [ ] `PlanMyWeekClient.tsx`
+- [x] `backend/app/routers/clients.py` -- 409 `PLAN_GENERATING` while the client has a pending or generating roadmap.
+- [x] `frontend/lib/utcDate.ts` -- the shared `asUtcDate`. Use it in ContentCalendar, approval-panel, WeekGrid and PostCard.
+- [x] `frontend/lib/types.ts`, `lib/api.ts` -- add the `approved` status, fix the `approve` return type, add `blog_title` to the patch type.
+- [x] `PlanMyWeekClient.tsx`
   - Make Save async with Saved, error and 409 states.
   - Correct the quota copy: "N of your posts will include a generated image. You have N left this cycle."
-- [ ] `RoadmapReviewClient.tsx`, `StickyApproveFooter.tsx`
+- [x] `RoadmapReviewClient.tsx`, `StickyApproveFooter.tsx`
   - Stop polling on approved and populate the posts from the server.
   - Make updates fall back to the server list.
   - Show the read-only scheduled footer, and map the 409 codes to copy.
-- [ ] `PostEditPanel.tsx` -- add a blog title input (label "Title") saved through PATCH `blog_title`.
-- [ ] Tests:
+- [x] `PostEditPanel.tsx` -- add a blog title input (label "Title") saved through PATCH `blog_title`.
+- [x] Tests:
   - Backend: every matrix row, the per-campaign platforms (social post to its own platform only; blog post to blog destinations only; X post not to Threads), the preview equals the scheduled times, and the 409 on config.
   - Frontend: `asUtcDate`, Save, approved revisit, upload on an approved plan, the title edit.
 
 **Acceptance Criteria:**
 - Given a ready plan with nothing removed, when it is approved, then every post's scheduled time equals the preview time shown before approval.
 - Given a plan with LinkedIn only and a blog, when it publishes, then no post reaches X, Threads, Facebook or Instagram.
+
+## Spec Change Log
+
+- **Review loop 1 (2026-12-02)**
+  - **Trigger:** the frozen rule "slots earlier than now plus 5 minutes move to now plus 5 minutes" makes every missed post of a late-approved plan publish at the same minute. Raised by all three reviewers.
+  - **Amendment:** Boris chose "spread over the remaining days of the plan's week; move to the coming Monday when the week is over". The No-slot-in-the-past rule and the matrix rows are updated.
+  - **Known-bad state avoided:** a burst of same-minute posts on a late approval.
+  - **Code kept, not reverted:** only `distribute_schedule` and its callers change.
+  - **KEEP:**
+    - the guarded approve;
+    - explicit per-campaign platforms;
+    - the shared preview and approve path;
+    - `asUtcDate`;
+    - all frontend fixes and tests.
 
 ## Verification
 
@@ -141,3 +163,78 @@ context: ['{project-root}/_bmad-output/project-context.md']
 
 **Manual checks:**
 - Scratch user: save settings and reload; edit a blog title; approve and revisit; check the times in local zone. Never publish to real accounts. Inspect the job args in the DB.
+
+## Suggested Review Order
+
+**Approve: one guarded claim, explicit targets**
+
+- Entry point: claim the plan, then schedule only waiting posts with real targets.
+  [`roadmaps.py:423`](../../backend/app/routers/roadmaps.py#L423)
+
+- Conditional UPDATE on id and ready status; rowcount decides 409 or 404.
+  [`roadmaps.py:450`](../../backend/app/routers/roadmaps.py#L450)
+
+- The one plan shared by preview and approve: order, exclusions, targets, slots.
+  [`roadmaps.py:210`](../../backend/app/routers/roadmaps.py#L210)
+
+- Own platform or blog destinations, connected only; empty means no job, never "all".
+  [`roadmaps.py:199`](../../backend/app/routers/roadmaps.py#L199)
+
+- Skips posts already scheduled, published or with a live job elsewhere.
+  [`roadmaps.py:191`](../../backend/app/routers/roadmaps.py#L191)
+
+- Live publish jobs per campaign, so approve never double-schedules.
+  [`jobs.py:128`](../../backend/app/db/repositories/jobs.py#L128)
+
+**Schedule: late approvals spread, never stacked**
+
+- Keeps the plan's week; moves to the coming Monday once it is over.
+  [`roadmap.py:334`](../../backend/app/services/roadmap.py#L334)
+
+- Days left only, usual hours, overflow to next morning, no shared minute.
+  [`roadmap.py:378`](../../backend/app/services/roadmap.py#L378)
+
+- Next free slot: one post per platform per hour, capped at 23:00 UTC.
+  [`roadmap.py:354`](../../backend/app/services/roadmap.py#L354)
+
+- Preview on GET uses the same plan and now as approve.
+  [`roadmaps.py:359`](../../backend/app/routers/roadmaps.py#L359)
+
+**Edits that used to be dropped**
+
+- Blog title rewrites the H1 as text, then sanitises.
+  [`campaigns.py:135`](../../backend/app/routers/campaigns.py#L135)
+
+- Title branch: empty refused, no blog refused, blog legs guarded in flight.
+  [`campaigns.py:490`](../../backend/app/routers/campaigns.py#L490)
+
+- Facebook, Instagram and Threads text now patchable and guarded.
+  [`campaigns.py:117`](../../backend/app/routers/campaigns.py#L117)
+
+- Settings save refused while a plan is being written, ignoring stuck plans.
+  [`clients.py:508`](../../backend/app/routers/clients.py#L508)
+
+**Review page**
+
+- Polling stops on approved; posts fall back to the server list.
+  [`RoadmapReviewClient.tsx:38`](../../frontend/components/roadmap/RoadmapReviewClient.tsx#L38)
+
+- Not-scheduled message instead of redirect; 409 codes mapped to copy.
+  [`StickyApproveFooter.tsx:64`](../../frontend/components/roadmap/StickyApproveFooter.tsx#L64)
+
+- Save settings calls the existing endpoint; image preference kept apart from quota.
+  [`PlanMyWeekClient.tsx:310`](../../frontend/components/roadmap/PlanMyWeekClient.tsx#L310)
+
+- Blog title input saved through PATCH.
+  [`PostEditPanel.tsx:69`](../../frontend/components/roadmap/PostEditPanel.tsx#L69)
+
+- Naive server times read as UTC everywhere through one helper.
+  [`utcDate.ts:14`](../../frontend/lib/utcDate.ts#L14)
+
+**Tests**
+
+- Matrix rows, targets, late approvals, preview equals approve.
+  [`test_roadmap_approve.py`](../../backend/tests/routers/test_roadmap_approve.py)
+
+- Review page states, Save, title edit, UTC under a fixed timezone.
+  [`RoadmapReviewClient.test.tsx`](../../frontend/__tests__/components/roadmap/RoadmapReviewClient.test.tsx)

@@ -121,6 +121,26 @@ async def get_scheduled_job(session: AsyncSession, campaign_id: uuid.UUID) -> Op
     return result.scalar_one_or_none()
 
 
+# A publish job in these states has not finished (or not started) yet.
+LIVE_PUBLISH_JOB_STATUSES = ("pending", "scheduled", "in_progress")
+
+
+async def get_campaign_ids_with_live_publish_job(
+    session: AsyncSession, campaign_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    """The campaigns among ``campaign_ids`` with a publish or scheduled publish still to run."""
+    if not campaign_ids:
+        return set()
+    result = await session.execute(
+        select(Job.campaign_id).where(
+            Job.campaign_id.in_(campaign_ids),
+            Job.job_type.in_(["publish", "scheduled_publish"]),
+            Job.status.in_(LIVE_PUBLISH_JOB_STATUSES),
+        )
+    )
+    return {cid for cid in result.scalars().all() if cid is not None}
+
+
 async def get_publish_job_for_campaign(
     session: AsyncSession, campaign_id: uuid.UUID
 ) -> Optional[Job]:

@@ -10,6 +10,7 @@ import { roadmapsApi, APIError } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { cn } from "@/lib/utils";
 import { getAngleLabel } from "@/lib/angles";
+import { asUtcDate } from "@/lib/utcDate";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -37,7 +38,7 @@ export function getPlatformInfo(campaign: RoadmapCampaignSummary): {
 
 function formatScheduledTime(scheduledFor: string | null): string {
   if (!scheduledFor) return "";
-  const d = new Date(scheduledFor);
+  const d = asUtcDate(scheduledFor);
   return d.toLocaleString("en-US", {
     weekday: "short",
     hour: "numeric",
@@ -50,7 +51,8 @@ interface PostCardProps {
   campaign: RoadmapCampaignSummary;
   scheduledFor: string | null;
   isRemoved: boolean;
-  onRemove: () => void;
+  /** Omitted when the post can no longer be removed (an approved plan). */
+  onRemove?: () => void;
   onUndo: () => void;
   onEdit: () => void;
   onUpdate: (updates: Partial<RoadmapCampaignSummary>) => void;
@@ -91,7 +93,7 @@ export function PostCard({
     const file = e.target.files?.[0];
     if (!file || !activeClientId) return;
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-      setUploadError("Unsupported file type. Please use PNG, JPEG, or WebP.");
+      setUploadError("Use a PNG, JPEG or WebP image.");
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
@@ -314,15 +316,17 @@ export function PostCard({
             >
               {campaign.status === "published" ? "View" : "Edit"}
             </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={onRemove}
-              className="text-xs px-3 py-1.5 min-h-[44px]"
-              aria-label={`Remove ${platformLabel} post`}
-            >
-              Remove
-            </Button>
+            {onRemove && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={onRemove}
+                className="text-xs px-3 py-1.5 min-h-[44px]"
+                aria-label={`Remove ${platformLabel} post`}
+              >
+                Remove
+              </Button>
+            )}
             <Link
               href={`/campaigns/${campaign.id}`}
               className="inline-flex items-center gap-1 font-body text-xs text-graphite hover:text-ink transition-colors underline underline-offset-2 min-h-[44px]"

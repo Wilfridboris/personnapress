@@ -9,6 +9,7 @@ to services/image.py. No business logic in routers. (AR-19)
 import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from typing import Optional
 
 import sentry_sdk
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -320,27 +321,98 @@ def _campaign_platform(c) -> str:
     return "x"
 
 
-def distribute_schedule(campaigns: list, week_start_date: date) -> dict[uuid.UUID, datetime]:
+# Plan My Week fixes (amended rule): a slot is never earlier than this long
+# after ``now``; a moved slot is never later than 23:00 UTC on its day and,
+# when it overflows, the next day starts at this hour.
+_MIN_LEAD = timedelta(minutes=5)
+_LAST_HOUR = 23
+_OVERFLOW_START_HOUR = 8
+_ONE_HOUR = timedelta(hours=1)
+_ONE_MINUTE = timedelta(minutes=1)
+
+
+def effective_week_start(week_start_date: date, now: Optional[datetime] = None) -> date:
+    """The week a plan is scheduled in.
+
+    The plan keeps its week while any day of it is left (today counts). When
+    its Sunday has passed, the whole plan moves to the coming Monday (today,
+    when today is a Monday).
+    """
+    if now is None:
+        return week_start_date
+    today = now.date()
+    if today <= week_start_date + timedelta(days=6):
+        return week_start_date
+    return today + timedelta(days=(0 - today.weekday()) % 7)
+
+
+def _round_up_to_minute(value: datetime) -> datetime:
+    floor = value.replace(second=0, microsecond=0)
+    return floor if floor == value else floor + _ONE_MINUTE
+
+
+def _next_free_slot(
+    start: datetime,
+    platform: str,
+    taken: list[tuple[str, datetime]],
+) -> datetime:
+    """The first time from ``start`` with no post of ``platform`` within the
+    hour and no post at the same minute, by 23:00 UTC; later ones go to the
+    next day from 08:00, even past the plan's Sunday (a post is never dropped)."""
+    t = start
+    while True:  # ends: each step moves t forward and ``taken`` is finite
+        if t > datetime(t.year, t.month, t.day, _LAST_HOUR, 0):
+            nxt = t.date() + timedelta(days=1)
+            t = datetime(nxt.year, nxt.month, nxt.day, _OVERFLOW_START_HOUR, 0)
+            continue
+        same_platform = [dt for p, dt in taken if p == platform and abs(dt - t) < _ONE_HOUR]
+        if same_platform:
+            t = max(same_platform) + _ONE_HOUR
+            continue
+        if any(dt == t for _, dt in taken):
+            t += _ONE_MINUTE
+            continue
+        return t
+
+
+def distribute_schedule(
+    campaigns: list, week_start_date: date, now: Optional[datetime] = None
+) -> dict[uuid.UUID, datetime]:
     """Distribute approved roadmap campaigns across the week deterministically.
 
-    Returns {campaign_id: scheduled_datetime_utc_naive} for each campaign that
-    receives a slot. Campaigns beyond available slots are omitted (caller keeps
-    them as approved for manual scheduling).
+    Returns {campaign_id: scheduled_datetime_utc_naive} for every campaign: a
+    post with no hour left on its day goes on to the next free time (from 08:00
+    the next morning), even past the plan's Sunday.
 
     Algorithm:
-    - Classify by platform: blog_full > linkedin > x (priority order)
+    - Classify by platform: blog_full > linkedin > instagram > facebook > x
     - num_days = 5 if total <= 5, else 7 (Mon-Fri or Mon-Sun)
     - Round-robin: round n assigns one post per platform to day n % num_days
     - X times cycle globally: 08:00, 12:00, 17:00, 08:00, ...
-    - LinkedIn/blog_full base time: 09:00; stagger 3h on same-day collision
+    - Other lanes use their base hour; stagger 3h on same-day collision
+    - Two posts never share a minute: a later one moves on by a minute.
+
+    ``now`` (naive UTC), when given (the review preview and approve pass it):
+    - the plan's week is ``effective_week_start`` (the coming Monday once the
+      week is over); posts spread over the days left in it, starting today;
+    - a slot earlier than now plus 5 minutes moves to the next free time from
+      then: one post per platform per hour, never past 23:00 UTC (later ones
+      go to the next day from 08:00, even past the plan's Sunday).
     """
+    start = effective_week_start(week_start_date, now)
+    week_end = start + timedelta(days=6)
+
     groups: dict[str, list] = {p: [] for p in _PLATFORM_ORDER}
     for c in campaigns:
         groups[_campaign_platform(c)].append(c)
 
     total = len(campaigns)
     num_days = 5 if total <= 5 else 7
-    days = [week_start_date + timedelta(days=i) for i in range(num_days)]
+    first_day = start
+    if now is not None and now.date() > start:
+        first_day = now.date()
+        num_days = min(num_days, (week_end - first_day).days + 1)
+    days = [first_day + timedelta(days=i) for i in range(num_days)]
 
     max_rounds = max((len(g) for g in groups.values()), default=0)
 
@@ -348,7 +420,9 @@ def distribute_schedule(campaigns: list, week_start_date: date) -> dict[uuid.UUI
     day_hours: dict[tuple, list[int]] = {}
 
     x_global_idx = 0  # tracks X cycling position across the whole week
-    result: dict[uuid.UUID, datetime] = {}
+    # (campaign_id, platform, slot) in assignment order
+    slots: list[tuple[uuid.UUID, str, datetime]] = []
+    late: list[tuple[uuid.UUID, str, date]] = []
 
     for round_num in range(max_rounds):
         day_i = round_num % num_days
@@ -375,6 +449,46 @@ def distribute_schedule(campaigns: list, week_start_date: date) -> dict[uuid.UUI
 
             if hour < 24:
                 day_hours.setdefault(key, []).append(hour)
-                result[campaign.id] = datetime(day.year, day.month, day.day, hour, 0, 0)
+                slots.append((campaign.id, platform, datetime(day.year, day.month, day.day, hour, 0, 0)))
+            else:
+                # Staggered past midnight: placed after the others, never dropped.
+                late.append((campaign.id, platform, day))
+
+    order = {p: i for i, p in enumerate(_PLATFORM_ORDER)}
+
+    def _sort_key(item: tuple[int, tuple[uuid.UUID, str, datetime]]):
+        idx, (_, platform, slot) = item
+        return (slot, order[platform], idx)
+
+    taken: list[tuple[str, datetime]] = []
+    result: dict[uuid.UUID, datetime] = {}
+    passed: list[tuple[uuid.UUID, str, datetime]] = []
+    floor = _round_up_to_minute(now.replace(tzinfo=None) + _MIN_LEAD) if now is not None else None
+
+    # Slots still ahead keep their time (moved on by a minute on a clash).
+    for _, (cid, platform, slot) in sorted(enumerate(slots), key=_sort_key):
+        if floor is not None and slot < floor:
+            passed.append((cid, platform, slot))
+            continue
+        while any(dt == slot for _, dt in taken):
+            slot += _ONE_MINUTE
+        taken.append((platform, slot))
+        result[cid] = slot
+
+    # Passed slots, in their original order, take the next free times.
+    for cid, platform, _slot in passed:
+        moved = _next_free_slot(floor, platform, taken)
+        taken.append((platform, moved))
+        result[cid] = moved
+
+    # Posts with no hour left on their day: the next free time from 23:00 of
+    # that day (so the next morning), the same rules as a passed slot.
+    for cid, platform, day in late:
+        start = datetime(day.year, day.month, day.day, _LAST_HOUR, 0)
+        if floor is not None and floor > start:
+            start = floor
+        placed = _next_free_slot(start, platform, taken)
+        taken.append((platform, placed))
+        result[cid] = placed
 
     return result

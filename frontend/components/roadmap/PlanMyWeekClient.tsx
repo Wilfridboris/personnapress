@@ -2,15 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronDown, ChevronUp } from "lucide-react";
 import Link from "next/link";
 import { useClientStore } from "@/lib/stores/useClientStore";
-import { clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
+import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
 import { VoiceBrainDump } from "@/components/campaigns/VoiceBrainDump";
+import type { ClientResponse, RoadmapConfig } from "@/lib/types";
 
 const MAX_CHARS = 10_000;
 const MIN_CHARS = 20;
@@ -27,6 +28,13 @@ interface PlanConfig {
   blogOn: boolean;
   generateImages: boolean;
 }
+
+type SaveState = "idle" | "saving" | "saved" | "error" | "generating";
+
+const SAVE_ERROR_COPY: Partial<Record<SaveState, string>> = {
+  error: "We could not save your settings. Try again.",
+  generating: "Settings apply to your next plan. Wait until this one is ready.",
+};
 
 const DEFAULT_CONFIG: PlanConfig = {
   linkedinOn: false,
@@ -125,10 +133,13 @@ function Spinner({
 
 export function PlanMyWeekClient() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { activeClientId } = useClientStore();
 
   const [panelOpen, setPanelOpen] = useState(true);
-  const [settingsSaved, setSettingsSaved] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  // The client a save belongs to: a result that lands after a switch is dropped.
+  const activeClientRef = useRef(activeClientId);
   const [config, setConfig] = useState<PlanConfig>(DEFAULT_CONFIG);
   const configPopulated = useRef(false);
 
@@ -177,6 +188,7 @@ export function PlanMyWeekClient() {
 
   useEffect(() => {
     configPopulated.current = false;
+    activeClientRef.current = activeClientId;
   }, [activeClientId]);
 
   useEffect(() => {
@@ -258,6 +270,20 @@ export function PlanMyWeekClient() {
 
   function updateConfig(patch: Partial<PlanConfig>) {
     setConfig((prev) => ({ ...prev, ...patch }));
+    setSaveState("idle");
+  }
+
+  // The one mapping from panel state to the stored config (create and Save).
+  function toRoadmapConfig(): RoadmapConfig {
+    return {
+      linkedin_count: config.linkedinOn ? config.linkedinCount : 0,
+      twitter_count: config.twitterOn ? config.twitterCount : 0,
+      facebook_count: config.facebookOn ? config.facebookCount : 0,
+      instagram_count: config.instagramOn ? config.instagramCount : 0,
+      blog_enabled: config.blogOn,
+      // The stored preference: the quota lock only applies when a plan is created.
+      images_enabled: config.generateImages,
+    };
   }
 
   async function handleSubmit() {
@@ -265,28 +291,47 @@ export function PlanMyWeekClient() {
     setIsSubmitting(true);
     setError(null);
     try {
+      const { images_enabled, ...counts } = toRoadmapConfig();
       const { roadmap_id } = await roadmapsApi.create({
         brain_dump: brainDump,
         client_id: activeClientId,
-        linkedin_count: config.linkedinOn ? config.linkedinCount : 0,
-        twitter_count: config.twitterOn ? config.twitterCount : 0,
-        facebook_count: config.facebookOn ? config.facebookCount : 0,
-        instagram_count: config.instagramOn ? config.instagramCount : 0,
-        blog_enabled: config.blogOn,
-        generate_images: config.generateImages && !imageQuotaLocked,
+        ...counts,
+        generate_images: images_enabled && !imageQuotaLocked,
       });
       router.push(`/roadmap/${roadmap_id}/review`);
     } catch (err: unknown) {
       setError(
-        err instanceof Error ? err.message : "Something went wrong. Please try again."
+        err instanceof Error ? err.message : "Something went wrong. Try again."
       );
       setIsSubmitting(false);
     }
   }
 
-  function handlePanelSave() {
-    setSettingsSaved(true);
-    setPanelOpen(false);
+  async function handlePanelSave() {
+    if (!activeClientId || saveState === "saving") return;
+    const clientId = activeClientId;
+    setSaveState("saving");
+    try {
+      const { roadmap_config } = await roadmapsApi.patchConfig(clientId, toRoadmapConfig());
+      queryClient.setQueryData<ClientResponse>(["client", clientId], (prev) =>
+        prev ? { ...prev, roadmap_config } : prev
+      );
+      void queryClient.invalidateQueries({ queryKey: ["client", clientId] });
+      if (activeClientRef.current !== clientId) return;
+      setSaveState("saved");
+      setPanelOpen(false);
+    } catch (err: unknown) {
+      if (activeClientRef.current !== clientId) return;
+      setSaveState(
+        err instanceof APIError && err.code === "PLAN_GENERATING" ? "generating" : "error"
+      );
+    }
+  }
+
+  function togglePanel(open: boolean) {
+    setPanelOpen(open);
+    // Reopening the panel clears the saved state.
+    if (open) setSaveState((prev) => (prev === "saved" ? "idle" : prev));
   }
 
   return (
@@ -325,10 +370,15 @@ export function PlanMyWeekClient() {
             This week&apos;s plan
           </p>
           <div className="flex items-center gap-3">
-            {settingsSaved && !panelOpen && (
+            {saveState === "saved" && !panelOpen && (
+              <span className="font-body text-xs text-graphite" role="status">
+                Saved
+              </span>
+            )}
+            {saveState === "saved" && !panelOpen && (
               <button
                 type="button"
-                onClick={() => setPanelOpen(true)}
+                onClick={() => togglePanel(true)}
                 className="font-body text-xs text-graphite underline hover:text-ink transition-colors"
               >
                 Change plan
@@ -337,7 +387,7 @@ export function PlanMyWeekClient() {
             <button
               type="button"
               aria-label={panelOpen ? "Collapse settings" : "Expand settings"}
-              onClick={() => setPanelOpen((v) => !v)}
+              onClick={() => togglePanel(!panelOpen)}
               className="text-graphite hover:text-ink transition-colors"
             >
               {panelOpen ? (
@@ -491,15 +541,17 @@ export function PlanMyWeekClient() {
               </div>
               {!imageQuotaLocked && config.generateImages && imageQuota !== null && (
                 <>
-                  <p className="font-body text-xs text-graphite mt-2">
-                    You have {imageQuota} image generation{imageQuota === 1 ? "" : "s"} remaining this month.
-                  </p>
-                  {imageQuota < totalPosts && (
+                  {imageQuota < totalPosts ? (
                     <div className="mt-2 bg-[#FFF1B8] border border-[#111111] px-3 py-2">
                       <p className="font-body text-xs text-ink">
-                        The first {imageQuota} post{imageQuota === 1 ? "" : "s"} will include a generated image.
+                        You have {imageQuota} generated image{imageQuota === 1 ? "" : "s"} left this cycle, so{" "}
+                        {imageQuota} of your {totalPosts} posts will get one.
                       </p>
                     </div>
+                  ) : (
+                    <p className="font-body text-xs text-graphite mt-2">
+                      You have {imageQuota} image generation{imageQuota === 1 ? "" : "s"} left this cycle.
+                    </p>
                   )}
                 </>
               )}
@@ -522,15 +574,21 @@ export function PlanMyWeekClient() {
               </div>
             )}
 
-            <div className="pt-2">
+            <div className="pt-2 space-y-2">
               <Button
                 type="button"
                 variant="secondary"
                 onClick={handlePanelSave}
+                disabled={!activeClientId || saveState === "saving"}
                 className="text-xs"
               >
-                Save settings
+                {saveState === "saving" ? "Saving..." : "Save settings"}
               </Button>
+              {SAVE_ERROR_COPY[saveState] && (
+                <p className="font-body text-xs text-danger" role="alert">
+                  {SAVE_ERROR_COPY[saveState]}
+                </p>
+              )}
             </div>
           </div>
         )}

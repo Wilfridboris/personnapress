@@ -399,7 +399,7 @@ export interface ClientResponse {
   roadmap_config?: RoadmapConfig | null;
 }
 
-export type RoadmapStatus = "pending" | "generating" | "ready" | "failed";
+export type RoadmapStatus = "pending" | "generating" | "ready" | "approved" | "failed";
 
 export interface RoadmapCampaignSummary {
   id: string;

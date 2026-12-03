@@ -10,6 +10,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { extractTitle } from "@/lib/utils";
+import { asUtcDate } from "@/lib/utcDate";
 import type { Campaign } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -30,11 +31,6 @@ function buildMonthGrid(year: number, month: number): Array<Date | null> {
 
 function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function asUtcDate(iso: string): Date {
-  const s = iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z";
-  return new Date(s);
 }
 
 function campaignCalendarDateKey(campaign: Campaign): string | null {
@@ -87,11 +83,7 @@ function CalendarEntry({
       ? new Intl.DateTimeFormat("en-US", {
           hour: "numeric",
           minute: "2-digit",
-        }).format(new Date(
-          campaign.scheduled_at.endsWith("Z") || campaign.scheduled_at.includes("+")
-            ? campaign.scheduled_at
-            : campaign.scheduled_at + "Z"
-        ))
+        }).format(asUtcDate(campaign.scheduled_at))
       : null;
 
   const ariaLabel = `${shortTitle}: ${

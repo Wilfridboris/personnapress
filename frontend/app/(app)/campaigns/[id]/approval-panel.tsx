@@ -24,6 +24,7 @@ import { useUIStore } from "@/lib/stores/useUIStore";
 import { Modal } from "@/components/ui/Modal";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { cn } from "@/lib/utils";
+import { asUtcDate } from "@/lib/utcDate";
 import type { Campaign, CampaignStatus, CampaignPostFormatState } from "@/lib/types";
 import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
@@ -1333,11 +1334,7 @@ export function ApprovalPanel({
                     hour: "numeric",
                     minute: "2-digit",
                     timeZoneName: "short",
-                  }).format(new Date(
-                    campaign.scheduled_at!.endsWith("Z") || campaign.scheduled_at!.includes("+")
-                      ? campaign.scheduled_at!
-                      : campaign.scheduled_at! + "Z"
-                  ))}
+                  }).format(asUtcDate(campaign.scheduled_at!))}
                 </span>
               </p>
               {scheduledLine && (
@@ -1369,9 +1366,7 @@ export function ApprovalPanel({
                   const willOpen = !showReschedulePicker;
                   setShowReschedulePicker((v) => !v);
                   if (willOpen) {
-                    const raw = campaign.scheduled_at!;
-                    const iso = raw.endsWith("Z") || raw.includes("+") ? raw : raw + "Z";
-                    setRescheduleAt(getLocalDateTimeString(new Date(iso)));
+                    setRescheduleAt(getLocalDateTimeString(asUtcDate(campaign.scheduled_at!)));
                   }
                 }}
                 className="inline-flex items-center px-4 py-2 text-sm font-mono border border-ink bg-paper text-ink shadow-[2px_2px_0px_#111111] hover:bg-ink hover:text-paper transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 min-h-[44px]"

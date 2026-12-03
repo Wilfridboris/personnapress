@@ -16,6 +16,7 @@ class PublishJobInfo(BaseModel):
 
 _BLOG_HTML_MAX = 200_000
 _SOCIAL_POST_MAX = 5_000
+_BLOG_TITLE_MAX = 300
 
 
 class CampaignPatch(BaseModel):
@@ -25,6 +26,8 @@ class CampaignPatch(BaseModel):
     instagram_caption: Optional[str] = Field(None, max_length=_SOCIAL_POST_MAX)
     facebook_post: Optional[str] = Field(None, max_length=_SOCIAL_POST_MAX)
     threads_post: Optional[str] = Field(None, max_length=_SOCIAL_POST_MAX)
+    # Rewrites the blog's first H1 (or inserts one); the router sanitises after.
+    blog_title: Optional[str] = Field(None, max_length=_BLOG_TITLE_MAX)
 
 
 class CampaignCreate(BaseModel):

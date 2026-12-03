@@ -39,6 +39,8 @@ export function PostEditPanel({
   const [saveError, setSaveError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const isBlog = campaign.platform_hint === "blog_full";
+  const titleInputId = `post-edit-title-${campaign.id}`;
 
   // Auto-resize textarea
   useEffect(() => {
@@ -64,11 +66,31 @@ export function PostEditPanel({
     return "x_post";
   }
 
+  async function handleSaveTitle() {
+    const title = text.trim();
+    if (!title) {
+      setSaveError("Enter a title.");
+      return;
+    }
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await campaignsApi.patch(campaign.id, { blog_title: title });
+      onUpdate({ blog_title: title });
+      onClose();
+    } catch (err: unknown) {
+      setSaveError(
+        err instanceof APIError ? err.message : "We could not save this title. Try again."
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
   async function handleSave() {
     const postFieldKey = getPostFieldKey();
-    if (campaign.platform_hint === "blog_full") {
-      onUpdate({ blog_title: text });
-      onClose();
+    if (isBlog) {
+      await handleSaveTitle();
       return;
     }
     setIsSaving(true);
@@ -86,7 +108,7 @@ export function PostEditPanel({
     } catch (err: unknown) {
       onUpdate({ [postFieldKey]: postText });
       setSaveError(
-        err instanceof Error ? err.message : "Save failed. Please try again."
+        err instanceof Error ? err.message : "We could not save this post. Try again."
       );
     } finally {
       setIsSaving(false);
@@ -136,8 +158,34 @@ export function PostEditPanel({
         <p className="font-body text-xs text-graphite">This post has already been published.</p>
       )}
 
-      {/* Text area — not shown for blog (only title exists in summary) */}
-      {campaign.platform_hint !== "blog_full" && (
+      {/* Blog: only the title is editable here (the full post is on the campaign page) */}
+      {isBlog && (
+        <div>
+          <label
+            htmlFor={titleInputId}
+            className="block font-body text-xs text-graphite uppercase tracking-[0.08em] mb-1"
+          >
+            Title
+          </label>
+          <input
+            id={titleInputId}
+            type="text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            maxLength={300}
+            disabled={readOnly}
+            className={cn(
+              "w-full bg-transparent font-body text-sm max-md:text-base text-ink",
+              "border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink",
+              "py-2 focus:outline-none transition-all",
+              readOnly && "opacity-50 cursor-default"
+            )}
+          />
+        </div>
+      )}
+
+      {/* Text area: not shown for blog (only the title is edited here) */}
+      {!isBlog && (
         <div>
           <textarea
             ref={textareaRef}

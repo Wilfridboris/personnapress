@@ -37,21 +37,23 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
     queryFn: () => roadmapsApi.get(roadmapId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "ready" || status === "failed" ? false : 2000;
+      return status === "ready" || status === "approved" || status === "failed" ? false : 2000;
     },
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
 
-  // Two-phase sync: full populate on first ready, status-only merge on subsequent refetches
+  // Two-phase sync: full populate on the first ready (or approved, on a revisit)
+  // response, status-only merge on subsequent refetches.
   useEffect(() => {
     if (!roadmap) return;
-    if (!populatedRef.current && roadmap.status === "ready") {
+    const settled = roadmap.status === "ready" || roadmap.status === "approved";
+    if (!populatedRef.current && settled) {
       populatedRef.current = true;
       setLocalCampaigns(roadmap.campaigns);
       return;
     }
-    if (populatedRef.current && roadmap.status === "ready") {
+    if (populatedRef.current && settled) {
       setLocalCampaigns((prev) =>
         (prev ?? []).map((local) => {
           const fresh = roadmap.campaigns.find((c) => c.id === local.id);
@@ -83,8 +85,10 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
   }
 
   function handleUpdateCampaign(id: string, updates: Partial<RoadmapCampaignSummary>) {
+    // Before the first populate the local list is empty: start from the
+    // server list so an update never drops the other posts.
     setLocalCampaigns((prev) =>
-      (prev ?? []).map((c) => (c.id === id ? { ...c, ...updates } : c))
+      (prev ?? roadmap?.campaigns ?? []).map((c) => (c.id === id ? { ...c, ...updates } : c))
     );
   }
 
@@ -170,7 +174,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
             campaigns={campaigns}
             weekStartDate={roadmap.week_start_date}
             removedIds={removedIds}
-            onRemove={handleRemove}
+            onRemove={roadmap.status === "approved" ? undefined : handleRemove}
             onUndo={handleUndo}
             onUpdateCampaign={handleUpdateCampaign}
           />
@@ -183,6 +187,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
         nonRemovedCount={nonRemovedCount}
         publishedCount={publishedCount}
         weekStartDate={roadmap.week_start_date ?? null}
+        isScheduled={roadmap.status === "approved"}
       />
     </>
   );

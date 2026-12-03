@@ -1870,3 +1870,10 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: none
   summary: Plan My Week screens (spec 2): progress lines only for platforms that are on, one row per day instead of 7 columns so the week fits 928 px, Remove saved at once (reject) with an Undo toast backed by a new restore endpoint and no Remove on published posts, a schedule summary on the sticky bar ("Schedule 12 posts"), and the accessibility fixes (44 px labelled steppers, aria-expanded, announced errors, alt text); build straight after spec-plan-my-week-fixes.
   evidence: Split at planning on 2026-12-02; Boris chose two specs in order, no migration (block Save during generation instead) and a small restore endpoint for Undo.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-fixes.md`
+  summary: Plan My Week schedules at fixed UTC hours (09:00 UTC is 01:00 Pacific); posting times should follow the user's or client's timezone, which needs a timezone setting.
+  evidence: Raised in review; `distribute_schedule` uses fixed UTC hours and no user or client timezone is stored, so the now-correct local display shows night-time posts for users far from UTC.
+- source_spec: `_bmad-output/implementation-artifacts/spec-plan-my-week-fixes.md`
+  summary: For spec 2 (Plan My Week screens): recompute the preview times after a post is removed (Remove as reject plus refetch), add the scheduled summary to the bar, and place unscheduled posts outside the day rows instead of the grid's round-robin fallback.
+  evidence: Review found the preview ignores client-only removals and that posts with no time are spread across days as if scheduled; both depend on the spec 2 Remove and grid redesign.
