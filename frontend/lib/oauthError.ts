@@ -19,3 +19,16 @@ export function plainProviderError(value: string | null | undefined): string {
   text = text.replace(/\s*(\u2014|\u2013|--+)\s*/g, ", ").replace(/\s+/g, " ").trim();
   return text.replace(/[.\s]+$/, "");
 }
+
+/**
+ * The one error code a connection callback sends when its state cookie is
+ * missing, malformed or does not match. The cookie is the only proof of which
+ * client the sign-in was for, so the callback cannot go to that client's
+ * connections page and sends no provider text either: `/clients` shows a
+ * fixed notice for it.
+ */
+export const CONNECTION_NOT_FINISHED = "connection_not_finished";
+
+export function connectionNotFinishedUrl(appUrl: string): string {
+  return `${appUrl}/clients?error=${CONNECTION_NOT_FINISHED}`;
+}

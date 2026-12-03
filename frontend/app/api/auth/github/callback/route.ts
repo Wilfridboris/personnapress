@@ -1,9 +1,15 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { connectionNotFinishedUrl } from "@/lib/oauthError";
+import { parseOAuthStateCookie } from "@/lib/oauthState";
 
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function notFinished(): NextResponse {
+  const response = NextResponse.redirect(connectionNotFinishedUrl(APP_URL));
+  response.cookies.delete("github_oauth_state");
+  return response;
+}
 
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
@@ -11,41 +17,34 @@ export async function GET(request: NextRequest) {
   const installationId = searchParams.get("installation_id");
   const setupAction = searchParams.get("setup_action");
 
-  const rawCookie = request.cookies.get("github_oauth_state")?.value;
-  if (!rawCookie || !installationId) {
-    return NextResponse.redirect(`${APP_URL}/dashboard?error=${encodeURIComponent("GitHub connection failed.")}`);
-  }
-
-  if (!/^\d+$/.test(installationId)) {
-    return NextResponse.redirect(`${APP_URL}/dashboard?error=${encodeURIComponent("GitHub connection failed.")}`);
-  }
-
-  let cookieData: { state: string; clientId: string };
-  try {
-    cookieData = JSON.parse(rawCookie);
-  } catch {
-    return NextResponse.redirect(`${APP_URL}/dashboard?error=${encodeURIComponent("GitHub connection failed.")}`);
-  }
-
-  if (!cookieData.clientId) {
-    return NextResponse.redirect(`${APP_URL}/dashboard?error=${encodeURIComponent("GitHub connection failed.")}`);
-  }
+  // Without a usable state cookie there is no proof of which client this
+  // install was for: go to the fixed notice on /clients.
+  const cookieData = parseOAuthStateCookie(request.cookies.get("github_oauth_state")?.value);
+  if (!cookieData) return notFinished();
 
   // Normal install flow: validate CSRF state param.
   // Update/configure flow (setup_action=update, no state): GitHub calls the
   // setup URL without a state param. We accept this only when the
   // github_oauth_state cookie is present (set moments ago by /api/auth/github),
   // which proves the request originated from a PersonnaPress-initiated flow.
-  if (setupAction !== "update" && cookieData.state !== state) {
-    return NextResponse.redirect(`${APP_URL}/dashboard?error=${encodeURIComponent("GitHub connection failed.")}`);
-  }
+  if (setupAction !== "update" && cookieData.state !== state) return notFinished();
 
   const { clientId } = cookieData;
-  if (!UUID_RE.test(clientId)) {
-    return NextResponse.redirect(`${APP_URL}/dashboard?error=${encodeURIComponent("GitHub connection failed.")}`);
+  const connectionsUrl = `${APP_URL}/clients/${clientId}/connections`;
+
+  // An organization install that waits for an owner's approval comes back
+  // with no installation id: it is requested, not failed.
+  if (setupAction === "request" && !installationId) {
+    const response = NextResponse.redirect(`${connectionsUrl}?success=github-requested`);
+    response.cookies.delete("github_oauth_state");
+    return response;
   }
 
-  const connectionsUrl = `${APP_URL}/clients/${clientId}/connections`;
+  if (!installationId || !/^\d+$/.test(installationId)) {
+    const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent("GitHub connection failed. Try again.")}`);
+    response.cookies.delete("github_oauth_state");
+    return response;
+  }
 
   try {
     const sessionCookie = request.cookies.get("session")?.value;
@@ -62,12 +61,12 @@ export async function GET(request: NextRequest) {
     );
 
     if (!backendRes.ok) {
-      const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent("GitHub connection failed.")}`);
+      const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent("GitHub connection failed. Try again.")}`);
       response.cookies.delete("github_oauth_state");
       return response;
     }
   } catch {
-    const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent("GitHub connection failed.")}`);
+    const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent("GitHub connection failed. Try again.")}`);
     response.cookies.delete("github_oauth_state");
     return response;
   }

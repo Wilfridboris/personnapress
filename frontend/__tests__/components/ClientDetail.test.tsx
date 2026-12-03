@@ -58,9 +58,16 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 
 // Mock child components not under test
-vi.mock("@/components/clients/FileUploadPanel", () => ({
-  FileUploadPanel: () => null,
-}));
+const mockTriggerFileInput = vi.hoisted(() => vi.fn());
+vi.mock("@/components/clients/FileUploadPanel", async () => {
+  const React = await import("react");
+  return {
+    FileUploadPanel: React.forwardRef(function FileUploadPanel(_props: unknown, ref: React.Ref<unknown>) {
+      React.useImperativeHandle(ref, () => ({ triggerFileInput: mockTriggerFileInput }));
+      return null;
+    }),
+  };
+});
 vi.mock("@/components/clients/LowConfidenceBanner", () => ({
   LowConfidenceBanner: () => null,
 }));
@@ -216,5 +223,37 @@ describe("ClientDetail – Writing samples (Story 26.3)", () => {
     rerender(<ClientDetail client={makeClient({ voice_samples: rescanned })} />);
     expect(screen.getByText("Fresh sample after rescan.")).toBeInTheDocument();
     expect(screen.queryByText("First sample from the website.")).not.toBeInTheDocument();
+  });
+});
+
+describe("ClientDetail – no voice profile yet", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockStoreState.clients = [];
+    mockUseJobStatus.mockReturnValue({ job: null });
+  });
+
+  it("Upload content is a button that opens the Content files picker", () => {
+    render(<ClientDetail client={makeClient({ brand_voice_profile: null })} />);
+    expect(screen.queryByRole("link", { name: "Upload content" })).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Upload content" });
+    expect(button).toHaveAttribute("type", "button");
+    fireEvent.click(button);
+    expect(mockTriggerFileInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("Complete questionnaire links to the questionnaire mode", () => {
+    render(<ClientDetail client={makeClient({ brand_voice_profile: null })} />);
+    expect(screen.getByRole("link", { name: "Complete questionnaire" })).toHaveAttribute(
+      "href",
+      "/clients/client-abc/voice?mode=questionnaire",
+    );
+  });
+
+  it("gives the failed-refresh questionnaire link a 44 px target", () => {
+    mockUseJobStatus.mockReturnValue({ job: { status: "failed" } });
+    render(<ClientDetail client={makeClient({ job_id: "job-1" })} />);
+    expect(screen.getByText(/refresh could not be completed/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Complete questionnaire" })).toHaveClass("min-h-11", "inline-flex", "items-center");
   });
 });

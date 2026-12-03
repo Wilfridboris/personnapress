@@ -2,7 +2,7 @@
 title: 'Clip export truth and dead links'
 type: 'bugfix'
 created: '2026-12-03'
-status: 'in-progress'
+status: 'done'
 baseline_commit: '56d4acd4266de00b66e703ef2640b1506d099a9c'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md']
@@ -84,25 +84,25 @@ context: ['{project-root}/_bmad-output/project-context.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `lib/clipping/capabilities.ts`
+- [x] `lib/clipping/capabilities.ts`
   - `LOCAL_EXPORT_MESSAGES` hold the cause only (Design Notes); fix the :10 comment.
-- [ ] `lib/clipping/export/target.ts`
+- [x] `lib/clipping/export/target.ts`
   - Add `localExportUnavailableCopy(support, cloud)`, which returns `{ title, body, note }` for each availability.
   - Use its `note` in `defaultExportChoice` for `local_export_unavailable`.
   - Set `CLOUD_UNAVAILABLE_REASON` to "Cloud export is not available yet."
-- [ ] `components/clipping/ClipExportNotice.tsx` (new) -- a section with a heading and an `Info` icon. It renders `title` and `body`; styling follows `ClippingCapabilityMessage`.
-- [ ] `ClippingCapabilityGate.tsx` -- for `local_export_unavailable`, render the notice above the children, and set the live region to "Check finished: you can edit clips here, but not export them. The reason is below." Fix the :27 comment.
-- [ ] `ClientDetail.tsx`, `FileUploadPanel.tsx` -- "Upload content" becomes a `<button type="button">` that calls `triggerFileInput`. `triggerFileInput` first runs `sectionRef.current?.scrollIntoView?.({ block: "start" })`.
-- [ ] `app/(app)/clients/[id]/voice/page.tsx`, `VoiceSetupPage.tsx` -- pass `initialMode`. `initialView` returns "questionnaire" when `initialMode === "questionnaire"` and `!client.job_id`.
-- [ ] `PlatformUnavailableState.tsx` -- add a `next/link` to `/clients/{activeClientId}/connections` with the text "Reconnect LinkedIn in Connections". No `aria-label` override, no `ExternalLink` icon, and no link without an active client.
-- [ ] `lib/oauthError.ts` -- add `CONNECTION_NOT_FINISHED = "connection_not_finished"` and `connectionNotFinishedUrl(appUrl)`.
-- [ ] The 5 callbacks and `github/callback/route.ts`:
+- [x] `components/clipping/ClipExportNotice.tsx` (new) -- a section with a heading and an `Info` icon. It renders `title` and `body`; styling follows `ClippingCapabilityMessage`.
+- [x] `ClippingCapabilityGate.tsx` -- for `local_export_unavailable`, render the notice above the children, and set the live region to "Check finished: you can edit clips here, but not export them. The reason is below." Fix the :27 comment.
+- [x] `ClientDetail.tsx`, `FileUploadPanel.tsx` -- "Upload content" becomes a `<button type="button">` that calls `triggerFileInput`. `triggerFileInput` first runs `sectionRef.current?.scrollIntoView?.({ block: "start" })`.
+- [x] `app/(app)/clients/[id]/voice/page.tsx`, `VoiceSetupPage.tsx` -- pass `initialMode`. `initialView` returns "questionnaire" when `initialMode === "questionnaire"` and `!client.job_id`.
+- [x] `PlatformUnavailableState.tsx` -- add a `next/link` to `/clients/{activeClientId}/connections` with the text "Reconnect LinkedIn in Connections". No `aria-label` override, no `ExternalLink` icon, and no link without an active client.
+- [x] `lib/oauthError.ts` -- add `CONNECTION_NOT_FINISHED = "connection_not_finished"` and `connectionNotFinishedUrl(appUrl)`.
+- [x] The 5 callbacks and `github/callback/route.ts`:
   - Every redirect made before the state is validated, when the cookie is missing or malformed or the state does not match, goes to `connectionNotFinishedUrl`. Clear the cookie as today.
   - Change "Please try connecting again." to "Try connecting again." and "Please try again." to "Try again."
-- [ ] `app/(app)/clients/page.tsx`, `ClientsRedirectClient.tsx`
+- [x] `app/(app)/clients/page.tsx`, `ClientsRedirectClient.tsx`
   - The page awaits `searchParams` and passes `connectionError={!!error}`.
   - With it set, the client does not redirect. It renders a `role="alert"` notice plus a 44 px link: "Open connections" to `/clients/{activeClientId}/connections` once initialized, else "Go to dashboard".
-- [ ] Tests:
+- [x] Tests:
   - Update the files listed in the Code Map.
   - Add `__tests__/components/clipping/ClipExportNotice.test.tsx` (both availabilities and each reason, BANNED copy check), `__tests__/components/clients/ClientsRedirectClient.test.tsx`, `__tests__/components/clients/VoiceSetupPage.test.tsx` (mode) and `__tests__/lib/oauthError.test.ts`.
   - Add linkedin, threads, wordpress-com and github state-lost cases beside `meta.test.ts`.
@@ -130,6 +130,10 @@ OAuth notice:
 - Body: "PersonnaPress could not tell which client this sign-in was for, so nothing was connected. This can happen when the sign-in takes too long or is finished in another tab. Open the client's connections and connect again."
 - One fixed code and no echo, because the cookie is the only proof of which client the sign-in was for.
 
+## Spec Change Log
+
+- Review iteration 0, finding from two reviewers: for the `no_offscreen_canvas` reason (a browser limit, not the computer), the Design Notes remedy sent users to another computer. Amended as a patch, not a loopback, because only the copy for one reason changes: that reason now says to open the recording in {CLIPPING_REQUIREMENT} and choose the same video file, and its note says "{cause} Export this clip from {CLIPPING_REQUIREMENT}." The two encoder reasons keep the Design Notes copy. KEEP: every other part of the build.
+
 ## Verification
 
 **Commands:**
@@ -139,3 +143,49 @@ OAuth notice:
 **Manual checks:**
 - In DevTools, stub `AudioEncoder.isConfigSupported` to resolve `{supported:false}`, then open Clips and a recording. The notice shows, and the export panel shows one line.
 - Open `/clients?error=x`: the notice shows, the page stays, and "x" never appears.
+
+## Suggested Review Order
+
+**Clip export copy**
+
+- Entry point: one function picks the title, body and note from the cause and cloud availability.
+  [`target.ts:58`](../../frontend/lib/clipping/export/target.ts#L58)
+- The export choice takes its note from that copy; cloud is preselected once available.
+  [`target.ts:108`](../../frontend/lib/clipping/export/target.ts#L108)
+- The gate shows the notice above every clipping page and updates its status line.
+  [`ClippingCapabilityGate.tsx:126`](../../frontend/components/clipping/ClippingCapabilityGate.tsx#L126)
+- Capability messages now hold only the cause.
+  [`capabilities.ts:109`](../../frontend/lib/clipping/capabilities.ts#L109)
+
+**OAuth state lost**
+
+- One cookie parser: UUID client id and a non-empty state, or nothing.
+  [`oauthState.ts:10`](../../frontend/lib/oauthState.ts#L10)
+- Typical callback: no usable cookie or a mismatched state goes to the fixed notice.
+  [`linkedin/callback/route.ts:24`](../../frontend/app/api/auth/linkedin/callback/route.ts#L24)
+- GitHub: same parser; an org install waiting for approval is not a failure.
+  [`github/callback/route.ts:37`](../../frontend/app/api/auth/github/callback/route.ts#L37)
+- `/clients` reads the flag on the server and never shows the query text.
+  [`clients/page.tsx:13`](../../frontend/app/(app)/clients/page.tsx#L13)
+- The notice, with its link rendered only after the client store is ready.
+  [`ClientsRedirectClient.tsx:23`](../../frontend/components/clients/ClientsRedirectClient.tsx#L23)
+
+**Links on the Client, voice and Analytics pages**
+
+- "Upload content" opens the picker on the same page.
+  [`ClientDetail.tsx:436`](../../frontend/components/clients/ClientDetail.tsx#L436)
+- Scroll, then focus the panel, then open the picker.
+  [`FileUploadPanel.tsx:46`](../../frontend/components/clients/FileUploadPanel.tsx#L46)
+- `?mode=questionnaire` opens the questionnaire unless a job runs; profiles compared by value.
+  [`VoiceSetupPage.tsx:315`](../../frontend/components/clients/VoiceSetupPage.tsx#L315)
+- Reconnect link goes to the active client's Connections, only once known.
+  [`PlatformUnavailableState.tsx:79`](../../frontend/components/analytics/PlatformUnavailableState.tsx#L79)
+
+**Tests**
+
+- State-lost cases for all six callbacks.
+  [`connectionStateLost.test.ts:23`](../../frontend/__tests__/app/api/auth/connectionStateLost.test.ts#L23)
+- The `/clients` server page turning the query into the notice.
+  [`ClientsPage.test.tsx`](../../frontend/__tests__/app/clients/ClientsPage.test.tsx)
+- Notice copy for each cause and both cloud states.
+  [`ClipExportNotice.test.tsx`](../../frontend/__tests__/components/clipping/ClipExportNotice.test.tsx)

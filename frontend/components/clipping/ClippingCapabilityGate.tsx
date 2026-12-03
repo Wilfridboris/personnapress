@@ -8,6 +8,8 @@ import {
   detectClippingCapabilities,
   type ClippingSupport,
 } from "@/lib/clipping/capabilities";
+import { cloudExportAvailability, type ExportTargetAvailability } from "@/lib/clipping/export/target";
+import { ClipExportNotice } from "./ClipExportNotice";
 import { ClippingCapabilityMessage } from "./ClippingCapabilityMessage";
 
 /** Runs the browser capability check. Injected in tests. */
@@ -24,7 +26,11 @@ export const detectBrowserClippingSupport: DetectClippingSupport = async () => {
 };
 
 interface ClippingCapabilityGateProps {
-  /** Rendered only when editing is possible (full or cloud-only export). */
+  /**
+   * Rendered only when editing is possible: `full`, or `local_export_unavailable`
+   * (editing works but this computer cannot export; `ClipExportNotice` is shown
+   * above the children).
+   */
   children: (support: Exclude<ClippingSupport, { status: "unsupported" }>) => ReactNode;
   /** Read once per check; a new function on each render does not re-run it. */
   detect?: DetectClippingSupport;
@@ -33,6 +39,8 @@ interface ClippingCapabilityGateProps {
    * (Story 31.12: read-only information such as the transcript stays usable).
    */
   renderUnsupported?: (support: Extract<ClippingSupport, { status: "unsupported" }>) => ReactNode;
+  /** From `cloudExportAvailability`; injected in tests. */
+  cloud?: ExportTargetAvailability;
 }
 
 type GateState =
@@ -48,6 +56,7 @@ export function ClippingCapabilityGate({
   children,
   detect = detectBrowserClippingSupport,
   renderUnsupported,
+  cloud = cloudExportAvailability(),
 }: ClippingCapabilityGateProps) {
   const [state, setState] = useState<GateState>({ phase: "checking" });
   const [attempt, setAttempt] = useState(0);
@@ -75,13 +84,19 @@ export function ClippingCapabilityGate({
   // readers do not announce a live region that is inserted with its text.
   const checking = state.phase === "checking";
   const unsupported = state.phase === "done" && state.support.status === "unsupported" ? state.support : null;
+  const noLocalExport =
+    state.phase === "done" && state.support.status === "local_export_unavailable" ? state.support : null;
   const live = (
     <p role="status" aria-live="polite" className={checking ? "font-mono text-sm text-graphite" : "sr-only"}>
       {checking
         ? "Checking this browser for video editing support."
         : unsupported
           ? "Check finished: video editing is not available here. The reason is below."
-          : ""}
+          : noLocalExport
+            ? cloud.available
+              ? "Check finished: clips will be exported in the cloud. The reason is below."
+              : "Check finished: you can edit clips here, but not export them. The reason is below."
+            : ""}
     </p>
   );
 
@@ -108,6 +123,7 @@ export function ClippingCapabilityGate({
   return (
     <>
       {live}
+      {noLocalExport && <ClipExportNotice support={noLocalExport} cloud={cloud} />}
       {children(support)}
     </>
   );

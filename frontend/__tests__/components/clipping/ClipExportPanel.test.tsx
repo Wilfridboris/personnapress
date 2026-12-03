@@ -124,6 +124,24 @@ describe("ClipExportPanel", () => {
     expect(screen.getByText(CLOUD_UNAVAILABLE_REASON)).toBeInTheDocument();
   });
 
+  it("shows one line and keeps Export disabled when this computer cannot export", () => {
+    const { container } = setup({ support: decideClippingSupport({ ...caps, audioEncode: false }) });
+    expect(screen.getByRole("radio", { name: /On this computer/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /In the cloud/ })).toBeDisabled();
+    expect(
+      screen.getByText(
+        "This computer cannot create AAC audio in the browser. Export this clip from a current desktop version of Chrome or Edge on another computer.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+    // The only mention of the cloud is the disabled radio and its reason.
+    const cloudRadio = screen.getByRole("radio", { name: /In the cloud/ }).closest("div");
+    const rest = Array.from(container.querySelectorAll("p, span, h3, legend, button")).filter(
+      (el) => !cloudRadio?.contains(el),
+    );
+    for (const el of rest) expect(el.textContent ?? "").not.toMatch(/cloud/i);
+  });
+
   it("exports, shows the fit list and offers a download", async () => {
     const { api, onClipChange } = setup();
     fireEvent.click(screen.getByRole("button", { name: "Export" }));

@@ -82,14 +82,16 @@ export function PlatformConnectionsClient({ clientId }: Props) {
           // fall through to error
         }
       }
-      addToast("Meta connection failed. Please try connecting again.", "error");
+      addToast("Meta connection failed. Try connecting again.", "error");
       return;
     }
     const success = params.get("success");
     const error = params.get("error");
     if (!success && !error) return;
     handledRef.current = true;
-    if (success) {
+    if (success === "github-requested") {
+      addToast("GitHub install requested. It connects once an owner of the organization approves it.", "info");
+    } else if (success) {
       const message =
         success === "x" ? "Connected to X." :
         success === "linkedin" ? "Connected to LinkedIn." :

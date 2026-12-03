@@ -40,9 +40,13 @@ interface FileProgress {
 export const FileUploadPanel = forwardRef<FileUploadPanelHandle, Props>(function FileUploadPanel({ clientId }, ref) {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
 
   useImperativeHandle(ref, () => ({
     triggerFileInput: () => {
+      sectionRef.current?.scrollIntoView?.({ block: "start" });
+      // Focus follows the scroll, so a cancelled picker leaves focus in view.
+      sectionRef.current?.focus({ preventScroll: true });
       fileInputRef.current?.click();
     },
   }), []);
@@ -260,7 +264,7 @@ export const FileUploadPanel = forwardRef<FileUploadPanelHandle, Props>(function
   );
 
   return (
-    <section aria-labelledby="files-heading">
+    <section ref={sectionRef} tabIndex={-1} aria-labelledby="files-heading" className="focus-visible:outline-none">
       {/* Section label — Paper Style: Inter 12px uppercase tracked */}
       <p
         id="files-heading"

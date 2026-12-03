@@ -7,7 +7,8 @@
  * three outcomes the UI acts on (D-1, D-5):
  * - `full`: edit and export locally (the default export target is local only
  *   when a hardware H.264 encoder is reported, cloud otherwise; Story 31.9).
- * - `local_export_unavailable`: edit, but export in the cloud only.
+ * - `local_export_unavailable`: edit, but not export on this computer; the
+ *   message names the cause only (see `localExportUnavailableCopy`).
  * - `unsupported`: no editor; show a plain message naming what is needed.
  */
 
@@ -108,11 +109,11 @@ const UNSUPPORTED_MESSAGES: Record<UnsupportedReason, string> = {
 
 const LOCAL_EXPORT_MESSAGES: Record<LocalExportUnavailableReason, string> = {
   no_video_encode:
-    "This computer cannot create H.264 video in the browser, so clips will be exported in the cloud.",
+    "This computer cannot create H.264 video in the browser.",
   no_audio_encode:
-    "This computer cannot create AAC audio in the browser, so clips will be exported in the cloud.",
+    "This computer cannot create AAC audio in the browser.",
   no_offscreen_canvas:
-    "This browser cannot draw video frames in the background, so clips will be exported in the cloud.",
+    "This browser cannot draw video frames in the background.",
 };
 
 /** A probe that never settles counts as unsupported after this long. */

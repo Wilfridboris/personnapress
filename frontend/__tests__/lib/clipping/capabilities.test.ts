@@ -158,12 +158,14 @@ describe("decideClippingSupport", () => {
     ["no_video_encode", { videoEncode: { "1080p": { supported: false, hardware: false }, "720p": { supported: false, hardware: false } } }],
     ["no_audio_encode", { audioEncode: false }],
     ["no_offscreen_canvas", { offscreenCanvas: false }],
-  ] as const)("cloud export only when %s", (reason, overrides) => {
+  ] as const)("no local export when %s", (reason, overrides) => {
     const d = decideClippingSupport(caps(overrides as Partial<ClippingCapabilities>));
     expect(d.status).toBe("local_export_unavailable");
     if (d.status === "local_export_unavailable") {
       expect(d.reason).toBe(reason);
-      expect(d.message).toMatch(/cloud/);
+      // The cause only: what to do instead comes from localExportUnavailableCopy.
+      expect(d.message).not.toMatch(/cloud/i);
+      expect(d.message).toMatch(/^This (computer|browser) cannot .+\.$/);
       expect(d.message).not.toMatch(BANNED);
     }
   });

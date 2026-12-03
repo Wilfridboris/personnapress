@@ -420,7 +420,7 @@ export function ClientDetail({ client }: Props) {
             </p>
             <Link
               href={`/clients/${client.id}/voice?mode=questionnaire`}
-              className={secondaryBtn}
+              className={`${secondaryBtn} inline-flex min-h-11 items-center`}
             >
               Complete questionnaire
             </Link>
@@ -431,10 +431,17 @@ export function ClientDetail({ client }: Props) {
               No voice profile yet. Upload content or complete the voice questionnaire.
             </p>
             <div className="flex gap-3">
-              <Link href={`/clients/${client.id}/voice?mode=upload`} className={secondaryBtn}>
+              <button
+                type="button"
+                onClick={() => fileUploadRef.current?.triggerFileInput()}
+                className={`${secondaryBtn} inline-flex min-h-11 items-center`}
+              >
                 Upload content
-              </Link>
-              <Link href={`/clients/${client.id}/voice?mode=questionnaire`} className={secondaryBtn}>
+              </button>
+              <Link
+                href={`/clients/${client.id}/voice?mode=questionnaire`}
+                className={`${secondaryBtn} inline-flex min-h-11 items-center`}
+              >
                 Complete questionnaire
               </Link>
             </div>

@@ -1891,3 +1891,9 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-clip-export-and-dead-links.md`
   summary: The Connections page (`PlatformConnectionsClient.tsx` :87-104) decodes `?error=` a second time, so a message containing "%" can throw, and it toasts the raw query text.
   evidence: Found while planning; the spec left the Connections page unchanged.
+- source_spec: `_bmad-output/implementation-artifacts/spec-clip-export-and-dead-links.md`
+  summary: The LinkedIn and X connection callbacks have no missing-`code` guard, so a callback without `code` posts `{ code: null }` to the backend and shows a generic failure.
+  evidence: Threads and WordPress.com already redirect on a missing code; found in review of piece 5, which did not touch those branches' logic.
+- source_spec: `_bmad-output/implementation-artifacts/spec-clip-export-and-dead-links.md`
+  summary: The Analytics tooltip for Meta's `permission_missing` reason tells the user to reconnect but offers no link, because it is not in `RECONNECT_REASONS` in `PlatformUnavailableState.tsx`.
+  evidence: Found in review of piece 5; only the LinkedIn reconnect reason has a link.

@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { plainProviderError } from "@/lib/oauthError";
+import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
+import { parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -18,31 +19,28 @@ export async function GET(request: NextRequest) {
   const state = searchParams.get("state");
   const error = searchParams.get("error");
 
-  const cookieRaw = request.cookies.get("oauth_state_wpcom")?.value;
-  let oauthState: WpComOAuthState | null = null;
-  if (cookieRaw) {
-    try {
-      oauthState = JSON.parse(cookieRaw) as WpComOAuthState;
-    } catch {
-      // malformed cookie
-    }
+  // A cookie that is missing, malformed or without a valid client counts as missing.
+  const oauthState = parseOAuthStateCookie(request.cookies.get("oauth_state_wpcom")?.value) as WpComOAuthState | null;
+
+  // Without a usable cookie there is no proof of which client this sign-in was
+  // for: every outcome goes to the fixed notice on /clients, with no provider text.
+  if (!oauthState) return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
+
+  // Handle OAuth provider error before state check; returnTo is not yet validated
+  // A provider error that carries a state must match the cookie; one without a
+  // state (some providers omit it) keeps the provider text on the client's page.
+  if (error && state !== null && state !== oauthState.state) {
+    return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
-  // Handle OAuth provider error before state check — returnTo not yet validated, use safe fallback
   if (error) {
-    const errorUrl = oauthState?.clientId
-      ? `${APP_URL}/clients/${oauthState.clientId}/connections`
-      : `${APP_URL}/clients`;
     return clearCookieRedirect(
-      `${errorUrl}?error=${encodeURIComponent(`WordPress.com authorization failed: ${plainProviderError(error)}. Please try connecting again.`)}`
+      `${APP_URL}/clients/${oauthState.clientId}/connections?error=${encodeURIComponent(`WordPress.com authorization failed: ${plainProviderError(error)}. Try connecting again.`)}`
     );
   }
 
-  // Validate state — redirect to safe /clients fallback to prevent open redirect on tampered cookie
-  if (!oauthState || state !== oauthState.state) {
-    return clearCookieRedirect(
-      `${APP_URL}/clients?error=${encodeURIComponent("Authorization failed: the request was tampered with. Please try connecting again.")}`
-    );
+  if (state !== oauthState.state) {
+    return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
   // State validated — clientId and returnTo from cookie are trusted
@@ -54,7 +52,7 @@ export async function GET(request: NextRequest) {
   // Guard missing code (WP.com redirected without code and without error)
   if (!code) {
     return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("WordPress.com authorization failed: no authorization code received. Please try connecting again.")}`
+      `${errorBase}?error=${encodeURIComponent("WordPress.com authorization failed: no authorization code received. Try connecting again.")}`
     );
   }
 
@@ -74,12 +72,12 @@ export async function GET(request: NextRequest) {
     if (!backendResp.ok) {
       const err = await backendResp.json().catch(() => ({})) as { error?: { message?: string } };
       return clearCookieRedirect(
-        `${errorBase}?error=${encodeURIComponent(err?.error?.message ?? "WordPress.com connection failed. Please try again.")}`
+        `${errorBase}?error=${encodeURIComponent(err?.error?.message ?? "WordPress.com connection failed. Try again.")}`
       );
     }
   } catch {
     return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("WordPress.com connection failed. Please try again.")}`
+      `${errorBase}?error=${encodeURIComponent("WordPress.com connection failed. Try again.")}`
     );
   }
 

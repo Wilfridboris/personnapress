@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useRef, useEffect, useId, useCallback } from "react";
-import { Info, ExternalLink } from "lucide-react";
+import Link from "next/link";
+import { Info } from "lucide-react";
+import { useClientStore } from "@/lib/stores/useClientStore";
 
 type UnavailabilityReason =
   | "page_under_100_likes"
@@ -49,7 +51,8 @@ const REASON_COPY: Record<string, string> = {
 };
 
 // Reasons a user can fix by reconnecting LinkedIn — these surface a reconnect link inside the
-// tooltip (AC #7). Reuses the story 5.8 reconnect-hint pattern; the link points to /connections.
+// tooltip (AC #7). The link opens the active client's Connections page; with no active client
+// there is no link.
 const RECONNECT_REASONS = new Set<string>([
   "scope_missing",
   "member_scope_missing",
@@ -70,7 +73,10 @@ export function PlatformUnavailableState({ reason }: Props) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const tooltipCopy = getTooltipCopy(reason);
-  const showReconnect = typeof reason === "string" && RECONNECT_REASONS.has(reason);
+  const activeClientId = useClientStore((s) => s.activeClientId);
+  const isInitialized = useClientStore((s) => s.isInitialized);
+  const showReconnect =
+    isInitialized && !!activeClientId && typeof reason === "string" && RECONNECT_REASONS.has(reason);
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -115,14 +121,12 @@ export function PlatformUnavailableState({ reason }: Props) {
             >
               {tooltipCopy}
               {showReconnect && (
-                <a
-                  href="/connections"
-                  aria-label="Reconnect LinkedIn in Connections to enable personal analytics"
-                  className="mt-1.5 inline-flex items-center gap-1 text-paper underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-paper"
+                <Link
+                  href={`/clients/${activeClientId}/connections`}
+                  className="mt-1.5 inline-flex min-h-11 items-center gap-1 text-paper underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-paper"
                 >
-                  Reconnect in Connections
-                  <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
-                </a>
+                  Reconnect LinkedIn in Connections
+                </Link>
               )}
               <span className="absolute top-full left-1/2 -translate-x-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-l-transparent border-r-transparent border-t-ink" />
             </span>

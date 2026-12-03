@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { plainProviderError } from "@/lib/oauthError";
+import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
+import { parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -31,31 +32,30 @@ export async function GET(request: NextRequest) {
   const error = searchParams.get("error");
   const errorDescription = searchParams.get("error_description");
 
-  const cookieRaw = request.cookies.get("oauth_state_meta")?.value;
-  let oauthState: MetaOAuthState | null = null;
-  if (cookieRaw) {
-    try {
-      oauthState = JSON.parse(cookieRaw) as MetaOAuthState;
-    } catch {
-      // malformed cookie -- treat as missing
-    }
-  }
+  // A cookie that is missing, malformed or without a valid client counts as missing.
+  const oauthState = parseOAuthStateCookie(request.cookies.get("oauth_state_meta")?.value) as MetaOAuthState | null;
 
-  const connectionsUrl = oauthState?.clientId
-    ? `${APP_URL}/clients/${oauthState.clientId}/connections`
-    : `${APP_URL}/clients`;
+  // Without a usable cookie there is no proof of which client this sign-in was
+  // for: every outcome goes to the fixed notice on /clients, with no provider text.
+  if (!oauthState) return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
+
+  const connectionsUrl = `${APP_URL}/clients/${oauthState.clientId}/connections`;
 
   // Handle provider error and CSRF check before trusting the cookie's returnTo field
+  // A provider error that carries a state must match the cookie; one without a
+  // state (some providers omit it) keeps the provider text on the client's page.
+  if (error && state !== null && state !== oauthState.state) {
+    return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
+  }
+
   if (error) {
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Please try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}`
     );
   }
 
-  if (!oauthState || state !== oauthState.state) {
-    return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent("Authorization failed: the request was tampered with. Please try connecting again.")}`
-    );
+  if (state !== oauthState.state) {
+    return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
   // State validated -- cookie is trusted
@@ -78,10 +78,10 @@ export async function GET(request: NextRequest) {
     if (!backendResp.ok) {
       const err = await backendResp.json().catch(() => ({})) as { detail?: { error?: { code?: string } } };
       const SAFE_META_ERRORS: Record<string, string> = {
-        TOKEN_EXCHANGE_FAILED: "Meta authorization failed. Please try connecting again.",
+        TOKEN_EXCHANGE_FAILED: "Meta authorization failed. Try connecting again.",
         ACCOUNT_DISCOVERY_FAILED: "Could not fetch your Facebook Pages. Ensure your Instagram is linked to a Facebook Page and try again.",
       };
-      const safeMessage = SAFE_META_ERRORS[err?.detail?.error?.code ?? ""] ?? "Meta connection failed. Please try again.";
+      const safeMessage = SAFE_META_ERRORS[err?.detail?.error?.code ?? ""] ?? "Meta connection failed. Try again.";
       return clearCookieRedirect(
         `${errorBase}?error=${encodeURIComponent(safeMessage)}`
       );
@@ -111,7 +111,7 @@ export async function GET(request: NextRequest) {
     }
   } catch {
     return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("Meta connection failed. Please try again.")}`
+      `${errorBase}?error=${encodeURIComponent("Meta connection failed. Try again.")}`
     );
   }
 

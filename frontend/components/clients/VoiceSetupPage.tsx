@@ -16,6 +16,8 @@ import type { BrandVoiceCadence, BrandVoiceProfile, ClientResponse } from "@/lib
 
 interface Props {
   client: ClientResponse;
+  /** From `?mode=`; "questionnaire" opens the questionnaire directly. */
+  initialMode?: "questionnaire";
 }
 
 type View = "review" | "in-progress" | "failed" | "questionnaire";
@@ -304,10 +306,13 @@ function ExtractionFailed({ clientId, onShowQuestionnaire }: ExtractionFailedPro
 }
 
 // ── VoiceSetupPage ────────────────────────────────────────────────────────────
-export function VoiceSetupPage({ client }: Props) {
+export function VoiceSetupPage({ client, initialMode }: Props) {
   const router = useRouter();
 
   const initialView = (): View => {
+    // "Complete questionnaire" links ask for the questionnaire even when a
+    // profile exists or ingestion failed; a running job still shows progress.
+    if (initialMode === "questionnaire" && !client.job_id) return "questionnaire";
     if (client.brand_voice_profile) return "review";
     if (client.job_id) return "in-progress";
     if (client.ingestion_no_content) return "questionnaire"; // AC5: no content → questionnaire directly
@@ -357,8 +362,14 @@ export function VoiceSetupPage({ client }: Props) {
     }
   }, [job, router]);
 
-  // Sync bvp when client prop changes (after router.refresh() resolves)
+  // Sync bvp when the client prop brings a different profile (after
+  // router.refresh() resolves). Profiles are compared by value, so the first
+  // render or a refresh that returns an equal profile keeps `initialMode`.
+  const seenBvpRef = useRef(JSON.stringify(client.brand_voice_profile ?? null));
   useEffect(() => {
+    const key = JSON.stringify(client.brand_voice_profile ?? null);
+    if (key === seenBvpRef.current) return;
+    seenBvpRef.current = key;
     if (client.brand_voice_profile) {
       setBvp(client.brand_voice_profile);
       setView("review");

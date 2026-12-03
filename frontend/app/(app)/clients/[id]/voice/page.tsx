@@ -7,7 +7,10 @@ import type { ClientResponse } from "@/lib/types";
 // Server side: the API directly, never its public address (which may ask for a login).
 const BACKEND = process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-type Props = { params: Promise<{ id: string }> };
+type Props = {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ mode?: string | string[] }>;
+};
 
 type GetClientResult = ClientResponse | "expired" | null;
 
@@ -44,8 +47,9 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export default async function VoicePage({ params }: Props) {
+export default async function VoicePage({ params, searchParams }: Props) {
   const { id } = await params;
+  const { mode } = await searchParams;
 
   const cookieStore = await cookies();
   const session = cookieStore.get("session")?.value;
@@ -55,5 +59,5 @@ export default async function VoicePage({ params }: Props) {
   if (result === "expired") redirect("/login");
   if (!result) notFound();
 
-  return <VoiceSetupPage client={result} />;
+  return <VoiceSetupPage client={result} initialMode={mode === "questionnaire" ? "questionnaire" : undefined} />;
 }

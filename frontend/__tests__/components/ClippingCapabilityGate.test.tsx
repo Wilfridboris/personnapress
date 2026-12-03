@@ -56,15 +56,50 @@ describe("ClippingCapabilityGate", () => {
     );
   });
 
-  it("renders the editor for cloud-only export", async () => {
+  it("renders the editor under the export notice when this computer cannot export", async () => {
     render(
       <ClippingCapabilityGate
         detect={async () => decideClippingSupport({ ...FULL, audioEncode: false })}
+        cloud={{ available: false, reason: "Cloud export is not available yet." }}
       >
         {editor}
       </ClippingCapabilityGate>,
     );
-    expect(await screen.findByTestId("editor")).toBeInTheDocument();
+    const editorEl = await screen.findByTestId("editor");
+    const notice = screen.getByRole("region", { name: "You can edit clips here, but not export them" });
+    expect(notice).toHaveTextContent("This computer cannot create AAC audio in the browser.");
+    expect(notice.textContent ?? "").not.toMatch(/cloud/i);
+    expect(notice.compareDocumentPosition(editorEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Check finished: you can edit clips here, but not export them. The reason is below.",
+    );
+  });
+
+  it("says clips will be exported in the cloud once cloud export is available", async () => {
+    render(
+      <ClippingCapabilityGate
+        detect={async () => decideClippingSupport({ ...FULL, offscreenCanvas: false })}
+        cloud={{ available: true, reason: null }}
+      >
+        {editor}
+      </ClippingCapabilityGate>,
+    );
+    await screen.findByTestId("editor");
+    expect(screen.getByRole("region", { name: "Clips will be exported in the cloud" })).toHaveTextContent(
+      "This browser cannot draw video frames in the background. Clips will be exported in the cloud.",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Check finished: clips will be exported in the cloud. The reason is below.",
+    );
+  });
+
+  it("shows no export notice when export is fully supported", async () => {
+    render(
+      <ClippingCapabilityGate detect={async () => decideClippingSupport(FULL)}>{editor}</ClippingCapabilityGate>,
+    );
+    await screen.findByTestId("editor");
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("");
   });
 
   it("names what is needed and never renders the editor when unsupported", async () => {

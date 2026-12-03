@@ -8,6 +8,7 @@ import {
   cloudExportAvailability,
   defaultExportChoice,
   initialExportChoice,
+  localExportUnavailableCopy,
   localQualities,
   readExportPreference,
   targetAvailability,
@@ -59,9 +60,44 @@ describe("export targets", () => {
     const support = decideClippingSupport(caps({ audioEncode: false }));
     const choice = defaultExportChoice(support);
     expect(choice.target).toBeNull();
-    expect(choice.note).toContain(CLOUD_UNAVAILABLE_REASON);
+    expect(choice.note).toBe(
+      "This computer cannot create AAC audio in the browser. Export this clip from a current desktop version of Chrome or Edge on another computer.",
+    );
+    expect(choice.note).not.toMatch(/cloud/i);
     expect(targetAvailability("local", support).available).toBe(false);
     expect(defaultExportChoice(checkFailedSupport()).target).toBeNull();
+  });
+
+  it("preselects Cloud with the cause and the cloud line when cloud becomes available", () => {
+    const support = decideClippingSupport(caps({ audioEncode: false }));
+    const choice = defaultExportChoice(support, { available: true, reason: null });
+    expect(choice).toEqual({
+      target: "cloud",
+      quality: "1080p",
+      note: "This computer cannot create AAC audio in the browser. Clips will be exported in the cloud.",
+    });
+  });
+
+  it("words the no-local-export copy from the cloud seam", () => {
+    const support = decideClippingSupport(caps({ offscreenCanvas: false }));
+    if (support.status !== "local_export_unavailable") throw new Error("expected local_export_unavailable");
+    const off = localExportUnavailableCopy(support);
+    expect(off.title).toBe("You can edit clips here, but not export them");
+    // A browser limit: the remedy is another browser on this computer.
+    expect(off.body).toBe(
+      "This browser cannot draw video frames in the background. Your transcript, clips, trims, crops and captions are saved as you work. To export, open this recording in a current desktop version of Chrome or Edge and choose the same video file.",
+    );
+    expect(off.note).toBe(
+      "This browser cannot draw video frames in the background. Export this clip from a current desktop version of Chrome or Edge.",
+    );
+    expect(defaultExportChoice(support).note).toBe(off.note);
+    expect(`${off.title} ${off.body} ${off.note}`).not.toMatch(/cloud/i);
+    const on = localExportUnavailableCopy(support, { available: true, reason: null });
+    expect(on).toEqual({
+      title: "Clips will be exported in the cloud",
+      body: "This browser cannot draw video frames in the background. Clips will be exported in the cloud.",
+      note: "This browser cannot draw video frames in the background. Clips will be exported in the cloud.",
+    });
   });
 
   it("lists only encodable local qualities", () => {

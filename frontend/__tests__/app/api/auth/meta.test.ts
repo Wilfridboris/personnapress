@@ -137,11 +137,11 @@ describe("GET /api/auth/meta (initiation)", () => {
 // ── GET /api/auth/meta/callback ────────────────────────────────────────────────
 
 describe("GET /api/auth/meta/callback — CSRF and provider errors", () => {
-  it("redirects with tampered error when state does not match cookie", async () => {
+  it("redirects to the connection-not-finished notice when state does not match cookie", async () => {
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const cookieValue = JSON.stringify({
       state: "correct-state",
-      clientId: "client-1",
+      clientId: "11111111-2222-4333-8444-555555555555",
     });
     const req = new NextRequest(
       "http://localhost:3000/api/auth/meta/callback?code=abc&state=wrong-state",
@@ -154,11 +154,10 @@ describe("GET /api/auth/meta/callback — CSRF and provider errors", () => {
     const res = await GET(req);
     expect(res.status).toBe(307);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("error=");
-    expect(decodeURIComponent(location)).toContain("tampered");
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
   });
 
-  it("redirects with tampered error when oauth_state_meta cookie is missing", async () => {
+  it("redirects to the connection-not-finished notice when oauth_state_meta cookie is missing", async () => {
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const req = new NextRequest(
       "http://localhost:3000/api/auth/meta/callback?code=abc&state=some-state"
@@ -166,11 +165,10 @@ describe("GET /api/auth/meta/callback — CSRF and provider errors", () => {
     const res = await GET(req);
     expect(res.status).toBe(307);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("error=");
-    expect(decodeURIComponent(location)).toContain("tampered");
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
   });
 
-  it("redirects with tampered error when oauth_state_meta cookie is malformed JSON", async () => {
+  it("redirects to the connection-not-finished notice when oauth_state_meta cookie is malformed JSON", async () => {
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const req = new NextRequest(
       "http://localhost:3000/api/auth/meta/callback?code=abc&state=some-state",
@@ -179,15 +177,14 @@ describe("GET /api/auth/meta/callback — CSRF and provider errors", () => {
     const res = await GET(req);
     expect(res.status).toBe(307);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("error=");
-    expect(decodeURIComponent(location)).toContain("tampered");
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
   });
 
   it("redirects with provider error when ?error param is present", async () => {
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const cookieValue = JSON.stringify({
       state: "some-state",
-      clientId: "client-1",
+      clientId: "11111111-2222-4333-8444-555555555555",
     });
     const req = new NextRequest(
       "http://localhost:3000/api/auth/meta/callback?error=access_denied&error_description=User+denied",
@@ -204,11 +201,23 @@ describe("GET /api/auth/meta/callback — CSRF and provider errors", () => {
     expect(location).toContain("Meta authorization failed");
   });
 
+  it("sends a provider error with no state cookie to the notice, without the provider text", async () => {
+    const { GET } = await import("@/app/api/auth/meta/callback/route");
+    const req = new NextRequest(
+      "http://localhost:3000/api/auth/meta/callback?error=access_denied&error_description=User+denied"
+    );
+    const res = await GET(req);
+    expect(res.status).toBe(307);
+    const location = res.headers.get("location") ?? "";
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
+    expect(decodeURIComponent(location)).not.toContain("denied");
+  });
+
   it("clears oauth_state_meta cookie on CSRF failure", async () => {
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const cookieValue = JSON.stringify({
       state: "correct-state",
-      clientId: "client-1",
+      clientId: "11111111-2222-4333-8444-555555555555",
     });
     const req = new NextRequest(
       "http://localhost:3000/api/auth/meta/callback?code=abc&state=wrong-state",
@@ -234,7 +243,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
 
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const state = "valid-state-abc";
-    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state, clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
       {
@@ -257,7 +266,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
 
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const state = "valid-state-abc";
-    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state, clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
       {
@@ -269,7 +278,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
     await GET(req);
 
     expect(mockFetch).toHaveBeenCalledWith(
-      expect.stringContaining("/clients/client-1/connections/meta/callback"),
+      expect.stringContaining("/clients/11111111-2222-4333-8444-555555555555/connections/meta/callback"),
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ code: "auth-code-xyz" }),
@@ -292,7 +301,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
 
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const state = "valid-state-abc";
-    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state, clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
       {
@@ -305,7 +314,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
     expect(res.status).toBe(307);
     const location = decodeURIComponent(res.headers.get("location") ?? "");
     expect(location).toContain("error=");
-    expect(location).toContain("Meta authorization failed. Please try connecting again.");
+    expect(location).toContain("Meta authorization failed. Try connecting again.");
     expect(location).not.toContain("Meta token invalid");
   });
 
@@ -320,7 +329,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
 
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const state = "valid-state-abc";
-    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state, clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
       {
@@ -331,7 +340,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
     );
     const res = await GET(req);
     const location = decodeURIComponent(res.headers.get("location") ?? "");
-    expect(location).toContain("Meta connection failed. Please try again.");
+    expect(location).toContain("Meta connection failed. Try again.");
     expect(location).not.toContain("raw upstream detail");
   });
 
@@ -343,7 +352,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
 
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const state = "valid-state-abc";
-    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state, clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
       {
@@ -367,7 +376,7 @@ describe("GET /api/auth/meta/callback — success path", () => {
 
     const { GET } = await import("@/app/api/auth/meta/callback/route");
     const state = "valid-state-abc";
-    const cookieValue = JSON.stringify({ state, clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state, clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       `http://localhost:3000/api/auth/meta/callback?code=auth-code-xyz&state=${state}`,
       {

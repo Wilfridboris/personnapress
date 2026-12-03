@@ -12,7 +12,7 @@
  * choice is remembered in local storage (there is no server-side preference).
  */
 
-import type { ClippingSupport } from "../capabilities";
+import { CLIPPING_REQUIREMENT, type ClippingSupport } from "../capabilities";
 import type { ClipQuality } from "../outputSpec";
 
 export type ExportTargetId = "local" | "cloud";
@@ -34,11 +34,51 @@ export const EXPORT_TARGETS: readonly ExportTarget[] = [
   { id: "cloud", label: "In the cloud", description: "Creates the video on our servers, so you can close this tab." },
 ];
 
-export const CLOUD_UNAVAILABLE_REASON = "Cloud export is not available yet. Export on this computer instead.";
+export const CLOUD_UNAVAILABLE_REASON = "Cloud export is not available yet.";
 
 /** The one place that says whether cloud export can be used (Story 31.13 implements it). */
 export function cloudExportAvailability(): ExportTargetAvailability {
   return { available: false, reason: CLOUD_UNAVAILABLE_REASON };
+}
+
+export type LocalExportUnavailableSupport = Extract<ClippingSupport, { status: "local_export_unavailable" }>;
+
+export interface LocalExportUnavailableCopy {
+  title: string;
+  body: string;
+  /** The one line the export panel shows. */
+  note: string;
+}
+
+/**
+ * What to tell the user when this computer cannot export: the cause, then
+ * either cloud export (when `cloudExportAvailability` reports it available)
+ * or where to export instead. The cause comes from `support.message`.
+ */
+export function localExportUnavailableCopy(
+  support: LocalExportUnavailableSupport,
+  cloud: ExportTargetAvailability = cloudExportAvailability(),
+): LocalExportUnavailableCopy {
+  const cause = support.message;
+  if (cloud.available) {
+    const line = `${cause} Clips will be exported in the cloud.`;
+    return { title: "Clips will be exported in the cloud", body: line, note: line };
+  }
+  const saved = "Your transcript, clips, trims, crops and captions are saved as you work.";
+  const title = "You can edit clips here, but not export them";
+  if (support.reason === "no_offscreen_canvas") {
+    // A browser limit: another browser on this computer can export.
+    return {
+      title,
+      body: `${cause} ${saved} To export, open this recording in ${CLIPPING_REQUIREMENT} and choose the same video file.`,
+      note: `${cause} Export this clip from ${CLIPPING_REQUIREMENT}.`,
+    };
+  }
+  return {
+    title,
+    body: `${cause} ${saved} To export, open this recording in ${CLIPPING_REQUIREMENT} on a computer that can create H.264 video and AAC audio, and choose the same video file.`,
+    note: `${cause} Export this clip from ${CLIPPING_REQUIREMENT} on another computer.`,
+  };
 }
 
 export function localExportAvailability(support: ClippingSupport | null): ExportTargetAvailability {
@@ -64,7 +104,6 @@ export interface ExportChoice {
 
 export const SLOW_LOCAL_NOTE =
   "This computer has no hardware video encoder, so exporting here can take longer than the clip itself. Exporting at 720p is faster.";
-export const NO_TARGET_NOTE = "This browser cannot export clips yet.";
 
 export function defaultExportChoice(
   support: ClippingSupport | null,
@@ -78,8 +117,8 @@ export function defaultExportChoice(
     return { target: "local", quality: support.capabilities.videoEncode["720p"].supported ? "720p" : support.localQuality, note: SLOW_LOCAL_NOTE };
   }
   if (support.status === "local_export_unavailable") {
-    if (cloud.available) return { target: "cloud", quality: "1080p", note: support.message };
-    return { target: null, quality: "1080p", note: `${support.message} ${cloud.reason ?? NO_TARGET_NOTE}` };
+    const { note } = localExportUnavailableCopy(support, cloud);
+    return { target: cloud.available ? "cloud" : null, quality: "1080p", note };
   }
   return { target: null, quality: "1080p", note: support.message };
 }

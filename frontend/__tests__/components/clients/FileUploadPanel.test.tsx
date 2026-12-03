@@ -1,0 +1,34 @@
+/** "Upload content" brings the Content files panel into view and opens the picker. */
+import { describe, it, expect, vi } from "vitest";
+import { createRef } from "react";
+import { render, screen } from "@testing-library/react";
+import { FileUploadPanel, type FileUploadPanelHandle } from "@/components/clients/FileUploadPanel";
+
+vi.mock("@tanstack/react-query", () => ({
+  useQuery: () => ({ data: { files: [], total: 0 }, isLoading: false }),
+  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+}));
+vi.mock("@/lib/api", () => ({ filesApi: { list: vi.fn() }, clientsApi: {} }));
+
+describe("FileUploadPanel triggerFileInput", () => {
+  it("scrolls the panel into view, focuses it, then opens the file picker", () => {
+    const ref = createRef<FileUploadPanelHandle>();
+    const { container } = render(<FileUploadPanel ref={ref} clientId="client-abc" />);
+    const section = screen.getByRole("region", { name: "Content files" });
+    const calls: string[] = [];
+    section.scrollIntoView = vi.fn(() => void calls.push("scroll"));
+    const focus = section.focus.bind(section);
+    section.focus = vi.fn((opts?: FocusOptions) => {
+      calls.push("focus");
+      focus(opts);
+    });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    input.click = vi.fn(() => void calls.push("click"));
+    ref.current?.triggerFileInput();
+    expect(section.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+    expect(section.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(calls).toEqual(["scroll", "focus", "click"]);
+    expect(document.activeElement).toBe(section);
+    expect(section).toHaveAttribute("tabindex", "-1");
+  });
+});

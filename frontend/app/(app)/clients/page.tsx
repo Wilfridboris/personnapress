@@ -6,6 +6,12 @@ export const metadata: Metadata = {
   robots: { index: false },
 };
 
-export default function ClientsPage() {
-  return <ClientsRedirectClient />;
+interface ClientsPageProps {
+  searchParams: Promise<{ error?: string | string[] }>;
+}
+
+export default async function ClientsPage({ searchParams }: ClientsPageProps) {
+  const { error } = await searchParams;
+  // Any error value shows the same fixed notice; the value itself is never shown.
+  return <ClientsRedirectClient connectionError={!!error} />;
 }

@@ -1,18 +1,70 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useId } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { CircleAlert } from "lucide-react";
 import { useClientStore } from "@/lib/stores/useClientStore";
 
-export function ClientsRedirectClient() {
+interface ClientsRedirectClientProps {
+  /**
+   * Set when `/clients` was opened with `?error=` (a connection callback whose
+   * state check failed). The page then stays and shows a fixed notice.
+   */
+  connectionError?: boolean;
+}
+
+export function ClientsRedirectClient({ connectionError = false }: ClientsRedirectClientProps) {
   const router = useRouter();
   const activeClientId = useClientStore((s) => s.activeClientId);
   const isInitialized = useClientStore((s) => s.isInitialized);
 
   useEffect(() => {
-    if (!isInitialized) return;
+    if (connectionError || !isInitialized) return;
     router.replace(activeClientId ? `/clients/${activeClientId}` : "/dashboard");
-  }, [activeClientId, isInitialized, router]);
+  }, [activeClientId, connectionError, isInitialized, router]);
 
-  return null;
+  if (!connectionError) return null;
+  return (
+    <ConnectionNotFinishedNotice
+      initialized={isInitialized}
+      href={activeClientId ? `/clients/${activeClientId}/connections` : null}
+    />
+  );
+}
+
+function ConnectionNotFinishedNotice({ initialized, href }: { initialized: boolean; href: string | null }) {
+  const titleId = useId();
+  return (
+    <div className="mx-auto max-w-xl px-4 py-12">
+      <section
+        role="alert"
+        aria-labelledby={titleId}
+        className="border-[1.5px] border-ink bg-white p-6 sm:p-8"
+      >
+        <div className="flex items-start gap-4">
+          <CircleAlert className="size-6 shrink-0 text-danger mt-0.5" aria-hidden="true" />
+          <div className="min-w-0">
+            <h1 id={titleId} className="text-xl font-semibold tracking-tight text-ink text-balance">
+              The connection did not finish
+            </h1>
+            <p className="mt-3 text-sm text-graphite text-pretty">
+              PersonnaPress could not tell which client this sign-in was for, so nothing was connected. This can
+              happen when the sign-in takes too long or is finished in another tab. Open the client&apos;s
+              connections and connect again.
+            </p>
+            {/* The action waits for the client list, so it never changes inside the alert. */}
+            {initialized && (
+              <Link
+                href={href ?? "/dashboard"}
+                className="mt-6 inline-flex min-h-11 items-center border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+              >
+                {href ? "Open connections" : "Go to dashboard"}
+              </Link>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
 }

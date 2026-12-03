@@ -51,9 +51,9 @@ describe("GET /api/auth/x (initiation)", () => {
 });
 
 describe("GET /api/auth/x/callback — CSRF mismatch", () => {
-  it("redirects with tampered error when state does not match", async () => {
+  it("redirects to the connection-not-finished notice when state does not match", async () => {
     const { GET } = await import("@/app/api/auth/x/callback/route");
-    const cookieValue = JSON.stringify({ state: "correct-state", codeVerifier: "ver", clientId: "client-1" });
+    const cookieValue = JSON.stringify({ state: "correct-state", codeVerifier: "ver", clientId: "11111111-2222-4333-8444-555555555555" });
     const req = new NextRequest(
       "http://localhost:3000/api/auth/x/callback?code=abc&state=wrong-state",
       { headers: { cookie: `oauth_state_x=${encodeURIComponent(cookieValue)}` } }
@@ -61,11 +61,10 @@ describe("GET /api/auth/x/callback — CSRF mismatch", () => {
     const res = await GET(req);
     expect(res.status).toBe(307);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("error=");
-    expect(decodeURIComponent(location)).toContain("tampered");
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
   });
 
-  it("redirects with error when oauth_state_x cookie is missing", async () => {
+  it("redirects to the connection-not-finished notice when oauth_state_x cookie is missing", async () => {
     const { GET } = await import("@/app/api/auth/x/callback/route");
     const req = new NextRequest(
       "http://localhost:3000/api/auth/x/callback?code=abc&state=some-state"
@@ -73,11 +72,10 @@ describe("GET /api/auth/x/callback — CSRF mismatch", () => {
     const res = await GET(req);
     expect(res.status).toBe(307);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("error=");
-    expect(decodeURIComponent(location)).toContain("tampered");
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
   });
 
-  it("redirects with error when oauth_state_x cookie is malformed JSON", async () => {
+  it("redirects to the connection-not-finished notice when oauth_state_x cookie is malformed JSON", async () => {
     const { GET } = await import("@/app/api/auth/x/callback/route");
     const req = new NextRequest(
       "http://localhost:3000/api/auth/x/callback?code=abc&state=some-state",
@@ -86,7 +84,6 @@ describe("GET /api/auth/x/callback — CSRF mismatch", () => {
     const res = await GET(req);
     expect(res.status).toBe(307);
     const location = res.headers.get("location") ?? "";
-    expect(location).toContain("error=");
-    expect(decodeURIComponent(location)).toContain("tampered");
+    expect(location).toBe("http://localhost:3000/clients?error=connection_not_finished");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plainProviderError } from "@/lib/oauthError";
+import { CONNECTION_NOT_FINISHED, connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
 
 describe("plainProviderError", () => {
   it("decodes the entities providers send", () => {
@@ -19,5 +19,14 @@ describe("plainProviderError", () => {
   it("is empty for nothing", () => {
     expect(plainProviderError(null)).toBe("");
     expect(plainProviderError(undefined)).toBe("");
+  });
+});
+
+describe("connectionNotFinishedUrl", () => {
+  it("is /clients with the one fixed code and nothing else", () => {
+    expect(CONNECTION_NOT_FINISHED).toBe("connection_not_finished");
+    expect(connectionNotFinishedUrl("https://app.example.com")).toBe(
+      "https://app.example.com/clients?error=connection_not_finished",
+    );
   });
 });

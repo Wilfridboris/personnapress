@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { plainProviderError } from "@/lib/oauthError";
+import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
+import { parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -19,31 +20,30 @@ export async function GET(request: NextRequest) {
   const error = searchParams.get("error");
   const errorDescription = searchParams.get("error_description");
 
-  const cookieRaw = request.cookies.get("oauth_state_linkedin")?.value;
-  let oauthState: LinkedInOAuthState | null = null;
-  if (cookieRaw) {
-    try {
-      oauthState = JSON.parse(cookieRaw) as LinkedInOAuthState;
-    } catch {
-      // malformed cookie — treat as missing
-    }
-  }
+  // A cookie that is missing, malformed or without a valid client counts as missing.
+  const oauthState = parseOAuthStateCookie(request.cookies.get("oauth_state_linkedin")?.value) as LinkedInOAuthState | null;
 
-  const connectionsUrl = oauthState?.clientId
-    ? `${APP_URL}/clients/${oauthState.clientId}/connections`
-    : `${APP_URL}/clients`;
+  // Without a usable cookie there is no proof of which client this sign-in was
+  // for: every outcome goes to the fixed notice on /clients, with no provider text.
+  if (!oauthState) return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
+
+  const connectionsUrl = `${APP_URL}/clients/${oauthState.clientId}/connections`;
 
   // Handle provider error and CSRF check before trusting the cookie's returnTo field
+  // A provider error that carries a state must match the cookie; one without a
+  // state (some providers omit it) keeps the provider text on the client's page.
+  if (error && state !== null && state !== oauthState.state) {
+    return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
+  }
+
   if (error) {
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`LinkedIn authorization failed: ${plainProviderError(errorDescription ?? error)}. Please try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`LinkedIn authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}`
     );
   }
 
-  if (!oauthState || state !== oauthState.state) {
-    return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent("Authorization failed: the request was tampered with. Please try connecting again.")}`
-    );
+  if (state !== oauthState.state) {
+    return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
   // State validated — cookie is trusted; derive onboarding redirect targets
@@ -67,12 +67,12 @@ export async function GET(request: NextRequest) {
     if (!backendResp.ok) {
       const err = await backendResp.json().catch(() => ({})) as { error?: { message?: string } };
       return clearCookieRedirect(
-        `${errorBase}?error=${encodeURIComponent(err?.error?.message ?? "LinkedIn connection failed. Please try again.")}`
+        `${errorBase}?error=${encodeURIComponent(err?.error?.message ?? "LinkedIn connection failed. Try again.")}`
       );
     }
   } catch {
     return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("LinkedIn connection failed. Please try again.")}`
+      `${errorBase}?error=${encodeURIComponent("LinkedIn connection failed. Try again.")}`
     );
   }
 
