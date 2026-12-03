@@ -10,6 +10,7 @@ import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { browserTimeZone } from "@/lib/utcDate";
 import { VoiceBrainDump } from "@/components/campaigns/VoiceBrainDump";
 import type { ClientResponse, RoadmapConfig } from "@/lib/types";
@@ -403,7 +404,7 @@ export function PlanMyWeekClient() {
         <div className="mb-6 border border-danger px-4 py-3" role="alert">
           <p className="font-body text-sm text-danger">
             You have used all your Plan My Week plans for this billing cycle.{" "}
-            <Link href="/pricing" className="underline">
+            <Link href={CHOOSE_PLAN_HREF} className="underline">
               Upgrade your plan
             </Link>
           </p>
@@ -611,7 +612,7 @@ export function PlanMyWeekClient() {
               {imageQuotaLocked && (
                 <p className="font-body text-xs text-graphite mt-2">
                   No image generations remaining this cycle.{" "}
-                  <Link href="/pricing" className="underline hover:text-ink">
+                  <Link href={CHOOSE_PLAN_HREF} className="underline hover:text-ink">
                     Upgrade
                   </Link>
                 </p>

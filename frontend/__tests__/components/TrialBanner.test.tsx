@@ -55,12 +55,14 @@ describe("TrialBanner", () => {
     );
   });
 
-  it("has role=alert and aria-label for accessibility", () => {
+  it("is a labelled region that is not announced as an alert", () => {
     vi.mocked(useSubscriptionStatus).mockReturnValue("trial_expired");
     render(<TrialBanner />);
 
-    const banner = screen.getByRole("alert");
-    expect(banner).toBeInTheDocument();
-    expect(banner).toHaveAttribute("aria-label", "Trial expired, upgrade required");
+    const banner = screen.getByRole("region", { name: "Trial expired, upgrade required" });
+    expect(banner.tagName).toBe("SECTION");
+    expect(banner).not.toHaveAttribute("aria-live");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

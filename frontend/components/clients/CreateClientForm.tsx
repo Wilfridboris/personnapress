@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { fetchAPI, APIError } from "@/lib/api";
 import type { ClientResponse } from "@/lib/types";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 
 type FormState = {
   nameError?: string;
@@ -23,7 +24,7 @@ function UpgradePrompt({ message }: { message: string }) {
     <div role="alert" className="mb-6 border border-border p-4">
       <p className="text-sm text-ink mb-3">{message}</p>
       <Link
-        href="/account#choose-plan"
+        href={CHOOSE_PLAN_HREF}
         className="text-sm border border-ink text-ink px-4 py-2 hover:bg-ink hover:text-white transition-colors rounded-none inline-block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
       >
         Upgrade plan

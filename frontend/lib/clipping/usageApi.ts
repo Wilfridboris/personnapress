@@ -7,6 +7,7 @@
  */
 
 import { APIError, fetchAPI } from "@/lib/api";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 
 export interface ClippingUsage {
   plan: string;
@@ -51,7 +52,7 @@ export const clippingUsageApi: ClippingUsageApi = {
 };
 
 /** Where every refusal and usage line points to choose a plan. */
-export const CHOOSE_PLAN_HREF = "/account#choose-plan";
+export { CHOOSE_PLAN_HREF };
 
 export type AllowanceState = "unlimited" | "ok" | "near" | "at";
 

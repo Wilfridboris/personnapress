@@ -9,6 +9,8 @@ vi.mock("@/lib/api", () => ({
     createConnection: vi.fn(),
     deleteConnection: vi.fn(),
     getWebflowCollections: vi.fn(),
+    getLinkedInOrganizations: vi.fn(),
+    updateLinkedInTarget: vi.fn(),
   },
 }));
 
@@ -158,6 +160,91 @@ describe("PlatformConnectionCard — connected", () => {
       expect(publishingApi.deleteConnection).toHaveBeenCalledWith("client-123", "wordpress");
     });
   });
+
+  it("a successful disconnect closes the dialog", async () => {
+    vi.mocked(publishingApi.deleteConnection).mockResolvedValue(undefined);
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(dialog.querySelector("button[aria-label='Disconnect WordPress']")!);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("closes without an error when the disconnect succeeds but the list refresh fails", async () => {
+    vi.mocked(publishingApi.deleteConnection).mockResolvedValue(undefined);
+    const invalidate = vi
+      .spyOn(QueryClient.prototype, "invalidateQueries")
+      .mockRejectedValue(new Error("refetch failed"));
+    try {
+      renderCard(connected);
+      fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+      fireEvent.click(
+        screen.getByRole("dialog").querySelector("button[aria-label='Disconnect WordPress']")!,
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["platform-connections", "client-123"] });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      invalidate.mockRestore();
+    }
+  });
+
+  it("a failed disconnect keeps the dialog open with the API message", async () => {
+    vi.mocked(publishingApi.deleteConnection).mockRejectedValue(
+      new Error("The platform did not respond."),
+    );
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(dialog.querySelector("button[aria-label='Disconnect WordPress']")!);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The platform did not respond.");
+    expect(screen.getByRole("dialog")).toContainElement(alert);
+  });
+
+  it("a failed disconnect with no message shows the fallback and can be retried", async () => {
+    vi.mocked(publishingApi.deleteConnection)
+      .mockRejectedValueOnce("network down")
+      .mockResolvedValueOnce(undefined);
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    const confirm = () =>
+      fireEvent.click(
+        screen.getByRole("dialog").querySelector("button[aria-label='Disconnect WordPress']")!,
+      );
+    confirm();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not disconnect. Try again.");
+
+    confirm();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(publishingApi.deleteConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it("reopening the dialog after a failure clears the old error", async () => {
+    vi.mocked(publishingApi.deleteConnection).mockRejectedValue(new Error("Nope."));
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    fireEvent.click(
+      screen.getByRole("dialog").querySelector("button[aria-label='Disconnect WordPress']")!,
+    );
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
 
 describe("PlatformConnectionCard — accessibility", () => {
@@ -299,15 +386,11 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
 });
 
 describe("PlatformConnectionCard — LinkedIn org-capable reconnect hint (Story 5.8)", () => {
-  beforeEach(() => {
-    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "true";
-  });
-
   afterEach(() => {
     delete process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED;
   });
 
-  it("shows reconnect hint when flag on and linkedin_org_capable is false", () => {
+  it("shows reconnect hint when linkedin_org_capable is false", () => {
     renderCard({
       platform: "linkedin",
       connected: true,
@@ -330,7 +413,7 @@ describe("PlatformConnectionCard — LinkedIn org-capable reconnect hint (Story 
     expect(screen.queryByText(/New: publish to a Company Page you manage/)).not.toBeInTheDocument();
   });
 
-  it("does NOT show reconnect hint when feature flag is off", () => {
+  it("ignores the build-time org posting flag", () => {
     process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "false";
     renderCard({
       platform: "linkedin",
@@ -338,7 +421,62 @@ describe("PlatformConnectionCard — LinkedIn org-capable reconnect hint (Story 
       account_identifier: "Alice",
       linkedin_org_capable: false,
     });
-    expect(screen.queryByText(/New: publish to a Company Page you manage/)).not.toBeInTheDocument();
+    expect(screen.getByText(/New: publish to a Company Page you manage/)).toBeInTheDocument();
+  });
+});
+
+describe("PlatformConnectionCard — LinkedIn posting destination", () => {
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED;
+  });
+
+  const orgTarget: PlatformConnectionStatus = {
+    platform: "linkedin",
+    connected: true,
+    account_identifier: "Alice",
+    linkedin_target: "organization",
+    linkedin_org_name: "Acme",
+    linkedin_org_capable: true,
+  };
+
+  it("saves Personal Account when switching from a Company Page, with the flag off", async () => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "false";
+    vi.mocked(publishingApi.updateLinkedInTarget).mockResolvedValue(
+      undefined as unknown as Awaited<ReturnType<typeof publishingApi.updateLinkedInTarget>>,
+    );
+    renderCard(orgTarget);
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    fireEvent.click(screen.getByRole("button", { name: /Personal Account/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(publishingApi.updateLinkedInTarget).toHaveBeenCalledWith("client-123", {
+        target: "personal",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Posting destination")).not.toBeInTheDocument();
+    });
+  });
+
+  it("Company Page is always selectable", () => {
+    vi.mocked(publishingApi.getLinkedInOrganizations).mockResolvedValue({ organizations: [] } as unknown as Awaited<ReturnType<typeof publishingApi.getLinkedInOrganizations>>);
+    renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    const company = screen.getByRole("button", { name: /Company Page/ });
+    expect(company).toBeEnabled();
+    fireEvent.click(company);
+    expect(publishingApi.getLinkedInOrganizations).toHaveBeenCalledWith("client-123");
+  });
+
+  it("shows the save error when saving Personal Account fails", async () => {
+    vi.mocked(publishingApi.updateLinkedInTarget).mockRejectedValue(new Error("Could not save."));
+    renderCard(orgTarget);
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    fireEvent.click(screen.getByRole("button", { name: /Personal Account/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save.");
   });
 });
 

@@ -5,6 +5,7 @@ import { CheckCircle2 } from "lucide-react";
 import { subscriptionsApi } from "@/lib/api";
 import type { PlanTier } from "@/lib/types";
 import { clippingFeatureLines } from "@/lib/plans/clippingAllowances";
+import { CHOOSE_PLAN_ID } from "@/lib/plans/links";
 
 const PLANS = [
   {
@@ -56,7 +57,8 @@ const PLANS = [
 ];
 
 interface PlanPickerClientProps {
-  currentTier: PlanTier;
+  /** The trial tier to mark, or null when there is no current trial (a cancelled plan). */
+  currentTier: PlanTier | null;
 }
 
 export function PlanPickerClient({ currentTier }: PlanPickerClientProps) {
@@ -76,7 +78,11 @@ export function PlanPickerClient({ currentTier }: PlanPickerClientProps) {
   }
 
   return (
-    <section id="choose-plan" aria-labelledby="plan-picker-heading">
+    <section
+      id={CHOOSE_PLAN_ID}
+      aria-labelledby="plan-picker-heading"
+      className="scroll-mt-16 md:scroll-mt-0"
+    >
       <p
         id="plan-picker-heading"
         className="font-body text-xs font-medium uppercase tracking-[0.08em] text-graphite mb-4"

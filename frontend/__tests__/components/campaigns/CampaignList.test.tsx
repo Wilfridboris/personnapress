@@ -24,16 +24,18 @@ vi.mock("@/lib/stores/useClientStore", () => ({
 vi.mock("@/hooks/useCampaigns", () => ({
   useCampaigns: vi.fn(),
 }));
-vi.mock("@/hooks/usePlatformConnections", () => ({
-  usePlatformConnections: vi.fn(),
+
+// Icons are aria-hidden SVGs; tag them so a row's platforms can be read back.
+vi.mock("@/components/ui/PlatformIcon", () => ({
+  PlatformIcon: ({ platform }: { platform: string }) => (
+    <span data-testid="platform-icon" data-platform={platform} />
+  ),
 }));
 
 const { useCampaigns } = await import("@/hooks/useCampaigns");
-const { usePlatformConnections } = await import("@/hooks/usePlatformConnections");
 
 import { CampaignList } from "@/components/campaigns/CampaignList";
 
-const noConnections = { data: { items: [] }, isLoading: false };
 
 function makeCampaign(overrides: Partial<{
   id: string;
@@ -45,6 +47,7 @@ function makeCampaign(overrides: Partial<{
   image_url: string | null;
   skip_image: boolean;
   campaign_type: string;
+  published_platforms: string[];
 }> = {}) {
   return {
     id: "camp-1",
@@ -79,7 +82,6 @@ function wrapper({ children }: { children: React.ReactNode }) {
 beforeEach(() => {
   vi.clearAllMocks();
   mockSearch = "";
-  vi.mocked(usePlatformConnections).mockReturnValue(noConnections as unknown as ReturnType<typeof usePlatformConnections>);
 });
 
 describe("CampaignList", () => {
@@ -121,7 +123,6 @@ describe("CampaignList", () => {
   it("shows loading, not the empty state, until the active client is known", () => {
     mockClientState = { activeClientId: null, isInitialized: false };
     (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false });
-    (usePlatformConnections as ReturnType<typeof vi.fn>).mockReturnValue(noConnections);
     const { rerender } = render(<CampaignList />);
     expect(screen.getByLabelText("Loading campaigns")).toBeInTheDocument();
     expect(screen.queryByText("No campaigns yet.")).not.toBeInTheDocument();
@@ -134,7 +135,6 @@ describe("CampaignList", () => {
   });
 
   it("says the list could not be loaded instead of showing the empty state", () => {
-    (usePlatformConnections as ReturnType<typeof vi.fn>).mockReturnValue(noConnections);
     (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false, isError: true });
     const { rerender } = render(<CampaignList />);
     expect(screen.getByRole("alert")).toHaveTextContent("could not be loaded");
@@ -145,6 +145,57 @@ describe("CampaignList", () => {
     rerender(<CampaignList basePath="/campaigns" />);
     expect(screen.getByRole("alert")).toBeInTheDocument();
     mockClientState = { activeClientId: "client-abc", isInitialized: true };
+  });
+
+  function iconPlatforms() {
+    return screen.queryAllByTestId("platform-icon").map((el) => el.getAttribute("data-platform"));
+  }
+
+  it("shows only the platforms a published campaign went to", () => {
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items: [makeCampaign({ status: "published", published_platforms: ["x"] })], total: 1 },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    expect(iconPlatforms()).toEqual(["x"]);
+  });
+
+  it("shows the published platforms on a partially published campaign", () => {
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: {
+        items: [makeCampaign({ status: "partially_published", published_platforms: ["x"] })],
+        total: 1,
+      },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    expect(iconPlatforms()).toEqual(["x"]);
+  });
+
+  it("shows no platform icons when a published campaign has no published platforms", () => {
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items: [makeCampaign({ status: "published" })], total: 1 },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    expect(iconPlatforms()).toEqual([]);
+  });
+
+  it("shows no platform icons on rows that are not published", () => {
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items: [makeCampaign({ status: "approved", published_platforms: ["x"] })], total: 1 },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    expect(iconPlatforms()).toEqual([]);
   });
 
   it("shows Retry link for failed campaigns", () => {

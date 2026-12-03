@@ -54,7 +54,12 @@ const mockLogout = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/auth", () => ({ logout: mockLogout }));
 
 vi.mock("@/app/(app)/account/PlanPickerClient", () => ({
-  PlanPickerClient: () => <div>Plan picker</div>,
+  // The real picker renders the #choose-plan section (see PlanPickerClient.test.tsx).
+  PlanPickerClient: ({ currentTier }: { currentTier: string | null }) => (
+    <section id="choose-plan" data-testid="plan-picker" data-current-tier={currentTier ?? "none"}>
+      Plan picker
+    </section>
+  ),
 }));
 
 const PLAN = {
@@ -294,6 +299,98 @@ describe("AccountClient", () => {
     expect(await screen.findByText("Growth")).toBeInTheDocument();
     expect(screen.queryByText(/Renews/)).not.toBeInTheDocument();
   });
+  describe("Choose plan block", () => {
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    let scrollIntoView: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      scrollIntoView = vi.fn();
+      Element.prototype.scrollIntoView = scrollIntoView as unknown as Element["scrollIntoView"];
+    });
+
+    afterEach(() => {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+      window.history.replaceState(null, "", window.location.pathname);
+    });
+
+    it.each([["active"], ["past_due"]])(
+      "for %s, wraps a Change plan button that opens the portal in #choose-plan",
+      async (status) => {
+        api.getPlan.mockResolvedValue({ ...PLAN, status });
+        api.fetchAPI.mockReturnValue(new Promise(() => {}));
+        renderAccount();
+        const button = await screen.findByRole("button", { name: "Change plan" });
+        expect(button.closest("#choose-plan")).not.toBeNull();
+        expect(screen.queryByTestId("plan-picker")).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Manage subscription" })).not.toBeInTheDocument();
+
+        fireEvent.click(button);
+        expect(api.fetchAPI).toHaveBeenCalledWith("/subscriptions/portal", { method: "POST" });
+      },
+    );
+
+    it.each([["trialing"], ["trial_expired"]])("for %s, shows the plan picker with the trial tier", async (status) => {
+      api.getPlan.mockResolvedValue({ ...PLAN, status });
+      renderAccount();
+      const picker = await screen.findByTestId("plan-picker");
+      expect(picker).toHaveAttribute("data-current-tier", "growth");
+      expect(screen.queryByRole("button", { name: "Change plan" })).not.toBeInTheDocument();
+    });
+
+    it("for a cancelled plan, shows the plan picker with no current trial", async () => {
+      api.getPlan.mockResolvedValue({ ...PLAN, status: "canceled" });
+      renderAccount();
+      const picker = await screen.findByTestId("plan-picker");
+      expect(picker).toHaveAttribute("data-current-tier", "none");
+      expect(screen.queryByRole("button", { name: "Change plan" })).not.toBeInTheDocument();
+    });
+
+    it.each([["active"], ["past_due"], ["trialing"], ["trial_expired"], ["canceled"]])(
+      "renders #choose-plan for status %s",
+      async (status) => {
+        api.getPlan.mockResolvedValue({ ...PLAN, status });
+        const { container } = renderAccount();
+        await screen.findByText("Growth");
+        expect(container.querySelectorAll("#choose-plan")).toHaveLength(1);
+      },
+    );
+
+    it("scrolls to #choose-plan once the plan loads when it is the URL hash", async () => {
+      window.history.replaceState(null, "", "/account#choose-plan");
+      renderAccount();
+      await screen.findByRole("button", { name: "Change plan" });
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+      expect(scrollIntoView.mock.contexts[0]).toHaveAttribute("id", "choose-plan");
+    });
+
+    it("scrolls to #choose-plan once it renders after a failed plan load is retried", async () => {
+      window.history.replaceState(null, "", "/account#choose-plan");
+      api.getPlan.mockRejectedValueOnce(new Error("Subscription not found."));
+      renderAccount();
+      await screen.findByText("We could not load your plan.");
+      expect(scrollIntoView).not.toHaveBeenCalled();
+
+      api.getPlan.mockResolvedValueOnce(PLAN);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByRole("button", { name: "Change plan" });
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    });
+
+    it("keeps the target clear of the fixed mobile top bar", async () => {
+      renderAccount();
+      const button = await screen.findByRole("button", { name: "Change plan" });
+      const target = button.closest("#choose-plan")!;
+      expect(target.className).toContain("scroll-mt-16");
+      expect(target.className).toContain("md:scroll-mt-0");
+    });
+
+    it("does not scroll when the URL has no #choose-plan hash", async () => {
+      renderAccount();
+      await screen.findByRole("button", { name: "Change plan" });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Your data", () => {
     afterEach(() => {
       vi.useRealTimers();

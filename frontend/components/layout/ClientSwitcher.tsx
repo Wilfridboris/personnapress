@@ -6,6 +6,7 @@ import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
 import { ChevronDown, Check, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { getFocusableElements, trapTabKey } from "@/lib/focus";
@@ -225,7 +226,7 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
                   <p className="text-xs text-graphite">
                     {clients.length}/{clientLimit} clients &middot;{" "}
                     <Link
-                      href="/account#choose-plan"
+                      href={CHOOSE_PLAN_HREF}
                       onClick={() => setIsOpen(false)}
                       className="text-ink underline hover:no-underline focus-visible:outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ink"
                     >
@@ -340,7 +341,7 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
                         {clients.length}/{clientLimit} clients
                       </p>
                       <Link
-                        href="/account#choose-plan"
+                        href={CHOOSE_PLAN_HREF}
                         onClick={dismissSheet}
                         className="flex items-center w-full min-h-[44px] text-base text-[#111111] underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#111111]"
                       >

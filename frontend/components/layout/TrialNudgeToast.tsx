@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { useTrialDaysRemaining } from "@/hooks/useSubscription";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 
 export function TrialNudgeToast() {
   const daysRemaining = useTrialDaysRemaining();
@@ -37,7 +38,7 @@ export function TrialNudgeToast() {
       <p className="flex-1 text-sm leading-snug">
         {message}{" "}
         <a
-          href="/account#choose-plan"
+          href={CHOOSE_PLAN_HREF}
           className="underline text-white text-sm font-medium hover:no-underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white"
         >
           Subscribe

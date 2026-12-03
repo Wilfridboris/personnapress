@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { campaignsApi, imagesApi, APIError } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
 import { useUIStore } from "@/lib/stores/useUIStore";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 
 interface ImagePanelProps {
   campaignId: string;
@@ -146,7 +147,7 @@ export function ImagePanel({
           {isLimitReached && (
             <p className="font-mono text-xs text-graphite">
               <a
-                href="/account#choose-plan"
+                href={CHOOSE_PLAN_HREF}
                 className="underline hover:text-ink transition-colors"
               >
                 Upgrade your plan

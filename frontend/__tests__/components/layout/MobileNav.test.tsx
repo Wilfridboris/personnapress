@@ -40,6 +40,7 @@ vi.mock("@/lib/api", () => ({
   },
   subscriptionsApi: {
     getStatus: vi.fn().mockResolvedValue({ status: "active" }),
+    getMe: vi.fn().mockResolvedValue({ status: "active" }),
   },
 }));
 
@@ -49,6 +50,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/Button";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { subscriptionsApi } from "@/lib/api";
 
 function renderNav() {
   return render(
@@ -317,6 +319,19 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(main.className).toContain("pt-14");
       expect(main.className).toContain("md:pt-0");
       expect(main.className).not.toContain("lg:pt-0");
+    });
+
+    it("renders the expired-trial banner inside main, above the page content", async () => {
+      vi.mocked(subscriptionsApi.getMe).mockResolvedValueOnce({
+        status: "trial_expired",
+      } as Awaited<ReturnType<typeof subscriptionsApi.getMe>>);
+      renderShell();
+      const banner = await screen.findByRole("region", { name: "Trial expired, upgrade required" });
+      const main = screen.getByRole("main");
+      expect(main).toContainElement(banner);
+      const content = screen.getByText("content");
+      expect(banner.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
     });
 
     it("renders the drawer after main so its backdrop paints above page-level z-40 bars", () => {

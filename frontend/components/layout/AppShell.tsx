@@ -10,6 +10,7 @@ import { Sidebar } from "./sidebar";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileDrawer } from "./MobileDrawer";
 import { TrialNudgeToast } from "./TrialNudgeToast";
+import { TrialBanner } from "./TrialBanner";
 import { UpgradePromptModal } from "@/components/common/UpgradePromptModal";
 
 interface AppShellProps {
@@ -73,6 +74,8 @@ export function AppShell({ children }: AppShellProps) {
         inert={isMobileDrawerOpen}
         className="md:ml-14 lg:ml-60 pt-14 md:pt-0 min-h-screen"
       >
+        {/* Inside <main> so the fixed sidebar and mobile top bar never cover it. */}
+        <TrialBanner />
         <div className="max-w-5xl px-4 md:px-8 lg:px-12 py-8 mx-auto">
           {children}
         </div>

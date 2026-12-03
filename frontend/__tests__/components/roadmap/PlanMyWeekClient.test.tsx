@@ -7,7 +7,7 @@ const patchConfig = vi.fn();
 const createRoadmap = vi.fn();
 // The browser zone the component reads (undefined: the browser reports none).
 const zone = vi.hoisted(() => ({ value: "America/New_York" as string | undefined }));
-const quota = vi.hoisted(() => ({ limit: 10, used: 0 }));
+const quota = vi.hoisted(() => ({ limit: 10, used: 0, roadmapsUsed: 0 }));
 // What the server stores: a save changes it, a refetch returns it.
 const stored = vi.hoisted(() => ({
   config: {
@@ -53,7 +53,7 @@ vi.mock("@/lib/api", () => {
       getMe: vi.fn(async () => ({
         plan_limits: { image_gens: quota.limit, roadmaps: 5 },
         image_gen_used: quota.used,
-        roadmaps_used: 0,
+        roadmaps_used: quota.roadmapsUsed,
       })),
     },
     roadmapsApi: { patchConfig: (...args: unknown[]) => patchConfig(...args), create: (...args: unknown[]) => createRoadmap(...args) },
@@ -85,6 +85,7 @@ describe("PlanMyWeekClient Save settings", () => {
     zone.value = "America/New_York";
     quota.limit = 10;
     quota.used = 0;
+    quota.roadmapsUsed = 0;
     stored.config = { ...stored.config, linkedin_count: 2, twitter_count: 0, blog_enabled: true, images_enabled: true };
   });
 
@@ -153,6 +154,27 @@ describe("PlanMyWeekClient Save settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(patchConfig).toHaveBeenCalled());
     expect(patchConfig.mock.calls[0][1]).toMatchObject({ images_enabled: true });
+  });
+
+  it("points the image quota Upgrade link at the plan picker", async () => {
+    quota.limit = 10;
+    quota.used = 10;
+    renderClient();
+    await screen.findByText("(quota reached)");
+    expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+      "href",
+      "/account#choose-plan",
+    );
+  });
+
+  it("points the Plan My Week limit Upgrade your plan link at the plan picker", async () => {
+    quota.roadmapsUsed = 5;
+    renderClient();
+    await screen.findByText(/You have used all your Plan My Week plans/);
+    expect(screen.getByRole("link", { name: "Upgrade your plan" })).toHaveAttribute(
+      "href",
+      "/account#choose-plan",
+    );
   });
 
   it("names the steppers by platform, at 44px, with the value announced", async () => {

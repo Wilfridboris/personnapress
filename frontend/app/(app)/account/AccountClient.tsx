@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { SubscriptionStatusBadge } from "@/components/ui/SubscriptionStatusBadge";
 import { accountApi, fetchAPI, subscriptionsApi, APIError } from "@/lib/api";
 import { logout } from "@/lib/auth";
+import { CHOOSE_PLAN_ID } from "@/lib/plans/links";
 import type { SubscriptionInfo } from "@/lib/types";
 import { PlanPickerClient } from "./PlanPickerClient";
 
@@ -153,10 +154,26 @@ export function AccountClient({
   const subscription = planQuery.data;
   const me = meQuery.data;
   const showPlanPicker =
-    subscription?.status === "trialing" || subscription?.status === "trial_expired";
+    subscription?.status === "trialing" ||
+    subscription?.status === "trial_expired" ||
+    subscription?.status === "canceled";
+  // Mirrors the render below: the #choose-plan block exists only in this state.
+  const planBlockShown = !planQuery.isPending && !planQuery.isError && Boolean(subscription);
   const emailMatches = sameEmail(confirmEmail, me?.email);
   const needsPassword = Boolean(me?.has_password);
   const canConfirm = emailMatches && (!needsPassword || confirmPassword.length > 0);
+
+  // Upgrade links land on #choose-plan, which only renders once the plan loads,
+  // so the browser's own jump to the hash finds nothing. Scroll to it then.
+  const scrolledToPlan = useRef(false);
+  useEffect(() => {
+    if (!planBlockShown || scrolledToPlan.current) return;
+    if (window.location.hash !== `#${CHOOSE_PLAN_ID}`) return;
+    const target = document.getElementById(CHOOSE_PLAN_ID);
+    if (!target) return;
+    scrolledToPlan.current = true;
+    target.scrollIntoView();
+  }, [planBlockShown]);
 
   async function handleManageSubscription() {
     setPortalLoading(true);
@@ -291,16 +308,20 @@ export function AccountClient({
           )}
 
           {showPlanPicker ? (
-            <PlanPickerClient currentTier={subscription.plan_tier} />
+            <PlanPickerClient
+              currentTier={subscription.status === "canceled" ? null : subscription.plan_tier}
+            />
           ) : (
-            <Button
-              variant="primary"
-              onClick={handleManageSubscription}
-              disabled={portalLoading}
-              className="w-full"
-            >
-              {portalLoading ? "Loading..." : "Manage subscription"}
-            </Button>
+            <div id={CHOOSE_PLAN_ID} className="scroll-mt-16 md:scroll-mt-0">
+              <Button
+                variant="primary"
+                onClick={handleManageSubscription}
+                disabled={portalLoading}
+                className="w-full"
+              >
+                {portalLoading ? "Loading..." : "Change plan"}
+              </Button>
+            </div>
           )}
         </>
       )}

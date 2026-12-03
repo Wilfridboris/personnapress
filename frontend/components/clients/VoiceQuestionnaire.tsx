@@ -141,9 +141,10 @@ interface Step3Props {
   urls: string[];
   onChange: (index: number, value: string) => void;
   onSkip: () => void;
+  disabled: boolean;
 }
 
-function Step3({ urls, onChange, onSkip }: Step3Props) {
+function Step3({ urls, onChange, onSkip, disabled }: Step3Props) {
   return (
     <div>
       <SectionLabel>Reference writers</SectionLabel>
@@ -168,9 +169,10 @@ function Step3({ urls, onChange, onSkip }: Step3Props) {
       <button
         type="button"
         onClick={onSkip}
-        className="text-sm text-[#555555] underline underline-offset-2 hover:text-[#111111] mt-2"
+        disabled={disabled}
+        className="disabled:opacity-50 text-sm text-[#555555] underline underline-offset-2 hover:text-[#111111] mt-2"
       >
-        Skip this step
+        Skip links and submit
       </button>
     </div>
   );
@@ -206,14 +208,14 @@ export function VoiceQuestionnaire({ clientId, onJobStarted }: Props) {
       return next;
     });
 
-  const handleSubmit = async () => {
+  const submitQuestionnaire = async (referenceUrls: string[]) => {
     setSubmitting(true);
     setError(null);
     try {
       const result = await clientsApi.submitQuestionnaire(clientId, {
         tone_sliders: sliders,
         sample_texts: samples.filter(Boolean),
-        reference_urls: refUrls.filter(Boolean),
+        reference_urls: referenceUrls,
       });
       onJobStarted(result.job_id);
     } catch (err: unknown) {
@@ -222,7 +224,10 @@ export function VoiceQuestionnaire({ clientId, onJobStarted }: Props) {
     }
   };
 
-  const handleSkipStep3 = () => handleSubmit();
+  const handleSubmit = () => submitQuestionnaire(refUrls.filter(Boolean));
+
+  // Skipping step 3 submits without links, even ones already typed.
+  const handleSkipStep3 = () => submitQuestionnaire([]);
 
   return (
     <div className="max-w-md">
@@ -238,7 +243,7 @@ export function VoiceQuestionnaire({ clientId, onJobStarted }: Props) {
         <Step2 samples={samples} onChange={updateSample} />
       )}
       {step === 3 && (
-        <Step3 urls={refUrls} onChange={updateRefUrl} onSkip={handleSkipStep3} />
+        <Step3 urls={refUrls} onChange={updateRefUrl} onSkip={handleSkipStep3} disabled={submitting} />
       )}
 
       {error && (

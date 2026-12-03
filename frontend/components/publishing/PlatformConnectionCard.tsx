@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, ExternalLink, Loader2, Lock, Sparkles, User } from "lucide-react";
+import { Building2, ExternalLink, Loader2, Sparkles, User } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
@@ -57,8 +57,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
   const [selectedOrgName, setSelectedOrgName] = useState<string>("");
   const [savingTarget, setSavingTarget] = useState(false);
   const [targetError, setTargetError] = useState<string | null>(null);
-
-  const orgPostingEnabled = process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED === "true";
+  const [disconnectError, setDisconnectError] = useState<string | null>(null);
 
   const disconnectTriggerRef = useRef<HTMLButtonElement>(null);
   const connectTriggerRef = useRef<HTMLButtonElement>(null);
@@ -145,7 +144,6 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
   }
 
   async function handleSelectCompanyPage() {
-    if (!orgPostingEnabled) return;
     setPickerTarget("organization");
     if (orgs === null && !orgsLoading) {
       setOrgsLoading(true);
@@ -192,20 +190,37 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
     }
   }
 
+  function openDisconnect() {
+    setDisconnectError(null);
+    setShowDisconnect(true);
+  }
+
+  function closeDisconnect() {
+    setShowDisconnect(false);
+    setDisconnectError(null);
+  }
+
   async function handleDisconnect() {
     setLoading(true);
+    setDisconnectError(null);
+    const platformToDelete = connection.connected_via === "wordpress-com"
+      ? "wordpress-com"
+      : connection.platform;
     try {
-      const platformToDelete = connection.connected_via === "wordpress-com"
-        ? "wordpress-com"
-        : connection.platform;
       await publishingApi.deleteConnection(clientId, platformToDelete);
-      await queryClient.invalidateQueries({ queryKey: ["platform-connections", clientId] });
-      setShowDisconnect(false);
-    } catch {
-      setShowDisconnect(false);
-    } finally {
+    } catch (e: unknown) {
+      setDisconnectError(
+        e instanceof Error && e.message ? e.message : "Could not disconnect. Try again.",
+      );
       setLoading(false);
+      return;
     }
+    // The disconnect happened: a failed refresh of the list must not report it as failed.
+    setLoading(false);
+    setShowDisconnect(false);
+    void queryClient
+      .invalidateQueries({ queryKey: ["platform-connections", clientId] })
+      .catch(() => {});
   }
 
   return (
@@ -244,7 +259,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                             Change
                           </button>
                         </span>
-                        {orgPostingEnabled && connection.linkedin_org_capable === false && (
+                        {connection.linkedin_org_capable === false && (
                           <span className="mt-1.5 flex items-start gap-1.5 text-xs text-[#555555]">
                             <Sparkles className="size-3.5 shrink-0 mt-px text-[#2E4F2E]" aria-hidden="true" />
                             <span className="text-pretty">
@@ -275,7 +290,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
             {connection.connected ? (
               <button
                 ref={disconnectTriggerRef}
-                onClick={() => setShowDisconnect(true)}
+                onClick={openDisconnect}
                 className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
                 aria-label={`Disconnect ${label}`}
               >
@@ -319,10 +334,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
             {/* Personal Account option */}
             <button
               type="button"
-              onClick={() => {
-                setPickerTarget("personal");
-                if (!orgPostingEnabled) handleCancelPicker();
-              }}
+              onClick={() => setPickerTarget("personal")}
               className={`w-full text-left px-3 py-2.5 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
                 pickerTarget === "personal"
                   ? "border-[#111111] ring-1 ring-[#111111]"
@@ -342,40 +354,23 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
             <button
               type="button"
               onClick={handleSelectCompanyPage}
-              disabled={!orgPostingEnabled}
               className={`w-full text-left px-3 py-2.5 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
-                !orgPostingEnabled
-                  ? "opacity-50 cursor-not-allowed border-[#E5E5E5]"
-                  : pickerTarget === "organization"
+                pickerTarget === "organization"
                   ? "border-[#111111] ring-1 ring-[#111111]"
                   : "border-[#E5E5E5] hover:border-[#111111]"
               }`}
-              title={
-                !orgPostingEnabled
-                  ? "Company page posting requires LinkedIn Marketing Developer Platform approval. Currently only personal profile posting is available."
-                  : undefined
-              }
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Building2 className="size-4 shrink-0 text-[#111111]" />
-                  <div>
-                    <span className="block text-sm font-medium text-[#111111]">Company Page</span>
-                    <span className="block text-xs text-[#555555]">
-                      {orgPostingEnabled
-                        ? "A LinkedIn Page you admin"
-                        : "Requires LinkedIn Marketing Developer Platform approval"}
-                    </span>
-                  </div>
+              <div className="flex items-center gap-2">
+                <Building2 className="size-4 shrink-0 text-[#111111]" />
+                <div>
+                  <span className="block text-sm font-medium text-[#111111]">Company Page</span>
+                  <span className="block text-xs text-[#555555]">A LinkedIn Page you admin</span>
                 </div>
-                {!orgPostingEnabled && (
-                  <Lock className="size-3.5 shrink-0 text-[#555555]" />
-                )}
               </div>
             </button>
 
-            {/* Org list — only when feature enabled and company page selected */}
-            {orgPostingEnabled && pickerTarget === "organization" && (
+            {/* Org list, shown when Company Page is selected */}
+            {pickerTarget === "organization" && (
               <div className="pl-1 space-y-2">
                 {orgsLoading && (
                   <div className="flex items-center gap-2 py-2">
@@ -434,26 +429,23 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
               <p className="text-xs text-[#C0392B]" role="alert">{targetError}</p>
             )}
 
-            {/* Save/Cancel buttons — shown when feature enabled */}
-            {orgPostingEnabled && (
-              <div className="flex gap-3 pt-1">
-                <Button
-                  variant="primary"
-                  onClick={handleSaveTarget}
-                  disabled={savingTarget || (pickerTarget === "organization" && !selectedOrgId)}
-                  className="text-xs px-4 py-2"
-                >
-                  {savingTarget ? "Saving..." : "Save"}
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={handleCancelPicker}
-                  className="text-xs px-4 py-2"
-                >
-                  Cancel
-                </Button>
-              </div>
-            )}
+            <div className="flex gap-3 pt-1">
+              <Button
+                variant="primary"
+                onClick={handleSaveTarget}
+                disabled={savingTarget || (pickerTarget === "organization" && !selectedOrgId)}
+                className="text-xs px-4 py-2"
+              >
+                {savingTarget ? "Saving..." : "Save"}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={handleCancelPicker}
+                className="text-xs px-4 py-2"
+              >
+                Cancel
+              </Button>
+            </div>
           </div>
         )}
 
@@ -692,7 +684,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
 
       <Modal
         isOpen={showDisconnect}
-        onClose={() => setShowDisconnect(false)}
+        onClose={closeDisconnect}
         title={`Disconnect ${label}?`}
         titleId="disconnect-dialog-heading"
         triggerRef={disconnectTriggerRef}
@@ -700,6 +692,11 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
         <p className="text-sm text-[#555555] mb-6">
           Future campaigns will not publish to this platform.
         </p>
+        {disconnectError && (
+          <p className="text-sm text-[#C0392B] mb-4" role="alert">
+            {disconnectError}
+          </p>
+        )}
         <div data-modal-actions className="flex gap-3">
           <Button
             variant="danger"
@@ -709,7 +706,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
           >
             {loading ? "Disconnecting…" : "Disconnect"}
           </Button>
-          <Button variant="secondary" onClick={() => setShowDisconnect(false)}>
+          <Button variant="secondary" onClick={closeDisconnect}>
             Cancel
           </Button>
         </div>

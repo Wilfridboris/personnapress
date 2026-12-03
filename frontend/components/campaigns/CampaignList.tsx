@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Loader2, Map as MapIcon, Plus } from "lucide-react";
 import { useCampaigns } from "@/hooks/useCampaigns";
-import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -45,12 +44,6 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
   // does not call loading: without this the empty state shows for a moment.
   const isLoading = isFetchingFirst || (!activeClientId && !isInitialized);
   const failed = isError || (clientsFailed && !activeClientId);
-  const { data: connectionsData } = usePlatformConnections(activeClientId);
-
-  const connectedPlatforms = (connectionsData?.items ?? [])
-    .filter((c) => c.connected)
-    .map((c) => c.platform);
-
   const campaigns = data?.items ?? [];
   const total = data?.total ?? 0;
   const totalPages = Math.ceil(total / 20);
@@ -218,9 +211,9 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                         campaignTitle={extractTitle(campaign.blog_html) ?? "Untitled"}
                       />
                     )}
-                    {campaign.status === "published" && (
+                    {(campaign.status === "published" || campaign.status === "partially_published") && (
                       <div className="flex items-center gap-1">
-                        {connectedPlatforms.map((p) => (
+                        {(campaign.published_platforms ?? []).map((p) => (
                           <PlatformIcon key={p} platform={p} className="size-3.5 text-graphite" />
                         ))}
                         <span className="text-xs text-graphite font-mono ml-1">

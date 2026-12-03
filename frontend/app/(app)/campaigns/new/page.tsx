@@ -6,6 +6,7 @@ import { ArrowLeft, ChevronDown, ChevronUp, Feather, FileText, Lightbulb, Link a
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { Button } from "@/components/ui/Button";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
@@ -443,7 +444,7 @@ export default function NewCampaignPage() {
         <div className="mb-6 border border-danger/20 bg-danger/5 px-4 py-3 space-y-2">
           <p className="text-sm font-mono text-danger">{limitExceeded.message}</p>
           <Link
-            href="/account"
+            href={CHOOSE_PLAN_HREF}
             className="text-xs font-mono text-danger underline inline-block"
           >
             Upgrade your plan

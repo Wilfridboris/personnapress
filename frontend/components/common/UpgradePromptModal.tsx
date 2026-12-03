@@ -9,6 +9,7 @@ import {
   MODAL_MOBILE_PANEL_CLASSES_P8,
 } from "@/components/ui/Modal";
 import { trapTabKey } from "@/lib/focus";
+import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
 
 export function UpgradePromptModal() {
@@ -84,7 +85,7 @@ export function UpgradePromptModal() {
             ref={subscribeRef}
             onClick={() => {
               hide();
-              window.location.href = "/account#choose-plan";
+              window.location.href = CHOOSE_PLAN_HREF;
             }}
             className="flex-1 bg-[#111111] text-white px-4 py-2.5 text-sm font-medium hover:bg-white hover:text-[#111111] border border-[#111111] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
           >

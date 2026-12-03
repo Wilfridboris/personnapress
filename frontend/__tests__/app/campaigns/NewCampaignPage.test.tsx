@@ -96,6 +96,23 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
     expect(mockCreate.mock.calls[0][0].generation_mode).not.toBeNull();
   });
 
+  it("points the campaign limit Upgrade your plan link at the plan picker", async () => {
+    const { APIError } = await import("@/lib/api");
+    mockCreate.mockRejectedValueOnce(
+      new APIError("You have used all 10 campaigns this month.", "CAMPAIGN_LIMIT_EXCEEDED"),
+    );
+    render(<NewCampaignPage />, { wrapper });
+    const textarea = document.querySelector("textarea")!;
+    fireEvent.change(textarea, { target: { value: "C".repeat(25) } });
+    fireEvent.click(screen.getByRole("button", { name: /generate campaign/i }));
+
+    expect(await screen.findByText("You have used all 10 campaigns this month.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Upgrade your plan" })).toHaveAttribute(
+      "href",
+      "/account#choose-plan",
+    );
+  });
+
   it("marks blog-only block as aria-hidden when social_only is selected", () => {
     const { container } = render(<NewCampaignPage />, { wrapper });
     fireEvent.click(screen.getByRole("radio", { name: /social post only/i }));
