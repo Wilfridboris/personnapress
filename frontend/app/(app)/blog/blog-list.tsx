@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { EyeOff, Newspaper } from "lucide-react";
+import { Newspaper } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { articlesApi } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import type { ArticleListItem } from "@/lib/types";
 
 // ── shimmer skeleton ─────────────────────────────────────────────────────────
@@ -15,23 +16,6 @@ function SkeletonRow() {
       <div className="h-4 w-20 bg-[#E5E5E5] rounded-none" />
       <div className="h-4 w-24 bg-[#E5E5E5] rounded-none" />
     </div>
-  );
-}
-
-// ── status badge ─────────────────────────────────────────────────────────────
-function StatusBadge({ status }: { status: string }) {
-  const isPublished = status === "published";
-  return (
-    <span
-      className={
-        isPublished
-          ? "inline-flex items-center gap-1 px-2 py-0.5 border border-[#111111] text-[11px] font-medium text-[#2E4F2E] uppercase tracking-[0.06em]"
-          : "inline-flex items-center gap-1 px-2 py-0.5 border border-[#E5E5E5] text-[11px] font-medium text-[#555555] uppercase tracking-[0.06em]"
-      }
-    >
-      {!isPublished && <EyeOff className="size-3" aria-hidden="true" />}
-      {isPublished ? "Published" : "Hidden"}
-    </span>
   );
 }
 
@@ -55,7 +39,7 @@ function ArticleRow({ article }: { article: ArticleListItem }) {
       <span className="font-mono text-[13px] text-[#555555] hidden sm:block truncate max-w-[180px]">
         {article.slug}
       </span>
-      <StatusBadge status={article.status} />
+      <StatusBadge domain="article" status={article.status} />
       <span className="font-mono text-[12px] text-[#555555] hidden md:block whitespace-nowrap">
         {pubDate}
       </span>

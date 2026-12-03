@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +17,8 @@ import { RetryPanel } from "@/components/publishing/RetryPanel";
 import { isPublishJobOpen } from "@/lib/publishJob";
 import { postSectionId } from "@/lib/publishReadiness";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { PullRequestLink } from "@/components/campaigns/PullRequestLink";
+import { campaignDisplayStatus } from "@/lib/status";
 import { BookOpen, ArrowRight, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClientStore } from "@/lib/stores/useClientStore";
@@ -24,15 +26,6 @@ import { publishingApi } from "@/lib/api";
 import type { Campaign, CampaignStatus } from "@/lib/types";
 import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
-
-const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  pending_approval: { label: "Pending Review", className: "bg-highlighter text-ink border-highlighter" },
-  approved: { label: "APPROVED", className: "bg-success/10 text-success border-success/20" },
-  published: { label: "PUBLISHED", className: "bg-success/10 text-success border-success/20" },
-  partially_published: { label: "PARTIALLY PUBLISHED", className: "bg-highlighter text-ink border-ink" },
-  rejected: { label: "Rejected", className: "bg-danger/10 text-danger border-danger/20" },
-  failed: { label: "Generation Failed", className: "bg-danger/10 text-danger border-danger/20" },
-};
 
 interface ApprovalGateClientProps {
   campaign: Campaign;
@@ -48,6 +41,22 @@ function parseErrorDetails(raw: string | null | undefined): Record<string, strin
     return null;
   }
 }
+
+/** True when error_details parses to a non-empty plain object (per-platform results). */
+function hasErrorDetails(raw: string | null | undefined): boolean {
+  const parsed: unknown = (() => {
+    try {
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  })();
+  return (
+    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && Object.keys(parsed).length > 0
+  );
+}
+
+const noopSubscribe = () => () => {};
 
 type MobileTab = "blog" | "x" | "linkedin" | "image";
 
@@ -119,10 +128,27 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
     }
   }, [campaign.status]);
 
-  const baseStatus = STATUS_CONFIG[displayStatus] ?? { label: displayStatus, className: "bg-border text-graphite" };
-  // A campaign that failed while publishing has content; only one without a publish job failed to generate.
-  const statusConfig =
-    displayStatus === "failed" && campaign.publish_job ? { ...baseStatus, label: "Publishing Failed" } : baseStatus;
+  // The detail response carries no generation status; an active job means
+  // Writing, unless the Campaign already failed (a job id left in the URL).
+  const generationFailed = campaign.status === "failed" || displayStatus === "failed";
+  const badgeStatus = campaignDisplayStatus({
+    ...campaign,
+    status: displayStatus,
+    generation_job_status: jobIsActive && !generationFailed ? "in_progress" : campaign.generation_job_status,
+  });
+  // The scheduled time is formatted in the browser's timezone: render it only
+  // after hydration so the server and first client render match.
+  const hydrated = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  const badgeDetail = hydrated ? badgeStatus.detail : undefined;
+  // The badge never carries the reason; the line under the title does.
+  const failureReason =
+    badgeStatus.key !== "failed" || campaign.status !== "failed"
+      ? null
+      : !campaign.publish_job
+        ? "Writing failed. Delete this Campaign and start a new one from your notes."
+        : hasErrorDetails(campaign.publish_job.error_details)
+          ? "Publishing failed. See what went wrong and retry below."
+          : "Publishing failed.";
   const isPending = displayStatus === "pending_approval" && campaign.status === "pending_approval";
   const isEditableApproved = displayStatus === "approved" && campaign.status !== "published";
   const rawBlogHtml = campaign.blog_html ?? null;
@@ -197,7 +223,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
           </h1>
           <div className="flex items-center gap-2 shrink-0 mt-1">
             {displayStatus === "approved" && campaign.github_pr_url && (
-              <StatusBadge status="pr_open" />
+              <PullRequestLink href={campaign.github_pr_url} />
             )}
             {isEditableApproved && (
               <button
@@ -208,11 +234,10 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
                 {isEditing ? "Done editing" : "Edit"}
               </button>
             )}
-            <span className={`text-xs font-mono border px-3 py-1 ${statusConfig.className}`}>
-              {statusConfig.label}
-            </span>
+            <StatusBadge domain="campaign" status={badgeStatus.key} detail={badgeDetail} size="md" />
           </div>
         </div>
+        {failureReason && <p className="text-sm text-danger mb-2">{failureReason}</p>}
         <p className="text-sm text-graphite font-mono">
           Created{" "}
           {new Date(campaign.created_at).toLocaleDateString("en-US", {

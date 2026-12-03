@@ -55,8 +55,13 @@ vi.mock("@/lib/auth", () => ({ logout: mockLogout }));
 
 vi.mock("@/app/(app)/account/PlanPickerClient", () => ({
   // The real picker renders the #choose-plan section (see PlanPickerClient.test.tsx).
-  PlanPickerClient: ({ currentTier }: { currentTier: string | null }) => (
-    <section id="choose-plan" data-testid="plan-picker" data-current-tier={currentTier ?? "none"}>
+  PlanPickerClient: ({ currentTier, trialEnded }: { currentTier: string | null; trialEnded?: boolean }) => (
+    <section
+      id="choose-plan"
+      data-testid="plan-picker"
+      data-current-tier={currentTier ?? "none"}
+      data-trial-ended={String(!!trialEnded)}
+    >
       Plan picker
     </section>
   ),
@@ -335,6 +340,31 @@ describe("AccountClient", () => {
       const picker = await screen.findByTestId("plan-picker");
       expect(picker).toHaveAttribute("data-current-tier", "growth");
       expect(screen.queryByRole("button", { name: "Change plan" })).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["trialing", "false"],
+      ["trial_expired", "true"],
+    ])("for %s, tells the plan picker whether the trial ended", async (status, ended) => {
+      api.getPlan.mockResolvedValue({ ...PLAN, status });
+      renderAccount();
+      const picker = await screen.findByTestId("plan-picker");
+      expect(picker).toHaveAttribute("data-trial-ended", ended);
+    });
+
+    it("shows the trial badge with the days left", async () => {
+      const end = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000 - 60_000).toISOString();
+      api.getPlan.mockResolvedValue({ ...PLAN, status: "trialing", billing_cycle_end: end });
+      renderAccount();
+      await screen.findByText("Growth");
+      expect(screen.getByText("Trial").parentElement).toHaveTextContent("Trial, 5 days left");
+    });
+
+    it("shows the Active badge for an active plan", async () => {
+      api.getPlan.mockResolvedValue(PLAN);
+      renderAccount();
+      await screen.findByText("Growth");
+      expect(screen.getByText("Active").closest("[data-family]")).toHaveAttribute("data-family", "done");
     });
 
     it("for a cancelled plan, shows the plan picker with no current trial", async () => {

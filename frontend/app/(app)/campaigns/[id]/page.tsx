@@ -82,9 +82,7 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
   const job = jobId ? await getJob(jobId) : null;
   const jobErrorDetails = job?.error_details ?? null;
 
-  // Only a generation failure (no publish_job) shows the "delete and retry" banner.
-  // Publish failures are handled by RetryPanel inside ApprovalGateClient.
-  const isFailed = campaign.status === "failed" && !campaign.publish_job;
+  // A failure's reason is the line under the title in ApprovalGateClient.
   const isPublished = campaign.status === "published";
 
   // Show overlay while content hasn't been generated yet.
@@ -109,12 +107,6 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
         {isPublished && (
           <div className="border border-success/30 bg-success/5 p-4 mb-8 font-mono text-sm text-success">
             This campaign has been published.
-          </div>
-        )}
-
-        {isFailed && (
-          <div className="border border-danger/30 bg-danger/5 p-4 mb-8 font-mono text-sm text-danger">
-            Content generation failed. You can delete this campaign and start a new one.
           </div>
         )}
 

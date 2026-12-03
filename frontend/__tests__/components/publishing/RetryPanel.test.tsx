@@ -227,7 +227,7 @@ describe("RetryPanel", () => {
     await waitFor(() => expect(onRetrySuccess).toHaveBeenCalled(), { timeout: 6000 });
   });
 
-  it("shows 'Partially published' header when some platforms succeeded and others failed", () => {
+  it("shows 'Partly published' header when some platforms succeeded and others failed", () => {
     const errorDetails = { x: "success", linkedin: "LinkedIn returned 500" };
     render(
       <RetryPanel
@@ -239,7 +239,8 @@ describe("RetryPanel", () => {
       />
     );
 
-    expect(screen.getByText("Partially published")).toBeInTheDocument();
+    const heading = screen.getByRole("heading", { level: 2, name: "Partly published" });
+    expect(heading).not.toHaveClass("uppercase");
     expect(screen.queryByText("Publishing failed")).not.toBeInTheDocument();
   });
 
@@ -256,7 +257,7 @@ describe("RetryPanel", () => {
     );
 
     expect(screen.getByText("Publishing failed")).toBeInTheDocument();
-    expect(screen.queryByText("Partially published")).not.toBeInTheDocument();
+    expect(screen.queryByText("Partly published")).not.toBeInTheDocument();
   });
 
   it("returns null when jobErrorDetails is null", () => {

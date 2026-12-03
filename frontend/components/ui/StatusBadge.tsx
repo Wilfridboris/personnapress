@@ -1,60 +1,65 @@
 import { clsx } from "clsx";
-import type { CampaignStatus } from "@/lib/types";
+import { Loader2, TriangleAlert } from "lucide-react";
+import { statusEntry } from "@/lib/status";
+import type { StatusDomain, StatusFamily } from "@/lib/status";
 
-type BadgeVariant = CampaignStatus | "pr_open";
-
-interface StatusBadgeProps {
-  status: BadgeVariant;
+export interface StatusBadgeProps {
+  domain: StatusDomain;
+  /** Display key from lib/status.ts, e.g. "needs_review". */
+  status: string;
+  size?: "sm" | "md";
+  /** Rendered after the label, e.g. "Thu 18 Jun, 9:00 AM" for Scheduled. */
+  detail?: string;
   className?: string;
 }
 
-const STATUS_CONFIG: Record<BadgeVariant, { label: string; className: string }> = {
-  pending_approval: {
-    label: "PENDING APPROVAL",
-    className: "bg-highlighter border-ink text-ink",
-  },
-  approved: {
-    label: "APPROVED",
-    className: "bg-border border-border text-graphite",
-  },
-  published: {
-    label: "PUBLISHED",
-    className: "bg-success border-transparent text-white",
-  },
-  partially_published: {
-    label: "PARTIALLY PUBLISHED",
-    className: "bg-highlighter border-ink text-ink",
-  },
-  rejected: {
-    label: "REJECTED",
-    className: "bg-transparent border-border text-graphite line-through",
-  },
-  failed: {
-    label: "FAILED",
-    className: "bg-danger border-transparent text-white",
-  },
-  pr_open: {
-    label: "PR OPEN",
-    className: "bg-white border-[#E5E5E5] text-graphite",
-  },
+const FAMILY_CLASSES: Record<StatusFamily, string> = {
+  act: "bg-highlighter border-solid border-ink text-ink",
+  moving: "bg-paper border-dashed border-ink text-ink",
+  waiting: "bg-white border-solid border-ink text-ink",
+  done: "bg-success border-solid border-transparent text-white",
+  problem: "bg-danger border-solid border-transparent text-white",
+  closed: "bg-transparent border-solid border-border text-graphite",
+  partly: "bg-white border-solid border-danger text-danger",
 };
 
-export function StatusBadge({ status, className }: StatusBadgeProps) {
-  const config = STATUS_CONFIG[status];
-  if (!config) return null;
+const SIZE_CLASSES = {
+  sm: "h-[22px]",
+  md: "h-[26px]",
+} as const;
+
+/**
+ * One status badge (UX kit 4.2). The label always carries the meaning; colour
+ * and icon only reinforce it. A plain span, never a live region.
+ */
+export function StatusBadge({ domain, status, size = "sm", detail, className }: StatusBadgeProps) {
+  const entry = statusEntry(domain, status);
+  if (!entry) return null;
+
+  const { family } = entry;
+  const Icon = family === "moving" ? Loader2 : family === "partly" ? TriangleAlert : entry.icon;
+  const struck = family === "closed" && !entry.plain;
+
   return (
     <span
+      data-family={family}
       className={clsx(
-        "inline-flex items-center",
-        "border px-2 py-0.5",
-        "font-body text-[0.75rem] font-medium",
-        "tracking-[0.06em] uppercase",
-        "rounded-[2px]",
-        config.className,
-        className
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap",
+        "border px-2 rounded-[2px]",
+        "font-body text-label",
+        SIZE_CLASSES[size],
+        FAMILY_CLASSES[family],
+        className,
       )}
     >
-      {config.label}
+      {Icon && (
+        <Icon
+          className={clsx("size-3 shrink-0", family === "moving" && "motion-safe:animate-spin")}
+          aria-hidden="true"
+        />
+      )}
+      <span className={clsx(struck && "line-through")}>{entry.label}</span>
+      {detail && <span>, {detail}</span>}
     </span>
   );
 }

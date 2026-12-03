@@ -21,4 +21,19 @@ describe("PlanPickerClient", () => {
     render(<PlanPickerClient currentTier={null} />);
     expect(screen.queryByText("Current trial")).not.toBeInTheDocument();
   });
+
+  it("reads Trial ended on the marked plan once the trial has ended", () => {
+    render(<PlanPickerClient currentTier="growth" trialEnded />);
+    expect(screen.getByText("Trial ended")).toBeInTheDocument();
+    expect(screen.queryByText("Current trial")).not.toBeInTheDocument();
+  });
+
+  it("writes both plan markers in sentence case", () => {
+    render(<PlanPickerClient currentTier="starter" />);
+    for (const text of ["Current trial", "Most popular"]) {
+      const marker = screen.getByText(text);
+      expect(marker).toHaveClass("text-label", "text-graphite");
+      expect(marker).not.toHaveClass("uppercase");
+    }
+  });
 });

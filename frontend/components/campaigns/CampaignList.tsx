@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Loader2, Map as MapIcon, Plus } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Map as MapIcon, Plus } from "lucide-react";
 import { useCampaigns } from "@/hooks/useCampaigns";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useUIStore } from "@/lib/stores/useUIStore";
@@ -11,16 +11,21 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { extractTitle } from "@/lib/utils";
+import { campaignDisplayStatus, statusLabel } from "@/lib/status";
 import type { Campaign } from "@/lib/types";
 import { RevoiceButton } from "@/components/campaigns/RevoiceButton";
 
+// Values are stored Campaign statuses (the backend filters on those); labels
+// come from the status set. Writing, Publishing and Scheduled are derived, so
+// they show in the list but are not filters.
 const FILTER_OPTIONS = [
   { value: "", label: "All" },
-  { value: "pending_approval", label: "Pending Approval" },
-  { value: "approved", label: "Approved" },
-  { value: "published", label: "Published" },
-  { value: "rejected", label: "Rejected" },
-  { value: "failed", label: "Failed" },
+  { value: "pending_approval", label: statusLabel("campaign", "needs_review") },
+  { value: "approved", label: statusLabel("campaign", "approved") },
+  { value: "published", label: statusLabel("campaign", "published") },
+  { value: "partially_published", label: statusLabel("campaign", "partly_published") },
+  { value: "failed", label: statusLabel("campaign", "failed") },
+  { value: "rejected", label: statusLabel("campaign", "rejected") },
 ];
 
 const DATE_FORMAT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -146,6 +151,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                 (campaign.x_post ? campaign.x_post.slice(0, 60) + (campaign.x_post.length > 60 ? "…" : "") : null) ??
                 (campaign.linkedin_post ? campaign.linkedin_post.slice(0, 60) + (campaign.linkedin_post.length > 60 ? "…" : "") : null) ??
                 "Untitled post";
+            const displayStatus = campaignDisplayStatus(campaign);
             return (
               <div
                 key={campaign.id}
@@ -166,18 +172,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                   }}
                 >
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    {(campaign.generation_job_status === "pending" || campaign.generation_job_status === "in_progress") ? (
-                      <span
-                        role="status"
-                        aria-label="Campaign is being generated"
-                        className="inline-flex items-center gap-1.5 border border-ink/25 px-2 py-0.5 font-mono text-xs text-graphite"
-                      >
-                        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                        Generating
-                      </span>
-                    ) : (
-                      <StatusBadge status={campaign.status} />
-                    )}
+                    <StatusBadge domain="campaign" status={displayStatus.key} detail={displayStatus.detail} />
                     {campaign.generation_job_status === "complete"
                       && !campaign.image_url
                       && !campaign.skip_image

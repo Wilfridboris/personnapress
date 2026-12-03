@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 
 vi.mock("@/lib/stores/useClientStore", () => ({
@@ -8,14 +8,34 @@ vi.mock("@/lib/stores/useClientStore", () => ({
 vi.mock("@/lib/api", () => ({
   roadmapsApi: { list: vi.fn() },
 }));
-// The empty list: no plans yet for the active client.
+// Default: the empty list, no plans yet for the active client.
+const queryItems = vi.hoisted(() => ({ items: [] as unknown[] }));
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: { items: [] }, isLoading: false, isError: false }),
+  useQuery: () => ({ data: { items: queryItems.items }, isLoading: false, isError: false }),
 }));
 
 import { RoadmapListClient } from "@/components/roadmap/RoadmapListClient";
 
 describe("RoadmapListClient", () => {
+  afterEach(() => {
+    queryItems.items = [];
+  });
+
+  it("labels week plans with the status set", () => {
+    queryItems.items = ["ready", "generating", "approved", "failed"].map((status, i) => ({
+      id: `plan-${i}`,
+      status,
+      week_start_date: `2026-06-0${i + 1}`,
+      campaign_count: 3,
+      created_at: "2026-06-01T00:00:00Z",
+    }));
+    render(<RoadmapListClient />);
+    for (const label of ["Needs review", "Writing", "Approved", "Failed"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("Scheduled")).not.toBeInTheDocument();
+  });
+
   it("renders both Plan a new week calls to action as Button links to /roadmap/new", () => {
     render(<RoadmapListClient />);
     const links = screen.getAllByRole("link", { name: "Plan a new week" });

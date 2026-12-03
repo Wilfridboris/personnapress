@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
 import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
@@ -419,7 +419,7 @@ describe("Partial-publish retry affordance", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the PARTIALLY PUBLISHED badge and per-platform RetryPanel for a partially_published campaign", () => {
+  it("renders the Partly published badge and per-platform RetryPanel for a partially_published campaign", () => {
     const campaign = makeCampaign({
       status: "partially_published",
       publish_job: {
@@ -434,8 +434,12 @@ describe("Partial-publish retry affordance", () => {
     });
     render(<ApprovalGateClient campaign={campaign} />, { wrapper });
 
-    expect(screen.getByText("PARTIALLY PUBLISHED")).toBeInTheDocument();
-    expect(screen.getByText("Partially published")).toBeInTheDocument();
+    const header = screen.getByRole("banner");
+    expect(within(header).getByText("Partly published").closest("[data-family]")).toHaveAttribute(
+      "data-family",
+      "partly",
+    );
+    expect(screen.getByRole("heading", { level: 2, name: "Partly published" })).toBeInTheDocument();
     expect(screen.getByText("Attempt 1 of 3")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /retry publishing to linkedin/i }),
@@ -449,9 +453,117 @@ describe("Partial-publish retry affordance", () => {
     });
     render(<ApprovalGateClient campaign={campaign} />, { wrapper });
 
-    expect(screen.queryByText("PARTIALLY PUBLISHED")).not.toBeInTheDocument();
+    expect(screen.queryByText("Partly published")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /retry publishing/i }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("Campaign page status (one status set)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function headerBadge() {
+    return screen.getByRole("banner").querySelector("[data-family]");
+  }
+
+  it("reads Failed with the writing reason under the title when writing failed", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "failed", publish_job: null })} />, { wrapper });
+
+    expect(headerBadge()).toHaveTextContent("Failed");
+    expect(headerBadge()).toHaveAttribute("data-family", "problem");
+    expect(
+      screen.getByText("Writing failed. Delete this Campaign and start a new one from your notes."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Generation Failed/i)).not.toBeInTheDocument();
+  });
+
+  it("says publishing failed and points at the retry panel when the publish job has details", () => {
+    const campaign = makeCampaign({
+      status: "failed",
+      publish_job: {
+        id: "job-1",
+        attempt_count: 1,
+        status: "failed",
+        error_details: JSON.stringify({ linkedin: "LinkedIn returned 500" }),
+      },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+
+    expect(headerBadge()).toHaveTextContent("Failed");
+    expect(screen.getByText("Publishing failed. See what went wrong and retry below.")).toBeInTheDocument();
+  });
+
+  it("says only Publishing failed when the publish job details do not parse", () => {
+    const campaign = makeCampaign({
+      status: "failed",
+      publish_job: { id: "job-1", attempt_count: 1, status: "failed", error_details: "not json" },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+
+    expect(screen.getByText("Publishing failed.")).toBeInTheDocument();
+  });
+
+  it("reads Failed with the writing reason when a job id is still in the URL but writing failed", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "failed", publish_job: null })} jobIsActive />, {
+      wrapper,
+    });
+
+    expect(headerBadge()).toHaveTextContent("Failed");
+    expect(headerBadge()).toHaveAttribute("data-family", "problem");
+    expect(
+      screen.getByText("Writing failed. Delete this Campaign and start a new one from your notes."),
+    ).toBeInTheDocument();
+  });
+
+  it("says only Publishing failed when the publish job details are an empty object", () => {
+    const campaign = makeCampaign({
+      status: "failed",
+      publish_job: { id: "job-1", attempt_count: 1, status: "failed", error_details: "{}" },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+
+    expect(screen.getByText("Publishing failed.")).toBeInTheDocument();
+    expect(screen.queryByText(/retry below/)).not.toBeInTheDocument();
+  });
+
+  it("reads Writing while the generation job is active", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "pending_approval" })} jobIsActive />, {
+      wrapper,
+    });
+
+    expect(headerBadge()).toHaveTextContent("Writing");
+    expect(headerBadge()).toHaveAttribute("data-family", "moving");
+  });
+
+  it("reads Scheduled with the time for an approved Campaign with a future scheduled_at", () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
+
+    expect(headerBadge()).toHaveTextContent(/^Scheduled, \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (AM|PM)$/);
+    expect(headerBadge()).toHaveClass("h-[26px]");
+  });
+
+  it("does not show a Pull request open link for a non-web PR URL", () => {
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ status: "approved", github_pr_url: "javascript:alert(1)" })} />,
+      { wrapper },
+    );
+
+    expect(screen.queryByRole("link", { name: /Pull request open/ })).not.toBeInTheDocument();
+  });
+
+  it("shows a Pull request open link next to the badge for an approved Campaign with a PR", () => {
+    const url = "https://github.com/acme/blog/pull/7";
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", github_pr_url: url })} />, { wrapper });
+
+    const link = screen.getByRole("link", { name: /Pull request open/ });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link).toHaveTextContent("(opens in a new tab)");
+    expect(headerBadge()).toHaveTextContent("Approved");
   });
 });

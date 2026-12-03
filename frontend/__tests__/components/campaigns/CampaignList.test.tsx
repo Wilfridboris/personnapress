@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, within } from "@testing-library/react";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -48,6 +48,7 @@ function makeCampaign(overrides: Partial<{
   skip_image: boolean;
   campaign_type: string;
   published_platforms: string[];
+  scheduled_at: string | null;
 }> = {}) {
   return {
     id: "camp-1",
@@ -102,7 +103,8 @@ describe("CampaignList", () => {
     render(<CampaignList />, { wrapper });
 
     expect(screen.getByText("My Campaign Title")).toBeInTheDocument();
-    expect(screen.getByText("PENDING APPROVAL")).toBeInTheDocument();
+    // The filter tab also reads "Needs review": scope to the row strip.
+    expect(within(screen.getByTestId("campaign-card-strip")).getByText("Needs review")).toBeInTheDocument();
     expect(screen.getByText("Jun 1, 2026")).toBeInTheDocument();
   });
 
@@ -225,6 +227,43 @@ describe("CampaignList", () => {
     expect(mockPush).toHaveBeenCalledWith(expect.stringContaining("page=1"));
   });
 
+  it("labels filters with the status set and filters on stored statuses", () => {
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items: [], total: 0 },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "All",
+      "Needs review",
+      "Approved",
+      "Published",
+      "Partly published",
+      "Failed",
+      "Rejected",
+    ]);
+    fireEvent.click(screen.getByRole("tab", { name: "Needs review" }));
+    expect(mockPush).toHaveBeenLastCalledWith(expect.stringContaining("status=pending_approval"));
+    fireEvent.click(screen.getByRole("tab", { name: "Partly published" }));
+    expect(mockPush).toHaveBeenLastCalledWith(expect.stringContaining("status=partially_published"));
+  });
+
+  it("shows Scheduled with the time for an approved Campaign with a future scheduled_at", () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items: [makeCampaign({ status: "approved", scheduled_at: at })], total: 1 },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    const strip = screen.getByTestId("campaign-card-strip");
+    const badge = within(strip).getByText("Scheduled").closest("[data-family]");
+    expect(badge).toHaveTextContent(/^Scheduled, \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (AM|PM)$/);
+  });
+
   it("shows pagination controls when more than 20 campaigns", () => {
     const campaigns = Array.from({ length: 20 }, (_, i) =>
       makeCampaign({ id: `camp-${i}`, blog_html: `<h1>Campaign ${i}</h1>` })
@@ -241,7 +280,7 @@ describe("CampaignList", () => {
     expect(screen.getByText("Next")).not.toBeDisabled();
   });
 
-  it("shows Generating badge instead of StatusBadge when generation_job_status is in_progress", () => {
+  it("shows the Writing badge when generation_job_status is in_progress", () => {
     const campaign = makeCampaign({ generation_job_status: "in_progress" });
     vi.mocked(useCampaigns).mockReturnValue({
       data: { items: [campaign], total: 1 },
@@ -250,12 +289,16 @@ describe("CampaignList", () => {
 
     render(<CampaignList />, { wrapper });
 
-    expect(screen.getByRole("status", { name: "Campaign is being generated" })).toBeInTheDocument();
-    expect(screen.getByText("Generating")).toBeInTheDocument();
-    expect(screen.queryByText("PENDING APPROVAL")).not.toBeInTheDocument();
+    const strip = screen.getByTestId("campaign-card-strip");
+    const badge = within(strip).getByText("Writing").closest("[data-family]");
+    expect(badge).toHaveAttribute("data-family", "moving");
+    expect(badge).toHaveClass("border-dashed");
+    expect(badge).not.toHaveAttribute("role");
+    expect(within(strip).queryByText("Needs review")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("shows Generating badge instead of StatusBadge when generation_job_status is pending", () => {
+  it("shows the Writing badge when generation_job_status is pending", () => {
     const campaign = makeCampaign({ generation_job_status: "pending" });
     vi.mocked(useCampaigns).mockReturnValue({
       data: { items: [campaign], total: 1 },
@@ -264,8 +307,9 @@ describe("CampaignList", () => {
 
     render(<CampaignList />, { wrapper });
 
-    expect(screen.getByRole("status", { name: "Campaign is being generated" })).toBeInTheDocument();
-    expect(screen.queryByText("PENDING APPROVAL")).not.toBeInTheDocument();
+    const strip = screen.getByTestId("campaign-card-strip");
+    expect(within(strip).getByText("Writing")).toBeInTheDocument();
+    expect(within(strip).queryByText("Needs review")).not.toBeInTheDocument();
   });
 
   it("shows StatusBadge normally when generation_job_status is complete", () => {
@@ -277,8 +321,9 @@ describe("CampaignList", () => {
 
     render(<CampaignList />, { wrapper });
 
-    expect(screen.getByText("PENDING APPROVAL")).toBeInTheDocument();
-    expect(screen.queryByText("Generating")).not.toBeInTheDocument();
+    const strip = screen.getByTestId("campaign-card-strip");
+    expect(within(strip).getByText("Needs review")).toBeInTheDocument();
+    expect(within(strip).queryByText("Writing")).not.toBeInTheDocument();
   });
 
   it("shows No image chip when generation_job_status is complete, image_url is null, skip_image is false", () => {
@@ -362,7 +407,7 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     expect(strip).toContainElement(open);
 
     // Status badge sits in the same strip as the primary action
-    expect(strip).toContainElement(screen.getByText("PENDING APPROVAL"));
+    expect(within(strip).getByText("Needs review")).toBeInTheDocument();
 
     // Card stack on mobile; desktop list classes kept
     const list = strip.closest(".divide-y");

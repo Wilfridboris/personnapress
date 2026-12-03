@@ -6,6 +6,7 @@ import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { HARD_LIMITS } from "@/lib/platformLimits";
 import type { Campaign } from "@/lib/types";
+import { statusLabel } from "@/lib/status";
 
 interface RetryPanelProps {
   campaign: Campaign;
@@ -89,7 +90,7 @@ export function RetryPanel({
   const realPlatforms = platforms.filter((p) => !SYNTHETIC_KEYS.has(p.platform));
   const isPartialPublish =
     realPlatforms.some((p) => p.isSuccess) && realPlatforms.some((p) => !p.isSuccess);
-  const headerLabel = isPartialPublish ? "Partially published" : "Publishing failed";
+  const headerLabel = isPartialPublish ? statusLabel("campaign", "partly_published") : "Publishing failed";
 
   async function handleRetry(platform: string, postAgainAnyway = false) {
     setIsRetrying((prev) => ({ ...prev, [platform]: true }));
@@ -126,7 +127,7 @@ export function RetryPanel({
 
   return (
     <div className="border border-border p-4 space-y-3 mt-8">
-      <h2 className="text-sm font-medium uppercase tracking-[0.06em] text-ink">
+      <h2 className="text-sm font-medium text-ink">
         {headerLabel}
       </h2>
       {platforms.map(({ platform, error, isSuccess }) => (

@@ -295,6 +295,15 @@ describe("ApprovalPanel — approved state", () => {
     expect(screen.getByText(/campaign approved/i)).toBeInTheDocument();
   });
 
+  it("shows a Pull request open link beside the approved label when a PR is open", () => {
+    const url = "https://github.com/acme/blog/pull/7";
+    render(<ApprovalPanel campaign={makeCampaign({ status: "approved", github_pr_url: url })} />, { wrapper });
+    const link = screen.getByRole("link", { name: /Pull request open/ });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(screen.queryByText("PR OPEN")).not.toBeInTheDocument();
+  });
+
   it("with no connections, a blog Campaign can still publish to Headless Blog (review item 7)", async () => {
     const { fetchAPI } = await import("@/lib/api");
     (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ items: [] });

@@ -10,10 +10,11 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { SubscriptionStatusBadge } from "@/components/ui/SubscriptionStatusBadge";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import { accountApi, fetchAPI, subscriptionsApi, APIError } from "@/lib/api";
 import { logout } from "@/lib/auth";
 import { CHOOSE_PLAN_ID } from "@/lib/plans/links";
+import { subscriptionDisplayStatus } from "@/lib/status";
 import type { SubscriptionInfo } from "@/lib/types";
 import { PlanPickerClient } from "./PlanPickerClient";
 
@@ -71,7 +72,7 @@ function PlanDetails({ subscription }: { subscription: SubscriptionInfo }) {
       ? new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", year: "numeric" }).format(cycleEnd)
       : null;
   const tierLabel = subscription.plan_tier.charAt(0).toUpperCase() + subscription.plan_tier.slice(1);
-  const status = subscription.status as "trialing" | "active" | "canceled" | "past_due" | "trial_expired";
+  const status = subscriptionDisplayStatus(subscription);
 
   return (
     <>
@@ -79,7 +80,7 @@ function PlanDetails({ subscription }: { subscription: SubscriptionInfo }) {
         <p className={`${SECTION_LABEL} mb-2`}>Current plan</p>
         <div className="flex items-center gap-3">
           <span className="font-body font-medium text-ink">{tierLabel}</span>
-          <SubscriptionStatusBadge status={status} />
+          <StatusBadge domain="subscription" status={status.key} detail={status.detail} />
         </div>
       </section>
 
@@ -310,6 +311,7 @@ export function AccountClient({
           {showPlanPicker ? (
             <PlanPickerClient
               currentTier={subscription.status === "canceled" ? null : subscription.plan_tier}
+              trialEnded={subscription.status === "trial_expired"}
             />
           ) : (
             <div id={CHOOSE_PLAN_ID} className="scroll-mt-16 md:scroll-mt-0">

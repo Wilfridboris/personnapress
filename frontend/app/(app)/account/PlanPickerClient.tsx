@@ -59,9 +59,11 @@ const PLANS = [
 interface PlanPickerClientProps {
   /** The trial tier to mark, or null when there is no current trial (a cancelled plan). */
   currentTier: PlanTier | null;
+  /** The trial has ended: the marked tier reads "Trial ended". */
+  trialEnded?: boolean;
 }
 
-export function PlanPickerClient({ currentTier }: PlanPickerClientProps) {
+export function PlanPickerClient({ currentTier, trialEnded = false }: PlanPickerClientProps) {
   const [loadingPlan, setLoadingPlan] = useState<PlanTier | null>(null);
   const [error, setError] = useState("");
 
@@ -105,13 +107,13 @@ export function PlanPickerClient({ currentTier }: PlanPickerClientProps) {
           return (
             <article key={plan.key} className="bg-paper p-6 flex flex-col">
               {plan.popular && (
-                <p className="font-mono text-[10px] text-graphite tracking-widest uppercase mb-1">
+                <p className="font-body text-label text-graphite mb-1">
                   Most popular
                 </p>
               )}
               {isCurrent && (
-                <p className="font-mono text-[10px] text-graphite tracking-widest uppercase mb-1">
-                  Current trial
+                <p className="font-body text-label text-graphite mb-1">
+                  {trialEnded ? "Trial ended" : "Current trial"}
                 </p>
               )}
 

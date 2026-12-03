@@ -22,7 +22,7 @@ import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { Modal } from "@/components/ui/Modal";
-import { StatusBadge } from "@/components/ui/StatusBadge";
+import { PullRequestLink } from "@/components/campaigns/PullRequestLink";
 import { cn } from "@/lib/utils";
 import { asUtcDate } from "@/lib/utcDate";
 import type { Campaign, CampaignStatus, CampaignPostFormatState } from "@/lib/types";
@@ -1419,7 +1419,7 @@ export function ApprovalPanel({
             <p className="font-mono text-xs text-graphite uppercase tracking-wider">
               Campaign approved
             </p>
-            {hasPrOpen && <StatusBadge status="pr_open" />}
+            {hasPrOpen && <PullRequestLink href={prDisplayUrl} />}
           </div>
           {publishRows ? (
             renderPublishRows(publishRows)

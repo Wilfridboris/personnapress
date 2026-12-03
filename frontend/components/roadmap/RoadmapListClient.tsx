@@ -6,19 +6,9 @@ import { useClientStore } from "@/lib/stores/useClientStore";
 import { roadmapsApi } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { planDisplayStatus } from "@/lib/status";
 import type { RoadmapListItem } from "@/lib/types";
-
-const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  pending: { label: "Generating", className: "bg-highlighter text-ink border-border" },
-  generating: { label: "Generating", className: "bg-highlighter text-ink border-border" },
-  ready: { label: "Ready to review", className: "bg-highlighter text-ink border-ink" },
-  approved: { label: "Scheduled", className: "bg-success/10 text-success border-success/20" },
-  failed: { label: "Failed", className: "bg-danger/10 text-danger border-danger/20" },
-};
-
-function getStatusConfig(status: string) {
-  return STATUS_CONFIG[status] ?? { label: status, className: "bg-border text-graphite border-border" };
-}
 
 function getActionHref(item: RoadmapListItem): string {
   // An approved plan opens read-only on its page (with an "Open calendar" link).
@@ -98,7 +88,7 @@ export function RoadmapListClient() {
       {activeClientId && !isLoading && !isError && items.length > 0 && (
         <div className="border border-border divide-y divide-border">
           {items.map((item) => {
-            const { label, className } = getStatusConfig(item.status);
+            const planStatus = planDisplayStatus(item.status);
             return (
               <div key={item.id} className="flex items-center justify-between p-5 hover:bg-ink/5 transition-colors">
                 <div className="min-w-0 flex-1">
@@ -108,7 +98,7 @@ export function RoadmapListClient() {
                   </p>
                 </div>
                 <div className="flex items-center gap-4 ml-4 shrink-0">
-                  <span className={`text-xs font-mono border px-2 py-0.5 ${className}`}>{label}</span>
+                  <StatusBadge domain="plan" status={planStatus.key} />
                   <Link
                     href={getActionHref(item)}
                     aria-label={`${getActionLabel(item)}: ${formatWeekLabel(item)}`}
