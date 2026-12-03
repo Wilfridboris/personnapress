@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus, Trash2 } from "lucide-react";
 import { deliveryTokensApi } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
-import { Modal } from "@/components/ui/Modal";
+import { Dialog } from "@/components/ui/Dialog";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import type { DeliveryTokenCreateResponse, DeliveryTokenScope } from "@/lib/types";
 
@@ -25,6 +26,13 @@ export function DeliveryTokensCard({ clientId }: Props) {
   const [revealedToken, setRevealedToken] = useState<DeliveryTokenCreateResponse | null>(null);
   const [copied, setCopied] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<{ id: string; name: string } | null>(null);
+  const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const newTokenBtnRef = useRef<HTMLButtonElement>(null);
+  // Set to "New Token" once a revoke succeeds: the revoked row loses its button.
+  const revokeReturnRef = useRef<HTMLElement | null>(null);
+  // The open revoke target, readable from mutation callbacks.
+  const revokeTargetIdRef = useRef<string | null>(null);
+  const tokenNameId = useId();
 
   const { data, isLoading } = useQuery({
     queryKey: ["delivery-tokens", clientId],
@@ -51,9 +59,13 @@ export function DeliveryTokensCard({ clientId }: Props) {
 
   const revokeMutation = useMutation({
     mutationFn: (tokenId: string) => deliveryTokensApi.revoke(clientId, tokenId),
-    onSuccess: () => {
+    onSuccess: (_data, tokenId) => {
       queryClient.invalidateQueries({ queryKey: ["delivery-tokens", clientId] });
-      setRevokeTarget(null);
+      // Only close the dialog if it still shows the token that was revoked.
+      if (revokeTargetIdRef.current === tokenId) {
+        revokeReturnRef.current = newTokenBtnRef.current;
+      }
+      setRevokeTarget((t) => (t?.id === tokenId ? null : t));
       addToast("Token revoked.", "success");
     },
     onError: () => {
@@ -81,6 +93,21 @@ export function DeliveryTokensCard({ clientId }: Props) {
     });
   }
 
+  // Every way of closing the reveal dialog (X, Esc, backdrop, Done) comes here.
+  function requestRevealClose() {
+    if (copied) {
+      setShowRevealModal(false);
+    } else {
+      setShowCloseConfirm(true);
+    }
+  }
+
+  function openRevoke(target: { id: string; name: string }) {
+    revokeReturnRef.current = null;
+    revokeTargetIdRef.current = target.id;
+    setRevokeTarget(target);
+  }
+
   const tokens = data?.items ?? [];
 
   return (
@@ -91,6 +118,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
           <span className="font-medium text-sm text-[#111111]">Delivery API Tokens</span>
         </div>
         <Button
+          ref={newTokenBtnRef}
           variant="secondary"
           onClick={() => {
             setNewTokenName("");
@@ -154,7 +182,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
               </div>
               {!token.revoked && (
                 <button
-                  onClick={() => setRevokeTarget({ id: token.id, name: token.name })}
+                  onClick={() => openRevoke({ id: token.id, name: token.name })}
                   className="ml-3 text-[#888888] hover:text-[#cc3300] transition-colors"
                   aria-label={`Revoke token ${token.name}`}
                 >
@@ -167,17 +195,18 @@ export function DeliveryTokensCard({ clientId }: Props) {
       )}
 
       {/* Create token modal */}
-      <Modal
+      <Dialog
         isOpen={showCreateModal}
         onClose={() => setShowCreateModal(false)}
-        title="New Delivery Token"
+        title="New delivery token"
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-[#111111] mb-1">
+            <label htmlFor={tokenNameId} className="block text-sm font-medium text-ink mb-1">
               Token name
             </label>
             <input
+              id={tokenNameId}
               type="text"
               value={newTokenName}
               onChange={(e) => {
@@ -185,46 +214,46 @@ export function DeliveryTokensCard({ clientId }: Props) {
                 if (nameError) setNameError(null);
               }}
               placeholder="e.g. Production website"
-              className="w-full border border-[#111111] rounded-none px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-[#111111]"
+              className="w-full border border-ink rounded-none px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ink"
               autoFocus
               maxLength={255}
             />
-            {nameError && <p className="text-xs text-[#cc3300] mt-1">{nameError}</p>}
+            {nameError && <p className="text-xs text-danger mt-1">{nameError}</p>}
           </div>
           <fieldset>
-            <legend className="block text-sm font-medium text-[#111111] mb-2">Scope</legend>
+            <legend className="block text-sm font-medium text-ink mb-2">Scope</legend>
             <div className="space-y-2">
-              <label className="flex items-start gap-2 border border-[#111111] rounded-none p-3 cursor-pointer">
+              <label className="flex items-start gap-2 border border-ink rounded-none p-3 cursor-pointer">
                 <input
                   type="radio"
                   name="token-scope"
                   value="read"
                   checked={newTokenScope === "read"}
                   onChange={() => setNewTokenScope("read")}
-                  className="mt-0.5 accent-[#111111]"
+                  className="mt-0.5 accent-ink"
                 />
                 <span>
-                  <span className="block text-sm text-[#111111] font-medium">Read-only</span>
-                  <span className="block text-xs text-[#555555]">
+                  <span className="block text-sm text-ink font-medium">Read-only</span>
+                  <span className="block text-xs text-graphite">
                     Fetch published articles from the public API. Prefix{" "}
-                    <code className="bg-[#f5f5f5] px-1">ppd_</code>.
+                    <code className="bg-paper-deep px-1">ppd_</code>.
                   </span>
                 </span>
               </label>
-              <label className="flex items-start gap-2 border border-[#111111] rounded-none p-3 cursor-pointer">
+              <label className="flex items-start gap-2 border border-ink rounded-none p-3 cursor-pointer">
                 <input
                   type="radio"
                   name="token-scope"
                   value="write"
                   checked={newTokenScope === "write"}
                   onChange={() => setNewTokenScope("write")}
-                  className="mt-0.5 accent-[#111111]"
+                  className="mt-0.5 accent-ink"
                 />
                 <span>
-                  <span className="block text-sm text-[#111111] font-medium">Write (create articles)</span>
-                  <span className="block text-xs text-[#555555]">
-                    Post articles directly to this client as hidden drafts. Prefix{" "}
-                    <code className="bg-[#f5f5f5] px-1">ppw_</code>.
+                  <span className="block text-sm text-ink font-medium">Write (create articles)</span>
+                  <span className="block text-xs text-graphite">
+                    Post articles directly to this client as hidden articles. Prefix{" "}
+                    <code className="bg-paper-deep px-1">ppw_</code>.
                   </span>
                 </span>
               </label>
@@ -244,59 +273,63 @@ export function DeliveryTokensCard({ clientId }: Props) {
             </Button>
           </div>
         </form>
-      </Modal>
+      </Dialog>
 
       {/* Reveal token modal (shown once) */}
-      <Modal
+      <Dialog
         isOpen={showRevealModal}
-        onClose={() => {
-          if (!copied && !window.confirm("Have you copied the token? You will not be able to see it again.")) return;
-          setShowRevealModal(false);
-        }}
-        title="Token Created"
+        onClose={requestRevealClose}
+        title="Token created"
       >
         <div className="space-y-4">
-          <p className="text-sm text-[#555555]">
+          <p className="text-sm text-graphite">
             Copy this token now. You will not be able to see it again.
           </p>
-          <div className="bg-[#f5f5f5] border border-[#e0e0e0] p-3 font-mono text-xs break-all select-all">
+          <div className="bg-paper-deep border border-border p-3 font-mono text-xs break-all select-all">
             {revealedToken?.token}
           </div>
           <div data-modal-actions className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setShowRevealModal(false)}>
+            <Button variant="secondary" onClick={requestRevealClose}>
               Done
             </Button>
             <Button onClick={handleCopy}>
-              {copied ? "Copied!" : "Copy token"}
+              {copied ? "Copied" : "Copy token"}
             </Button>
           </div>
         </div>
-      </Modal>
+      </Dialog>
+
+      {/* Closing the reveal dialog before copying. A sibling, never inside the reveal panel. */}
+      <ConfirmDialog
+        isOpen={showCloseConfirm}
+        onClose={() => setShowCloseConfirm(false)}
+        onConfirm={() => {
+          setShowCloseConfirm(false);
+          setShowRevealModal(false);
+        }}
+        title="Close without copying the token?"
+        consequences={["You will not be able to see this token again."]}
+        confirmLabel="Close anyway"
+        tone="danger"
+      />
 
       {/* Revoke confirmation modal */}
-      <Modal
+      <ConfirmDialog
         isOpen={revokeTarget !== null}
-        onClose={() => setRevokeTarget(null)}
-        title="Revoke Token"
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-[#555555]">
-            Revoke <strong>{revokeTarget?.name}</strong>? Any application using this token will
-            immediately lose access. This cannot be undone.
-          </p>
-          <div data-modal-actions className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setRevokeTarget(null)} disabled={revokeMutation.isPending}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() => revokeTarget && revokeMutation.mutate(revokeTarget.id)}
-              disabled={revokeMutation.isPending}
-            >
-              {revokeMutation.isPending ? "Revoking..." : "Revoke"}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+        onClose={() => {
+          revokeTargetIdRef.current = null;
+          setRevokeTarget(null);
+        }}
+        onConfirm={() => revokeTarget && revokeMutation.mutate(revokeTarget.id)}
+        title={`Revoke the token ${revokeTarget?.name ?? ""}?`}
+        consequences={["Any application using this token loses access immediately."]}
+        irreversible
+        tone="danger"
+        confirmLabel="Revoke token"
+        loadingLabel="Revoking"
+        isLoading={revokeMutation.isPending}
+        triggerRef={revokeReturnRef}
+      />
     </div>
   );
 }

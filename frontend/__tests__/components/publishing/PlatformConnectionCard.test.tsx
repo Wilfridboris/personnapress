@@ -146,6 +146,17 @@ describe("PlatformConnectionCard — connected", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
+  it("returns focus to the card's Disconnect button when the dialog is closed with Esc (Kit 4.4)", () => {
+    renderCard(connected);
+    const trigger = screen.getByRole("button", { name: "Disconnect WordPress" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
   it("confirm Disconnect calls publishingApi.deleteConnection", async () => {
     vi.mocked(publishingApi.deleteConnection).mockResolvedValue(undefined);
 

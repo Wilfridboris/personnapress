@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { ClientDetail } from "@/components/clients/ClientDetail";
 import type { ClientResponse } from "@/lib/types";
 
@@ -97,7 +97,7 @@ function makeClient(overrides: Partial<ClientResponse> = {}): ClientResponse {
   };
 }
 
-describe("ClientDetail – Refresh voice profile button", () => {
+describe("ClientDetail – Update brand voice button", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockStoreState.clients = [];
@@ -106,32 +106,40 @@ describe("ClientDetail – Refresh voice profile button", () => {
 
   it("shows the refresh button when a voice profile exists and no active job", () => {
     render(<ClientDetail client={makeClient()} />);
-    expect(screen.getByRole("button", { name: /refresh voice profile/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^update brand voice$/i })).toBeInTheDocument();
   });
 
   it("does not show the refresh button when client.job_id is set (ingestion active)", () => {
     render(<ClientDetail client={makeClient({ job_id: "job-123" })} />);
-    expect(screen.queryByRole("button", { name: /refresh voice profile/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^update brand voice$/i })).not.toBeInTheDocument();
   });
 
   it("does not show the refresh button when no voice profile exists", () => {
     render(<ClientDetail client={makeClient({ brand_voice_profile: null })} />);
-    expect(screen.queryByRole("button", { name: /refresh voice profile/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^update brand voice$/i })).not.toBeInTheDocument();
   });
 
   it("opens the confirmation modal when the refresh button is clicked", () => {
     render(<ClientDetail client={makeClient()} />);
-    fireEvent.click(screen.getByRole("button", { name: /refresh voice profile/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^update brand voice$/i }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("Re-analyze voice profile?")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Update brand voice?" })).toBeInTheDocument();
+    expect(
+      screen.getByText("The current brand voice stays until the new one is ready.")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Uploaded files are kept.")).toBeInTheDocument();
+    // Default tone: the confirm button takes focus.
+    expect(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Update brand voice" })
+    ).toHaveFocus();
   });
 
   it("calls clientsApi.ingest and closes the modal on confirm", async () => {
     vi.mocked(clientsApi.ingest).mockResolvedValue({ job_id: "new-job-789" });
 
     render(<ClientDetail client={makeClient()} />);
-    fireEvent.click(screen.getByRole("button", { name: /refresh voice profile/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^re-analyze$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^update brand voice$/i }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update brand voice" }));
 
     await waitFor(() => {
       expect(clientsApi.ingest).toHaveBeenCalledWith("client-abc");
@@ -145,19 +153,93 @@ describe("ClientDetail – Refresh voice profile button", () => {
   it("does not show the refresh button when the polled job has failed (AC#5)", () => {
     mockUseJobStatus.mockReturnValue({ job: { status: "failed" } });
     render(<ClientDetail client={makeClient({ job_id: "job-123" })} />);
-    expect(screen.queryByRole("button", { name: /refresh voice profile/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^update brand voice$/i })).not.toBeInTheDocument();
   });
 
   it("shows an error alert and keeps the modal open when clientsApi.ingest rejects", async () => {
     vi.mocked(clientsApi.ingest).mockRejectedValue(new Error("Network failure"));
 
     render(<ClientDetail client={makeClient()} />);
-    fireEvent.click(screen.getByRole("button", { name: /refresh voice profile/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^re-analyze$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^update brand voice$/i }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update brand voice" }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("Network failure");
     });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a non-Error value", "boom"],
+    ["an Error without a message", new Error("")],
+  ])("shows the shared fallback when ingest rejects with %s", async (_label, reason) => {
+    vi.mocked(clientsApi.ingest).mockRejectedValue(reason);
+    render(<ClientDetail client={makeClient()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^update brand voice$/i }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update brand voice" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Could not start the brand voice update. Try again."
+      )
+    );
+  });
+
+  it("keeps the current brand voice when the update fails, as the dialog says", async () => {
+    vi.mocked(clientsApi.ingest).mockResolvedValue({ job_id: "new-job-789" });
+    mockUseJobStatus.mockImplementation((id: unknown) =>
+      id === "new-job-789" ? { job: { status: "failed" } } : { job: null }
+    );
+    render(<ClientDetail client={makeClient()} />);
+    fireEvent.click(screen.getByRole("button", { name: /^update brand voice$/i }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update brand voice" }));
+
+    expect(await screen.findByText(/Your previous profile has been kept/)).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't extract content/)).not.toBeInTheDocument();
+  });
+});
+
+describe("ClientDetail – website change dialog (Kit 4.4)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockStoreState.clients = [];
+    mockUseJobStatus.mockReturnValue({ job: null });
+  });
+
+  it("states that the brand voice is removed now, as a danger dialog with Cancel focused", () => {
+    render(<ClientDetail client={makeClient()} />);
+    fireEvent.change(screen.getByLabelText("Website URL"), {
+      target: { value: "https://new-acme.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Change the website and rebuild the brand voice?" })
+    ).toBeInTheDocument();
+    const items = within(dialog).getAllByRole("listitem").map((li) => li.textContent);
+    expect(items).toEqual([
+      "The current brand voice is removed now.",
+      "A new brand voice is built from new-acme.com.",
+    ]);
+    const described = document.getElementById(dialog.getAttribute("aria-describedby")!)!;
+    expect(described.lastElementChild).toHaveTextContent("This cannot be undone.");
+    const confirm = within(dialog).getByRole("button", { name: "Save and update brand voice" });
+    expect(confirm).toHaveClass("bg-danger");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("shows a failed website change inside the open dialog", async () => {
+    vi.mocked(clientsApi.patch).mockRejectedValue(new Error("That website could not be reached."));
+    render(<ClientDetail client={makeClient()} />);
+    fireEvent.change(screen.getByLabelText("Website URL"), {
+      target: { value: "https://new-acme.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and update brand voice" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("That website could not be reached.");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });

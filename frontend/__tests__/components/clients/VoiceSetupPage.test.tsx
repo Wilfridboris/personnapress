@@ -1,13 +1,14 @@
 /** `?mode=questionnaire` opens the questionnaire, unless a job is running. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { VoiceSetupPage } from "@/components/clients/VoiceSetupPage";
 import type { ClientResponse } from "@/lib/types";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
-vi.mock("@/lib/api", () => ({ clientsApi: {} }));
+const mockIngest = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api", () => ({ clientsApi: { ingest: mockIngest } }));
 vi.mock("@/hooks/useJobStatus", () => ({
   useJobStatus: () => ({ job: null }),
 }));
@@ -15,7 +16,15 @@ vi.mock("@/components/clients/VoiceQuestionnaire", () => ({
   VoiceQuestionnaire: () => <div data-testid="questionnaire" />,
 }));
 vi.mock("@/components/clients/ExpandedProfileReview", () => ({
-  ExpandedProfileReview: () => <div data-testid="review" />,
+  ExpandedProfileReview: ({ onRefresh }: { onRefresh?: () => void }) => (
+    <div data-testid="review">
+      {onRefresh && (
+        <button type="button" onClick={onRefresh}>
+          Update brand voice
+        </button>
+      )}
+    </div>
+  ),
 }));
 
 function makeClient(overrides: Partial<ClientResponse> = {}): ClientResponse {
@@ -86,5 +95,35 @@ describe("VoiceSetupPage initial mode", () => {
     );
     expect(screen.getByTestId("questionnaire")).toBeInTheDocument();
     expect(screen.queryByTestId("review")).not.toBeInTheDocument();
+  });
+});
+
+describe("VoiceSetupPage Update brand voice (Kit 4.4)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("opens the shared dialog that keeps the current brand voice until the new one is ready", () => {
+    render(<VoiceSetupPage client={makeClient()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Update brand voice" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Update brand voice?" })).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Read Acme Inc's website and uploaded files again and rebuild the brand voice.")
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("The current brand voice stays until the new one is ready.")
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/previous profile/i)).not.toBeInTheDocument();
+  });
+
+  it("shows the shared error when the update cannot start", async () => {
+    mockIngest.mockRejectedValue(new Error("boom"));
+    render(<VoiceSetupPage client={makeClient()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Update brand voice" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update brand voice" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Could not start the brand voice update. Try again."
+      )
+    );
   });
 });

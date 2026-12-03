@@ -371,6 +371,17 @@ describe("MediaItemsManager", () => {
     );
   });
 
+  it("returns focus to the image's Delete button when the dialog is closed with Esc (Kit 4.4)", async () => {
+    renderHarness();
+    const trigger = await screen.findByRole("button", { name: "Delete Photo c from the campaign" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+  });
+
   it("shows a 409 pool delete error as a toast", async () => {
     const { APIError } = await import("@/lib/api");
     vi.mocked(campaignMediaApi.remove).mockRejectedValue(

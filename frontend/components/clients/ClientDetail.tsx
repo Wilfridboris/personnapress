@@ -10,9 +10,14 @@ import { useJobStatus, isJobTerminal } from "@/hooks/useJobStatus";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import type { BrandVoiceProfileStatus, VoiceSample } from "@/lib/types";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { FileUploadPanel } from "@/components/clients/FileUploadPanel";
+import {
+  UpdateBrandVoiceDialog,
+  UPDATE_BRAND_VOICE_ERROR,
+} from "@/components/clients/UpdateBrandVoiceDialog";
 import type { FileUploadPanelHandle } from "@/components/clients/FileUploadPanel";
 import { LowConfidenceBanner } from "@/components/clients/LowConfidenceBanner";
 import { ClientDetailTabs } from "@/components/clients/ClientDetailTabs";
@@ -188,6 +193,7 @@ export function ClientDetail({ client }: Props) {
   // ── Re-analyze modal ──────────────────────────────────────────────────────
   const [showReAnalyzeModal, setShowReAnalyzeModal] = useState(false);
   const [reAnalyzing, setReAnalyzing] = useState(false);
+  const [reAnalyzeError, setReAnalyzeError] = useState<string | null>(null);
   const saveBtnRef = useRef<HTMLButtonElement>(null);
 
   // ── Delete modal ──────────────────────────────────────────────────────────
@@ -237,6 +243,7 @@ export function ClientDetail({ client }: Props) {
     const urlChanged = websiteUrl.trim() !== initialUrlRef.current;
 
     if (urlChanged) {
+      setReAnalyzeError(null);
       setShowReAnalyzeModal(true);
       return;
     }
@@ -256,6 +263,7 @@ export function ClientDetail({ client }: Props) {
 
   const handleConfirmReAnalyze = async () => {
     setReAnalyzing(true);
+    setReAnalyzeError(null);
     try {
       const result = await clientsApi.patch(client.id, {
         name: name.trim(),
@@ -272,7 +280,10 @@ export function ClientDetail({ client }: Props) {
         setJobId(String(result.job_id));
       }
     } catch (err: unknown) {
-      setEditError(err instanceof Error ? err.message : "Failed to update URL.");
+      // Shown inside the open dialog, next to the action that failed.
+      setReAnalyzeError(
+        err instanceof Error && err.message ? err.message : "Could not change the website. Try again."
+      );
     } finally {
       setReAnalyzing(false);
     }
@@ -297,11 +308,12 @@ export function ClientDetail({ client }: Props) {
     setRefreshError(null);
     try {
       const { job_id } = await clientsApi.ingest(client.id);
+      // The current brand voice stays until the new one is ready, so it is
+      // not cleared here: a failed update keeps it.
       setJobId(String(job_id));
-      setHasVoiceProfile(false);
       setShowRefreshModal(false);
     } catch (err: unknown) {
-      setRefreshError(err instanceof Error ? err.message : "Failed to start re-analysis.");
+      setRefreshError(err instanceof Error && err.message ? err.message : UPDATE_BRAND_VOICE_ERROR);
     } finally {
       setRefreshing(false);
     }
@@ -459,7 +471,7 @@ export function ClientDetail({ client }: Props) {
                 className={`${secondaryBtn} inline-flex items-center gap-2 mt-4`}
               >
                 <RefreshCw className="size-4" aria-hidden="true" />
-                Refresh voice profile
+                Update brand voice
               </button>
             </div>
           </div>
@@ -519,15 +531,22 @@ export function ClientDetail({ client }: Props) {
         connectionsContent={connectionsContent}
       />
 
-      {/* ── Re-analyze confirmation modal ────────────────────────────── */}
-      <ConfirmModal
+      {/* ── Website change confirmation: the backend removes the voice now ── */}
+      <ConfirmDialog
         isOpen={showReAnalyzeModal}
-        onClose={() => setShowReAnalyzeModal(false)}
+        onClose={() => { setShowReAnalyzeModal(false); setReAnalyzeError(null); }}
         onConfirm={handleConfirmReAnalyze}
-        title="Re-analyze voice profile?"
-        description={`Updating the website URL will re-analyze ${reAnalyzeDomain}. This will overwrite your current voice profile. Continue?`}
-        confirmLabel="Re-analyze"
-        confirmVariant="primary"
+        error={reAnalyzeError}
+        title="Change the website and rebuild the brand voice?"
+        consequences={[
+          "The current brand voice is removed now.",
+          reAnalyzeDomain
+            ? `A new brand voice is built from ${reAnalyzeDomain}.`
+            : "A new brand voice is built from the new website.",
+        ]}
+        irreversible
+        tone="danger"
+        confirmLabel="Save and update brand voice"
         isLoading={reAnalyzing}
         triggerRef={saveBtnRef}
       />
@@ -545,15 +564,12 @@ export function ClientDetail({ client }: Props) {
         triggerRef={deleteBtnRef}
       />
 
-      {/* ── Refresh voice profile confirmation modal ─────────────────── */}
-      <ConfirmModal
+      {/* ── Update brand voice confirmation (shared with the voice page) ── */}
+      <UpdateBrandVoiceDialog
         isOpen={showRefreshModal}
         onClose={() => { setShowRefreshModal(false); setRefreshError(null); }}
         onConfirm={handleRefreshConfirm}
-        title="Re-analyze voice profile?"
-        description={`This will rebuild ${client.name}'s voice profile from the current website content and uploaded files. Uploaded files are kept. Voice questionnaire answers are not re-applied. This action cannot be undone.`}
-        confirmLabel="Re-analyze"
-        confirmVariant="primary"
+        clientName={client.name}
         isLoading={refreshing}
         triggerRef={refreshBtnRef}
         error={refreshError}

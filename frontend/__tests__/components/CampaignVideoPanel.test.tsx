@@ -300,6 +300,19 @@ describe("CampaignVideoPanel", () => {
     expect(await screen.findByText(/so it was kept/)).toBeInTheDocument();
   });
 
+  it("returns focus to Remove when the remove dialog is closed with Esc (Kit 4.4)", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(listResponse([ready()]));
+    renderPanel();
+    await screen.findByTestId("video-asset-v1");
+    const remove = screen.getByRole("button", { name: /^Remove/ });
+    remove.focus();
+    fireEvent.click(remove);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(remove).toHaveFocus();
+  });
+
   it("refreshes the post formats when a video is removed (Epic 29 retro FN-7)", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const spy = vi.spyOn(client, "invalidateQueries");

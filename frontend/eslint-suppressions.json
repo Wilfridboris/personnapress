@@ -119,11 +119,6 @@
       "count": 2
     }
   },
-  "components/campaigns/RevoiceButton.tsx": {
-    "no-restricted-syntax": {
-      "count": 6
-    }
-  },
   "components/campaigns/SocialPostEditors.tsx": {
     "no-restricted-syntax": {
       "count": 5
@@ -187,11 +182,6 @@
   "components/clipping/library/RecordingPage.tsx": {
     "no-restricted-syntax": {
       "count": 3
-    }
-  },
-  "components/common/UpgradePromptModal.tsx": {
-    "no-restricted-syntax": {
-      "count": 5
     }
   },
   "components/layout/AppShell.tsx": {
@@ -261,7 +251,7 @@
   },
   "components/publishing/DeliveryTokensCard.tsx": {
     "no-restricted-syntax": {
-      "count": 30
+      "count": 13
     }
   },
   "components/publishing/GitHubConnect.tsx": {

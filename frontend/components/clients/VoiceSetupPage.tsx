@@ -7,10 +7,13 @@ import { ArrowLeft } from "lucide-react";
 import { clientsApi } from "@/lib/api";
 import { useJobStatus } from "@/hooks/useJobStatus";
 import { Button } from "@/components/ui/Button";
-import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { Input } from "@/components/ui/Input";
 import { TagChip } from "@/components/ui/TagChip";
 import { VoiceQuestionnaire } from "@/components/clients/VoiceQuestionnaire";
+import {
+  UpdateBrandVoiceDialog,
+  UPDATE_BRAND_VOICE_ERROR,
+} from "@/components/clients/UpdateBrandVoiceDialog";
 import { ExpandedProfileReview } from "@/components/clients/ExpandedProfileReview";
 import type { BrandVoiceCadence, BrandVoiceProfile, ClientResponse } from "@/lib/types";
 
@@ -269,7 +272,7 @@ function ProfileReview({ bvp, clientId, onRefresh, refreshDisabled, refreshBtnRe
             disabled={refreshDisabled}
             type="button"
           >
-            Refresh voice profile
+            Update brand voice
           </Button>
         </div>
       )}
@@ -391,7 +394,7 @@ export function VoiceSetupPage({ client, initialMode }: Props) {
       setActiveJobId(job_id);
       setView("in-progress");
     } catch {
-      setRefreshError("Failed to start re-analysis. Please try again.");
+      setRefreshError(UPDATE_BRAND_VOICE_ERROR);
     } finally {
       setRefreshing(false);
     }
@@ -448,15 +451,12 @@ export function VoiceSetupPage({ client, initialMode }: Props) {
         <VoiceQuestionnaire clientId={client.id} onJobStarted={handleJobStarted} />
       )}
 
-      {/* Refresh confirmation modal (AC#2, AC#3) */}
-      <ConfirmModal
+      {/* Update brand voice confirmation (shared with the Client page) */}
+      <UpdateBrandVoiceDialog
         isOpen={showRefreshModal}
         onClose={() => { setShowRefreshModal(false); setRefreshError(null); }}
         onConfirm={handleRefreshConfirm}
-        title="Re-analyze voice profile?"
-        description={`This will replace ${client.name}'s voice profile with a freshly analyzed version. The previous profile will be kept if the analysis cannot complete.`}
-        confirmLabel="Re-analyze"
-        confirmVariant="primary"
+        clientName={client.name}
         isLoading={refreshing}
         triggerRef={refreshBtnRef}
         error={refreshError}

@@ -178,7 +178,7 @@ describe("Modal mobile full-screen pattern (Story 22.4)", () => {
   });
 });
 
-describe("Custom dialogs reuse the mobile pattern (Story 22.4)", () => {
+describe("Former custom dialogs use the shared Dialog (Story 22.4, Kit 4.4)", () => {
   beforeEach(() => {
     act(() => {
       useUIStore.setState({ upgradePromptMessage: null });
@@ -190,15 +190,13 @@ describe("Custom dialogs reuse the mobile pattern (Story 22.4)", () => {
       useUIStore.setState({ upgradePromptMessage: "Upgrade to continue." });
     });
     render(<UpgradePromptModal />);
-    const heading = screen.getByRole("heading", { name: "Subscription required" });
-    const panel = heading.parentElement as HTMLElement;
-    expect(panel).toHaveClass("max-md:fixed", "max-md:inset-0", "max-md:bg-[#FFFFFF]", "max-md:[&_[data-modal-actions]]:-mx-8");
-    // Desktop card classes kept.
-    expect(panel).toHaveClass("max-w-sm", "mx-4", "p-8");
+    const panel = getPanel();
+    expect(panel).toHaveClass("max-md:fixed", "max-md:inset-0", "max-md:bg-[#FFFFFF]", "max-md:[&_[data-modal-actions]]:-mx-6");
+    expect(panel).toHaveClass("max-w-[400px]", "mx-4", "p-6");
 
     const close = screen.getByRole("button", { name: "Close dialog" });
-    expect(close).toHaveClass("md:hidden", "max-md:min-h-[44px]", "max-md:min-w-[44px]");
-    expect(screen.getByRole("button", { name: "Subscribe" }).parentElement).toHaveAttribute(
+    expect(close).toHaveClass("max-md:min-h-[44px]", "max-md:min-w-[44px]");
+    expect(screen.getByRole("link", { name: "See plans" }).parentElement).toHaveAttribute(
       "data-modal-actions"
     );
     fireEvent.click(close);
@@ -208,21 +206,19 @@ describe("Custom dialogs reuse the mobile pattern (Story 22.4)", () => {
   it("RevoiceButton confirm is full screen on mobile with an X close and action bar", () => {
     render(<RevoiceButton campaignId="c1" campaignTitle="My campaign" />);
     fireEvent.click(screen.getByRole("button", { name: "Re-voice: My campaign" }));
-    const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveClass("max-md:fixed", "max-md:inset-0", "max-md:bg-[#FFFFFF]", "rounded-none");
-    expect(dialog).toHaveClass("max-w-md", "p-8");
-    expect(screen.getByRole("button", { name: "Create new draft" }).parentElement).toHaveAttribute(
+    const panel = getPanel();
+    expect(panel).toHaveClass("max-md:fixed", "max-md:inset-0", "max-md:bg-[#FFFFFF]", "max-md:rounded-none");
+    expect(panel).toHaveClass("max-w-lg", "p-6");
+    expect(screen.getByRole("button", { name: "Create re-voiced Campaign" }).parentElement).toHaveAttribute(
       "data-modal-actions"
     );
-    const close = screen.getByRole("button", { name: "Close dialog" });
-    expect(close).toHaveClass("md:hidden", "max-md:min-h-[44px]", "max-md:min-w-[44px]");
-    fireEvent.click(close);
+    fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });
 
-describe("Custom dialog focus trap skips display:none elements (Story 22.4)", () => {
-  it("wraps Tab between visible actions when the md:hidden close button is not displayed", () => {
+describe("Dialog focus trap skips display:none elements (Story 22.4)", () => {
+  it("wraps Tab between visible actions when a md:hidden button is not displayed", () => {
     const realGetComputedStyle = window.getComputedStyle.bind(window);
     const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
       const style = realGetComputedStyle(el, pseudo);
@@ -240,7 +236,7 @@ describe("Custom dialog focus trap skips display:none elements (Story 22.4)", ()
     try {
       render(<RevoiceButton campaignId="c1" campaignTitle="My campaign" />);
       fireEvent.click(screen.getByRole("button", { name: "Re-voice: My campaign" }));
-      const confirm = screen.getByRole("button", { name: "Create new draft" });
+      const confirm = screen.getByRole("button", { name: "Create re-voiced Campaign" });
       const cancel = screen.getByRole("button", { name: "Cancel" });
 
       cancel.focus();

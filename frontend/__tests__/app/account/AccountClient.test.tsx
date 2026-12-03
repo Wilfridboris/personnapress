@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   AccountClient,
@@ -102,9 +102,8 @@ async function openDeleteDialog() {
 
 function confirmButton() {
   const dialog = screen.getByRole("dialog");
-  return Array.from(dialog.querySelectorAll("button")).find(
-    (b) => b.textContent === "Delete account" || b.textContent === "Deleting..."
-  ) as HTMLButtonElement;
+  // The confirm Button renders its label and loading layers; one is aria-hidden.
+  return within(dialog).getByRole("button", { name: /^(Delete account|Deleting\.\.\.)$/ }) as HTMLButtonElement;
 }
 
 beforeEach(() => {
@@ -191,8 +190,9 @@ describe("AccountClient", () => {
     mockReplace.mockImplementation(() => order.push("replace"));
     fireEvent.click(confirmButton());
 
-    await waitFor(() => expect(confirmButton()).toHaveTextContent("Deleting..."));
-    expect(confirmButton()).toBeDisabled();
+    await waitFor(() => expect(confirmButton()).toHaveAccessibleName("Deleting..."));
+    expect(confirmButton()).toHaveAttribute("aria-disabled", "true");
+    expect(confirmButton()).toHaveAttribute("aria-busy", "true");
     expect(api.deleteAccount).toHaveBeenCalledWith("owner@example.com", "secret-pass");
 
     resolve({ redirect_url: "/login?deleted=1" });
@@ -219,7 +219,7 @@ describe("AccountClient", () => {
     expect(alert).toHaveTextContent(message);
     expect(screen.getByRole("dialog")).toContainElement(alert);
     expect(mockReplace).not.toHaveBeenCalled();
-    expect(confirmButton()).toHaveTextContent("Delete account");
+    expect(confirmButton()).toHaveAccessibleName("Delete account");
   });
 
   it("shows the rate limit copy on 429", async () => {

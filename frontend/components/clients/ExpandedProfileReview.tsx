@@ -215,9 +215,9 @@ function LegacyUpgradeNudge({ onRefresh, refreshDisabled }: LegacyUpgradeNudgePr
   return (
     <div className="border border-[#E5E5E5] bg-white p-6 mb-6">
       <p className="text-sm text-[#555555] mb-4">
-        Refresh your voice profile to unlock 17 additional dimensions including Voice Brief
-        synthesis, writing patterns, and anchor phrases. Your current profile stays intact during
-        the refresh.
+        Update the brand voice to unlock 17 additional dimensions including Voice Brief
+        synthesis, writing patterns, and anchor phrases. The current brand voice stays until the
+        new one is ready.
       </p>
       {onRefresh && (
         <Button
@@ -227,7 +227,7 @@ function LegacyUpgradeNudge({ onRefresh, refreshDisabled }: LegacyUpgradeNudgePr
           disabled={refreshDisabled}
         >
           <RefreshCw size={16} aria-hidden="true" />
-          Refresh profile
+          Update brand voice
         </Button>
       )}
     </div>
@@ -532,7 +532,7 @@ export function ExpandedProfileReview({
               type="button"
             >
               <RefreshCw size={16} aria-hidden="true" />
-              Refresh profile
+              Update brand voice
             </Button>
             <Button variant="secondary" onClick={() => setEditMode(true)} type="button">
               Edit profile
