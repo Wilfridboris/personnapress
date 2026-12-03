@@ -1866,3 +1866,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-account-delete.md`
   summary: Export my data on Account (GET /account/export JSON attachment, 5 per hour, no secrets, media as links, recording audio excluded) plus the privacy portability wording pointing to Account; build straight after account delete.
   evidence: Split at planning (spec about 2,300 tokens); Boris chose to build Delete first and Export as its own spec right after.
+
+- source_spec: none
+  summary: Plan My Week screens (spec 2): progress lines only for platforms that are on, one row per day instead of 7 columns so the week fits 928 px, Remove saved at once (reject) with an Undo toast backed by a new restore endpoint and no Remove on published posts, a schedule summary on the sticky bar ("Schedule 12 posts"), and the accessibility fixes (44 px labelled steppers, aria-expanded, announced errors, alt text); build straight after spec-plan-my-week-fixes.
+  evidence: Split at planning on 2026-12-02; Boris chose two specs in order, no migration (block Save during generation instead) and a small restore endpoint for Undo.
