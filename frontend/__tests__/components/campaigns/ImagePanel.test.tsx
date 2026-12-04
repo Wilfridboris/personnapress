@@ -40,34 +40,35 @@ describe("ImagePanel -- no-image states", () => {
     vi.clearAllMocks();
   });
 
-  it("shows limit reached message and upgrade link when error_details contains image generation skipped", () => {
+  it("states the image limit and offers See plans when error_details contains image generation skipped", () => {
     renderPanel(
       "Image generation skipped: you have reached your plan limit for image generations this billing cycle.",
     );
 
     expect(
-      screen.getByText("Image limit reached for this billing cycle."),
+      screen.getByText("You have used this billing cycle's image generations."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Upgrade your plan" })).toHaveAttribute(
-      "href",
-      "/account#choose-plan",
-    );
+    const link = screen.getByRole("link", { name: "See plans" });
+    expect(link).toHaveAttribute("href", "/account#choose-plan");
+    // The action stands alone next to the limit, not glued into a sentence.
+    expect(link.parentElement).toHaveTextContent(/^See plans$/);
+    expect(screen.queryByText(/to generate more images/)).toBeNull();
   });
 
   it("shows generation failed message when error_details contains Image generation failed", () => {
     renderPanel("Image generation failed: some internal error");
 
     expect(
-      screen.getByText("Image generation failed. Blog and social posts are complete."),
+      screen.getByText("Image generation failed. The article and posts are complete."),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Upgrade your plan" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "See plans" })).not.toBeInTheDocument();
   });
 
   it("shows no featured image yet when error_details is null", () => {
     renderPanel(null);
 
     expect(screen.getByText("No featured image yet.")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Upgrade your plan" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "See plans" })).not.toBeInTheDocument();
   });
 });
 

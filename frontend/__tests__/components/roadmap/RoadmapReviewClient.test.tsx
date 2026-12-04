@@ -207,11 +207,11 @@ describe("RoadmapReviewClient", () => {
 
     approve.mockRejectedValueOnce(new APIError("raw server text", "ROADMAP_NOT_READY", 409));
     fireEvent.click(button);
-    expect(await screen.findByText("This plan is not ready yet.")).toBeInTheDocument();
+    expect(await screen.findByText("This week plan is not ready yet.")).toBeInTheDocument();
 
     approve.mockRejectedValueOnce(new APIError("raw server text", "ALREADY_APPROVED", 409));
     fireEvent.click(screen.getByRole("button", { name: "Schedule 2 posts" }));
-    expect(await screen.findByText("This plan is already scheduled.")).toBeInTheDocument();
+    expect(await screen.findByText("This week plan is already scheduled.")).toBeInTheDocument();
     expect(push).not.toHaveBeenCalled();
   });
 
@@ -319,7 +319,7 @@ describe("RoadmapReviewClient", () => {
   it("shows the empty plan copy", async () => {
     getRoadmap.mockResolvedValue(roadmap("ready", []));
     renderReview();
-    expect(await screen.findByText("No posts were written for this plan.")).toBeInTheDocument();
+    expect(await screen.findByText("No posts were written for this week plan.")).toBeInTheDocument();
   });
 
   it("explains a plan where nothing can be scheduled", async () => {
@@ -473,7 +473,7 @@ describe("RoadmapReviewClient", () => {
     );
     renderReview();
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }));
-    await waitFor(() => expect(errorToast()).toHaveTextContent("This plan is already scheduled."));
+    await waitFor(() => expect(errorToast()).toHaveTextContent("This week plan is already scheduled."));
     expect(await screen.findByText("Scheduled. 2 posts go out Tue 8 Dec.")).toBeInTheDocument();
     expect(getRoadmap).toHaveBeenCalledTimes(2);
   });
@@ -483,7 +483,7 @@ describe("RoadmapReviewClient", () => {
     restore.mockRejectedValue(new APIError("raw", "PLAN_NOT_EDITABLE", 409, { plan_status: "generating" }));
     renderReview();
     fireEvent.click(await screen.findByRole("button", { name: "Restore c1" }));
-    await waitFor(() => expect(errorToast()).toHaveTextContent("This plan is not ready yet."));
+    await waitFor(() => expect(errorToast()).toHaveTextContent("This week plan is not ready yet."));
   });
 
   it("keeps a removed post removed after a reload and leaves it out of the summary", async () => {
@@ -522,7 +522,7 @@ describe("RoadmapReviewClient", () => {
   it("offers Retry when the plan cannot be loaded while writing", async () => {
     getRoadmap.mockRejectedValueOnce(new Error("down")).mockResolvedValue(roadmap("ready"));
     renderReview();
-    expect(await screen.findByText("We could not load your plan. Try again.")).toBeInTheDocument();
+    expect(await screen.findByText("We could not load your week plan. Try again.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Schedule 2 posts" })).toBeInTheDocument();
   });
@@ -531,7 +531,7 @@ describe("RoadmapReviewClient", () => {
     getRoadmap.mockResolvedValue(roadmap("generating", []));
     getClient.mockRejectedValue(new Error("down"));
     renderReview();
-    expect(await screen.findByText("We could not load your plan. Try again.")).toBeInTheDocument();
+    expect(await screen.findByText("We could not load your week plan. Try again.")).toBeInTheDocument();
   });
 });
 

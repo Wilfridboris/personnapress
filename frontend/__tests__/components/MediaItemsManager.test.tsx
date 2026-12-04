@@ -59,15 +59,15 @@ function igState(refs: string[], overrides: Partial<CampaignPostFormatState> = {
 }
 
 /** Reads the leg from the post-formats query, as the composer does. */
-function Harness({ readOnly = false }: { readOnly?: boolean }) {
+function Harness({ readOnly = false, platform = "instagram" }: { readOnly?: boolean; platform?: string }) {
   const { data } = useCampaignPostFormats("camp-1");
-  const state = data?.posts.find((p) => p.platform === "instagram");
+  const state = data?.posts.find((p) => p.platform === platform);
   if (!state) return <p>loading</p>;
   return (
     <MediaItemsManager
       campaignId="camp-1"
-      platform="instagram"
-      platformLabel="Instagram"
+      platform={platform}
+      platformLabel={platform === "x" ? "X" : "Instagram"}
       formatState={state}
       readOnly={readOnly}
     />
@@ -185,12 +185,12 @@ describe("MediaItemsManager", () => {
     await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo a", "Photo b", "Photo c"]));
   });
 
-  it("saves slide and post captions with the current order", async () => {
+  it("saves alt text and post text with the current order", async () => {
     renderHarness();
-    const slide = await screen.findByLabelText("Caption for image 2 (optional)");
+    const slide = await screen.findByLabelText("Alt text for image 2 (optional)");
     fireEvent.change(slide, { target: { value: "Step two" } });
-    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "New caption" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save captions" }));
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "New caption" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save post and image text" }));
     await waitFor(() =>
       expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
         items: [{ media_item_id: "a" }, { media_item_id: "b", caption: "Step two" }],
@@ -240,9 +240,9 @@ describe("MediaItemsManager", () => {
 
   // Review fixes (Story 28.2 review).
 
-  it("auto-saves an edited caption when focus leaves the field", async () => {
+  it("auto-saves edited image text when focus leaves the field", async () => {
     renderHarness();
-    const slide = await screen.findByLabelText("Caption for image 1 (optional)");
+    const slide = await screen.findByLabelText("Alt text for image 1 (optional)");
     fireEvent.change(slide, { target: { value: "First step" } });
     fireEvent.blur(slide);
     await waitFor(() =>
@@ -253,22 +253,22 @@ describe("MediaItemsManager", () => {
     );
   });
 
-  it("does not auto-save an unchanged caption on blur", async () => {
+  it("does not auto-save unchanged image text on blur", async () => {
     renderHarness();
-    const slide = await screen.findByLabelText("Caption for image 1 (optional)");
+    const slide = await screen.findByLabelText("Alt text for image 1 (optional)");
     fireEvent.blur(slide);
     expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
   });
 
-  it("blocks saving an over-limit slide caption, keeps the draft, and sends the saved value on reorder", async () => {
+  it("blocks saving over-limit alt text, keeps the draft, and sends the saved value on reorder", async () => {
     setServer(["a", "b", "c"]);
     renderHarness();
-    const slide = await screen.findByLabelText("Caption for image 3 (optional)");
+    const slide = await screen.findByLabelText("Alt text for image 3 (optional)");
     const tooLong = "x".repeat(2201);
     fireEvent.change(slide, { target: { value: tooLong } });
 
     expect(screen.getByText("2201 / 2200 (over the limit)")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save captions" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save post and image text" })).toBeDisabled();
     fireEvent.blur(slide);
     expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
 
@@ -280,7 +280,7 @@ describe("MediaItemsManager", () => {
       caption: "Post caption",
     });
     // The edited draft survives the server update for the image still in the post.
-    expect(screen.getByLabelText("Caption for image 2 (optional)")).toHaveValue(tooLong);
+    expect(screen.getByLabelText("Alt text for image 2 (optional)")).toHaveValue(tooLong);
   });
 
   it("never sends a draft or saved image text over the API per-image limit on reorder", async () => {
@@ -300,7 +300,7 @@ describe("MediaItemsManager", () => {
       return igState(serverRefs, { media_limits: limits });
     });
     renderHarness();
-    const first = await screen.findByLabelText("Caption for image 1 (optional)");
+    const first = await screen.findByLabelText("Alt text for image 1 (optional)");
     fireEvent.change(first, { target: { value: "x".repeat(1001) } });
     expect(screen.getByText("1001 / 1000 (over the limit)")).toBeInTheDocument();
     expect(screen.getByText("1200 / 1000 (over the limit)")).toBeInTheDocument();
@@ -325,7 +325,7 @@ describe("MediaItemsManager", () => {
       ],
     }));
     renderHarness();
-    const slide = await screen.findByLabelText("Caption for image 1 (optional)");
+    const slide = await screen.findByLabelText("Alt text for image 1 (optional)");
     expect(screen.getByTestId("media-slide-hint")).toHaveTextContent(hint);
     expect(slide.getAttribute("aria-describedby")).toContain("slide-hint");
     expect(screen.queryByText(/publishing is not available yet/)).not.toBeInTheDocument();
@@ -339,7 +339,7 @@ describe("MediaItemsManager", () => {
     fireEvent.change(slide, { target: { value: "x".repeat(1001) } });
     expect(screen.getByText("1001 / 1000 (over the limit)")).toBeInTheDocument();
     expect(slide).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByRole("button", { name: "Save captions" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save post and image text" })).toBeDisabled();
   });
 
   it("moves focus to the next image's Remove button after removing, then to the heading", async () => {
@@ -432,11 +432,27 @@ describe("MediaItemsManager", () => {
     expect(campaignMediaApi.upload).not.toHaveBeenCalled();
   });
 
-  it("labels the read-only caption without a label element", async () => {
+  it("labels the read-only post text without a label element", async () => {
     renderHarness(<Harness readOnly />);
-    const heading = await screen.findByRole("heading", { name: "Caption" });
+    const heading = await screen.findByRole("heading", { name: "Post text" });
     expect(heading.tagName).toBe("H5");
     expect(screen.getByText("Post caption")).toHaveAttribute("aria-labelledby", heading.id);
+  });
+
+  it("calls Instagram Carousel image text alt text and says when an image has none (read-only)", async () => {
+    renderHarness(<Harness readOnly />);
+    const empty = await screen.findAllByText("No alt text for this image.");
+    expect(empty.length).toBeGreaterThan(0);
+    expect(screen.queryByText("No note for this image.")).toBeNull();
+  });
+
+  it("calls X Multi-image image text a note, since X never receives it", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [igState(["a", "b"], { platform: "x", post_format: "multi_image", available_formats: ["feed", "multi_image"] })],
+    });
+    renderHarness(<Harness platform="x" />);
+    expect(await screen.findByLabelText("Note for image 1 (optional)")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Alt text for image/)).toBeNull();
   });
 
   describe("Instagram Story (Story 28.6)", () => {
@@ -452,7 +468,7 @@ describe("MediaItemsManager", () => {
       });
     }
 
-    it("shows the note instead of caption fields and states the exact count", async () => {
+    it("shows the note instead of text fields and states the exact count", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [storyState()] });
       renderHarness();
       await waitFor(() => expect(orderedImageAlts()).toEqual(["Photo a"]));
@@ -460,9 +476,9 @@ describe("MediaItemsManager", () => {
       expect(screen.getByTestId("media-count")).toHaveTextContent(
         "1 image selected. Instagram Story takes exactly 1 image. Maximum reached.",
       );
-      expect(screen.queryByLabelText("Caption")).not.toBeInTheDocument();
-      expect(screen.queryByLabelText(/Caption for image 1/)).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Save captions" })).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Post text")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/Note for image 1/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Save / })).not.toBeInTheDocument();
       // Copy rules: no em-dash, double-dash, or exclamation marker.
       expect(screen.getByTestId("media-text-note").textContent).not.toMatch(/—|--|!/);
     });
@@ -473,14 +489,14 @@ describe("MediaItemsManager", () => {
       });
       const user = userEvent.setup();
       renderHarness();
-      const caption = await screen.findByLabelText("Caption");
+      const caption = await screen.findByLabelText("Post text");
       expect(caption).toHaveValue("Old caption");
       expect(caption.getAttribute("aria-describedby")).toContain("-text-note");
-      expect(screen.getByLabelText(/Caption for image 1/)).toHaveValue("Old alt");
+      expect(screen.getByLabelText(/Note for image 1/)).toHaveValue("Old alt");
 
       await user.clear(caption);
-      await user.clear(screen.getByLabelText(/Caption for image 1/));
-      await user.click(screen.getByRole("button", { name: "Save captions" }));
+      await user.clear(screen.getByLabelText(/Note for image 1/));
+      await user.click(screen.getByRole("button", { name: "Save post and image text" }));
       await waitFor(() => expect(campaignMediaApi.setSelection).toHaveBeenCalled());
       const body = vi.mocked(campaignMediaApi.setSelection).mock.calls.at(-1)![2];
       expect(body.caption).toBe("");
@@ -491,8 +507,8 @@ describe("MediaItemsManager", () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [storyState()] });
       renderHarness(<Harness readOnly />);
       expect(await screen.findByTestId("media-text-note")).toHaveTextContent(STORY_NOTE);
-      expect(screen.queryByText("No caption.")).not.toBeInTheDocument();
-      expect(screen.queryByText("No caption for this image.")).not.toBeInTheDocument();
+      expect(screen.queryByText("No post text.")).not.toBeInTheDocument();
+      expect(screen.queryByText("No note for this image.")).not.toBeInTheDocument();
     });
   });
 });
@@ -538,11 +554,19 @@ describe("MediaItemsManager, Threads Carousel (images and videos)", () => {
     };
   }
 
-  function ThreadsHarness() {
+  function ThreadsHarness({ readOnly = false }: { readOnly?: boolean }) {
     const { data } = useCampaignPostFormats("camp-1");
     const state = data?.posts.find((p) => p.platform === "threads");
     if (!state) return <p>loading</p>;
-    return <MediaItemsManager campaignId="camp-1" platform="threads" platformLabel="Threads" formatState={state} />;
+    return (
+      <MediaItemsManager
+        campaignId="camp-1"
+        platform="threads"
+        platformLabel="Threads"
+        formatState={state}
+        readOnly={readOnly}
+      />
+    );
   }
 
   beforeEach(() => {
@@ -571,6 +595,12 @@ describe("MediaItemsManager, Threads Carousel (images and videos)", () => {
       "2 items selected. Threads Carousel takes 2 to 20 images or videos.",
     );
     expect(screen.getByRole("button", { name: "Move item 2 up" })).toBeInTheDocument();
+  });
+
+  it("says a mixed-media item with no text has no note (read-only)", async () => {
+    renderHarness(<ThreadsHarness readOnly />);
+    const empty = await screen.findAllByText("No note for this item.");
+    expect(empty.length).toBeGreaterThan(0);
   });
 
   it("lists only ready videos and adds one to the end of the order", async () => {

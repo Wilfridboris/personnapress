@@ -261,7 +261,7 @@ export function ClipSuggestionStatus({
               href={planHref}
               className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
             >
-              Choose a plan
+              See plans
               <ArrowRight className="size-4" aria-hidden="true" />
             </Link>
           )}

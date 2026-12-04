@@ -38,7 +38,7 @@ describe("VoiceBrainDump", () => {
       renderComponent();
       expect(
         screen.getByText(
-          "Microphone access unavailable. Type your Brain Dump below.",
+          "Microphone access unavailable. Type your notes below.",
         ),
       ).toBeInTheDocument();
       expect(
@@ -50,7 +50,7 @@ describe("VoiceBrainDump", () => {
   describe("idle state", () => {
     it("renders Record button with correct aria-label", () => {
       renderComponent();
-      const btn = screen.getByRole("button", { name: "Record voice Brain Dump" });
+      const btn = screen.getByRole("button", { name: "Record your notes" });
       expect(btn).toBeInTheDocument();
       expect(btn).not.toBeDisabled();
     });
@@ -58,7 +58,7 @@ describe("VoiceBrainDump", () => {
     it("calls startRecording when Record button is clicked", () => {
       mockStartRecording.mockResolvedValue(undefined);
       renderComponent();
-      fireEvent.click(screen.getByRole("button", { name: "Record voice Brain Dump" }));
+      fireEvent.click(screen.getByRole("button", { name: "Record your notes" }));
       expect(mockStartRecording).toHaveBeenCalledTimes(1);
     });
 

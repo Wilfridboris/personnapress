@@ -96,12 +96,12 @@ describe("LegVideoPicker (Story 29.4)", () => {
     );
   });
 
-  it("saves the caption and the Feed choice with the current video", async () => {
+  it("saves the post text and the Feed choice with the current video", async () => {
     renderPicker(leg());
     await screen.findByRole("radio", { name: /v1\.mp4/ });
-    const save = screen.getByRole("button", { name: "Save caption" });
+    const save = screen.getByRole("button", { name: "Save post text" });
     expect(save).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "New words" } });
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "New words" } });
     fireEvent.click(save);
     await waitFor(() =>
       expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", {
@@ -121,17 +121,17 @@ describe("LegVideoPicker (Story 29.4)", () => {
     );
   });
 
-  it("saves a typed caption on blur and warns before leaving with unsaved text (Story 29.11)", async () => {
+  it("saves typed post text on blur and warns before leaving with unsaved text (Story 29.11)", async () => {
     renderPicker(leg());
     await screen.findByRole("radio", { name: /v1\.mp4/ });
     vi.mocked(campaignMediaApi.setSelection).mockClear();
-    const field = screen.getByLabelText("Caption");
+    const field = screen.getByLabelText("Post text");
     fireEvent.change(field, { target: { value: "Typed then left" } });
     const unload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
     // Moving to the Save button leaves the save to the button.
-    fireEvent.blur(field, { relatedTarget: screen.getByRole("button", { name: "Save caption" }) });
+    fireEvent.blur(field, { relatedTarget: screen.getByRole("button", { name: "Save post text" }) });
     expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
     fireEvent.blur(field);
     await waitFor(() =>
@@ -174,24 +174,24 @@ describe("LegVideoPicker (Story 29.4)", () => {
     expect(screen.getByText("Shown in the Reels tab only.")).toBeInTheDocument();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save caption" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save post text" })).toBeNull();
   });
 
   it("never resends a chosen video that is gone and says so", async () => {
     renderPicker(leg({ media_refs: ["removed"] }));
     expect(await screen.findByText(/The video chosen for this Instagram Reel is no longer available/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "Edited" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save caption" }));
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "Edited" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save post text" }));
     await waitFor(() =>
       expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "instagram", { items: [], caption: "Edited" }),
     );
   });
 
-  it("blocks saving a caption over the limit", async () => {
+  it("blocks saving post text over the limit", async () => {
     renderPicker(leg());
     await screen.findByRole("radio", { name: /v1\.mp4/ });
-    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "a".repeat(2201) } });
-    expect(screen.getByRole("button", { name: "Save caption" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "a".repeat(2201) } });
+    expect(screen.getByRole("button", { name: "Save post text" })).toBeDisabled();
     expect(screen.getByText(/over the limit, shorten it to save/)).toBeInTheDocument();
   });
 
@@ -253,25 +253,25 @@ describe("LegVideoPicker for a Facebook Reel (Story 29.6)", () => {
     vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(fbLeg());
   });
 
-  it("shows the fit for the Facebook Reel, the caption, and no Feed choice", async () => {
+  it("shows the fit for the Facebook Reel, the post text, and no Feed choice", async () => {
     const { container } = renderFacebook(fbLeg());
     expect(await screen.findByRole("radio", { name: /v1\.mp4/ })).toBeChecked();
     expect(screen.getAllByText("Fits this Facebook Reel.")).toHaveLength(2);
     expect(screen.getByText("Video for this Facebook Reel")).toBeInTheDocument();
-    expect(screen.getByLabelText("Caption")).toHaveValue("Facebook words");
+    expect(screen.getByLabelText("Post text")).toHaveValue("Facebook words");
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(container.querySelector('[data-leg-video="facebook_page"]')).not.toBeNull();
   });
 
-  it("saves a video choice and the caption without a Feed choice", async () => {
+  it("saves a video choice and the post text without a Feed choice", async () => {
     renderFacebook(fbLeg());
     await screen.findByRole("radio", { name: /v1\.mp4/ });
     fireEvent.click(screen.getByRole("radio", { name: /v2\.mp4/ }));
     await waitFor(() =>
       expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "facebook_page", { items: [{ media_item_id: "v2" }] }),
     );
-    fireEvent.change(screen.getByLabelText("Caption"), { target: { value: "New words" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save caption" }));
+    fireEvent.change(screen.getByLabelText("Post text"), { target: { value: "New words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save post text" }));
     await waitFor(() =>
       expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("c1", "facebook_page", {
         items: [{ media_item_id: "v1" }],
@@ -284,7 +284,7 @@ describe("LegVideoPicker for a Facebook Reel (Story 29.6)", () => {
     renderFacebook(fbLeg(), true);
     expect(await screen.findByText("v1.mp4")).toBeInTheDocument();
     expect(screen.queryByRole("radio")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Save caption" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save post text" })).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.getByText("Facebook words")).toBeInTheDocument();
   });
@@ -370,7 +370,7 @@ describe("LegVideoPicker for an X Video post (Story 29.8)", () => {
     renderPicker(leg({ media_refs: ['removed'] }));
     const gone = await screen.findByText(/is no longer available/);
     expect(gone.closest('[role="status"]')).not.toBeNull();
-    const describedBy = screen.getByLabelText("Caption").getAttribute("aria-describedby") ?? "";
+    const describedBy = screen.getByLabelText("Post text").getAttribute("aria-describedby") ?? "";
     const counter = document.getElementById(describedBy);
     expect(counter).not.toBeNull();
     expect(counter).not.toHaveAttribute("aria-live");

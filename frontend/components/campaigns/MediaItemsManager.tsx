@@ -32,6 +32,12 @@ const FORMAT_NAMES: Record<string, string> = {
   story: "Story",
 };
 
+// Formats whose per-image text is published as the image's alt text:
+// Instagram Carousel (backend/app/services/publishing.py, _carousel_images) and
+// LinkedIn Multi-image (_publish_linkedin_multi_image). Elsewhere (X Multi-image,
+// Threads Carousel) the text stays in PersonnaPress as a note.
+const ALT_TEXT_FORMATS: ReadonlySet<string> = new Set(["instagram:carousel", "linkedin:multi_image"]);
+
 const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/webp", ...MEDIA_UPLOAD_EXTENSIONS].join(",");
 
 /** Client-side pre-check only; the server is authoritative. */
@@ -85,7 +91,7 @@ function plural(n: number, word: string) {
  * carousel or multi-image post. Reordering uses explicit Move up, Move down,
  * and Remove buttons only (no drag). Every order change is saved straight
  * away through the selection endpoint, so the order shown is the saved
- * order. Captions are edited locally and saved on blur or with "Save captions";
+ * order. Post text and per-image text are edited locally and saved on blur or with the save button;
  * an order change also carries them when they are within limits. Count limits
  * come from the API, never from here.
  */
@@ -114,6 +120,7 @@ export function MediaItemsManager({
   // videos, from the Campaign video panel's data. Every label then says
   // "item" instead of "image".
   const mixed = takesMixedMedia(platform, formatState.post_format);
+  const altText = !mixed && ALT_TEXT_FORMATS.has(`${platform}:${formatState.post_format}`);
   const { data: videoData, isLoading: isVideosLoading, isError: isVideosError } = useCampaignVideos(
     campaignId,
     mixed,
@@ -219,6 +226,13 @@ export function MediaItemsManager({
   const showSlideField = (entry: SelectedEntry) =>
     textSupported || entry.caption.trim() !== "" || (serverSlides[entry.id] ?? "").trim() !== "";
   const showSaveCaptions = textSupported || showCaptionField || selected.some(showSlideField);
+  // What the save button saves, in the names of the fields it saves.
+  const savesImageText = selected.some(showSlideField);
+  const savedText = showCaptionField && savesImageText
+    ? "post and image text"
+    : showCaptionField
+      ? "post text"
+      : "image text";
 
   /**
    * Persist an ordered selection. Captions travel with it only when within
@@ -283,7 +297,7 @@ export function MediaItemsManager({
 
   function saveCaptions() {
     if (anyOver || !captionsDirty) return;
-    save(selected, "Captions saved.");
+    save(selected, `${savedText.charAt(0).toUpperCase()}${savedText.slice(1)} saved.`);
   }
 
   // Auto-save captions when focus leaves a caption field, unless focus moves
@@ -368,7 +382,7 @@ export function MediaItemsManager({
       {formatState.publish_ready === false && (
         <p className="flex items-start gap-1.5 text-sm text-graphite">
           <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-          {formatTitle} publishing is not available yet. You can prepare the images and captions
+          {formatTitle} publishing is not available yet. You can prepare the images and post text
           now.
         </p>
       )}
@@ -391,13 +405,13 @@ export function MediaItemsManager({
               id={`${uid}-caption-label`}
               className="block text-xs font-mono uppercase tracking-widest text-graphite mb-1"
             >
-              Caption
+              Post text
             </h5>
             <p
               aria-labelledby={`${uid}-caption-label`}
               className="text-sm font-mono text-ink whitespace-pre-wrap py-2"
             >
-              {content.caption || "No caption."}
+              {content.caption || "No post text."}
             </p>
           </>
         ) : (
@@ -406,7 +420,7 @@ export function MediaItemsManager({
               htmlFor={`${uid}-caption`}
               className="block text-xs font-mono uppercase tracking-widest text-graphite mb-1"
             >
-              Caption
+              Post text
             </label>
             <textarea
               id={`${uid}-caption`}
@@ -529,7 +543,11 @@ export function MediaItemsManager({
                     <div className="flex-1 min-w-0">
                       {!showSlideField(entry) ? null : isReadOnly ? (
                         <p className="text-sm text-ink whitespace-pre-wrap">
-                          {entry.caption || <span className="text-graphite">No caption for this {noun}.</span>}
+                          {entry.caption || (
+                            <span className="text-graphite">
+                              {mixed ? "No note for this item." : altText ? "No alt text for this image." : "No note for this image."}
+                            </span>
+                          )}
                         </p>
                       ) : (
                         <>
@@ -537,7 +555,11 @@ export function MediaItemsManager({
                             htmlFor={`${uid}-slide-${entry.id}`}
                             className="block text-[11px] font-mono uppercase tracking-widest text-graphite mb-1"
                           >
-                            {mixed ? `Note for item ${position} (optional)` : `Caption for image ${position} (optional)`}
+                            {mixed
+                              ? `Note for item ${position} (optional)`
+                              : altText
+                                ? `Alt text for image ${position} (optional)`
+                                : `Note for image ${position} (optional)`}
                           </label>
                           <input
                             id={`${uid}-slide-${entry.id}`}
@@ -647,7 +669,7 @@ export function MediaItemsManager({
             disabled={busy || !captionsDirty || anyOver}
             className="mt-4 inline-flex items-center gap-2 min-h-[44px] px-4 py-2 border border-ink text-sm font-medium transition-colors hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {busy ? "Saving..." : "Save captions"}
+            {busy ? "Saving..." : `Save ${savedText}`}
           </button>
         )}
       </section>

@@ -131,7 +131,7 @@ describe("AccountClient", () => {
     // Log out, Delete and Support are still there.
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));
     expect(mockLogout).toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "Help & Support" })).toHaveAttribute("href", "/account/support");
+    expect(screen.getByRole("link", { name: "Help" })).toHaveAttribute("href", "/account/support");
     await openDeleteDialog();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

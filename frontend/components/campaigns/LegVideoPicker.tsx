@@ -31,9 +31,10 @@ interface LegVideoPickerProps {
    */
   withFeedChoice?: boolean;
   /**
-   * What the text is called on this platform (Story 29.8): an X Video post
-   * publishes its text as the post itself, so it reads "Post text" there.
-   * Defaults to "Caption".
+   * The name of the text field, its save button and its empty line. Every
+   * platform calls a post's words "Post text" (Kit section 1), which is the
+   * default; callers pass it explicitly only to keep the name visible at the
+   * call site.
    */
   captionLabel?: string;
 }
@@ -62,7 +63,7 @@ export function LegVideoPicker({
   readOnly,
   withCaption = true,
   withFeedChoice = true,
-  captionLabel = "Caption",
+  captionLabel = "Post text",
 }: LegVideoPickerProps) {
   const editable = !readOnly && !formatState.locked;
   const postFormat = formatState.post_format;

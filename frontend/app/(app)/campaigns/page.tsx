@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { CampaignList } from "@/components/campaigns/CampaignList";
 
 export const metadata: Metadata = {
-  title: "Campaigns",
+  title: "Content",
   robots: { index: false },
 };
 
@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 export default function CampaignsPage() {
   return (
     <>
-      <PageHeader title="Campaigns" subtitle="All your content campaigns in one place." />
+      <PageHeader title="Content" subtitle="Every Campaign in one place." />
       <Suspense fallback={null}>
         <CampaignList basePath="/campaigns" />
       </Suspense>

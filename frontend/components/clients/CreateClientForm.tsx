@@ -29,7 +29,7 @@ function UpgradePrompt({ message }: { message: string }) {
         href={CHOOSE_PLAN_HREF}
         className="text-sm border border-ink text-ink px-4 py-2 hover:bg-ink hover:text-white transition-colors rounded-none inline-block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
       >
-        Upgrade plan
+        See plans
       </Link>
     </div>
   );

@@ -76,7 +76,7 @@ export function platformReadiness(
       return textReadiness(
         "instagram",
         firstText(campaign.instagram_caption, campaign.linkedin_post),
-        "Needs a caption",
+        "Needs post text",
       );
     case "facebook_page":
       return textReadiness(
@@ -107,7 +107,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   instagram: "Instagram",
   facebook_page: "Facebook",
   threads: "Threads",
-  headless: "Headless Blog",
+  headless: "Blog",
   wordpress: "WordPress",
   "wordpress-com": "WordPress.com",
   webflow: "Webflow",
@@ -120,7 +120,7 @@ export function platformName(platform: string): string {
 }
 
 const FORMAT_NAMES: Record<PostFormat, string> = {
-  feed: "Feed",
+  feed: "Post",
   poll: "Poll",
   thread: "Thread",
   carousel: "Carousel",
@@ -132,7 +132,7 @@ const FORMAT_NAMES: Record<PostFormat, string> = {
 };
 
 /**
- * The format a social platform will publish ("Feed" with no leg); null for a
+ * The format a social platform will publish ("Post" with no leg); null for a
  * blog destination. A format this page does not know keeps its raw name.
  */
 export function destinationFormat(
@@ -144,7 +144,7 @@ export function destinationFormat(
   return FORMAT_NAMES[format as PostFormat] ?? String(format);
 }
 
-/** "Instagram Reel", "LinkedIn Video", or "Headless Blog". */
+/** "Instagram Reel", "LinkedIn Video", or "Blog". */
 export function destinationLabel(
   platform: string,
   leg: CampaignPostFormatState | null | undefined,

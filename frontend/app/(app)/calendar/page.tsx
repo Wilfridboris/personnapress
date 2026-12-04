@@ -5,14 +5,14 @@ import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { PageHeader } from "@/components/ui/PageHeader";
 
 export const metadata: Metadata = {
-  title: "Content Calendar",
+  title: "Calendar",
   robots: { index: false },
 };
 
 export default function CalendarPage() {
   return (
     <>
-      <PageHeader title="Content Calendar" subtitle="Your publishing cadence at a glance." />
+      <PageHeader title="Calendar" subtitle="Your publishing cadence at a glance." />
       <Suspense
         fallback={
           <SkeletonGroup label="Calendar">

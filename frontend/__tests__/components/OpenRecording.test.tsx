@@ -110,7 +110,7 @@ describe("OpenRecording plan allowance (Story 31.11)", () => {
     const { input, onOpened } = setup({ usageApi: { usage: read } });
     const line = await screen.findByTestId("clipping-allowance");
     expect(line).toHaveTextContent("Your subscription is not active");
-    expect(screen.getByRole("link", { name: "Choose a plan" })).toHaveAttribute("href", "/account#choose-plan");
+    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/account#choose-plan");
     await userEvent.upload(input, file());
     await waitFor(() => expect(onOpened).toHaveBeenCalled());
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
@@ -121,7 +121,7 @@ describe("OpenRecording plan allowance (Story 31.11)", () => {
     await waitFor(() => expect(screen.queryByTestId("clipping-allowance")).toBeNull());
   });
 
-  it("shows the server's usage warning after opening, with a link to choose a plan", async () => {
+  it("shows the server's usage warning after opening, with a See plans link", async () => {
     const warning = "This recording is 1 hour long, and your Starter plan has 50 minutes of transcription left this month.";
     const a = api({ create: vi.fn(async () => ({ ...rec("created"), usage_notice: warning })) });
     const { input, onOpened } = setup({ api: a });
@@ -129,7 +129,7 @@ describe("OpenRecording plan allowance (Story 31.11)", () => {
     await waitFor(() => expect(onOpened).toHaveBeenCalled());
     expect(onOpened.mock.calls[0][0].usageNotice).toBe(warning);
     expect(screen.getByText(warning)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Choose a plan" });
+    const link = screen.getByRole("link", { name: "See plans" });
     expect(link).toHaveAttribute("href", "/account#choose-plan");
     expect(link.className).toMatch(/min-h-11/);
   });

@@ -115,7 +115,7 @@ async function advanceToStep3() {
   // Skip step 2
   fireEvent.click(screen.getByRole("button", { name: /skip/i }));
   // Wait for step 3 (brain dump -- new position)
-  await waitFor(() => expect(screen.getByLabelText(/brain dump/i)).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByLabelText(/your notes/i)).toBeInTheDocument());
 }
 
 async function advanceToStep4() {
@@ -126,7 +126,7 @@ async function advanceToStep4() {
 
   await advanceToStep3();
 
-  fireEvent.change(screen.getByLabelText(/brain dump/i), {
+  fireEvent.change(screen.getByLabelText(/your notes/i), {
     target: { value: BRAIN_DUMP_25 },
   });
 
@@ -146,11 +146,11 @@ describe("OnboardingFlow -- Step reorder (AC: 6)", () => {
     _activeClientId = null;
   });
 
-  it("Step 3 renders brain dump textarea", async () => {
+  it("Step 3 renders the notes textarea", async () => {
     render(<OnboardingFlow />);
     await advanceToStep3();
 
-    expect(screen.getByLabelText(/brain dump/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/your notes/i)).toBeInTheDocument();
   });
 
   it("Step 3 shows ProgressIndicator at step 3", async () => {
@@ -161,14 +161,14 @@ describe("OnboardingFlow -- Step reorder (AC: 6)", () => {
     expect(screen.getByText(/write content/i)).toBeInTheDocument();
   });
 
-  it("Step 4 shows platform connection after brain dump submit", async () => {
+  it("Step 4 shows platform connection after the notes submit", async () => {
     render(<OnboardingFlow />);
     await advanceToStep4();
 
     expect(screen.getByText(/publish what you just made/i)).toBeInTheDocument();
   });
 
-  it("completeOnboarding is NOT called at Step 3 brain dump submit", async () => {
+  it("completeOnboarding is NOT called at the Step 3 notes submit", async () => {
     render(<OnboardingFlow />);
     await advanceToStep4();
 
@@ -202,7 +202,7 @@ describe("OnboardingFlow -- Step reorder (AC: 6)", () => {
     });
   });
 
-  it("skip from Step 3 (brain dump) calls completeOnboarding and navigates to /dashboard with nudge", async () => {
+  it("skip from Step 3 (notes) calls completeOnboarding and navigates to /dashboard with nudge", async () => {
     vi.mocked(authApi.completeOnboarding).mockResolvedValue(undefined as never);
 
     render(<OnboardingFlow />);
@@ -219,7 +219,7 @@ describe("OnboardingFlow -- Step reorder (AC: 6)", () => {
 
 // ── Brain dump submit (AC: 6, formerly Step 4 tests) ─────────────────────────
 
-describe("OnboardingFlow -- Step 3 brain dump submit", () => {
+describe("OnboardingFlow -- Step 3 notes submit", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     _activeClientId = null;
@@ -234,7 +234,7 @@ describe("OnboardingFlow -- Step 3 brain dump submit", () => {
     render(<OnboardingFlow />);
     await advanceToStep3();
 
-    fireEvent.change(screen.getByLabelText(/brain dump/i), {
+    fireEvent.change(screen.getByLabelText(/your notes/i), {
       target: { value: BRAIN_DUMP_25 },
     });
 
@@ -259,7 +259,7 @@ describe("OnboardingFlow -- Step 3 brain dump submit", () => {
     render(<OnboardingFlow />);
     await advanceToStep3();
 
-    fireEvent.change(screen.getByLabelText(/brain dump/i), {
+    fireEvent.change(screen.getByLabelText(/your notes/i), {
       target: { value: BRAIN_DUMP_25 },
     });
 
@@ -273,10 +273,10 @@ describe("OnboardingFlow -- Step 3 brain dump submit", () => {
       );
     });
     expect(mockPush).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(/brain dump/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/your notes/i)).toBeInTheDocument();
   });
 
-  it("disables generate button when brain dump is below minimum length", async () => {
+  it("disables generate button when the notes are below minimum length", async () => {
     render(<OnboardingFlow />);
     await advanceToStep3();
 
@@ -287,7 +287,7 @@ describe("OnboardingFlow -- Step 3 brain dump submit", () => {
 
 // ── Voice recording in brain dump step (AC: 4) ────────────────────────────────
 
-describe("OnboardingFlow -- Voice recording in brain dump (AC: 4)", () => {
+describe("OnboardingFlow -- Voice recording in the notes (AC: 4)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     _activeClientId = null;
@@ -305,7 +305,7 @@ describe("OnboardingFlow -- Voice recording in brain dump (AC: 4)", () => {
     await advanceToStep3();
 
     // Set initial text
-    fireEvent.change(screen.getByLabelText(/brain dump/i), {
+    fireEvent.change(screen.getByLabelText(/your notes/i), {
       target: { value: "Initial text" },
     });
 
@@ -313,7 +313,7 @@ describe("OnboardingFlow -- Voice recording in brain dump (AC: 4)", () => {
     fireEvent.click(screen.getByTestId("voice-record-btn"));
 
     await waitFor(() => {
-      const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
+      const textarea = screen.getByLabelText(/your notes/i) as HTMLTextAreaElement;
       expect(textarea.value).toContain("spoken transcript text");
     });
   });
@@ -324,7 +324,7 @@ describe("OnboardingFlow -- Voice recording in brain dump (AC: 4)", () => {
       render(<OnboardingFlow />);
       await advanceToStep3();
 
-      const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
+      const textarea = screen.getByLabelText(/your notes/i) as HTMLTextAreaElement;
       fireEvent.change(textarea, { target: { value: "Initial text" } });
 
       fireEvent.click(screen.getByTestId("voice-record-btn"));
@@ -374,7 +374,7 @@ describe("OnboardingFlow -- Draft autosave (AC: 5)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
 
     await waitFor(() => {
-      const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
+      const textarea = screen.getByLabelText(/your notes/i) as HTMLTextAreaElement;
       expect(textarea.value).toBe("My saved draft content");
     });
   });
@@ -392,7 +392,7 @@ describe("OnboardingFlow -- Draft autosave (AC: 5)", () => {
     fireEvent.click(screen.getByRole("button", { name: /dismiss/i }));
 
     expect(screen.queryByText(/saved draft/i)).toBeNull();
-    const textarea = screen.getByLabelText(/brain dump/i) as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText(/your notes/i) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
   });
 
@@ -607,7 +607,7 @@ describe("OnboardingFlow -- Step persistence (AC: 1)", () => {
     });
   });
 
-  it("persists Step 4 after the brain dump creates the campaign", async () => {
+  it("persists Step 4 after the notes create the campaign", async () => {
     render(<OnboardingFlow />);
     await advanceToStep4();
     expect(authApi.patchOnboardingStep).toHaveBeenCalledWith(4);
@@ -669,10 +669,10 @@ describe("OnboardingFlow -- Resume at saved step (AC: 1)", () => {
     _mockUseQuery.mockReturnValue({ data: { items: [] }, isLoading: false, isError: false });
   });
 
-  it("resumes at Step 3 (brain dump) with the existing client", async () => {
+  it("resumes at Step 3 (notes) with the existing client", async () => {
     mockQueries({ clients: [{ id: "client-1", brand_voice_profile_status: "incomplete" }] });
     render(<OnboardingFlow initialStep={3} />);
-    expect(await screen.findByLabelText(/brain dump/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/your notes/i)).toBeInTheDocument();
   });
 
   it("falls back to Step 1 when the saved step needs a client and none exists", async () => {

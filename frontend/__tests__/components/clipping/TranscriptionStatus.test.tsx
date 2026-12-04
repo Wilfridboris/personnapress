@@ -160,7 +160,7 @@ describe("TranscriptionStatus", () => {
 });
 
 describe("TranscriptionStatus plan limits (Story 31.11)", () => {
-  it("shows the refusal, the reset date and a link to choose a plan", async () => {
+  it("shows the refusal, the reset date and a See plans link", async () => {
     const message =
       "This recording needs 45 minutes of transcription, and your Starter plan has 10 minutes left this month.";
     const api = fakeApi({
@@ -177,7 +177,7 @@ describe("TranscriptionStatus plan limits (Story 31.11)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Starter plan has 10 minutes left");
     expect(screen.getByText("Your allowance resets on 1 January 2027.")).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Choose a plan" });
+    const link = screen.getByRole("link", { name: "See plans" });
     expect(link).toHaveAttribute("href", "/account#choose-plan");
     expect(link.className).toContain("min-h-11");
   });
@@ -212,7 +212,7 @@ describe("TranscriptionStatus plan limits (Story 31.11)", () => {
     render(<TranscriptionStatus clientId="c1" recordingId="r2" api={unread} />);
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("could not check your plan");
-    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
     expect(screen.queryByText(/resets on/)).toBeNull();
   });
 
@@ -224,7 +224,7 @@ describe("TranscriptionStatus plan limits (Story 31.11)", () => {
     });
     const { unmount } = render(<TranscriptionStatus clientId="c1" recordingId="r1" api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
-    expect(await screen.findByRole("link", { name: "Choose a plan" })).toHaveAttribute("href", "/account#choose-plan");
+    expect(await screen.findByRole("link", { name: "See plans" })).toHaveAttribute("href", "/account#choose-plan");
     unmount();
 
     const other = fakeApi({
@@ -233,7 +233,7 @@ describe("TranscriptionStatus plan limits (Story 31.11)", () => {
     render(<TranscriptionStatus clientId="c1" recordingId="r2" api={other} />);
     fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
     await screen.findByRole("alert");
-    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
   });
 });
 

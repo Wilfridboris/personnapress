@@ -374,7 +374,7 @@ export default function NewCampaignPage() {
       className="max-w-2xl mx-auto max-md:min-h-[calc(100dvh-7.5rem)] max-md:flex max-md:flex-col"
     >
       <PageHeader
-        title="Brain Dump"
+        title="Write from my notes"
         back={{ href: "/campaigns", label: "Back to Content" }}
       />
 
@@ -499,6 +499,9 @@ export default function NewCampaignPage() {
       </div>
 
       <div className="space-y-2 mb-4">
+        <label htmlFor="notes-input" className="block font-body text-label text-graphite">
+          Your notes
+        </label>
         <VoiceBrainDump
           onTranscript={(t) => {
             const clamped = t.slice(0, MAX_CHARS);
@@ -512,6 +515,7 @@ export default function NewCampaignPage() {
           }}
         />
         <textarea
+          id="notes-input"
           ref={textareaRef}
           value={brainDump}
           onChange={handleChange}
@@ -527,7 +531,6 @@ export default function NewCampaignPage() {
             "placeholder:text-graphite/40"
           )}
           rows={8}
-          aria-label="Brain dump"
         />
         <p
           className={cn(

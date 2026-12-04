@@ -218,7 +218,7 @@ export function OpenRecording({
                     href={CHOOSE_PLAN_HREF}
                     className="inline-flex min-h-11 items-center font-medium text-ink underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
                   >
-                    Choose a plan
+                    See plans
                   </Link>
                 </>
               )}
@@ -307,7 +307,7 @@ export function OpenRecording({
                 href={CHOOSE_PLAN_HREF}
                 className="mt-3 inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
               >
-                Choose a plan
+                See plans
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Link>
             </div>

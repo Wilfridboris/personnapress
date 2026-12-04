@@ -270,7 +270,7 @@ describe("ClientDetail – Writing samples (Story 26.3)", () => {
   it("shows the quiet empty state when no samples are stored", () => {
     render(<ClientDetail client={makeClient({ voice_samples: null })} />);
     expect(
-      screen.getByText("No writing samples stored yet. Rescan your website or add questionnaire samples to collect some."),
+      screen.getByText("No writing samples stored yet. Update brand voice from your website or add questionnaire samples to collect some."),
     ).toBeInTheDocument();
   });
 

@@ -31,6 +31,7 @@ import type { Campaign, CampaignStatus, CampaignPostFormatState } from "@/lib/ty
 import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
 import { overLimit, HARD_LIMITS } from "@/lib/platformLimits";
+import { campaignListTitle } from "@/lib/campaignTitle";
 
 const GITHUB_SUPPORTED_FRAMEWORKS = ["jekyll", "plain_static", "astro", "nextjs", "hugo", "eleventy"];
 const BLOG_ONLY_PLATFORMS = new Set(["wordpress", "wordpress-com", "webflow", "headless"]);
@@ -44,10 +45,15 @@ function platformLabel(platform: string): string {
     linkedin: "LinkedIn",
     github_pages: "GitHub Pages",
     instagram: "Instagram",
-    facebook_page: "Facebook Page",
+    facebook_page: "Facebook",
     threads: "Threads",
   };
   return MAP[platform] ?? platform;
+}
+
+/** A platform's name inside a sentence: "Publish to the Blog", "Publish to LinkedIn". */
+function sentenceName(platform: string): string {
+  return platform === "headless" ? "the Blog" : platformName(platform);
 }
 
 type GitHubResult =
@@ -132,9 +138,9 @@ const PLATFORM_LABEL_MAP: Record<string, string> = {
   x: "X",
   linkedin: "LinkedIn",
   instagram: "Instagram",
-  facebook_page: "Facebook Page",
+  facebook_page: "Facebook",
   threads: "Threads",
-  headless: "Headless Blog",
+  headless: "Blog",
 };
 
 /**
@@ -601,19 +607,8 @@ export function ApprovalPanel({
   const rejectBtnRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const blogTitle = useMemo(() => {
-    if (campaign.blog_html) {
-      if (typeof document === "undefined") return "Untitled";
-      const tmp = document.createElement("div");
-      tmp.innerHTML = campaign.blog_html;
-      return tmp.querySelector("h1")?.textContent?.trim() || "Untitled";
-    }
-    if (campaign.x_post) {
-      const first = campaign.x_post.trim().split(/[\n.!?]/)[0].trim();
-      return first.length > 60 ? first.slice(0, 57) + "..." : first;
-    }
-    return "Social post";
-  }, [campaign.blog_html, campaign.x_post]);
+  // The GitHub Pages file name comes from the shared Campaign title.
+  const blogTitle = campaignListTitle(campaign);
 
   // Connections decide the destination chips (approved, published and
   // partly published footers share them).
@@ -832,7 +827,7 @@ export function ApprovalPanel({
       } else {
         setIsPublishing(false);
         if (headlessSelected) {
-          addToast("Published to Headless Blog.", "success");
+          addToast("Published to the Blog.", "success");
           router.refresh();
         }
       }
@@ -882,9 +877,14 @@ export function ApprovalPanel({
   // Every destination left is not ready: say so instead of "select one".
   const noneReady = !legsPending && readyPlatforms.length === 0 && someNotReady;
   const targetName =
-    selectedReady.length === 1 ? platformName(selectedReady[0]) : `${selectedReady.length} platforms`;
+    selectedReady.length === 1 ? sentenceName(selectedReady[0]) : `${selectedReady.length} platforms`;
   const publishButtonLabel = nothingSelected ? "Publish" : `Publish to ${targetName}`;
-  const scheduleConfirmLabel = nothingSelected ? "Schedule" : `Schedule ${targetName}`;
+  // "Schedule the Blog" reads oddly: what is scheduled for the Blog is the article.
+  const scheduleConfirmLabel = nothingSelected
+    ? "Schedule"
+    : selectedReady.length === 1 && selectedReady[0] === "headless"
+      ? "Schedule the article"
+      : `Schedule ${targetName}`;
 
   const invalidateCampaignViews = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["campaign", campaign.id] });
@@ -915,10 +915,10 @@ export function ApprovalPanel({
       if (headlessSelected) {
         try {
           await campaignsApi.publishHeadless(campaign.id, isoAt);
-          addToast(`Headless Blog scheduled for ${when}.`, "success");
+          addToast(`Blog article scheduled for ${when}.`, "success");
         } catch (err) {
           if (connectedSelected.length === 0) throw err;
-          addToast("Social posts scheduled. Headless Blog could not be scheduled.", "error");
+          addToast("Posts scheduled. The Blog article could not be scheduled.", "error");
         }
       }
       settle();
@@ -1008,7 +1008,7 @@ export function ApprovalPanel({
               resultRows.length > 0 && resultRows.every((r) => r.status === "already");
             const baseMsg =
               published.length > 0
-                ? `Published to ${published.length === 1 ? platformName(published[0]) : `${published.length} platforms`}.`
+                ? `Published to ${published.length === 1 ? sentenceName(published[0]) : `${published.length} platforms`}.`
                 : allAlready
                 ? "Already published to all connected platforms."
                 : skipped.length > 0
@@ -1895,7 +1895,7 @@ export function ApprovalPanel({
           )}
         >
           {isRegenerating ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-4" aria-hidden="true" />}
-          Regenerate from same Brain Dump
+          Rewrite from the same notes
         </button>
       </div>
     );

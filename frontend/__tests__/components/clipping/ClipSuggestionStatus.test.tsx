@@ -167,7 +167,7 @@ describe("ClipSuggestionStatus", () => {
     await screen.findByText("You have used all 100 clip suggestion runs on your plan this month.");
     expect(screen.queryByRole("button")).toBeNull();
     // Story 31.11: at the limit, the way out is choosing a plan.
-    expect(screen.getByRole("link", { name: "Choose a plan" }).getAttribute("href")).toBe("/account#choose-plan");
+    expect(screen.getByRole("link", { name: "See plans" }).getAttribute("href")).toBe("/account#choose-plan");
   });
 
   it("words the at-limit line for one run and for no runs", async () => {
@@ -195,7 +195,7 @@ describe("ClipSuggestionStatus", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Find clips" }));
     expect(await screen.findByText(/20 of the 20 clip suggestion runs/)).toBeTruthy();
     expect(screen.getByText("Your runs reset on 1 January 2027.")).toBeTruthy();
-    const link = screen.getByRole("link", { name: "Choose a plan" });
+    const link = screen.getByRole("link", { name: "See plans" });
     expect(link.getAttribute("href")).toBe("/account#choose-plan");
     expect(link.className).toContain("min-h-11");
   });

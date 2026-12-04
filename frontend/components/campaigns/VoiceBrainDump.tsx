@@ -15,7 +15,7 @@ export function VoiceBrainDump({ onTranscript }: VoiceBrainDumpProps) {
   if (!isSupported) {
     return (
       <p className="text-[11px] font-mono text-graphite min-h-[44px] flex items-center">
-        Microphone access unavailable. Type your Brain Dump below.
+        Microphone access unavailable. Type your notes below.
       </p>
     );
   }
@@ -111,7 +111,7 @@ export function VoiceBrainDump({ onTranscript }: VoiceBrainDumpProps) {
       <button
         type="button"
         onClick={() => void startRecording()}
-        aria-label="Record voice Brain Dump"
+        aria-label="Record your notes"
         className="inline-flex items-center gap-2 px-3 h-11 min-w-[44px] border border-ink rounded-none bg-transparent text-[11px] font-mono text-ink uppercase tracking-[0.08em] hover:bg-ink hover:text-paper transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
       >
         <Mic size={14} aria-hidden="true" />

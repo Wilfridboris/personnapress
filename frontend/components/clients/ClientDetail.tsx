@@ -500,7 +500,7 @@ export function ClientDetail({ client }: Props) {
         )}
         {voiceSamples.length === 0 ? (
           <p className="text-sm text-graphite">
-            No writing samples stored yet. Rescan your website or add questionnaire samples to collect some.
+            No writing samples stored yet. Update brand voice from your website or add questionnaire samples to collect some.
           </p>
         ) : (
           <div className="border border-border divide-y divide-border">

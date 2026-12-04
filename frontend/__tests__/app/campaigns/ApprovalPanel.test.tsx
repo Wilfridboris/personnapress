@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
@@ -73,7 +73,7 @@ vi.mock("@/lib/stores/useUIStore", () => ({
 }));
 
 // The primary publish button names its target: "Publish to 2 platforms",
-// "Publish to Headless Blog", or "Publish" with nothing selected.
+// "Publish to the Blog", or "Publish" with nothing selected.
 const PUBLISH = /^publish( to (?!github).+)?$/i;
 
 function makeCampaign(overrides: Partial<Campaign> = {}): Campaign {
@@ -103,6 +103,14 @@ function makeCampaign(overrides: Partial<Campaign> = {}): Campaign {
     threads_post: null,
     ...overrides,
   };
+}
+
+/** The text of one Publish results row, found by its platform name; null when absent. */
+function rowText(results: HTMLElement, platform: string): string | null {
+  const row = within(results)
+    .queryAllByRole("listitem")
+    .find((li) => li.querySelector("span.font-medium")?.textContent === platform);
+  return row ? (row.textContent ?? "").replace(/\s+/g, " ").trim() : null;
 }
 
 describe("ApprovalPanel — pending_approval state", () => {
@@ -268,16 +276,16 @@ describe("ApprovalPanel — rejected state", () => {
     vi.clearAllMocks();
   });
 
-  it("shows Regenerate button", () => {
+  it("shows the Rewrite from the same notes button", () => {
     render(<ApprovalPanel campaign={makeCampaign({ status: "rejected" })} />, { wrapper });
-    expect(screen.getByRole("button", { name: /regenerate from same brain dump/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /rewrite from the same notes/i })).toBeInTheDocument();
   });
 
   it("calls campaignsApi.regenerate and navigates to new campaign", async () => {
     mockRegenerate.mockResolvedValueOnce({ campaign_id: "new-camp-999", job_id: "job-888" });
 
     render(<ApprovalPanel campaign={makeCampaign({ status: "rejected" })} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: /regenerate from same brain dump/i }));
+    fireEvent.click(screen.getByRole("button", { name: /rewrite from the same notes/i }));
 
     await waitFor(() =>
       expect(mockPush).toHaveBeenCalledWith("/campaigns/new-camp-999?job_id=job-888")
@@ -304,21 +312,21 @@ describe("ApprovalPanel — approved state", () => {
     expect(screen.queryByText("PR OPEN")).not.toBeInTheDocument();
   });
 
-  it("with no connections, a blog Campaign can still publish to Headless Blog (review item 7)", async () => {
+  it("with no connections, a blog Campaign can still publish to the Blog (review item 7)", async () => {
     const { fetchAPI } = await import("@/lib/api");
     (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ items: [] });
     mockPublishHeadless.mockResolvedValueOnce({ article_id: "art-1", slug: "s", status: "published" });
 
     render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
 
-    const headless = await screen.findByRole("button", { name: "Headless Blog" });
+    const headless = await screen.findByRole("button", { name: "Blog" });
     expect(headless).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/no social accounts connected yet/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Connect a platform" })).toHaveAttribute(
       "href",
       "/clients/client-456/connections",
     );
-    const publish = screen.getByRole("button", { name: "Publish to Headless Blog" });
+    const publish = screen.getByRole("button", { name: "Publish to the Blog" });
     fireEvent.click(publish);
     await waitFor(() => expect(mockPublishHeadless).toHaveBeenCalledWith("campaign-123"));
     expect(mockPublishNow).not.toHaveBeenCalled();
@@ -337,7 +345,7 @@ describe("ApprovalPanel — approved state", () => {
     );
 
     expect(await screen.findByText(/connect a platform to publish/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /headless blog/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Blog" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: PUBLISH })).not.toBeInTheDocument();
   });
 });
@@ -388,8 +396,8 @@ describe("ApprovalPanel — publish now", () => {
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled(), { timeout: 6000 });
     expect(mockPush).not.toHaveBeenCalled();
     const results = screen.getByRole("list", { name: "Publish results" });
-    expect(results).toHaveTextContent(/WordPress\s*Published/);
-    expect(results).toHaveTextContent(/Headless Blog\s*Published/);
+    expect(rowText(results, "WordPress")).toBe("WordPress Published");
+    expect(rowText(results, "Blog")).toBe("Blog Published");
     expect(mockAddToast).toHaveBeenCalledWith("Published to 2 platforms.", "success");
   }, 10000);
 
@@ -708,10 +716,10 @@ describe("ApprovalPanel — destination chips", () => {
     return utils;
   }
 
-  it("renders WordPress and Headless Blog chips after connections load", async () => {
+  it("renders WordPress and Blog chips after connections load", async () => {
     await renderApprovedWithPlatforms();
     expect(screen.getByRole("button", { name: /wordpress/i, hidden: false })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /headless blog/i, hidden: false })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Blog", hidden: false })).toBeInTheDocument();
   });
 
   it("all chips are selected by default (aria-pressed=true)", async () => {
@@ -742,13 +750,13 @@ describe("ApprovalPanel — destination chips", () => {
     expect(screen.getByRole("button", { name: "Publish to 2 platforms" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /wordpress/i }));
     expect(screen.getByText("1 of 2 selected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Publish to Headless Blog" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish to the Blog" })).toBeInTheDocument();
   });
 
   it("publishNow with only connected platform selected skips publishHeadless", async () => {
     await renderApprovedWithPlatforms();
-    // Deselect Headless Blog chip
-    const headlessChip = screen.getByRole("button", { name: /headless blog/i });
+    // Deselect Blog chip
+    const headlessChip = screen.getByRole("button", { name: "Blog" });
     fireEvent.click(headlessChip);
     expect(headlessChip).toHaveAttribute("aria-pressed", "false");
 
@@ -922,12 +930,12 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
       [],
       { x_post: "", linkedin_post: "LinkedIn text" },
     );
-    const ig = screen.getByRole("button", { name: /instagram feed, not ready: needs a featured image/i });
+    const ig = screen.getByRole("button", { name: /instagram post, not ready: needs a featured image/i });
     expect(ig).toHaveAttribute("aria-disabled", "true");
     // Clicking a not-ready chip never selects it.
     fireEvent.click(ig);
     expect(ig).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: /x feed, not ready: needs post text/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /x post, not ready: needs post text/i })).toBeInTheDocument();
 
     const needs = screen.getByRole("list", { name: "Not ready to publish" });
     expect(needs).toHaveTextContent("Instagram needs a featured image.");
@@ -1027,10 +1035,10 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
     expect(screen.queryByText("Select at least one destination to publish.")).not.toBeInTheDocument();
 
     resolveLegs({ posts: [] });
-    expect(await screen.findByRole("button", { name: /x feed, not ready: needs post text/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /x post, not ready: needs post text/i })).toBeInTheDocument();
   });
 
-  it("shows an error with Retry, not the Feed rules, when the legs fail to load", async () => {
+  it("shows an error with Retry, not the Post format rules, when the legs fail to load", async () => {
     mockGetPostFormats.mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce({ posts: [] });
     await connections([{ platform: "x", connected: true }]);
     renderWith(socialApproved({ x_post: "Ready to go" }));
@@ -1040,15 +1048,15 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
     expect(screen.getByRole("button", { name: PUBLISH })).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("button", { name: "X Feed" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("button", { name: "X Post" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Publish to X" })).toBeEnabled();
   });
 
-  it("treats Feed text over the platform limit as not ready", async () => {
+  it("treats Post format text over the platform limit as not ready", async () => {
     await connections([{ platform: "x", connected: true }]);
     renderWith(socialApproved({ x_post: "a".repeat(281) }), []);
     expect(
-      await screen.findByRole("button", { name: /x feed, not ready: post text is over the limit/i }),
+      await screen.findByRole("button", { name: /x post, not ready: post text is over the limit/i }),
     ).toBeInTheDocument();
   });
 
@@ -1067,7 +1075,7 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
       onGoToPost,
     });
     expect(
-      await screen.findByRole("button", { name: "@brand Feed, not ready: Needs a featured image" }),
+      await screen.findByRole("button", { name: "@brand Post, not ready: Needs a featured image" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Not ready to publish" })).toHaveTextContent(
       "@brand needs a featured image.",
@@ -1087,7 +1095,7 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
 
     expect(await screen.findByText(/Couldn't load your connected accounts/)).toBeInTheDocument();
     expect(screen.queryByText(/No social accounts connected yet/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Headless Blog" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Blog" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "WordPress" })).toBeInTheDocument();
@@ -1108,7 +1116,7 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
     expect(needs).not.toHaveTextContent("LinkedIn");
   });
 
-  it("schedules social first, then the Headless Blog, and reports a Headless Blog failure", async () => {
+  it("schedules social first, then the Blog, and reports a Blog failure", async () => {
     const { APIError } = await import("@/lib/api");
     mockSchedule.mockResolvedValueOnce({ job_id: "job-s", scheduled_at: "2099-01-01T12:00:00Z" });
     mockPublishHeadless.mockRejectedValueOnce(new APIError("Blog down", "BLOG_DOWN"));
@@ -1121,7 +1129,7 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
 
     await waitFor(() =>
       expect(mockAddToast).toHaveBeenCalledWith(
-        "Social posts scheduled. Headless Blog could not be scheduled.",
+        "Posts scheduled. The Blog article could not be scheduled.",
         "error",
       ),
     );
@@ -1129,6 +1137,16 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
       mockPublishHeadless.mock.invocationCallOrder[0],
     );
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+  });
+
+  it("names the article, not the Blog, when only the Blog is scheduled", async () => {
+    await connections([]);
+    renderWith(makeCampaign({ status: "approved" }), []);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^schedule$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /tomorrow 9 am/i }));
+    expect(screen.getByRole("button", { name: "Schedule the article" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Schedule the Blog" })).toBeNull();
   });
 });
 
@@ -1180,13 +1198,13 @@ describe("ApprovalPanel: republish and partly published footers", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Publish to more platforms" }));
 
-    const x = await screen.findByRole("button", { name: "X Feed, already published" });
+    const x = await screen.findByRole("button", { name: "X Post, already published" });
     expect(x).toHaveAttribute("aria-disabled", "true");
     expect(x).toHaveAttribute("aria-pressed", "false");
     expect(
-      screen.getByRole("button", { name: /instagram feed, not ready: needs a featured image/i }),
+      screen.getByRole("button", { name: /instagram post, not ready: needs a featured image/i }),
     ).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("button", { name: "LinkedIn Feed" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "LinkedIn Post" })).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "Publish to LinkedIn" }));
     await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["linkedin"]));
@@ -1203,8 +1221,8 @@ describe("ApprovalPanel: republish and partly published footers", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Publish to more platforms" }));
-    expect(await screen.findByRole("button", { name: "Threads Feed" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "X Feed, already published" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Threads Post" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "X Post, already published" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^linkedin/i })).not.toBeInTheDocument();
   });
 });
@@ -1230,40 +1248,40 @@ describe("ApprovalPanel: publish result rows", () => {
   it("lists a failed job's reason on its row", async () => {
     mockJobGet.mockResolvedValue({ status: "failed", error_details: '{"wordpress":"auth failed"}' });
     const results = await publishWith();
-    await waitFor(() => expect(results).toHaveTextContent(/WordPress\s*Failed: auth failed/), { timeout: 6000 });
-    expect(results).toHaveTextContent(/Headless Blog\s*Published/);
+    await waitFor(() => expect(rowText(results, "WordPress")).toBe("WordPress Failed: auth failed"), { timeout: 6000 });
+    expect(rowText(results, "Blog")).toBe("Blog Published");
   }, 10000);
 
   it("reads a complete job with no results as published everywhere (older backends)", async () => {
     mockJobGet.mockResolvedValue({ status: "complete", error_details: null });
     const results = await publishWith();
-    await waitFor(() => expect(results).toHaveTextContent(/WordPress\s*Published/), { timeout: 6000 });
+    await waitFor(() => expect(rowText(results, "WordPress")).toBe("WordPress Published"), { timeout: 6000 });
     expect(mockAddToast).toHaveBeenCalledWith("Published to 2 platforms.", "success");
   }, 10000);
 
   it("shows a sent platform missing from a job that reported others as already published", async () => {
     mockJobGet.mockResolvedValue({ status: "complete", error_details: '{"wordpress":"success"}' });
     const results = await publishWith(["wordpress", "webflow"]);
-    await waitFor(() => expect(results).toHaveTextContent(/Webflow\s*Already published/), { timeout: 6000 });
-    expect(results).toHaveTextContent(/WordPress\s*Published/);
+    await waitFor(() => expect(rowText(results, "Webflow")).toBe("Webflow Already published"), { timeout: 6000 });
+    expect(rowText(results, "WordPress")).toBe("WordPress Published");
     expect(mockAddToast).toHaveBeenCalledWith("Published to 2 platforms.", "success");
   }, 10000);
 
   it.each([
-    ["success_text_only", /WordPress\s*Published: Image could not be attached/],
-    ["already_publishing", /WordPress\s*Skipped: Another publish is still running/],
-    ["over_limit", /WordPress\s*Failed: Post text is over the limit/],
-    ["already_published", /WordPress\s*Already published/],
+    ["success_text_only", "WordPress Published: Image could not be attached"],
+    ["already_publishing", "WordPress Skipped: Another publish is still running"],
+    ["over_limit", "WordPress Failed: Post text is over the limit"],
+    ["already_published", "WordPress Already published"],
   ])("shows the %s result on its row", async (value, expected) => {
     mockJobGet.mockResolvedValue({ status: "complete", error_details: JSON.stringify({ wordpress: value }) });
     const results = await publishWith();
-    await waitFor(() => expect(results).toHaveTextContent(expected), { timeout: 6000 });
+    await waitFor(() => expect(rowText(results, "WordPress")).toBe(expected), { timeout: 6000 });
   }, 10000);
 
   it("never counts an already published platform, nor says it when the blog was just published", async () => {
     mockJobGet.mockResolvedValue({ status: "complete", error_details: '{"wordpress":"already_published"}' });
     await publishWith();
-    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Published to Headless Blog.", "success"), {
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Published to the Blog.", "success"), {
       timeout: 6000,
     });
     expect(mockAddToast).not.toHaveBeenCalledWith("Already published to all connected platforms.", "success");
@@ -1276,7 +1294,7 @@ describe("ApprovalPanel: publish result rows", () => {
       items: [{ platform: "wordpress", connected: true }],
     });
     render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
-    fireEvent.click(await screen.findByRole("button", { name: "Headless Blog" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Blog" }));
     fireEvent.click(screen.getByRole("button", { name: "Publish to WordPress" }));
     await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Nothing was published.", "success"), {
       timeout: 6000,
@@ -1287,28 +1305,28 @@ describe("ApprovalPanel: publish result rows", () => {
   it("goes back to the publish options from the result rows", async () => {
     mockJobGet.mockResolvedValue({ status: "complete", error_details: '{"wordpress":"success"}' });
     const results = await publishWith();
-    await waitFor(() => expect(results).toHaveTextContent(/WordPress\s*Published/), { timeout: 6000 });
+    await waitFor(() => expect(rowText(results, "WordPress")).toBe("WordPress Published"), { timeout: 6000 });
     fireEvent.click(await screen.findByRole("button", { name: "Back to publish options" }));
     expect(screen.queryByRole("list", { name: "Publish results" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "WordPress" })).toBeInTheDocument();
   }, 10000);
 
-  it("keeps a Failed Headless Blog row with its reason when the blog publish fails", async () => {
+  it("keeps a Failed Blog row with its reason when the blog publish fails", async () => {
     const { APIError } = await import("@/lib/api");
     mockPublishHeadless.mockRejectedValueOnce(new APIError("Blog is down", "BLOG_DOWN"));
     const results = await publishWith();
-    await waitFor(() => expect(results).toHaveTextContent(/Headless Blog\s*Failed: Blog is down/));
+    await waitFor(() => expect(rowText(results, "Blog")).toBe("Blog Failed: Blog is down"));
     expect(results).not.toHaveTextContent("WordPress");
     expect(mockPublishNow).not.toHaveBeenCalled();
   });
 
-  it("keeps the Headless Blog Published row when the social publish then fails", async () => {
+  it("keeps the Blog Published row when the social publish then fails", async () => {
     const { APIError } = await import("@/lib/api");
     mockPublishNow.mockRejectedValueOnce(new APIError("No platform connections", "NO_PLATFORM_CONNECTIONS"));
     await publishWith();
     await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("No platform connections", "error"));
     const results = screen.getByRole("list", { name: "Publish results" });
-    expect(results).toHaveTextContent(/Headless Blog\s*Published/);
+    expect(rowText(results, "Blog")).toBe("Blog Published");
     expect(results).not.toHaveTextContent("WordPress");
   });
 

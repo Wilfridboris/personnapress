@@ -139,9 +139,9 @@ export function ImagePanel({
         <div className="p-6 space-y-3">
           <p className="font-mono text-sm text-graphite">
             {isLimitReached
-              ? "Image limit reached for this billing cycle."
+              ? "You have used this billing cycle's image generations."
               : isGenerationFailed
-              ? "Image generation failed. Blog and social posts are complete."
+              ? "Image generation failed. The article and posts are complete."
               : "No featured image yet."}
           </p>
           {isLimitReached && (
@@ -150,9 +150,8 @@ export function ImagePanel({
                 href={CHOOSE_PLAN_HREF}
                 className="underline hover:text-ink transition-colors"
               >
-                Upgrade your plan
-              </a>{" "}
-              to generate more images.
+                See plans
+              </a>
             </p>
           )}
           <Button

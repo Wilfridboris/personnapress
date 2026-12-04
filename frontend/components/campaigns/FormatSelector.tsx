@@ -4,7 +4,7 @@ import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import type { PostFormat } from "@/lib/types";
 
 export const FORMAT_LABELS: Record<PostFormat, string> = {
-  feed: "Feed",
+  feed: "Post",
   poll: "Poll",
   thread: "Thread",
   carousel: "Carousel",

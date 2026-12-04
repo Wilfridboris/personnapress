@@ -1,9 +1,9 @@
 import { Skeleton, SkeletonGroup, SkeletonHeader } from "@/components/ui/Skeleton";
 
-// Brain Dump: a notes field, a row of choices and the submit button.
+// Notes page: a notes field, a row of choices and the submit button.
 export default function BrainDumpLoading() {
   return (
-    <SkeletonGroup label="Brain Dump">
+    <SkeletonGroup label="Write from my notes">
       <SkeletonHeader back />
       <div className="space-y-6">
         <Skeleton className="h-64 w-full" />

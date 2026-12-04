@@ -185,7 +185,7 @@ curl --silent --fail-with-body \\
     "content": "## The problem\\n\\nNew accounts took three days to activate.\\n"
   }'
 
-# The article lands as \"hidden\" in your Article Manager.
+# The article lands as \"hidden\" in your Blog.
 # Open edit_url from the response to review and publish it.`;
 
 const ERROR_RESPONSE = `{
@@ -925,8 +925,8 @@ export default function HeadlessBlogApiDocsPage() {
                     </p>
                     <p className="font-display text-base font-bold text-ink mb-2">Get your token</p>
                     <p className="text-sm text-graphite leading-relaxed text-pretty">
-                      In the app, go to your client, then the Connections tab, then the Delivery API
-                      section. Click Create token, give it a name, and copy the{" "}
+                      In the app, go to your client, then the Connections tab, then the Blog API
+                      section. Click New token, give it a name, and copy the{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">
                         ppd_...
                       </code>{" "}
@@ -1120,7 +1120,7 @@ export default function HeadlessBlogApiDocsPage() {
                     Post a blog article directly to a client with a write-scoped token. The article
                     is stored verbatim after HTML sanitization and lands as{" "}
                     <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">hidden</code>{" "}
-                    in the Article Manager, ready for you to review and publish in the app. No voice,
+                    in the Blog, ready for you to review and publish in the app. No voice,
                     generation, or AI transformation is applied. This endpoint is ideal for a
                     terminal or an AI agent such as Claude.
                   </p>

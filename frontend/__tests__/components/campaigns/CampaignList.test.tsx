@@ -53,6 +53,7 @@ function makeCampaign(overrides: Partial<{
   campaign_type: string;
   published_platforms: string[];
   scheduled_at: string | null;
+  threads_post: string | null;
 }> = {}) {
   return {
     id: "camp-1",
@@ -95,7 +96,7 @@ describe("CampaignList", () => {
     const { container } = render(<CampaignList />, { wrapper });
     const group = container.querySelector('[aria-busy="true"]');
     expect(group).toBeTruthy();
-    expect(screen.getByRole("status")).toHaveTextContent("Loading Campaigns");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading Content");
     // Same shape as the route's loading.tsx: five list rows.
     expect(group!.querySelectorAll('[data-skeleton="row"]')).toHaveLength(5);
   });
@@ -113,6 +114,19 @@ describe("CampaignList", () => {
     // The filter tab also reads "Needs review": scope to the row strip.
     expect(within(screen.getByTestId("campaign-card-strip")).getByText("Needs review")).toBeInTheDocument();
     expect(screen.getByText("Jun 1, 2026")).toBeInTheDocument();
+  });
+
+  it("titles a Threads-only Campaign from its post text (Kit section 1)", () => {
+    const campaign = makeCampaign({ blog_html: null, threads_post: "Threads only words" });
+    vi.mocked(useCampaigns).mockReturnValue({
+      data: { items: [campaign], total: 1 },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useCampaigns>);
+
+    render(<CampaignList />, { wrapper });
+
+    expect(screen.getByText("Threads only words")).toBeInTheDocument();
+    expect(screen.queryByText("Untitled Campaign")).toBeNull();
   });
 
   it("shows empty state when no campaigns", () => {
@@ -134,7 +148,7 @@ describe("CampaignList", () => {
     mockClientState = { activeClientId: null, isInitialized: false };
     (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false });
     const { rerender } = render(<CampaignList />);
-    expect(screen.getByText("Loading Campaigns")).toBeInTheDocument();
+    expect(screen.getByText("Loading Content")).toBeInTheDocument();
     expect(screen.queryByText("No Campaigns yet.")).not.toBeInTheDocument();
 
     // No client at all: ask for one, never endless loading and never "No Campaigns yet."

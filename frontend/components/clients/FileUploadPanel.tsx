@@ -157,7 +157,7 @@ export const FileUploadPanel = forwardRef<FileUploadPanelHandle, Props>(function
       relearningTimerRef.current = setTimeout(() => setRelearning("idle"), 3000);
     } catch {
       setRelearning("error");
-      setRelearningError("Failed to start relearning. Try again.");
+      setRelearningError("Could not start updating brand voice. Try again.");
     }
   }, [clientId]);
 
@@ -340,13 +340,13 @@ export const FileUploadPanel = forwardRef<FileUploadPanelHandle, Props>(function
             {relearning === "learning" && (
               <>
                 <Loader2 className="size-4 text-[#555555] animate-spin shrink-0" aria-hidden="true" />
-                <p className="text-[13px] text-[#555555] font-sans">Relearning voice from new content…</p>
+                <p className="text-[13px] text-[#555555] font-sans">Updating brand voice from new content…</p>
               </>
             )}
             {relearning === "success" && (
               <>
                 <Check className="size-4 text-[#2E4F2E] shrink-0" aria-hidden="true" />
-                <p className="text-[13px] text-[#2E4F2E] font-sans">Voice profile updated.</p>
+                <p className="text-[13px] text-[#2E4F2E] font-sans">Brand voice updated.</p>
               </>
             )}
             {relearning === "error" && (

@@ -404,7 +404,7 @@ export function VoiceSetupPage({ client, initialMode }: Props) {
   return (
     <>
       <PageHeader
-        title="Brand Voice"
+        title="Brand voice"
         subtitle={client.name}
         back={{ href: `/clients/${client.id}`, label: "Back to Client" }}
         className="mb-10"
@@ -415,7 +415,7 @@ export function VoiceSetupPage({ client, initialMode }: Props) {
       {/* Content area */}
       {rescanFailed && view === "review" && (
         <p className="text-sm text-[#555555] mb-6">
-          The re-analysis could not be completed. Your previous profile has been kept.
+          The brand voice could not be updated. Your previous brand voice has been kept.
         </p>
       )}
 

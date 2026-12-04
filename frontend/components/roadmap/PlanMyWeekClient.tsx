@@ -38,7 +38,7 @@ type SaveState = "idle" | "saving" | "saved" | "error" | "generating";
 
 const SAVE_ERROR_COPY: Partial<Record<SaveState, string>> = {
   error: "We could not save your settings. Try again.",
-  generating: "Settings apply to your next plan. Wait until this one is ready.",
+  generating: "Settings apply to your next week plan. Wait until this one is ready.",
 };
 
 const DEFAULT_CONFIG: PlanConfig = {
@@ -353,7 +353,7 @@ export function PlanMyWeekClient() {
           className="mb-6"
           action={{ href: CHOOSE_PLAN_HREF, children: "See plans" }}
         >
-          You have used all your Plan My Week plans for this billing cycle.
+          You have used all your week plans for this billing cycle.
         </InlineAlert>
       )}
 
@@ -361,7 +361,7 @@ export function PlanMyWeekClient() {
       <div className="mb-6 bg-white border border-border">
         <div className="flex items-center justify-between px-4 py-1 border-b border-border">
           <p className="font-body text-xs text-graphite uppercase tracking-[0.08em]">
-            This week&apos;s plan
+            Your week plan
           </p>
           <div className="flex items-center gap-3">
             {saveState === "saved" && !panelOpen && (
@@ -375,12 +375,12 @@ export function PlanMyWeekClient() {
                 onClick={() => togglePanel(true)}
                 className="inline-flex items-center min-h-[44px] font-body text-xs text-graphite underline hover:text-ink transition-colors"
               >
-                Change plan
+                Week plan settings
               </button>
             )}
             <DisclosureButton
               iconOnly
-              aria-label="Plan settings"
+              aria-label="Week plan settings"
               open={panelOpen}
               onOpenChange={togglePanel}
               controls={panelId}
@@ -422,12 +422,12 @@ export function PlanMyWeekClient() {
               )}
             </div>
 
-            {/* X/Twitter */}
+            {/* X */}
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <Toggle
                   id="twitter-toggle"
-                  label="X / Twitter"
+                  label="X"
                   checked={config.twitterOn}
                   onChange={(v) => updateConfig({ twitterOn: v })}
                   disabled={!hasTwitter}
@@ -518,7 +518,7 @@ export function PlanMyWeekClient() {
             {/* Blog */}
             <Toggle
               id="blog-toggle"
-              label="Blog post"
+              label="Article"
               checked={config.blogOn}
               onChange={(v) => updateConfig({ blogOn: v })}
             />

@@ -9,11 +9,11 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
-import { extractTitle } from "@/lib/utils";
 import { campaignDisplayStatus, statusLabel } from "@/lib/status";
 import type { Campaign } from "@/lib/types";
 import { RevoiceButton } from "@/components/campaigns/RevoiceButton";
 import { CreateChoices } from "@/components/create/CreateChoices";
+import { campaignListTitle } from "@/lib/campaignTitle";
 
 // Values are stored Campaign statuses (the backend filters on those); labels
 // come from the status set. Writing, Publishing and Scheduled are derived, so
@@ -96,7 +96,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
       {/* Loading skeletons: the same rows as the route's loading.tsx, so the
           placeholder does not change shape when the page takes over. */}
       {isLoading && (
-        <SkeletonGroup label="Campaigns" className="border-t border-border">
+        <SkeletonGroup label="Content" className="border-t border-border">
           {Array.from({ length: 5 }).map((_, i) => (
             <SkeletonRow key={i} />
           ))}
@@ -142,12 +142,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
       {!isLoading && campaigns.length > 0 && (
         <div className="border border-border divide-y divide-border max-md:border-0 max-md:divide-y-0 max-md:flex max-md:flex-col max-md:gap-3">
           {campaigns.map((campaign: Campaign) => {
-            const title = campaign.blog_html
-              ? extractTitle(campaign.blog_html)
-              : (campaign.origin?.title || null) ??
-                (campaign.x_post ? campaign.x_post.slice(0, 60) + (campaign.x_post.length > 60 ? "…" : "") : null) ??
-                (campaign.linkedin_post ? campaign.linkedin_post.slice(0, 60) + (campaign.linkedin_post.length > 60 ? "…" : "") : null) ??
-                "Untitled post";
+            const title = campaignListTitle(campaign);
             const displayStatus = campaignDisplayStatus(campaign);
             return (
               <div
@@ -188,16 +183,16 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                         href={`/roadmap/${campaign.roadmap_id}/review`}
                         onClick={(e) => e.stopPropagation()}
                         className="inline-flex items-center gap-1 font-body text-xs uppercase tracking-[0.08em] text-graphite border border-border px-2 py-0.5 hover:text-ink hover:border-ink transition-colors max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px]"
-                        aria-label="View source roadmap"
+                        aria-label="View the week plan"
                       >
                         <MapIcon className="size-3" aria-hidden="true" />
-                        Roadmap
+                        Week plan
                       </Link>
                     )}
                     {(campaign.status === "approved" || campaign.status === "published") && (
                       <RevoiceButton
                         campaignId={campaign.id}
-                        campaignTitle={extractTitle(campaign.blog_html) ?? "Untitled"}
+                        campaignTitle={title}
                       />
                     )}
                     {(campaign.status === "published" || campaign.status === "partially_published") && (

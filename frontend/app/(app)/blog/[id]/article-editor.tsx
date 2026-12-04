@@ -525,7 +525,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between">
                 <label htmlFor="article-meta" className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555]">
-                  Meta description
+                  Search description
                 </label>
                 <span
                   id="article-meta-counter"
@@ -544,7 +544,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 value={metaDescription}
                 onChange={(e) => setMetaDescription(e.target.value)}
                 aria-describedby="article-meta-counter"
-                placeholder="SEO meta description…"
+                placeholder="The summary search engines show…"
                 className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 resize-none transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
               />
             </div>
@@ -610,7 +610,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 {isVisible
                   ? <Eye className="size-4 text-[#111111]" aria-hidden="true" />
                   : <EyeOff className="size-4 text-[#555555]" aria-hidden="true" />}
-                <span className="text-sm text-[#111111]">Visible in delivery API</span>
+                <span className="text-sm text-[#111111]">Visible in Blog API</span>
               </div>
               <button
                 type="button"
@@ -618,7 +618,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 aria-checked={isVisible}
                 onClick={() => toggleMutation.mutate(isVisible ? "hidden" : "published")}
                 disabled={toggleMutation.isPending}
-                aria-label={isVisible ? "Hide from delivery API" : "Show in delivery API"}
+                aria-label={isVisible ? "Hide from Blog API" : "Show in Blog API"}
                 className={cn(
                   "relative inline-flex h-5 w-9 items-center border border-[#111111] transition-colors duration-200",
                   "focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:outline-none",

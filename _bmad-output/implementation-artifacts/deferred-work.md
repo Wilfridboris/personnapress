@@ -1940,3 +1940,6 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b03-create-and-nav.md`
   summary: The Create dialog's "Make clips from a recording" card stays enabled when the plan has no clip allowance; only the Clips page says "Choose a plan".
   evidence: Found in the batch 3 review; kit 5.4 says choices 3 and 4 follow their own allowances, but the spec listed only the Campaign and week plan limits.
+- source_spec: `ux-rollout/stories/b04-glossary-copy.md`
+  summary: Platform display names are copied into five maps (`approval-panel.tsx` twice, `PlatformConnectionCard`, `RetryPanel`, `publishReadiness`), so renames like "Facebook Page" to "Facebook" and "Headless Blog" to "Blog" had to be made by hand in each.
+  evidence: Found in the batch 4 review; one shared platform name module would stop the names drifting.

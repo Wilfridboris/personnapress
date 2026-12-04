@@ -934,7 +934,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
 
           <div className="mb-2">
             <label htmlFor="brain-dump" className="sr-only">
-              Brain dump
+              Your notes
             </label>
             <BrainDumpInput
               id="brain-dump"

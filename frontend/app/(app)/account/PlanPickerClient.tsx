@@ -21,7 +21,7 @@ const PLANS = [
       "All publishing platforms",
       "Content calendar",
       "Scheduled publishing",
-      "Headless blog API",
+      "Blog API",
     ],
     popular: false,
   },

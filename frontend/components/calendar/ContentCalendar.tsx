@@ -10,9 +10,9 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { extractTitle } from "@/lib/utils";
 import { asUtcDate } from "@/lib/utcDate";
 import type { Campaign } from "@/lib/types";
+import { campaignListTitle } from "@/lib/campaignTitle";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -72,11 +72,7 @@ function CalendarEntry({
   onNavigate: (id: string) => void;
 }) {
   const publishedPlatforms = campaign.published_platforms ?? [];
-  const title = campaign.blog_html
-    ? extractTitle(campaign.blog_html)
-    : (campaign.x_post?.trim() || null) ??
-      (campaign.linkedin_post?.trim() || null) ??
-      "Untitled post";
+  const title = entryTitle(campaign);
   const shortTitle = title.length > 24 ? title.slice(0, 24) + "…" : title;
 
   const timeLabel =
@@ -124,17 +120,9 @@ function CalendarEntry({
   );
 }
 
+/** Article H1, clip title or post text (Kit section 1); post text is capped by shortLabel. */
 function entryTitle(campaign: Campaign): string {
-  const fromBlog = campaign.blog_html ? extractTitle(campaign.blog_html).trim() : "";
-  return (
-    fromBlog ||
-    campaign.x_post?.trim() ||
-    campaign.linkedin_post?.trim() ||
-    campaign.facebook_post?.trim() ||
-    campaign.instagram_caption?.trim() ||
-    campaign.threads_post?.trim() ||
-    "Untitled post"
-  );
+  return campaignListTitle(campaign, { postTextMax: Number.MAX_SAFE_INTEGER });
 }
 
 /** Caps social post text used as a title so screen readers do not read a whole post. */

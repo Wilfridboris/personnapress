@@ -138,7 +138,7 @@ interface SocialPostEditorsProps {
   metaContext?: MetaContext;
   /** Shown as a preview at the top (a Plan My Week post); never used for the Instagram warning. */
   imageUrl?: string | null;
-  /** True when the Campaign has a featured image: an Instagram Feed post needs one. */
+  /** True when the Campaign has a featured image: an Instagram post needs one. */
   hasFeaturedImage?: boolean;
   /** Told which platforms have an editable post section on the page now. */
   onEditableSectionsChange?: (platforms: string[]) => void;
@@ -419,10 +419,10 @@ export const SocialPostEditors = forwardRef<
         threads_post: threadsPost,
       });
       setIsDirty(false);
-      addToast("Social posts saved.", "success");
+      addToast("Posts saved.", "success");
       return true;
     } catch (err) {
-      const message = err instanceof APIError ? err.message : "Failed to save social posts.";
+      const message = err instanceof APIError ? err.message : "Failed to save posts.";
       addToast(message, "error");
       return false;
     } finally {
@@ -469,7 +469,7 @@ export const SocialPostEditors = forwardRef<
               Saving...
             </>
           ) : (
-            "Save social posts"
+            "Save posts"
           )}
         </button>
       )}
@@ -496,7 +496,7 @@ export const SocialPostEditors = forwardRef<
               htmlFor={xIsNonFeed ? undefined : "x-post"}
               className="text-xs font-mono uppercase tracking-widest text-graphite"
             >
-              X (Twitter)
+              X
             </label>
           </div>
           {!readOnly && xFormatState && (
@@ -796,7 +796,7 @@ export const SocialPostEditors = forwardRef<
               {!isFormatsLoading && !(hasFeaturedImage ?? !!imageUrl) && (
                 <p className="flex items-center gap-1 text-[10px] font-mono text-graphite -mt-1 mb-2">
                   <Info className="size-3 shrink-0" aria-hidden="true" />
-                  An Instagram Feed post needs a featured image. Add one, or pick another format.
+                  An Instagram post needs a featured image. Add one, or pick another format.
                 </p>
               )}
               <textarea
@@ -808,10 +808,10 @@ export const SocialPostEditors = forwardRef<
                 }}
                 onInput={(e) => autoResize(e.currentTarget)}
                 disabled={readOnly}
-                aria-label="Instagram caption content"
+                aria-label="Instagram post content"
                 aria-describedby={!readOnly ? "instagram-caption-counter" : undefined}
                 className={textareaBase}
-                placeholder="Instagram caption..."
+                placeholder="Instagram post..."
               />
               {!readOnly && (
                 <span

@@ -68,7 +68,7 @@ export function BlogList() {
   return (
     <div>
       <PageHeader
-        title="Article Manager"
+        title="Blog"
         subtitle="Edit and manage your published articles."
         actions={
           hasArticles ? (

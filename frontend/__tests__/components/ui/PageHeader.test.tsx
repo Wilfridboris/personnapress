@@ -64,7 +64,7 @@ describe("PageHeader (Kit 4.5)", () => {
   });
 
   it("renders the back link on its own line above the title, with an aria-hidden arrow", () => {
-    render(<PageHeader title="Brain Dump" back={{ href: "/campaigns", label: "Back to Content" }} />);
+    render(<PageHeader title="Write from my notes" back={{ href: "/campaigns", label: "Back to Content" }} />);
     const link = screen.getByRole("link", { name: "Back to Content" });
     expect(link).toHaveAttribute("href", "/campaigns");
     expect(link.querySelector("svg")).toHaveAttribute("aria-hidden", "true");

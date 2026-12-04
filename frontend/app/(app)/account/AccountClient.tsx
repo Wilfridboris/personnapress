@@ -35,7 +35,7 @@ export function safeDeletedRedirect(url: unknown): string {
 const RATE_LIMITED_MESSAGE = "Too many attempts. Wait a minute and try again.";
 
 export const EXPORT_DESCRIPTION =
-  "Download a copy of your account, clients, campaigns, articles, plans, transcripts and clips as a JSON file. Images, videos and documents are included as links. Recording audio and uploaded brand files are not included.";
+  "Download a copy of your account, clients, campaigns, articles, week plans, transcripts and clips as a JSON file. Images, videos and documents are included as links. Recording audio and uploaded brand files are not included.";
 export const EXPORT_FAILED_MESSAGE = "We could not prepare your export. Try again.";
 export const EXPORT_RATE_LIMITED_MESSAGE = "Too many exports. Try again in an hour.";
 
@@ -94,7 +94,7 @@ function PlanDetails({ subscription }: { subscription: SubscriptionInfo }) {
             Campaigns: {subscription.campaigns_used} / {fmtLimit(subscription.plan_limits.campaigns)}
           </p>
           <p className="font-body text-sm text-graphite">
-            Roadmaps: {subscription.roadmaps_used} / {fmtLimit(subscription.plan_limits.roadmaps)}
+            Week plans: {subscription.roadmaps_used} / {fmtLimit(subscription.plan_limits.roadmaps)}
           </p>
           <p className="font-body text-sm text-graphite">
             Clients: {subscription.clients_count} / {fmtLimit(subscription.plan_limits.clients)}
@@ -351,7 +351,7 @@ export function AccountClient({
         href="/account/support"
         className="font-body text-sm text-graphite underline underline-offset-2 hover:text-ink transition-colors"
       >
-        Help &amp; Support
+        Help
       </Link>
 
       <hr className="border-border my-6" />

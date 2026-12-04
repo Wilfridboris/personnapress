@@ -2,7 +2,7 @@ import { SkeletonGroup, SkeletonHeader, SkeletonRow } from "@/components/ui/Skel
 
 export default function CampaignsLoading() {
   return (
-    <SkeletonGroup label="Campaigns">
+    <SkeletonGroup label="Content">
       <SkeletonHeader action />
       <div className="border-t border-border">
         <SkeletonRow />

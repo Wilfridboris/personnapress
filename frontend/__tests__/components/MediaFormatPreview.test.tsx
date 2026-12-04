@@ -51,7 +51,7 @@ describe("MediaFormatPreview (Story 28.11)", () => {
     vi.mocked(useCampaignVideos).mockReturnValue({ data: undefined } as never);
   });
 
-  it("previews an Instagram Carousel as ordered slides with image descriptions and the caption", () => {
+  it("previews an Instagram Carousel as ordered slides with alt text and the post text", () => {
     renderPreview("instagram", "Instagram", state());
     const viewer = screen.getByRole("region", { name: "Instagram Carousel slides" });
     const position = screen.getByTestId("slide-position");
@@ -61,14 +61,14 @@ describe("MediaFormatPreview (Story 28.11)", () => {
     const first = within(viewer).getByRole("img");
     expect(first).toHaveAttribute("src", "https://cdn.example/c.jpg");
     expect(first).toHaveAttribute("alt", "First description");
-    expect(viewer).toHaveTextContent("Image description (alt text)");
+    expect(viewer).toHaveTextContent("Alt text");
     expect(screen.getByText("Launch caption")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Next image" }));
     expect(position).toHaveTextContent("Image 2 of 3");
     // No per-image text: the pool alt is used, and the empty description says so.
     expect(within(viewer).getByRole("img")).toHaveAttribute("alt", "Pool alt A");
-    expect(viewer).toHaveTextContent("No image description.");
+    expect(viewer).toHaveTextContent("No alt text.");
 
     fireEvent.keyDown(viewer, { key: "ArrowRight" });
     expect(position).toHaveTextContent("Image 3 of 3");
@@ -137,7 +137,7 @@ describe("MediaFormatPreview (Story 28.11)", () => {
     expect(container.querySelector('[data-preview-frame="story"]')).toHaveClass("aspect-[9/16]");
     expect(screen.getByRole("img")).toHaveAttribute("alt", "Facebook Story image");
     expect(screen.getByText(/do not show a caption/)).toBeInTheDocument();
-    expect(screen.queryByText("Caption")).not.toBeInTheDocument();
+    expect(screen.queryByText("Post text")).not.toBeInTheDocument();
   });
 
   it("lists every check in full mode and gives the verdict only in summary mode", () => {

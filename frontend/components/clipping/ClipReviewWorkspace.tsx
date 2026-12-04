@@ -237,7 +237,7 @@ export function ClipReviewWorkspace({
     try {
       const updated = await reviewApi[action](clientId, recordingId, clip.id);
       replaceClip(updated);
-      const verb = action === "accept" ? "accepted" : action === "discard" ? "discarded" : "restored";
+      const verb = action === "accept" ? "kept" : action === "discard" ? "discarded" : "restored";
       setNotice(`${updated.title} ${verb}.`);
     } catch (e) {
       setNotice(e instanceof APIError ? e.message : "That change could not be saved. Try again.");

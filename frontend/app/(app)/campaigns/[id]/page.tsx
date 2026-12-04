@@ -7,6 +7,7 @@ import { ApprovalGateClient } from "./ApprovalGateClient";
 import { GenerationGate } from "./GenerationGate";
 import { CampaignOriginNote } from "@/components/campaigns/CampaignOriginNote";
 import type { Campaign, Job } from "@/lib/types";
+import { campaignPageTitle } from "@/lib/campaignTitle";
 
 const BACKEND = process.env.BACKEND_URL || "http://localhost:8000";
 
@@ -53,13 +54,9 @@ function hasContent(campaign: Campaign): boolean {
   return campaign.campaign_type === "social_only" ? !!campaign.x_post : !!campaign.blog_html;
 }
 
-/** Any drafted text means drafting finished: social campaigns may have only some platforms. */
+/** The Campaign page tab title matches its H1; "Campaign" when it could not load. */
 function pageTitle(campaign: Campaign | null): string {
-  if (!campaign || campaign.status === "failed") return "Campaign";
-  const drafted =
-    campaign.blog_html || campaign.x_post || campaign.linkedin_post || campaign.instagram_caption ||
-    campaign.facebook_post || campaign.threads_post;
-  return drafted ? "Campaign Review" : "Generating...";
+  return campaign ? campaignPageTitle(campaign) : "Campaign";
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -94,7 +91,7 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
       {/* Generation overlay — shown only while job is active */}
       <GenerationGate campaign={campaign} jobId={effectiveJobId} />
 
-      <section aria-label="Campaign Review - PersonnaPress">
+      <section aria-label="Campaign">
         {/* Back */}
         <Link
           href="/campaigns"

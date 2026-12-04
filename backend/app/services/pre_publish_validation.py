@@ -78,7 +78,7 @@ from app.services.platform_limits import (
     slide_caption_limit,
 )
 from app.services.post_formats import (
-    format_display_name,
+    format_phrase,
     format_not_publishable_message,
     is_format_publishable,
     is_media_selection_format,
@@ -129,7 +129,7 @@ def not_drafted_message(platform: str, post_format) -> str:
     """Plain message for a Poll, Thread or Document with no drafted content (FN-9)."""
     fmt = post_format.value if hasattr(post_format, "value") else post_format
     return (
-        f"The {platform_display_name(platform)} {format_display_name(fmt)} is not drafted yet. "
+        f"The {format_phrase(platform, fmt)} is not drafted yet. "
         "Draft it, then publish."
     )
 
@@ -267,7 +267,7 @@ def _validate_media_post(
         elif content:
             # Unreadable stored text must not pass silently and then be dropped.
             messages.append(
-                f"This {platform_display_name(platform)} {format_display_name(fmt.value)} "
+                f"This {format_phrase(platform, fmt.value)} "
                 "could not be read. Select the image again to publish it."
             )
         return messages
@@ -463,7 +463,7 @@ async def media_file_violations(
 
 def _video_subject(platform: str, fmt: str) -> str:
     """Lowercase-led phrase for a video leg, e.g. "this Instagram Reel"."""
-    return f"this {platform_display_name(platform)} {format_display_name(fmt)}"
+    return f"this {format_phrase(platform, fmt)}"
 
 
 async def video_selection_violations(

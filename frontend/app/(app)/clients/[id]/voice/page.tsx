@@ -33,7 +33,7 @@ async function getClient(id: string, session: string): Promise<GetClientResult> 
 }
 
 export const metadata: Metadata = {
-  title: "Brand Voice",
+  title: "Brand voice",
   robots: { index: false },
 };
 

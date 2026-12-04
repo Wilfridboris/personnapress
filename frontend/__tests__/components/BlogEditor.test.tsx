@@ -158,7 +158,7 @@ describe("BlogEditor", () => {
     fireEvent.click(saveBtn);
 
     await waitFor(() =>
-      expect(mockAddToast).toHaveBeenCalledWith("Blog post saved.", "success"),
+      expect(mockAddToast).toHaveBeenCalledWith("Article saved.", "success"),
     );
   });
 

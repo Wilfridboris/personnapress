@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { BlogList } from "../blog/blog-list";
 
 export const metadata: Metadata = {
-  title: "Article Manager",
+  title: "Blog",
   robots: { index: false },
 };
 

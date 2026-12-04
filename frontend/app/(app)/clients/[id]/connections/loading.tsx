@@ -1,9 +1,9 @@
 import { Skeleton, SkeletonGroup, SkeletonHeader } from "@/components/ui/Skeleton";
 
-// Platform Connections: one card per platform, icon and name left, action right.
+// Connections: one card per platform, icon and name left, action right.
 export default function ConnectionsLoading() {
   return (
-    <SkeletonGroup label="Platform Connections">
+    <SkeletonGroup label="Connections">
       <SkeletonHeader />
       <div className="space-y-4">
         {Array.from({ length: 5 }, (_, i) => (

@@ -392,7 +392,7 @@ describe("ContentCalendar mobile day strip", () => {
     }
   });
 
-  it("titles a Meta-only campaign from its caption instead of Untitled post", () => {
+  it("titles a Meta-only campaign from its post text instead of Untitled Campaign", () => {
     const campaign = makeCampaign({
       id: "camp-fb",
       status: "published",
@@ -406,6 +406,21 @@ describe("ContentCalendar mobile day strip", () => {
     expect(
       within(panel).getByRole("button", { name: /Summer menu is live: Published/i })
     ).toBeInTheDocument();
+  });
+
+  it("titles a Threads-only Campaign from its post text", () => {
+    const campaign = makeCampaign({
+      id: "camp-th",
+      status: "published",
+      blog_html: null,
+      threads_post: "Threads words",
+      updated_at: "2026-07-01T10:00:00Z",
+    });
+    mockCalendarData([campaign]);
+    render(<ContentCalendar />, { wrapper });
+    const entries = screen.getAllByRole("button", { name: /^Threads words: Published/ });
+    expect(entries.length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Untitled Campaign/ })).toBeNull();
   });
 
   it("shows the tapped day's posts in the panel and navigates on tap", () => {

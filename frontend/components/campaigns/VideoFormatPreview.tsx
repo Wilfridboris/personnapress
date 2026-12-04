@@ -45,12 +45,6 @@ function ActivityIcon({ phase }: { phase: PublishActivity["phase"] }) {
   return <Clock className={className} aria-hidden="true" />;
 }
 
-/** What the post's text is called on each platform and format. */
-function textLabel(platform: string, format: string): string {
-  if (format === "reel") return platform === "facebook_page" ? "Description" : "Caption";
-  return "Post text";
-}
-
 /**
  * Format-aware Approval Gate preview for video formats (Story 29.11).
  *
@@ -135,9 +129,8 @@ export function VideoFormatPreview({
     );
   }
 
-  const label = textLabel(platform, format);
   const textBlock =
-    format === "story" ? null : <TextBlock label={label} text={text} empty={`No ${label.toLowerCase()}.`} />;
+    format === "story" ? null : <TextBlock label="Post text" text={text} empty="No post text." />;
   const titleBlock =
     platform === "linkedin" && format === "video" ? (
       <TextBlock
@@ -169,7 +162,7 @@ export function VideoFormatPreview({
             <p className="flex items-start gap-1.5 text-sm text-graphite text-pretty">
               <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
               {formatState.media_limits?.text_note ||
-                `${platformLabel} Stories show no caption. Only the video is published.`}
+                `${platformLabel} Stories show no post text. Only the video is published.`}
             </p>
           ) : null}
         </>

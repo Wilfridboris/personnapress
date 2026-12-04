@@ -93,30 +93,47 @@ function makeCampaign(overrides: Partial<Campaign> = {}): Campaign {
   };
 }
 
-describe("getCampaignTitle", () => {
+describe("Campaign page H1 (lib/campaignTitle.ts)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("returns Social Campaign for social_only campaign type", () => {
-    const campaign = makeCampaign({ campaign_type: "social_only" });
-    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+  function h1For(overrides: Partial<Campaign>) {
+    render(<ApprovalGateClient campaign={makeCampaign(overrides)} />, { wrapper });
+    return screen.getByRole("heading", { level: 1 });
+  }
 
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Social Campaign");
+  it("uses the article H1, decoding entities", () => {
+    h1For({ blog_html: "<h1>Tom &amp; Jerry&#39;s &quot;plan&quot; &#x2F; &#8217;26</h1><p>Body</p>" });
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Tom & Jerry's \"plan\" / ’26" }),
+    ).toBeInTheDocument();
   });
 
-  it("returns Social Campaign for roadmap campaign with no blog_html", () => {
-    const campaign = makeCampaign({ roadmap_id: "roadmap-abc", blog_html: null });
-    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
-
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Social Campaign");
+  it("finds an article H1 after a long preamble", () => {
+    const preamble = `<p>${"a".repeat(5000)}</p>`;
+    h1For({ blog_html: `${preamble}<h1>Late title</h1>` });
+    expect(screen.getByRole("heading", { level: 1, name: "Late title" })).toBeInTheDocument();
   });
 
-  it("returns Campaign when blog_html is present", () => {
-    const campaign = makeCampaign({ blog_html: "<p>some content</p>" });
-    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+  it("uses the clip title when there is no article", () => {
+    h1For({ origin: { type: "clip", clip_id: "c", recording_id: "r", title: "Keynote opener", copy_job_id: null } });
+    expect(screen.getByRole("heading", { level: 1, name: "Keynote opener" })).toBeInTheDocument();
+  });
 
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Campaign");
+  it("uses the first post text for a Threads-only Campaign", () => {
+    h1For({ campaign_type: "social_only", x_post: null, threads_post: "Threads only words" });
+    expect(screen.getByRole("heading", { level: 1, name: "Threads only words" })).toBeInTheDocument();
+  });
+
+  it("says Writing while the text is being written", () => {
+    h1For({ x_post: null, generation_job_status: "in_progress" });
+    expect(screen.getByRole("heading", { level: 1, name: "Writing" })).toBeInTheDocument();
+  });
+
+  it("says Untitled Campaign for a failed Campaign with nothing written", () => {
+    h1For({ x_post: null, status: "failed", generation_job_status: "failed" });
+    expect(screen.getByRole("heading", { level: 1, name: "Untitled Campaign" })).toBeInTheDocument();
   });
 });
 
@@ -359,7 +376,7 @@ describe("Mobile tab strip (Story 22.3)", () => {
     expect(props.imageUrl).toBeNull();
   });
 
-  it("keeps a non-feed X section reachable when there is no X tab", () => {
+  it("keeps a non-Post-format X section reachable when there is no X tab", () => {
     const { container } = render(
       <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", x_post: null })} />,
       { wrapper },

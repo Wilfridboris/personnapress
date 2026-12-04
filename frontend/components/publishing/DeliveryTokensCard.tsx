@@ -30,7 +30,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
   const [revokeTarget, setRevokeTarget] = useState<{ id: string; name: string } | null>(null);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const newTokenBtnRef = useRef<HTMLButtonElement>(null);
-  // Set to "New Token" once a revoke succeeds: the revoked row loses its button.
+  // Set to "New token" once a revoke succeeds: the revoked row loses its button.
   const revokeReturnRef = useRef<HTMLElement | null>(null);
   // The open revoke target, readable from mutation callbacks.
   const revokeTargetIdRef = useRef<string | null>(null);
@@ -117,7 +117,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <KeyRound size={16} className="text-ink" />
-          <span className="font-medium text-sm text-ink">Delivery API Tokens</span>
+          <span className="font-medium text-sm text-ink">Blog API tokens</span>
         </div>
         <Button
           ref={newTokenBtnRef}
@@ -130,18 +130,18 @@ export function DeliveryTokensCard({ clientId }: Props) {
           }}
         >
           <Plus size={14} className="mr-1" />
-          New Token
+          New token
         </Button>
       </div>
 
       <p className="text-xs text-graphite mb-4">
-        Use delivery tokens to fetch your published articles from the public API at{" "}
+        Use Blog API tokens to fetch your published articles from the public API at{" "}
         <code className="bg-paper-deep px-1">/public/v1/articles</code>.
         Tokens are shown once at creation.
       </p>
 
       {isLoading ? (
-        <SkeletonGroup label="delivery tokens" className="space-y-2">
+        <SkeletonGroup label="Blog API tokens" className="space-y-2">
           <Skeleton className="h-9 w-full" />
           <Skeleton className="h-9 w-full" />
         </SkeletonGroup>
@@ -199,7 +199,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
       <Dialog
         isOpen={showCreateModal}
         onClose={() => setShowCreateModal(false)}
-        title="New delivery token"
+        title="New Blog API token"
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
           <div>

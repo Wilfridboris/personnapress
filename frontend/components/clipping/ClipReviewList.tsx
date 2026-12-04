@@ -17,7 +17,7 @@ interface ClipReviewListProps {
 
 const STATUS_LABEL: Record<Clip["status"], string> = {
   suggested: "To review",
-  accepted: "Accepted",
+  accepted: "Kept",
   discarded: "Discarded",
 };
 
@@ -93,11 +93,11 @@ export function ClipReviewList({
                       type="button"
                       disabled={busy}
                       onClick={() => onAccept(clip)}
-                      aria-label={`Accept ${clip.title}`}
+                      aria-label={`Keep ${clip.title}`}
                       className={ACTION + " bg-ink text-paper hover:bg-paper hover:text-ink"}
                     >
                       <Check className="size-4" aria-hidden="true" />
-                      Accept
+                      Keep
                     </button>
                   )}
                   <button

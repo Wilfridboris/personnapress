@@ -348,12 +348,12 @@ describe("ClipReviewWorkspace", () => {
     expect(screen.getByText("Export slot for Low score")).toBeTruthy();
   });
 
-  it("accepts, discards and restores through the API", async () => {
+  it("keeps, discards and restores through the API", async () => {
     const a = apis(CLIPS);
     renderWorkspace(a, FILE);
-    fireEvent.click(await screen.findByRole("button", { name: "Accept High score" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keep High score" }));
     await waitFor(() => expect(a.review.accept).toHaveBeenCalledWith("c1", "r1", "high"));
-    await screen.findByText("High score accepted.");
+    await screen.findByText("High score kept.");
     fireEvent.click(screen.getByRole("button", { name: "Discard Low score" }));
     await screen.findByRole("button", { name: "Restore Low score" });
     fireEvent.click(screen.getByRole("button", { name: "Restore Low score" }));

@@ -121,7 +121,7 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
 }
 
 FORMAT_DISPLAY_NAMES: dict[str, str] = {
-    PostFormat.feed.value: "Feed",
+    PostFormat.feed.value: "Post",
     PostFormat.poll.value: "Poll",
     PostFormat.thread.value: "Thread",
     PostFormat.carousel.value: "Carousel",
@@ -158,6 +158,29 @@ def platform_display_name(platform: str) -> str:
 
 def format_display_name(post_format: str) -> str:
     return FORMAT_DISPLAY_NAMES.get(post_format, post_format.capitalize())
+
+
+def format_phrase(platform: str, post_format: PostFormat | str) -> str:
+    """Platform and format as spoken in a sentence: "X post", "Instagram Carousel".
+
+    The plain ``feed`` format is named "Post", so it reads as a lowercase noun
+    after the platform instead of "X Post post" or "X Post".
+    """
+    value = _format_value(post_format)
+    name = platform_display_name(platform)
+    if value == PostFormat.feed.value:
+        return f"{name} post"
+    return f"{name} {format_display_name(value)}"
+
+
+def _indefinite_article(word: str) -> str:
+    """Sentence-initial article for ``word``: "An" before a vowel sound ("An X",
+    "An Instagram"), "A" otherwise, including for an empty string.
+
+    Capitalised, so only for the start of a sentence.
+    """
+    first = word[:1].upper()
+    return "An" if first and first in "AEIOX" else "A"
 
 
 def available_formats(platform: str) -> list[PostFormat]:
@@ -203,10 +226,7 @@ def unpublishable_formats(platform: str) -> list[PostFormat]:
 def format_not_publishable_message(platform: str, post_format) -> str:
     """Plain-language reason a selectable format cannot be published yet."""
     value = _format_value(post_format)
-    return (
-        f"{platform_display_name(platform)} {format_display_name(value)} "
-        "publishing is not available yet."
-    )
+    return f"{format_phrase(platform, value)} publishing is not available yet."
 
 
 def media_post_subject(platform: str, post_format) -> str:
@@ -215,7 +235,10 @@ def media_post_subject(platform: str, post_format) -> str:
     subject = _MEDIA_POST_SUBJECTS.get((platform, value))
     if subject is not None:
         return subject
-    return f"A {platform_display_name(platform)} {format_display_name(value)} post"
+    phrase = format_phrase(platform, value)
+    if value != PostFormat.feed.value:
+        phrase = f"{phrase} post"
+    return f"{_indefinite_article(phrase)} {phrase}"
 
 
 def selection_media_types(platform: str, post_format) -> frozenset[str]:

@@ -282,7 +282,7 @@ describe("PlatformConnectionCard — accessibility", () => {
 describe("PlatformConnectionCard — OAuth platforms", () => {
   it("X platform renders Connect X as anchor link with correct href", () => {
     renderCard({ platform: "x", connected: false });
-    const link = screen.getByRole("link", { name: "Connect X (Twitter)" });
+    const link = screen.getByRole("link", { name: "Connect X" });
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute("href", "/api/auth/x?client_id=client-123");
   });
@@ -318,7 +318,7 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
     expect(screen.getByText("Connected")).toBeInTheDocument();
     expect(screen.getByText("My Brand Page")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Disconnect Facebook Page" })
+      screen.getByRole("button", { name: "Disconnect Facebook" })
     ).toBeInTheDocument();
   });
 
@@ -361,11 +361,11 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
       account_identifier: "My Brand Page",
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Disconnect Facebook Page" })
+      screen.getByRole("button", { name: "Disconnect Facebook" })
     );
     const dialog = screen.getByRole("dialog");
     fireEvent.click(
-      dialog.querySelector("button[aria-label='Disconnect Facebook Page']")!
+      dialog.querySelector("button[aria-label='Disconnect Facebook']")!
     );
 
     await waitFor(() => {

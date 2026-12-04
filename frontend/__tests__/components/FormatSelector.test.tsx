@@ -7,7 +7,7 @@ import type { PostFormat } from "@/lib/types";
 const ALL: PostFormat[] = ["feed", "poll", "thread"];
 
 describe("FormatSelector", () => {
-  it("renders a radio for each available format with Feed/Poll/Thread labels", () => {
+  it("renders a radio for each available format with Post/Poll/Thread labels", () => {
     render(
       <FormatSelector
         platform="x"
@@ -17,7 +17,7 @@ describe("FormatSelector", () => {
         onSelect={vi.fn()}
       />
     );
-    expect(screen.getByRole("radio", { name: "Feed" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Post" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Poll" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Thread" })).toBeInTheDocument();
   });
@@ -33,7 +33,7 @@ describe("FormatSelector", () => {
       />
     );
     expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("radio", { name: "Post" })).toHaveAttribute("aria-checked", "false");
   });
 
   it("renders nothing when only one format is available", () => {
@@ -75,7 +75,7 @@ describe("FormatSelector", () => {
         onSelect={onSelect}
       />
     );
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     expect(feed).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(feed);
     expect(onSelect).not.toHaveBeenCalled();
@@ -93,7 +93,7 @@ describe("FormatSelector", () => {
       />
     );
     expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("tabindex", "0");
-    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("radio", { name: "Post" })).toHaveAttribute("tabindex", "-1");
     expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("tabindex", "-1");
   });
 
@@ -107,7 +107,7 @@ describe("FormatSelector", () => {
         onSelect={vi.fn()}
       />
     );
-    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("radio", { name: "Post" })).toHaveAttribute("tabindex", "0");
   });
 
   it("moves focus only with arrow keys, wrapping at ends, without choosing a format", () => {
@@ -121,7 +121,7 @@ describe("FormatSelector", () => {
         onSelect={onSelect}
       />
     );
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     const poll = screen.getByRole("radio", { name: "Poll" });
     const thread = screen.getByRole("radio", { name: "Thread" });
     feed.focus();
@@ -163,7 +163,7 @@ describe("FormatSelector", () => {
         onSelect={onSelect}
       />
     );
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     feed.focus();
     fireEvent.keyDown(feed, { key: "ArrowRight" });
     const poll = screen.getByRole("radio", { name: "Poll" });
@@ -184,7 +184,7 @@ describe("FormatSelector", () => {
       onSelect: vi.fn(),
     };
     const { rerender } = render(<FormatSelector {...props} value="feed" />);
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     feed.focus();
     fireEvent.keyDown(feed, { key: "ArrowRight" });
     fireEvent.keyDown(screen.getByRole("radio", { name: "Poll" }), { key: "ArrowRight" });
@@ -232,7 +232,7 @@ describe("FormatSelector", () => {
         onSelect={onSelect}
       />
     );
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     const poll = screen.getByRole("radio", { name: "Poll" });
     expect(feed).not.toBeDisabled();
     expect(feed).toHaveAttribute("tabindex", "0");
@@ -253,7 +253,7 @@ describe("FormatSelector", () => {
     const onSelect = vi.fn();
     const props = { platform: "x", availableFormats: ALL, locked: false, onSelect };
     const { rerender } = render(<FormatSelector {...props} value="feed" />);
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     feed.focus();
     fireEvent.keyDown(feed, { key: "ArrowRight" });
     const poll = screen.getByRole("radio", { name: "Poll" });
@@ -269,7 +269,7 @@ describe("FormatSelector", () => {
   it("does not choose again when the saved format is activated", () => {
     const onSelect = vi.fn();
     render(<FormatSelector platform="x" value="feed" availableFormats={ALL} locked={false} onSelect={onSelect} />);
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     fireEvent.keyDown(feed, { key: "Enter" });
     fireEvent.click(feed);
     expect(onSelect).not.toHaveBeenCalled();
@@ -288,7 +288,7 @@ describe("FormatSelector", () => {
         <button type="button">Outside</button>
       </>
     );
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     const poll = screen.getByRole("radio", { name: "Poll" });
     feed.focus();
     fireEvent.keyDown(feed, { key: "ArrowRight" });
@@ -307,7 +307,7 @@ describe("FormatSelector", () => {
     rerender(<FormatSelector {...props} availableFormats={["thread", "feed", "poll", "multi_image"]} />);
     expect(screen.getByRole("radio", { name: "Poll" })).toHaveAttribute("tabindex", "0");
     expect(screen.getByRole("radio", { name: "Thread" })).toHaveAttribute("tabindex", "-1");
-    expect(screen.getByRole("radio", { name: "Feed" })).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("radio", { name: "Post" })).toHaveAttribute("tabindex", "-1");
   });
 
   it("gives a radio the tab stop when it is focused by click or programmatically", () => {
@@ -320,7 +320,7 @@ describe("FormatSelector", () => {
         onSelect={vi.fn()}
       />
     );
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     const poll = screen.getByRole("radio", { name: "Poll" });
     const thread = screen.getByRole("radio", { name: "Thread" });
 
@@ -416,7 +416,7 @@ describe("FormatSelector", () => {
     const carousel = screen.getByRole("radio", { name: "Carousel" });
     expect(carousel).toHaveTextContent("Publishing soon");
     expect(carousel).toHaveAccessibleDescription("Publishing soon");
-    const feed = screen.getByRole("radio", { name: "Feed" });
+    const feed = screen.getByRole("radio", { name: "Post" });
     expect(feed).not.toHaveTextContent("Publishing soon");
     expect(feed).not.toHaveAttribute("aria-describedby");
   });

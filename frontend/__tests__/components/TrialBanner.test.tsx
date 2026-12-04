@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 
 // Since story 7-4 the banner no longer opens the Stripe billing portal: the
-// Subscribe call to action is a plain link to the in-app plan picker. The old
+// See plans call to action is a plain link to the in-app plan picker. The old
 // portal tests (createPortal call, "Opening..." state) covered removed behaviour.
 describe("TrialBanner", () => {
   it("renders when status is trial_expired", () => {
@@ -24,7 +24,7 @@ describe("TrialBanner", () => {
     expect(
       screen.getByText("Your trial has ended. Subscribe to continue publishing."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Subscribe" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See plans" })).toBeInTheDocument();
   });
 
   it("does not render when status is trialing", () => {
@@ -49,7 +49,7 @@ describe("TrialBanner", () => {
     vi.mocked(useSubscriptionStatus).mockReturnValue("trial_expired");
     render(<TrialBanner />);
 
-    expect(screen.getByRole("link", { name: "Subscribe" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute(
       "href",
       "/account#choose-plan",
     );

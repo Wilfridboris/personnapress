@@ -52,7 +52,7 @@ from app.services.post_formats import (
     SINGLE_VIDEO_PAIRS,
     VALID_FORMATS_BY_PLATFORM,
     VIDEO_OR_IMAGE_PAIRS,
-    format_display_name,
+    format_phrase,
     is_format_publishable,
     is_single_video_format,
     platform_display_name,
@@ -183,7 +183,7 @@ def plan_platforms(connected: list[str], video: dict, **pairs) -> PlatformPlan:
         chosen = None
         for fmt in candidates:
             if (platform, fmt) not in VIDEO_CONSTRAINTS:
-                reasons.append(f"{label} {format_display_name(fmt)}: video rules are not recorded yet.")
+                reasons.append(f"{format_phrase(platform, fmt)}: video rules are not recorded yet.")
                 continue
             fit = fits_for_meta(video, [(platform, fmt)])
             if not fit:

@@ -207,6 +207,15 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
   });
 });
 
+describe("NewCampaignPage notes names (Epic 34 s14)", () => {
+  it("titles the page and labels the field with notes", () => {
+    render(<NewCampaignPage />, { wrapper });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Write from my notes");
+    expect(screen.getByLabelText("Your notes")).toBe(screen.getByRole("textbox", { name: "Your notes" }));
+    expect(screen.getByText("Your notes", { selector: "label" })).toBeVisible();
+  });
+});
+
 describe("NewCampaignPage mobile UX (Story 22.2)", () => {
   it("lays the page out as a dvh flex column on mobile", () => {
     render(<NewCampaignPage />, { wrapper });
@@ -221,7 +230,7 @@ describe("NewCampaignPage mobile UX (Story 22.2)", () => {
 
   it("uses 16px text on mobile for the textarea and text inputs", () => {
     const { container } = render(<NewCampaignPage />, { wrapper });
-    const textarea = screen.getByRole("textbox", { name: "Brain dump" });
+    const textarea = screen.getByRole("textbox", { name: "Your notes" });
     expect(textarea).toHaveClass("text-sm", "max-md:text-base");
     const inputs = container.querySelectorAll('input[type="text"], input:not([type]), input[type="search"], input[type="url"]');
     expect(inputs.length).toBeGreaterThan(0);
@@ -240,7 +249,7 @@ describe("NewCampaignPage mobile UX (Story 22.2)", () => {
 
   it("keeps the character counter rendered directly under the textarea", () => {
     render(<NewCampaignPage />, { wrapper });
-    const textarea = screen.getByRole("textbox", { name: "Brain dump" });
+    const textarea = screen.getByRole("textbox", { name: "Your notes" });
     fireEvent.change(textarea, { target: { value: "Hello world" } });
     const counter = screen.getByText(/characters$/);
     expect(textarea.nextElementSibling).toBe(counter);

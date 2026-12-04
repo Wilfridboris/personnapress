@@ -126,7 +126,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
         attributes: {
           role: "textbox",
           "aria-multiline": "true",
-          "aria-label": "Edit blog post content",
+          "aria-label": "Edit article content",
           class: cn(
             "prose prose-sm max-w-none",
             "prose-headings:font-display prose-headings:text-ink prose-headings:font-bold",
@@ -301,7 +301,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
         const { default: DOMPurify } = await import("dompurify");
         const sanitized = DOMPurify.sanitize(html, _DOMPURIFY_CONFIG);
         await campaignsApi.patch(campaignId, { blog_html: sanitized });
-        addToast("Blog post saved.", "success");
+        addToast("Article saved.", "success");
         setIsDirty(false);
       } catch (err) {
         addToast(err instanceof Error ? err.message : "Failed to save.", "error");

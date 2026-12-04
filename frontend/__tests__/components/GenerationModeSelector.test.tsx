@@ -12,13 +12,13 @@ describe("GenerationModeSelector", () => {
 
   it("shows blog_full tagline for generate mode by default", () => {
     render(<GenerationModeSelector value="generate" onChange={vi.fn()} />);
-    expect(screen.getByText("Turn rough notes into a full article and social posts")).toBeInTheDocument();
+    expect(screen.getByText("Turn rough notes into a full article and posts")).toBeInTheDocument();
   });
 
   it("shows social_only tagline for generate mode when contentType=social_only", () => {
     render(<GenerationModeSelector value="generate" onChange={vi.fn()} contentType="social_only" />);
     expect(screen.getByText("Turn rough notes into a post for each platform")).toBeInTheDocument();
-    expect(screen.queryByText("Turn rough notes into a full article and social posts")).not.toBeInTheDocument();
+    expect(screen.queryByText("Turn rough notes into a full article and posts")).not.toBeInTheDocument();
   });
 
   it("shows blog_full tagline for assist mode by default", () => {

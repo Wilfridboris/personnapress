@@ -184,10 +184,10 @@ export function PlatformConnectionsClient({ clientId }: Props) {
 
   return (
     <>
-      <PageHeader title="Platform Connections" subtitle={client?.name || undefined} />
+      <PageHeader title="Connections" subtitle={client?.name || undefined} />
 
       {isLoading ? (
-        <SkeletonGroup label="platform connections" className="space-y-4">
+        <SkeletonGroup label="Connections" className="space-y-4">
           {ALL_PLATFORMS.filter((p) => !META_PLATFORMS.has(p)).map((p) => (
             <PlatformConnectionCardSkeleton key={p} />
           ))}
@@ -331,7 +331,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
             )}
           </p>
           <p className="text-xs text-[#555555] mt-0.5">
-            {hasFBIG ? "Connect your Threads account" : "Instagram, Facebook Page, and Threads"}
+            {hasFBIG ? "Connect your Threads account" : "Instagram, Facebook, and Threads"}
           </p>
         </div>
 

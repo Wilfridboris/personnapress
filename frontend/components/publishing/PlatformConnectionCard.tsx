@@ -21,11 +21,11 @@ interface Props {
 const PLATFORM_LABELS: Record<string, string> = {
   wordpress: "WordPress",
   webflow: "Webflow",
-  x: "X (Twitter)",
+  x: "X",
   linkedin: "LinkedIn",
   github_pages: "GitHub Pages",
   instagram: "Instagram",
-  facebook_page: "Facebook Page",
+  facebook_page: "Facebook",
   threads: "Threads",
 };
 

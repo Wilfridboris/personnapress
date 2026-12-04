@@ -50,7 +50,7 @@ async function revealToken() {
     token: "ppd_xyz_secret_value",
   });
   renderCard();
-  const newToken = await screen.findByRole("button", { name: "New Token" });
+  const newToken = await screen.findByRole("button", { name: "New token" });
   newToken.focus();
   fireEvent.click(newToken);
   fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "Staging" } });
@@ -109,8 +109,8 @@ describe("DeliveryTokensCard reveal dialog (Kit 4.4)", () => {
 
   it("describes write tokens as creating hidden articles", async () => {
     renderCard();
-    fireEvent.click(await screen.findByRole("button", { name: "New Token" }));
-    expect(screen.getByRole("dialog")).toHaveAccessibleName("New delivery token");
+    fireEvent.click(await screen.findByRole("button", { name: "New token" }));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("New Blog API token");
     expect(screen.getByLabelText("Token name").id).not.toBe("delivery-token-name");
     expect(screen.getByText(/as hidden articles/)).toBeInTheDocument();
     expect(screen.queryByText(/drafts/)).not.toBeInTheDocument();
@@ -151,7 +151,7 @@ describe("DeliveryTokensCard revoke dialog (Kit 4.4)", () => {
     expect(trigger).toHaveFocus();
   });
 
-  it("returns focus to New Token after the revoked row loses its button", async () => {
+  it("returns focus to New token after the revoked row loses its button", async () => {
     vi.mocked(deliveryTokensApi.list)
       .mockResolvedValueOnce({ items: [activeToken] })
       .mockResolvedValue({ items: [{ ...activeToken, revoked: true }] });
@@ -165,6 +165,6 @@ describe("DeliveryTokensCard revoke dialog (Kit 4.4)", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await screen.findByText("revoked");
     expect(screen.queryByRole("button", { name: "Revoke token Production website" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "New Token" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "New token" })).toHaveFocus();
   });
 });

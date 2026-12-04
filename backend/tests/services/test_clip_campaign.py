@@ -103,6 +103,7 @@ def test_a_new_pair_without_recorded_constraints_is_skipped_with_a_plain_reason(
     plan = cc.plan_platforms(["threads"], FACTS)
     assert plan.selected == []
     assert plan.skipped[0]["platform"] == "threads" and "not recorded" in plan.skipped[0]["reason"]
+    assert plan.skipped[0]["reason"] == "Threads Video: video rules are not recorded yet."
 
 
 def test_plan_selects_one_fitting_format_per_connected_platform(linkedin_has_no_video):

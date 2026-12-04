@@ -28,11 +28,11 @@ export interface ProgressLine {
   done: boolean;
 }
 
-const PLAN_SCHEDULED_COPY = "This plan is already scheduled.";
-const PLAN_NOT_READY_COPY = "This plan is not ready yet.";
+const PLAN_SCHEDULED_COPY = "This week plan is already scheduled.";
+const PLAN_NOT_READY_COPY = "This week plan is not ready yet.";
 const REMOVE_ERROR_COPY = "We could not remove this post. Try again.";
 const RESTORE_ERROR_COPY = "We could not restore this post. Try again.";
-const LOAD_ERROR_COPY = "We could not load your plan. Try again.";
+const LOAD_ERROR_COPY = "We could not load your week plan. Try again.";
 
 /** The copy of a PLAN_NOT_EDITABLE refusal: the server message, or by plan state. */
 function planNotEditableCopy(err: APIError): string {
@@ -302,7 +302,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
     const loadFailed = planQuery.isError || clientQuery.isError;
     const lines = roadmap
       ? buildProgressLines(roadmap, clientQuery.data?.roadmap_config)
-      : [{ label: "Getting your plan ready", done: false }];
+      : [{ label: "Getting your week plan ready", done: false }];
     return (
       <div className="max-w-3xl mx-auto">
         <ReviewHeader />
@@ -333,7 +333,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
         <ReviewHeader />
         <div className="border border-danger px-6 py-5" role="alert">
           <p className="font-body text-sm text-danger font-medium mb-2">
-            We could not write this plan.
+            We could not write this week plan.
           </p>
           {roadmap.error_message && (
             <p className="font-body text-sm text-danger mb-4">{roadmap.error_message}</p>
@@ -358,8 +358,8 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
 
         {campaigns.length === 0 ? (
           <EmptyState
-            title="No posts were written for this plan."
-            action={{ href: "/roadmap/new", children: "Start a new plan" }}
+            title="No posts were written for this week plan."
+            action={{ href: "/roadmap/new", children: "Start a new week plan" }}
           />
         ) : (
           <WeekGrid

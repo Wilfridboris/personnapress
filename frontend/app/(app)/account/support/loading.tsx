@@ -1,9 +1,9 @@
 import { SkeletonGroup, SkeletonHeader, SkeletonText } from "@/components/ui/Skeleton";
 
-// Help & Support: a few paragraphs of text.
+// Help: a few paragraphs of text.
 export default function SupportLoading() {
   return (
-    <SkeletonGroup label="Help & Support">
+    <SkeletonGroup label="Help">
       <SkeletonHeader subtitle={false} />
       <div className="max-w-2xl space-y-6">
         <SkeletonText lines={3} />

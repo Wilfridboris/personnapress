@@ -327,9 +327,9 @@ export function GitHubConnect({ clientId, connection }: Props) {
                     onClick={handleRescan}
                     disabled={detectMutation.isPending}
                     className="px-4 py-1.5 border border-ink bg-transparent text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-                    aria-label="Re-scan repository for framework"
+                    aria-label="Check the repository again for its framework"
                   >
-                    Re-scan
+                    Check again
                   </button>
                   <button
                     onClick={() => settingsMutation.mutate(!directCommitDefault)}
@@ -382,9 +382,9 @@ export function GitHubConnect({ clientId, connection }: Props) {
                     onClick={handleRescan}
                     disabled={detectMutation.isPending}
                     className="px-4 py-2 border border-ink bg-transparent text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-                    aria-label="Re-scan repository"
+                    aria-label="Check the repository again"
                   >
-                    Re-scan
+                    Check again
                   </button>
                 </div>
               </div>
@@ -418,9 +418,9 @@ export function GitHubConnect({ clientId, connection }: Props) {
                     onClick={handleRescan}
                     disabled={detectMutation.isPending}
                     className="px-4 py-2 border border-ink bg-transparent text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-                    aria-label="Re-scan repository"
+                    aria-label="Check the repository again"
                   >
-                    Re-scan
+                    Check again
                   </button>
                 </div>
               </div>

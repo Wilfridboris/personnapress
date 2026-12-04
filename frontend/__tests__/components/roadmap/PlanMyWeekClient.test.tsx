@@ -92,7 +92,7 @@ describe("PlanMyWeekClient Save settings", () => {
   it("saves the mapped config, shows Saved and updates the client query", async () => {
     const queryClient = renderClient();
     await waitForConfigLoaded();
-    fireEvent.click(screen.getByRole("switch", { name: "Blog post" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Article" }));
     const saved = {
       linkedin_count: 2,
       twitter_count: 0,
@@ -113,6 +113,11 @@ describe("PlanMyWeekClient Save settings", () => {
     expect(patchConfig).toHaveBeenCalledWith("client-1", saved);
     expect(queryClient.getQueryData<ClientResponse>(["client", "client-1"])?.roadmap_config).toEqual(saved);
     expect(screen.queryByRole("button", { name: "Save settings" })).not.toBeInTheDocument();
+    // The collapsed panel's text link and its chevron share one name.
+    const settings = screen.getAllByRole("button", { name: "Week plan settings" });
+    expect(settings).toHaveLength(2);
+    fireEvent.click(settings[0]);
+    expect(await screen.findByRole("button", { name: "Save settings" })).toBeInTheDocument();
   });
 
   it("shows the error copy and keeps the panel open when the save fails", async () => {
@@ -125,13 +130,13 @@ describe("PlanMyWeekClient Save settings", () => {
     expect(screen.queryByText("Saved")).not.toBeInTheDocument();
   });
 
-  it("explains the 409 while a plan is generating", async () => {
+  it("explains the 409 while a week plan is generating", async () => {
     renderClient();
     await waitForConfigLoaded();
     patchConfig.mockRejectedValue(new APIError("Busy", "PLAN_GENERATING", 409));
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Settings apply to your next plan. Wait until this one is ready."
+      "Settings apply to your next week plan. Wait until this one is ready."
     );
   });
 
@@ -170,7 +175,7 @@ describe("PlanMyWeekClient Save settings", () => {
   it("shows the Plan My Week limit as an act alert with a See plans action", async () => {
     quota.roadmapsUsed = 5;
     renderClient();
-    const message = await screen.findByText(/You have used all your Plan My Week plans/);
+    const message = await screen.findByText(/You have used all your week plans/);
     // Present on load, not the result of an action: not announced as an alert.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(message.closest(".bg-highlighter")).not.toBeNull();
@@ -236,7 +241,7 @@ describe("PlanMyWeekClient Save settings", () => {
     renderClient();
     await waitForConfigLoaded();
     expect(screen.getByRole("switch", { name: "LinkedIn" }).className).toContain("min-h-[44px]");
-    const chevron = screen.getByRole("button", { name: "Plan settings" });
+    const chevron = screen.getByRole("button", { name: "Week plan settings" });
     expect(chevron).toHaveAttribute("aria-expanded", "true");
     const panel = document.getElementById(chevron.getAttribute("aria-controls")!);
     expect(panel).not.toBeNull();
@@ -255,7 +260,7 @@ describe("PlanMyWeekClient Save settings", () => {
     stored.config = { ...stored.config, twitter_count: 3 };
     renderClient();
     await waitForConfigLoaded();
-    const x = screen.getByRole("switch", { name: "X / Twitter" });
+    const x = screen.getByRole("switch", { name: "X" });
     expect(x).toHaveAttribute("aria-checked", "false");
     expect(x).toBeDisabled();
     expect(screen.queryByRole("button", { name: "More X posts" })).not.toBeInTheDocument();
@@ -330,7 +335,7 @@ describe("PlanMyWeekClient Save settings", () => {
     expect(createRoadmap.mock.calls[1][0]).toMatchObject({ client_id: "client-1", linkedin_count: 2 });
   });
 
-  it("sends the browser zone when it creates a plan", async () => {
+  it("sends the browser zone when it creates a week plan", async () => {
     createRoadmap.mockResolvedValue({ roadmap_id: "roadmap-1", job_id: "roadmap-1" });
     renderClient();
     await waitForConfigLoaded();

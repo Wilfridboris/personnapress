@@ -21,7 +21,7 @@ export function TrialBanner() {
         href={CHOOSE_PLAN_HREF}
         className="shrink-0 border border-white px-4 py-1.5 text-sm font-medium transition-colors hover:bg-white hover:text-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#111111]"
       >
-        Subscribe
+        See plans
       </Link>
     </section>
   );

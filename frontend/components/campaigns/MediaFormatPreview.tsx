@@ -207,7 +207,7 @@ export function MediaFormatPreview({
           <p className="flex items-start gap-1.5 text-sm text-graphite text-pretty">
             <Info className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
             {limits?.text_note ||
-              `${platformLabel} Stories show no caption. Only the image or video is published.`}
+              `${platformLabel} Stories show no post text. Only the image or video is published.`}
           </p>
         )}
       </div>
@@ -238,16 +238,16 @@ export function MediaFormatPreview({
                 )}
                 <figcaption className="border-t border-border p-3">
                   <CaptionBlock
-                    label="Image description (alt text)"
+                    label="Alt text"
                     text={image.text}
-                    empty="No image description. None is sent to Instagram with this image."
+                    empty="No alt text. None is sent to Instagram with this image."
                   />
                 </figcaption>
               </figure>
             );
           }}
         />
-        <CaptionBlock label="Caption" text={content.caption} empty="No caption." />
+        <CaptionBlock label="Post text" text={content.caption} empty="No post text." />
       </div>
     );
   } else if (platform === "x") {

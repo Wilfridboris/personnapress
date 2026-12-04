@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/Button";
 
 const BLOG_FULL_MESSAGES = [
   "Analyzing your voice profile...",
-  "Drafting blog post...",
+  "Drafting the article...",
   "Checking voice fidelity...",
   "Generating featured image...",
   "Done.",
@@ -18,7 +18,7 @@ const BLOG_FULL_MESSAGES = [
 
 const SOCIAL_ONLY_MESSAGES = [
   "Analyzing your voice profile...",
-  "Generating your social posts...",
+  "Writing your posts...",
   "Done.",
 ];
 

@@ -16,7 +16,7 @@ const MODES: ModeOption[] = [
     value: "generate",
     label: "Generate from my notes",
     taglines: {
-      blog_full: "Turn rough notes into a full article and social posts",
+      blog_full: "Turn rough notes into a full article and posts",
       social_only: "Turn rough notes into a post for each platform",
     },
   },

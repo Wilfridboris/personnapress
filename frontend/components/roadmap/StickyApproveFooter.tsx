@@ -13,10 +13,10 @@ import { formatClockTime, formatDayLabel, isSchedulable, postTime } from "./plan
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 const APPROVE_ERROR_COPY: Record<string, string> = {
-  ALREADY_APPROVED: "This plan is already scheduled.",
-  ROADMAP_NOT_READY: "This plan is not ready yet.",
+  ALREADY_APPROVED: "This week plan is already scheduled.",
+  ROADMAP_NOT_READY: "This week plan is not ready yet.",
 };
-const APPROVE_FALLBACK_ERROR = "We could not schedule this plan. Try again.";
+const APPROVE_FALLBACK_ERROR = "We could not schedule this week plan. Try again.";
 
 interface StickyApproveFooterProps {
   roadmapId: string;

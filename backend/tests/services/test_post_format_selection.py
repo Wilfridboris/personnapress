@@ -738,3 +738,52 @@ async def test_set_post_format_route_unconnected_platform_404():
 
     assert exc.value.status_code == 404
     sp.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Glossary (Epic 34 s14): the feed format is named "Post" and sentences built
+# from the display name read naturally ("An X post", never "X Post post").
+# ---------------------------------------------------------------------------
+
+def test_feed_format_display_name_is_post():
+    from app.services.post_formats import FORMAT_DISPLAY_NAMES, format_display_name
+
+    assert FORMAT_DISPLAY_NAMES[PostFormat.feed.value] == "Post"
+    assert format_display_name("feed") == "Post"
+    assert "Feed" not in FORMAT_DISPLAY_NAMES.values()
+
+
+def test_feed_sentences_read_naturally():
+    from app.services.post_formats import (
+        format_not_publishable_message,
+        format_phrase,
+        media_post_subject,
+    )
+    from app.services.pre_publish_validation import not_drafted_message
+
+    assert format_phrase("x", "feed") == "X post"
+    assert format_phrase("instagram", PostFormat.carousel) == "Instagram Carousel"
+    assert media_post_subject("x", "feed") == "An X post"
+    assert media_post_subject("linkedin", "feed") == "A LinkedIn post"
+    assert media_post_subject("linkedin", "video") == "A LinkedIn Video post"
+    assert format_not_publishable_message("threads", "feed") == "Threads post publishing is not available yet."
+    assert not_drafted_message("x", "feed") == "The X post is not drafted yet. Draft it, then publish."
+    for message in (media_post_subject("x", "feed"), not_drafted_message("facebook_page", "feed")):
+        assert "Post post" not in message
+        assert "Feed" not in message
+
+
+def test_instagram_subjects_and_video_subject_read_naturally():
+    from app.services.post_formats import _indefinite_article, format_phrase, media_post_subject
+    from app.services.pre_publish_validation import _video_subject
+
+    assert media_post_subject("instagram", "feed") == "An Instagram post"
+    assert media_post_subject("instagram", PostFormat.feed) == "An Instagram post"
+    assert format_phrase("instagram", "reel") == "Instagram Reel"
+    assert format_phrase("instagram", PostFormat.feed) == "Instagram post"
+    assert _video_subject("instagram", "reel") == "this Instagram Reel"
+    assert _video_subject("x", "video") == "this X Video"
+    assert _video_subject("x", "feed") == "this X post"
+    assert _indefinite_article("") == "A"
+    assert _indefinite_article("Threads post") == "A"
+    assert _indefinite_article("X post") == "An"

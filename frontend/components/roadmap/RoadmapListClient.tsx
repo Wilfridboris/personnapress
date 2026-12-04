@@ -19,7 +19,7 @@ function getActionHref(item: RoadmapListItem): string {
 }
 
 function getActionLabel(item: RoadmapListItem): string {
-  if (item.status === "approved") return "View plan";
+  if (item.status === "approved") return "View week plan";
   if (item.status === "failed") return "Try again";
   return "Review";
 }
@@ -66,7 +66,7 @@ export function RoadmapListClient() {
       )}
 
       {isError && (
-        <p className="font-body text-sm text-danger" role="alert">We could not load your plans. Try again.</p>
+        <p className="font-body text-sm text-danger" role="alert">We could not load your week plans. Try again.</p>
       )}
 
       {activeClientId && isLoading && (

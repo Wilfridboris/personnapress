@@ -232,7 +232,7 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
                   href={upgradeHref}
                   className={`${BUTTON} mt-6 bg-ink text-paper hover:bg-paper hover:text-ink`}
                 >
-                  Choose a plan
+                  See plans
                   <ArrowRight className="size-4" aria-hidden="true" />
                 </Link>
               )}

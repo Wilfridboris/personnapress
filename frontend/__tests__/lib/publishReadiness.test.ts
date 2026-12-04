@@ -32,7 +32,7 @@ function leg(overrides: Partial<CampaignPostFormatState>): CampaignPostFormatSta
   };
 }
 
-describe("platformReadiness: non-Feed legs use the leg verdict", () => {
+describe("platformReadiness: non-Post legs use the leg verdict", () => {
   it("an Instagram Reel with its video is ready without a featured image", () => {
     const reel = leg({ post_format: "reel", publish_ready: true, validation: { valid: true, messages: [] } });
     expect(platformReadiness("instagram", reel, campaign())).toEqual({ ready: true, reason: null });
@@ -62,7 +62,7 @@ describe("platformReadiness: non-Feed legs use the leg verdict", () => {
     expect(platformReadiness("x", poll, campaign()).reason).toBe(NOT_READY_FALLBACK);
   });
 
-  it("a non-Feed leg with no verdict yet is ready (the backend has nothing to refuse)", () => {
+  it("a non-Post leg with no verdict yet is ready (the backend has nothing to refuse)", () => {
     const video = leg({ platform: "linkedin", post_format: "video" });
     expect(platformReadiness("linkedin", video, campaign()).ready).toBe(true);
   });
@@ -73,7 +73,7 @@ describe("platformReadiness: non-Feed legs use the leg verdict", () => {
   });
 });
 
-describe("platformReadiness: Feed fallback per platform", () => {
+describe("platformReadiness: Post format fallback per platform", () => {
   const feedLeg = (platform: string) => leg({ platform, post_format: "feed" });
 
   it.each([undefined, null, "feed"] as const)("uses the fallback for leg %s", (kind) => {
@@ -91,20 +91,20 @@ describe("platformReadiness: Feed fallback per platform", () => {
     expect(platformReadiness("linkedin", feedLeg("linkedin"), campaign({ linkedin_post: "Hi" })).ready).toBe(true);
   });
 
-  it("Instagram Feed with no image needs a featured image", () => {
+  it("an Instagram post with no image needs a featured image", () => {
     expect(platformReadiness("instagram", feedLeg("instagram"), campaign({ instagram_caption: "Cap" }))).toEqual({
       ready: false,
       reason: "Needs a featured image",
     });
   });
 
-  it("Instagram Feed with an image needs a caption or LinkedIn text", () => {
-    expect(platformReadiness("instagram", undefined, campaign({ image_url: "i.png" })).reason).toBe("Needs a caption");
+  it("an Instagram post with an image needs post text or LinkedIn text", () => {
+    expect(platformReadiness("instagram", undefined, campaign({ image_url: "i.png" })).reason).toBe("Needs post text");
     expect(platformReadiness("instagram", undefined, campaign({ image_url: "i.png", linkedin_post: "Li" })).ready).toBe(true);
     expect(platformReadiness("instagram", undefined, campaign({ image_url: "i.png", instagram_caption: "Ig" })).ready).toBe(true);
   });
 
-  it("Instagram mirrors the backend when the caption is only whitespace", () => {
+  it("Instagram mirrors the backend when the post text is only whitespace", () => {
     // `instagram_caption or linkedin_post` picks the whitespace caption, which strips to empty.
     expect(
       platformReadiness("instagram", undefined, campaign({ image_url: "i.png", instagram_caption: "  ", linkedin_post: "Li" })).ready,
@@ -131,8 +131,8 @@ describe("platformReadiness: Feed fallback per platform", () => {
 describe("labels and links", () => {
   it("names the destination with its format", () => {
     expect(destinationLabel("instagram", leg({ post_format: "reel" }))).toBe("Instagram Reel");
-    expect(destinationLabel("linkedin", undefined)).toBe("LinkedIn Feed");
-    expect(destinationLabel("headless", undefined)).toBe("Headless Blog");
+    expect(destinationLabel("linkedin", undefined)).toBe("LinkedIn Post");
+    expect(destinationLabel("headless", undefined)).toBe("Blog");
   });
 
   it("links each platform to its post section", () => {
@@ -160,7 +160,7 @@ describe("review fixes", () => {
     });
   });
 
-  it("keeps Feed text at the limit ready", () => {
+  it("keeps Post format text at the limit ready", () => {
     expect(platformReadiness("x", null, campaign({ x_post: "a".repeat(280) })).ready).toBe(true);
   });
 
@@ -169,7 +169,7 @@ describe("review fixes", () => {
     expect(platformReadiness("instagram", reel, campaign()).reason).toBe(NOT_READY_FALLBACK);
   });
 
-  it("labels an unknown format with its raw name, never Feed", () => {
+  it("labels an unknown format with its raw name, never Post", () => {
     const unknown = leg({ platform: "linkedin", post_format: "newsletter" as CampaignPostFormatState["post_format"] });
     expect(destinationLabel("linkedin", unknown)).toBe("LinkedIn newsletter");
   });

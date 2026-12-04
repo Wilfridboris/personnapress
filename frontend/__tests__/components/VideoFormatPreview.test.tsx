@@ -67,7 +67,7 @@ describe("VideoFormatPreview (Story 29.11)", () => {
     } as never);
   });
 
-  it("plays an Instagram Reel in a 9:16 frame with the caption beneath and the Feed choice", () => {
+  it("plays an Instagram Reel in a 9:16 frame with the post text beneath and the Feed choice", () => {
     renderPreview("instagram", "Instagram", leg());
     const region = screen.getByRole("region", { name: "Instagram Reel preview" });
     const player = screen.getByLabelText("Instagram Reel video: v1.mp4") as HTMLVideoElement;
@@ -91,24 +91,24 @@ describe("VideoFormatPreview (Story 29.11)", () => {
   it("says a Reel not shared to Feed shows in the Reels tab only", () => {
     renderPreview("instagram", "Instagram", leg({ content: { caption: "", share_to_feed: false } }));
     expect(screen.getByText("Shown in the Reels tab only, not the Instagram Feed.")).toBeInTheDocument();
-    expect(screen.getByText("No caption.")).toBeInTheDocument();
+    expect(screen.getByText("No post text.")).toBeInTheDocument();
   });
 
-  it("calls a Facebook Reel's text the description and offers no Feed choice", () => {
+  it("calls a Facebook Reel's text the post text and offers no Feed choice", () => {
     renderPreview("facebook_page", "Facebook", leg({ platform: "facebook_page" }));
-    expect(screen.getByText("Description")).toBeInTheDocument();
+    expect(screen.getByText("Post text")).toBeInTheDocument();
     expect(screen.queryByText(/Instagram Feed/)).toBeNull();
   });
 
-  it("shows a video Story with the no-caption note only when standing alone", () => {
+  it("shows a video Story with the no-post-text note only when standing alone", () => {
     const story = leg({ post_format: "story", content: { caption: "", slides: [] }, media_limits: null });
     const { unmount } = renderPreview("facebook_page", "Facebook", story, "full");
     expect(screen.getByLabelText("Facebook Story video: v1.mp4").closest("[data-preview-frame='vertical']")).not.toBeNull();
-    expect(screen.getByText("Facebook Stories show no caption. Only the video is published.")).toBeInTheDocument();
-    expect(screen.queryByText("Caption")).toBeNull();
+    expect(screen.getByText("Facebook Stories show no post text. Only the video is published.")).toBeInTheDocument();
+    expect(screen.queryByText("Post text")).toBeNull();
     unmount();
     renderPreview("facebook_page", "Facebook", story, "summary");
-    expect(screen.queryByText(/show no caption/)).toBeNull();
+    expect(screen.queryByText(/show no post text/)).toBeNull();
   });
 
   it("frames an X video to its own shape with the post text above", () => {

@@ -87,11 +87,11 @@ describe("ClippingUsage", () => {
     expect(screen.getByText(/2 recordings, 2 hours transcribed/)).toBeInTheDocument();
     expect(screen.getByText("Deleted Clients")).toBeInTheDocument();
     // Comfortable usage on a paid plan: no upgrade push.
-    expect(screen.queryByRole("link", { name: "Choose a plan" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
     expect(document.body.textContent).not.toMatch(BANNED);
   });
 
-  it("says when an allowance is nearly or fully used and links to choose a plan", async () => {
+  it("says when an allowance is nearly or fully used and links to See plans", async () => {
     const near = usage({
       transcription: { limit_seconds: 36000, used_seconds: 27000, reserved_seconds: 2000, remaining_seconds: 7000 },
       suggestions: { limit_runs: 20, used_runs: 20, remaining_runs: 0 },
@@ -102,7 +102,7 @@ describe("ClippingUsage", () => {
     expect(screen.getByText("Includes 34 minutes held for transcriptions still running.")).toBeInTheDocument();
     expect(container.querySelector('[data-state="near"]')).not.toBeNull();
     expect(container.querySelector('[data-state="at"]')).not.toBeNull();
-    const link = screen.getByRole("link", { name: "Choose a plan" });
+    const link = screen.getByRole("link", { name: "See plans" });
     expect(link).toHaveAttribute("href", "/account#choose-plan");
     expect(link.className).toContain("min-h-11");
   });
@@ -118,7 +118,7 @@ describe("ClippingUsage", () => {
     render(<ClippingUsage api={fake(lapsed)} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Your subscription is not active");
     expect(screen.queryByRole("meter")).toBeNull();
-    expect(screen.getByRole("link", { name: "Choose a plan" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See plans" })).toBeInTheDocument();
   });
 
   it("shows unlimited allowances without a meter", async () => {

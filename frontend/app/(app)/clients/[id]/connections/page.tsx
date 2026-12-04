@@ -6,7 +6,7 @@ import { PlatformConnectionsClient } from "@/components/publishing/PlatformConne
 type Props = { params: Promise<{ id: string }> };
 
 export const metadata: Metadata = {
-  title: "Platform Connections",
+  title: "Connections",
   robots: { index: false },
 };
 

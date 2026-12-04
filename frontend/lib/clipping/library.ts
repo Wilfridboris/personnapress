@@ -81,7 +81,7 @@ const EMPTY_COUNTS: RecordingClipCounts = { suggested: 0, accepted: 0, exported:
 
 /**
  * "4 clips (3 suggested, 1 accepted). 1 exported, 1 in a Campaign.", or "No clips yet".
- * Suggested and accepted split the clips; exported and in a Campaign are facts
+ * Suggested and kept split the clips; exported and in a Campaign are facts
  * about some of those clips, so they are not added to the total.
  */
 export function clipCountsLine(counts: RecordingClipCounts | null | undefined): string {
@@ -90,7 +90,7 @@ export function clipCountsLine(counts: RecordingClipCounts | null | undefined): 
   if (!total) return "No clips yet";
   const split: string[] = [];
   if (c.suggested) split.push(`${c.suggested} suggested`);
-  if (c.accepted) split.push(`${c.accepted} accepted`);
+  if (c.accepted) split.push(`${c.accepted} kept`);
   const facts: string[] = [];
   if (c.exported) facts.push(`${c.exported} exported`);
   if (c.in_campaign) facts.push(`${c.in_campaign} in ${c.in_campaign === 1 ? "a Campaign" : "Campaigns"}`);

@@ -101,6 +101,12 @@ function renderEditors(overrides?: Partial<React.ComponentProps<typeof SocialPos
   );
 }
 
+
+/** The X post editor section, or null when it is not shown. */
+function xSection(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-social-section="x"]');
+}
+
 describe("SocialPostEditors", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -175,7 +181,7 @@ describe("SocialPostEditors", () => {
 
   it("Save button is visible but disabled when not dirty", () => {
     renderEditors();
-    const btn = screen.getByRole("button", { name: /save social posts/i });
+    const btn = screen.getByRole("button", { name: /save posts/i });
     expect(btn).toBeInTheDocument();
     expect(btn).toBeDisabled();
   });
@@ -184,7 +190,7 @@ describe("SocialPostEditors", () => {
     renderEditors();
     const textarea = screen.getByLabelText("X post content");
     fireEvent.change(textarea, { target: { value: "new content" } });
-    expect(screen.getByRole("button", { name: /save social posts/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /save posts/i })).toBeEnabled();
   });
 
   it("Save calls campaignsApi.patch with all five fields", async () => {
@@ -194,7 +200,7 @@ describe("SocialPostEditors", () => {
     const xTextarea = screen.getByLabelText("X post content");
     fireEvent.change(xTextarea, { target: { value: "updated x" } });
 
-    fireEvent.click(screen.getByRole("button", { name: /save social posts/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
       expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", {
@@ -212,10 +218,10 @@ describe("SocialPostEditors", () => {
 
     renderEditors();
     fireEvent.change(screen.getByLabelText("X post content"), { target: { value: "x" } });
-    fireEvent.click(screen.getByRole("button", { name: /save social posts/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
-      expect(mockAddToast).toHaveBeenCalledWith("Social posts saved.", "success");
+      expect(mockAddToast).toHaveBeenCalledWith("Posts saved.", "success");
     });
   });
 
@@ -224,10 +230,10 @@ describe("SocialPostEditors", () => {
 
     renderEditors();
     fireEvent.change(screen.getByLabelText("X post content"), { target: { value: "x" } });
-    fireEvent.click(screen.getByRole("button", { name: /save social posts/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
-      expect(mockAddToast).toHaveBeenCalledWith("Failed to save social posts.", "error");
+      expect(mockAddToast).toHaveBeenCalledWith("Failed to save posts.", "error");
     });
   });
 
@@ -289,38 +295,40 @@ describe("SocialPostEditors", () => {
 
   it("shows Instagram section when instagram connected", () => {
     renderEditors({ metaContext: { instagram: true } });
-    expect(screen.getByLabelText("Instagram caption content")).toBeInTheDocument();
+    expect(screen.getByLabelText("Instagram post content")).toBeInTheDocument();
   });
 
   it("hides Instagram section when instagram not connected", () => {
     renderEditors({ metaContext: { instagram: false } });
-    expect(screen.queryByLabelText("Instagram caption content")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Instagram post content")).not.toBeInTheDocument();
   });
 
   it("hides Instagram section when metaContext is undefined", () => {
     renderEditors({ metaContext: undefined });
-    expect(screen.queryByLabelText("Instagram caption content")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Instagram post content")).not.toBeInTheDocument();
   });
 
-  it("shows Instagram section with empty textarea when caption is null but instagram connected", () => {
+  it("shows Instagram section with empty textarea when the post text is null but instagram connected", () => {
     renderEditors({
       metaContext: { instagram: true },
       initialInstagramCaption: null,
       imageUrl: "https://cdn.example.com/img.png",
     });
-    const textarea = screen.getByLabelText("Instagram caption content");
+    const textarea = screen.getByLabelText("Instagram post content");
     expect(textarea).toBeInTheDocument();
     expect(textarea).toHaveValue("");
   });
 
-  it("shows the Instagram Feed warning when the Campaign has no featured image", async () => {
+  it("shows the Instagram post warning when the Campaign has no featured image", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
       posts: [
         { platform: "instagram", post_format: "feed", available_formats: ["feed"], locked: false, media_refs: [] },
       ],
     } as never);
     renderEditors({ hasFeaturedImage: false, metaContext: { instagram: true } });
-    expect(await screen.findByText(/needs a featured image/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText("An Instagram post needs a featured image. Add one, or pick another format."),
+    ).toBeInTheDocument();
   });
 
   it("does not warn when the Campaign has a featured image but no preview imageUrl (review item 11)", async () => {
@@ -394,7 +402,7 @@ describe("SocialPostEditors", () => {
     expect(screen.queryByLabelText("Also posts to Threads")).not.toBeInTheDocument();
   });
 
-  it("save includes all five fields after editing instagram caption", async () => {
+  it("save includes all five fields after editing the Instagram post text", async () => {
     vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
     renderEditors({
@@ -403,9 +411,9 @@ describe("SocialPostEditors", () => {
       metaContext: { instagram: true },
     });
 
-    const igTextarea = screen.getByLabelText("Instagram caption content");
+    const igTextarea = screen.getByLabelText("Instagram post content");
     fireEvent.change(igTextarea, { target: { value: "ig caption updated" } });
-    fireEvent.click(screen.getByRole("button", { name: /save social posts/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
       expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", {
@@ -489,7 +497,7 @@ describe("SocialPostEditors", () => {
     expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
   });
 
-  it("keeps the X textarea and renders the selector when X format is feed", async () => {
+  it("keeps the X textarea and renders the selector when the X format is Post", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
     renderEditors();
 
@@ -524,7 +532,7 @@ describe("SocialPostEditors", () => {
 
   // F23: switching the X format away from feed clears the stale local feed draft
   // so it can never be re-patched to the legacy x_post column on approve.
-  it("clears the local X feed draft when the format switches to thread", async () => {
+  it("clears the local X post draft when the format switches to thread", async () => {
     vi.mocked(campaignsApi.getPostFormats)
       .mockResolvedValueOnce(xFormatState("feed") as never)
       .mockResolvedValue(xFormatState("thread") as never);
@@ -648,14 +656,15 @@ describe("SocialPostEditors", () => {
     renderEditors({ readOnly: true, showXSection: false, initialXPost: "" });
 
     expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
-    expect(screen.getByText("X (Twitter)")).toBeInTheDocument();
+    expect(within(xSection()!).getByText("X", { selector: "label" })).toBeInTheDocument();
   });
 
-  it("shows an empty Feed X section while editable so its format can change (review item 8)", async () => {
+  it("shows an empty X post section while editable so its format can change (review item 8)", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
     renderEditors({ readOnly: false, showXSection: false, initialXPost: "" });
 
-    expect(await screen.findByText("X (Twitter)")).toBeInTheDocument();
+    await waitFor(() => expect(xSection()).not.toBeNull());
+    expect(within(xSection()!).getByText("X", { selector: "label" })).toBeInTheDocument();
     expect(screen.getByLabelText("X post content")).toHaveValue("");
   });
 
@@ -668,13 +677,13 @@ describe("SocialPostEditors", () => {
     expect(await screen.findByLabelText("LinkedIn post content")).toHaveValue("");
   });
 
-  it("keeps the X section hidden in read-only when showXSection is false and the leg is feed", async () => {
+  it("keeps the X section hidden in read-only when showXSection is false and the leg is a post", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
     renderEditors({ readOnly: true, showXSection: false, initialXPost: "" });
 
     // Allow the query to resolve, then confirm the section stays hidden.
     await waitFor(() => {
-      expect(screen.queryByText("X (Twitter)")).not.toBeInTheDocument();
+      expect(xSection()).toBeNull();
     });
     expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
   });
@@ -805,17 +814,19 @@ describe("SocialPostEditors", () => {
       expect(within(li).getByRole("radio", { name: "Multi-image" })).not.toHaveAttribute("aria-disabled");
     });
 
-    it("hides the Instagram Feed image notice until the format is known", async () => {
+    it("hides the Instagram post image notice until the format is known", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockReturnValueOnce(new Promise(() => {}) as never);
       renderEditors({ metaContext: { instagram: true }, hasFeaturedImage: false });
-      expect(screen.getByLabelText("Instagram caption content")).toBeInTheDocument();
-      expect(screen.queryByText(/An Instagram Feed post needs a featured image/)).toBeNull();
+      expect(screen.getByLabelText("Instagram post content")).toBeInTheDocument();
+      expect(screen.queryByText("An Instagram post needs a featured image. Add one, or pick another format.")).toBeNull();
     });
 
-    it("still shows the Instagram Feed image notice when the formats request fails", async () => {
+    it("still shows the Instagram post image notice when the formats request fails", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockRejectedValueOnce(new Error("boom"));
       renderEditors({ metaContext: { instagram: true }, hasFeaturedImage: false });
-      expect(await screen.findByText(/An Instagram Feed post needs a featured image/)).toBeInTheDocument();
+      expect(
+        await screen.findByText("An Instagram post needs a featured image. Add one, or pick another format."),
+      ).toBeInTheDocument();
     });
 
     it("selecting Carousel calls the format endpoint for Instagram", async () => {
@@ -830,7 +841,7 @@ describe("SocialPostEditors", () => {
       );
     });
 
-    it("replaces the caption textareas with the manager for media formats", async () => {
+    it("replaces the post text textareas with the manager for media formats", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(
         mediaStates({ instagram: "carousel", linkedin: "multi_image", x: "multi_image" }) as never
       );
@@ -843,7 +854,7 @@ describe("SocialPostEditors", () => {
       expect(screen.getByTestId("media-preview-instagram")).toHaveTextContent("summary");
       expect(screen.getByTestId("media-preview-linkedin")).toBeInTheDocument();
       expect(screen.getByTestId("media-preview-x")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Instagram caption content")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Instagram post content")).not.toBeInTheDocument();
       expect(screen.queryByLabelText("LinkedIn post content")).not.toBeInTheDocument();
       expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
       // A media format is never drafted by the thread/poll job.
@@ -878,7 +889,7 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByTestId("media-manager-x")).toBeInTheDocument();
     });
 
-    it("saves dirty feed edits before switching a platform into a media format", async () => {
+    it("saves dirty post edits before switching a platform into a media format", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
       vi.mocked(campaignsApi.patch).mockResolvedValueOnce({} as never);
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
@@ -911,7 +922,7 @@ describe("SocialPostEditors", () => {
       expect(preview).toHaveTextContent("summary");
       expect(preview.compareDocumentPosition(screen.getByTestId("leg-video-instagram")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(preview.closest("[data-social-section='instagram']")).not.toBeNull();
-      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+      expect(screen.queryByLabelText("Instagram post content")).toBeNull();
       expect(screen.queryByTestId("media-manager-instagram")).toBeNull();
       unmount();
 
@@ -919,7 +930,7 @@ describe("SocialPostEditors", () => {
       // Story 29.11: read-only, the playable preview stands alone with every check.
       expect(await screen.findByTestId("video-preview-instagram")).toHaveTextContent("full");
       expect(screen.queryByTestId("leg-video-instagram")).toBeNull();
-      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+      expect(screen.queryByLabelText("Instagram post content")).toBeNull();
     });
 
     it("renders the leg video picker for an X Video post with post text and no Feed choice (Story 29.8)", async () => {
@@ -967,10 +978,10 @@ describe("SocialPostEditors", () => {
       expect(section.closest("[data-social-section='instagram']")).not.toBeNull();
       expect(screen.getByRole("radio", { name: "Image" })).toBeChecked();
       expect(screen.getByTestId("media-manager-instagram")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Instagram caption content")).toBeNull();
+      expect(screen.queryByLabelText("Instagram post content")).toBeNull();
     });
 
-    it("saves dirty feed edits before switching Instagram into a Reel", async () => {
+    it("saves dirty post edits before switching Instagram into a Reel", async () => {
       const states = mediaStates();
       states.posts[0].available_formats = ["feed", "carousel", "reel"];
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(states as never);
@@ -978,7 +989,7 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
       renderEditors({ metaContext: { instagram: true }, initialInstagramCaption: "old" });
 
-      fireEvent.change(await screen.findByLabelText("Instagram caption content"), {
+      fireEvent.change(await screen.findByLabelText("Instagram post content"), {
         target: { value: "latest caption" },
       });
       const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
@@ -994,19 +1005,19 @@ describe("SocialPostEditors", () => {
       expect(patchOrder).toBeLessThan(switchOrder);
     });
 
-    it("does not switch format when saving the feed edits fails", async () => {
+    it("does not switch format when saving the post edits fails", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
       vi.mocked(campaignsApi.patch).mockRejectedValueOnce(new Error("nope"));
       renderEditors({ metaContext: { instagram: true } });
 
-      fireEvent.change(await screen.findByLabelText("Instagram caption content"), {
+      fireEvent.change(await screen.findByLabelText("Instagram post content"), {
         target: { value: "edited" },
       });
       const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
       fireEvent.click(within(ig).getByRole("radio", { name: "Carousel" }));
 
       await waitFor(() =>
-        expect(mockAddToast).toHaveBeenCalledWith("Failed to save social posts.", "error")
+        expect(mockAddToast).toHaveBeenCalledWith("Failed to save posts.", "error")
       );
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
     });
@@ -1073,7 +1084,7 @@ describe("SocialPostEditors", () => {
     });
 
     // Story 29.6: the Facebook Reel uses the leg video picker, without a Feed choice.
-    it("offers Reel for Facebook and saves dirty feed edits before switching into it", async () => {
+    it("offers Reel for Facebook and saves dirty post edits before switching into it", async () => {
       const states = facebookStates();
       states.posts[0].available_formats = ["feed", "story", "reel"];
       states.posts[0].publishable_formats = ["feed", "story", "reel"];

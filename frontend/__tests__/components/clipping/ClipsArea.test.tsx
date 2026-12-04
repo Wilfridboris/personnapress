@@ -49,7 +49,7 @@ vi.mock("@/components/clipping/TranscriptView", () => ({
   TranscriptView: () => <p>read-only transcript</p>,
 }));
 let opened: ((result: unknown, file: File) => void) | null = null;
-// Out of clipping time, the real control shows "Choose a plan" before a
+// Out of clipping time, the real control shows "See plans" before a
 // disabled file input; the mock does the same when this is false.
 let mockFileInputEnabled = true;
 vi.mock("@/components/clipping/OpenRecording", () => ({
@@ -58,7 +58,7 @@ vi.mock("@/components/clipping/OpenRecording", () => ({
     return (
       <>
         <p>open recording</p>
-        <a href="/account#choose-plan">Choose a plan</a>
+        <a href="/account#choose-plan">See plans</a>
         <input type="file" aria-label="Choose a video file" disabled={!mockFileInputEnabled} />
       </>
     );
@@ -182,10 +182,10 @@ describe("library words", () => {
 
   it("counts clips by status and formats lengths", () => {
     expect(clipCountsLine({ suggested: 3, accepted: 1, exported: 1, in_campaign: 1 })).toBe(
-      "4 clips (3 suggested, 1 accepted). 1 exported, 1 in a Campaign.",
+      "4 clips (3 suggested, 1 kept). 1 exported, 1 in a Campaign.",
     );
     expect(clipCountsLine({ suggested: 0, accepted: 2, exported: 2, in_campaign: 2 })).toBe(
-      "2 clips (2 accepted). 2 exported, 2 in Campaigns.",
+      "2 clips (2 kept). 2 exported, 2 in Campaigns.",
     );
     expect(clipCountsLine({ suggested: 1, accepted: 0, exported: 0, in_campaign: 0 })).toBe("1 clip (1 suggested).");
     expect(clipCountsLine(null)).toBe("No clips yet");
@@ -215,7 +215,7 @@ describe("ClipsLibrary", () => {
     expect(screen.getByText("Loading recordings.")).toBeTruthy();
     const item = await screen.findByRole("listitem", { name: /Episode 12 pricing/ });
     expect(within(item).getByText("Transcribed")).toBeTruthy();
-    expect(within(item).getByText("4 clips (3 suggested, 1 accepted). 1 exported, 1 in a Campaign.")).toBeTruthy();
+    expect(within(item).getByText("4 clips (3 suggested, 1 kept). 1 exported, 1 in a Campaign.")).toBeTruthy();
     expect(within(item).getByText(/1:05:09 · Added 30 November 2026/)).toBeTruthy();
     expect(within(item).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/clients/c1/clips/r1");
     expect(await screen.findByText("Acme")).toBeTruthy();
@@ -243,7 +243,7 @@ describe("ClipsLibrary", () => {
     mockFileInputEnabled = false;
     try {
       wrap(<ClipsLibrary {...props} api={fakeApi()} focusOpenRecording />);
-      const plan = await screen.findByRole("link", { name: "Choose a plan" });
+      const plan = await screen.findByRole("link", { name: "See plans" });
       await waitFor(() => expect(document.activeElement).toBe(plan));
     } finally {
       mockFileInputEnabled = true;
@@ -368,7 +368,7 @@ describe("ClipsLibrary", () => {
       wrap(<ClipsLibrary {...props} api={fakeApi({ list: vi.fn(async () => ({ items: [] })) })} />);
       await screen.findByRole("heading", { level: 3, name: "No recordings yet." });
       fireEvent.click(screen.getByRole("button", { name: "Open a recording" }));
-      expect(document.activeElement).toBe(screen.getByRole("link", { name: "Choose a plan" }));
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: "See plans" }));
     } finally {
       mockFileInputEnabled = true;
     }

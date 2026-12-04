@@ -34,7 +34,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   linkedin: "LinkedIn",
   github_pages: "GitHub Pages",
   instagram: "Instagram",
-  facebook_page: "Facebook Page",
+  facebook_page: "Facebook",
   threads: "Threads",
 };
 

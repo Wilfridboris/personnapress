@@ -3,7 +3,7 @@ import { Mail, ArrowUpRight } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 
 export const metadata: Metadata = {
-  title: "Help & Support",
+  title: "Help",
   robots: { index: false },
 };
 
@@ -17,7 +17,7 @@ const QUICK_ACTIONS = [
 export default function SupportPage() {
   return (
     <div className="max-w-lg">
-      <PageHeader title="Help & Support" className="mb-0" />
+      <PageHeader title="Help" className="mb-0" />
 
       <hr className="border-border my-6" />
 

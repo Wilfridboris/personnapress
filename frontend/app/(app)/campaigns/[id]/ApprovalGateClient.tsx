@@ -27,6 +27,7 @@ import { publishingApi } from "@/lib/api";
 import type { Campaign, CampaignStatus } from "@/lib/types";
 import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
+import { campaignPageTitle } from "@/lib/campaignTitle";
 
 interface ApprovalGateClientProps {
   campaign: Campaign;
@@ -83,14 +84,6 @@ const MOBILE_TAB_GRID_COLS: Record<number, string> = {
   3: "grid-cols-3",
   4: "grid-cols-4",
 };
-
-function getCampaignTitle(campaign: Campaign): string {
-  if (campaign.blog_html) return "Campaign";
-  if (campaign.roadmap_id || campaign.campaign_type === "social_only") {
-    return "Social Campaign";
-  }
-  return "Generating...";
-}
 
 export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = false }: ApprovalGateClientProps) {
   const router = useRouter();
@@ -220,7 +213,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
       <header className="mb-8">
         <div className="flex items-start justify-between gap-4 mb-3">
           <h1 className="font-display text-3xl font-bold text-ink text-balance leading-tight">
-            {getCampaignTitle(campaign)}
+            {campaignPageTitle(campaign)}
           </h1>
           <div className="flex items-center gap-2 shrink-0 mt-1">
             {displayStatus === "approved" && campaign.github_pr_url && (
@@ -325,7 +318,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
                 <div className="flex items-center gap-2 min-w-0">
                   <BookOpen className="size-4 shrink-0 text-[#111111]" aria-hidden="true" />
                   <p className="font-mono text-xs text-[#111111] truncate">
-                    Live in headless blog. Content edits go here.
+                    Live in the Blog. Content edits go here.
                   </p>
                 </div>
                 <Link
@@ -344,7 +337,7 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
             <div className="border border-border">
               <div className="px-6 py-4 border-b border-border">
                 <h2 className="font-mono text-xs text-graphite uppercase tracking-wider">
-                  Blog Post (HTML)
+                  Article (HTML)
                 </h2>
               </div>
               {rawBlogHtml ? (
