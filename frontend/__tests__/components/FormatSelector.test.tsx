@@ -76,7 +76,7 @@ describe("FormatSelector", () => {
       />
     );
     const feed = screen.getByRole("radio", { name: "Feed" });
-    expect(feed).toBeDisabled();
+    expect(feed).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(feed);
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByText("Format cannot change after publishing.")).toBeInTheDocument();
@@ -209,18 +209,18 @@ describe("FormatSelector", () => {
       />
     );
     const poll = screen.getByRole("radio", { name: "Poll" });
-    expect(poll).toBeDisabled();
+    expect(poll).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(poll);
     fireEvent.keyDown(poll, { key: "Enter" });
     expect(onSelect).not.toHaveBeenCalled();
-    expect(screen.getByText("Format can't change while this post is publishing.")).toBeInTheDocument();
+    expect(screen.getByText("Format cannot change while this post is publishing.")).toBeInTheDocument();
     expect(screen.queryByText("Format cannot change after publishing.")).not.toBeInTheDocument();
   });
 
   it.each([
     { name: "locked", locked: true, publishing: false },
     { name: "publishing", locked: false, publishing: true },
-  ])("does not move focus or the tab stop with arrows when $name", ({ locked, publishing }) => {
+  ])("stays focusable but never chooses when $name, and reads the reason on each format", ({ locked, publishing }) => {
     const onSelect = vi.fn();
     render(
       <FormatSelector
@@ -234,10 +234,44 @@ describe("FormatSelector", () => {
     );
     const feed = screen.getByRole("radio", { name: "Feed" });
     const poll = screen.getByRole("radio", { name: "Poll" });
-    fireEvent.keyDown(feed, { key: "ArrowRight" });
-    expect(poll).not.toHaveFocus();
+    expect(feed).not.toBeDisabled();
     expect(feed).toHaveAttribute("tabindex", "0");
-    expect(poll).toHaveAttribute("tabindex", "-1");
+    expect(feed).toHaveAccessibleDescription(
+      locked ? "Format cannot change after publishing." : "Format cannot change while this post is publishing."
+    );
+    feed.focus();
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
+    expect(poll).toHaveFocus();
+    fireEvent.keyDown(poll, { key: "Enter" });
+    fireEvent.keyDown(poll, { key: " " });
+    fireEvent.click(poll);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(feed).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("keeps focus on the chosen format while the change is pending, and reads why", () => {
+    const onSelect = vi.fn();
+    const props = { platform: "x", availableFormats: ALL, locked: false, onSelect };
+    const { rerender } = render(<FormatSelector {...props} value="feed" />);
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    feed.focus();
+    fireEvent.keyDown(feed, { key: "ArrowRight" });
+    const poll = screen.getByRole("radio", { name: "Poll" });
+    fireEvent.keyDown(poll, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith("poll");
+    rerender(<FormatSelector {...props} value="feed" disabled />);
+    expect(poll).toHaveFocus();
+    expect(poll).toHaveAttribute("aria-disabled", "true");
+    expect(poll).toHaveAccessibleDescription("Saving the format.");
+    expect(screen.getByRole("radiogroup")).toHaveAccessibleDescription("Saving the format.");
+  });
+
+  it("does not choose again when the saved format is activated", () => {
+    const onSelect = vi.fn();
+    render(<FormatSelector platform="x" value="feed" availableFormats={ALL} locked={false} onSelect={onSelect} />);
+    const feed = screen.getByRole("radio", { name: "Feed" });
+    fireEvent.keyDown(feed, { key: "Enter" });
+    fireEvent.click(feed);
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -325,7 +359,7 @@ describe("FormatSelector", () => {
       name: "publishing",
       locked: false,
       publishing: true,
-      hint: "Format can't change while this post is publishing.",
+      hint: "Format cannot change while this post is publishing.",
     },
   ])("describes the group with the $name hint and drops the instruction", ({ locked, publishing, hint }) => {
     render(

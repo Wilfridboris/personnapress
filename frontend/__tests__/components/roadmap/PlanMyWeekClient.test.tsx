@@ -86,7 +86,7 @@ describe("PlanMyWeekClient Save settings", () => {
     quota.limit = 10;
     quota.used = 0;
     quota.roadmapsUsed = 0;
-    stored.config = { ...stored.config, linkedin_count: 2, twitter_count: 0, blog_enabled: true, images_enabled: true };
+    stored.config = { ...stored.config, linkedin_count: 2, twitter_count: 0, instagram_count: 0, blog_enabled: true, images_enabled: true };
   });
 
   it("saves the mapped config, shows Saved and updates the client query", async () => {
@@ -156,42 +156,80 @@ describe("PlanMyWeekClient Save settings", () => {
     expect(patchConfig.mock.calls[0][1]).toMatchObject({ images_enabled: true });
   });
 
-  it("points the image quota Upgrade link at the plan picker", async () => {
+  it("points the image quota See plans link at the plan picker", async () => {
     quota.limit = 10;
     quota.used = 10;
     renderClient();
     await screen.findByText("(quota reached)");
-    expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute(
       "href",
       "/account#choose-plan",
     );
   });
 
-  it("points the Plan My Week limit Upgrade your plan link at the plan picker", async () => {
+  it("shows the Plan My Week limit as an act alert with a See plans action", async () => {
     quota.roadmapsUsed = 5;
     renderClient();
-    await screen.findByText(/You have used all your Plan My Week plans/);
-    expect(screen.getByRole("link", { name: "Upgrade your plan" })).toHaveAttribute(
+    const message = await screen.findByText(/You have used all your Plan My Week plans/);
+    // Present on load, not the result of an action: not announced as an alert.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(message.closest(".bg-highlighter")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute(
       "href",
       "/account#choose-plan",
     );
   });
 
-  it("names the steppers by platform, at 44px, with the value announced", async () => {
+  it("announces the Instagram image warning politely", async () => {
+    const before = connections.data;
+    connections.data = {
+      items: [
+        { platform: "linkedin", connected: true },
+        { platform: "instagram", connected: true },
+      ],
+    };
+    stored.config = { ...stored.config, instagram_count: 1, images_enabled: false };
+    try {
+      renderClient();
+      const warning = await screen.findByText(/Instagram posts need an image to publish/);
+      expect(warning.closest("[role='status']")).not.toBeNull();
+    } finally {
+      connections.data = before;
+    }
+  });
+
+  it("names the steppers by platform, at 44px, with a labelled number input", async () => {
     renderClient();
     await waitForConfigLoaded();
     const fewer = screen.getByRole("button", { name: "Fewer LinkedIn posts" });
     const more = screen.getByRole("button", { name: "More LinkedIn posts" });
     expect(fewer.className).toContain("size-11");
     expect(more.className).toContain("size-11");
-    // The value sits between the two named buttons and is announced politely.
-    const value = more.previousElementSibling as HTMLElement;
-    expect(value).toHaveAttribute("aria-live", "polite");
-    expect(value).not.toHaveAttribute("role");
-    expect(value).toHaveTextContent("2 LinkedIn posts");
+    const input = screen.getByRole("spinbutton", { name: "LinkedIn posts per week" });
+    expect(input).toHaveValue(2);
+    expect(input).toHaveAttribute("inputmode", "numeric");
+    expect(input).toHaveAccessibleDescription("1 to 7");
     fireEvent.click(more);
-    expect(value).toHaveTextContent("3 LinkedIn posts");
+    expect(input).toHaveValue(3);
+    // The new count is announced politely, as the old value region did.
+    const status = input.closest("div")!.parentElement!.querySelector("[role='status']")!;
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toHaveTextContent("3 LinkedIn posts");
     expect(screen.queryByRole("button", { name: "Decrease" })).not.toBeInTheDocument();
+  });
+
+  it("clamps a typed count to the platform maximum on blur", async () => {
+    renderClient();
+    await waitForConfigLoaded();
+    const input = screen.getByRole("spinbutton", { name: "LinkedIn posts per week" });
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue(7);
+    expect(screen.getByText("Set to 7, the most allowed.")).toHaveAttribute("role", "status");
+    // At the limit More stays focusable and says it is unavailable.
+    const more = screen.getByRole("button", { name: "More LinkedIn posts" });
+    expect(more).toHaveAttribute("aria-disabled", "true");
+    expect(more).not.toBeDisabled();
   });
 
   it("gives the toggles a 44px hit area and the chevron its expanded state", async () => {

@@ -1917,3 +1917,10 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/ux-rollout/SPEC.md`
   summary: UX rollout stories s05 to s43 (Epic 34 in sprint-status.yaml, keys 34-5 to 34-43) are deferred to the backlog; s01 to s04 are done (86b17e7, a0e3cab, 49ffa33, 8bd62e0).
   evidence: Boris stopped the unattended rollout on 2026-12-03 because each story took about 30 minutes; before resuming, agree a faster mode (group the small kit stories s05 to s11, one reviewer on small stories, targeted tests during builds, medium effort). Ten stories still pause for approval when built: s17, s18, s20, s22, s24, s29, s30, s33, s40, s41.
+
+- source_spec: `ux-rollout/stories/b01-errors-toasts-and-controls.md`
+  summary: The ClientSwitcher bottom sheet (`fixed bottom-0 z-[70]`, the same z-index as toasts) does not register with `useStickyFooter`, so toasts can cover it on mobile.
+  evidence: Found in the batch 1 review; the sheet predates the batch and is rebuilt in s13 (client switcher), which should register it.
+- source_spec: `ux-rollout/stories/b01-errors-toasts-and-controls.md`
+  summary: Pre-existing `react-hooks/set-state-in-effect` lint errors remain in `app/(app)/campaigns/new/page.tsx` (three), `components/publishing/PlatformConnectionsClient.tsx` (Meta picker cookie effect) and `app/(app)/campaigns/[id]/approval-panel.tsx`.
+  evidence: The batch 1 implementers linted copies of these files from the baseline commit and found the same errors in effect code the batch did not edit.

@@ -1344,3 +1344,30 @@ describe("ApprovalPanel: publish result rows", () => {
     await waitFor(() => expect(results).toHaveTextContent(new RegExp(`Instagram\\s*Reel\\s*${text}`)));
   });
 });
+
+describe("ApprovalPanel — toasts sit above the publish bar", () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const { resetStickyFootersForTest } = await import("@/hooks/useStickyFooter");
+    resetStickyFootersForTest();
+  });
+
+  function toastBottom(): string {
+    return document.documentElement.style.getPropertyValue("--toast-bottom");
+  }
+
+  it.each([
+    ["pending", makeCampaign()],
+    ["rejected", makeCampaign({ status: "rejected" })],
+    ["approved", makeCampaign({ status: "approved" })],
+    ["scheduled", makeCampaign({ status: "approved", scheduled_at: "2099-07-10T13:00:00Z" })],
+    ["published", makeCampaign({ status: "published", updated_at: "2026-07-03T14:30:00Z" })],
+  ])("sets --toast-bottom while the %s bar is shown and clears it on unmount", (_state, campaign) => {
+    const { container, unmount } = render(<ApprovalPanel campaign={campaign} />, { wrapper });
+    expect(container.querySelector(".fixed.bottom-0")).not.toBeNull();
+    // jsdom has no layout: the bar measures 0, plus the 16px gap.
+    expect(toastBottom()).toBe("16px");
+    unmount();
+    expect(toastBottom()).toBe("");
+  });
+});

@@ -26,11 +26,11 @@ describe("Toast", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the two-argument call working and closes after 5 s", () => {
+  it("keeps the two-argument call working and closes a success toast after 6 s", () => {
     addToast("Saved.", "success");
     expect(screen.getByRole("status")).toHaveTextContent("Saved.");
     expect(toastEl("Saved.")).not.toHaveAttribute("role");
-    act(() => vi.advanceTimersByTime(4999));
+    act(() => vi.advanceTimersByTime(5999));
     expect(screen.queryByText("Saved.")).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(1));
     expect(screen.queryByText("Saved.")).not.toBeInTheDocument();
@@ -47,6 +47,100 @@ describe("Toast", () => {
     expect(alert).not.toHaveTextContent("Note.");
     expect(status).toHaveTextContent("Note.");
     expect(toastEl("Broke.")).not.toHaveAttribute("role");
+  });
+
+  it("closes an info toast after 6 s", () => {
+    addToast("Note.");
+    act(() => vi.advanceTimersByTime(5999));
+    expect(screen.getByText("Note.")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByText("Note.")).not.toBeInTheDocument();
+  });
+
+  it("keeps an error until it is dismissed", () => {
+    addToast("Broke.", "error");
+    act(() => vi.advanceTimersByTime(60 * 60 * 1000));
+    expect(screen.getByText("Broke.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Broke.")).not.toBeInTheDocument();
+  });
+
+  it("keeps an error that is hovered then left", () => {
+    addToast("Broke.", "error");
+    const toast = toastEl("Broke.");
+    fireEvent.mouseEnter(toast);
+    fireEvent.mouseLeave(toast);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByText("Broke.")).toBeInTheDocument();
+  });
+
+  it("gives an undo toast 10 s", () => {
+    addToast("Post removed", "info", { action: { label: "Undo", kind: "undo", onClick: vi.fn() } });
+    act(() => vi.advanceTimersByTime(9999));
+    expect(screen.getByText("Post removed")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByText("Post removed")).not.toBeInTheDocument();
+  });
+
+  it("does not treat a label of Undo as an undo toast without kind", () => {
+    addToast("Restored", "info", { action: { label: "Undo", onClick: vi.fn() } });
+    act(() => vi.advanceTimersByTime(6000));
+    expect(screen.queryByText("Restored")).not.toBeInTheDocument();
+  });
+
+  it("replaces a toast with the same message and type instead of stacking it", () => {
+    const first = addToast("Upload failed.", "error");
+    addToast("Upload failed.", "error");
+    addToast("Upload failed.", "info");
+    expect(screen.getAllByText("Upload failed.")).toHaveLength(2);
+    const state = useUIStore.getState().toasts;
+    expect(state.map((t) => t.type)).toEqual(["error", "info"]);
+    expect(state.some((t) => t.id === first)).toBe(false);
+  });
+
+  it("keeps separate undo toasts for separate removals", () => {
+    addToast("Post removed", "info", { action: { label: "Undo", kind: "undo", onClick: vi.fn() } });
+    addToast("Post removed", "info", { action: { label: "Undo", kind: "undo", onClick: vi.fn() } });
+    expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(2);
+  });
+
+  it("shows at most 3 toasts, dropping the oldest", () => {
+    addToast("One.", "error");
+    addToast("Two.", "error");
+    addToast("Three.", "info");
+    addToast("Four.", "success");
+    expect(screen.queryByText("One.")).not.toBeInTheDocument();
+    expect(screen.getByText("Two.")).toBeInTheDocument();
+    expect(screen.getByText("Three.")).toBeInTheDocument();
+    expect(screen.getByText("Four.")).toBeInTheDocument();
+    expect(useUIStore.getState().toasts).toHaveLength(3);
+  });
+
+  it("lets a caller keep a toast with duration null, or close an error with a duration", () => {
+    addToast("Stays.", "info", { duration: null });
+    addToast("Goes.", "error", { duration: 3000 });
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.queryByText("Goes.")).not.toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByText("Stays.")).toBeInTheDocument();
+  });
+
+  it("renders an href action as a link that also closes the toast", () => {
+    addToast("2 days left on your trial.", "info", { action: { label: "See plans", href: "/account#choose-plan" } });
+    const link = screen.getByRole("link", { name: "See plans" });
+    expect(link).toHaveAttribute("href", "/account#choose-plan");
+    expect(link).toHaveClass("min-h-[44px]");
+    fireEvent.click(link);
+    expect(screen.queryByText("2 days left on your trial.")).not.toBeInTheDocument();
+  });
+
+  it("marks dark toasts as ink surfaces for the white focus outline", () => {
+    addToast("Broke.", "error");
+    addToast("Saved.", "success");
+    addToast("Note.", "info");
+    expect(toastEl("Broke.")).toHaveAttribute("data-surface", "ink");
+    expect(toastEl("Saved.")).toHaveAttribute("data-surface", "ink");
+    expect(toastEl("Note.")).toHaveAttribute("data-surface", "light");
   });
 
   it("returns the id, and removeToast closes it from outside", () => {

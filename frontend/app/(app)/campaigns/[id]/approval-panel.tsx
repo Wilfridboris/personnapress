@@ -19,6 +19,7 @@ import {
   postSectionId,
 } from "@/lib/publishReadiness";
 import { campaignMediaKey } from "@/hooks/useCampaignMedia";
+import { useStickyFooter } from "@/hooks/useStickyFooter";
 import { campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { Modal } from "@/components/ui/Modal";
@@ -469,6 +470,8 @@ export function ApprovalPanel({
   }, [queryClient, campaign.id]);
   const addToast = useUIStore((s) => s.addToast);
   const showUpgradePrompt = useUIStore((s) => s.showUpgradePrompt);
+  // Whichever publish bar is on screen keeps the toasts above it.
+  const stickyFooterRef = useStickyFooter();
 
   const [isApproving, setIsApproving] = useState(false);
   const [isRejecting, setIsRejecting] = useState(false);
@@ -1319,7 +1322,7 @@ export function ApprovalPanel({
         ? scheduledTargets.filter((p) => SOCIAL_PLATFORMS.has(p) && !readinessOf(p).ready)
         : [];
       return (
-        <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
+        <div ref={stickyFooterRef} className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
           <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
             <div className="flex flex-col gap-1">
               <p className="text-sm text-graphite">
@@ -1412,7 +1415,7 @@ export function ApprovalPanel({
     const prDisplayUrl = githubResult?.type === "pr" ? githubResult.prUrl : campaign.github_pr_url ?? "";
 
     return (
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
+      <div ref={stickyFooterRef} className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
         {/* Main action row */}
         <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3">
@@ -1687,7 +1690,7 @@ export function ApprovalPanel({
     );
 
     return (
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
+      <div ref={stickyFooterRef} className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border pb-[env(safe-area-inset-bottom)]">
         <div className="px-6 py-4 flex items-center justify-between gap-3 flex-wrap">
           <p className="text-sm text-graphite">
             <span className="font-medium text-ink">{publishedLine}</span>
@@ -1875,7 +1878,7 @@ export function ApprovalPanel({
   // Post-rejected state
   if (effectiveStatus === "rejected") {
     return (
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex items-center justify-between gap-3 flex-wrap">
+      <div ref={stickyFooterRef} className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex items-center justify-between gap-3 flex-wrap">
         <p className="font-mono text-xs text-danger uppercase tracking-wider">
           Campaign rejected{campaign.rejection_reason ? `. ${campaign.rejection_reason}` : ""}
         </p>
@@ -1905,7 +1908,7 @@ export function ApprovalPanel({
   // Pending approval state
   return (
     <>
-      <div className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 flex items-center justify-end gap-3 max-md:p-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:gap-3 max-md:z-40 max-md:border-[#111111] max-md:bg-[#FFFFFF]">
+      <div ref={stickyFooterRef} className="fixed bottom-0 left-0 md:left-14 lg:left-[240px] right-0 z-10 bg-paper border-t border-border px-6 py-4 flex items-center justify-end gap-3 max-md:p-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:gap-3 max-md:z-40 max-md:border-[#111111] max-md:bg-[#FFFFFF]">
         <button
           ref={rejectBtnRef}
           type="button"

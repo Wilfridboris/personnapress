@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import NewCampaignPage from "@/app/(app)/campaigns/new/page";
 
@@ -75,7 +75,7 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
 
   it("sends generation_mode in create payload for social_only campaign (not null)", async () => {
     render(<NewCampaignPage />, { wrapper });
-    fireEvent.click(screen.getByRole("radio", { name: /social post only/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "Posts only" }));
     const textarea = document.querySelector("textarea")!;
     fireEvent.change(textarea, { target: { value: "A".repeat(25) } });
     fireEvent.click(screen.getByRole("button", { name: /generate campaign/i }));
@@ -88,7 +88,7 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
 
   it("does not null generation_mode for social_only (regression guard pre-3.29)", async () => {
     render(<NewCampaignPage />, { wrapper });
-    fireEvent.click(screen.getByRole("radio", { name: /social post only/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "Posts only" }));
     const textarea = document.querySelector("textarea")!;
     fireEvent.change(textarea, { target: { value: "B".repeat(25) } });
     fireEvent.click(screen.getByRole("button", { name: /generate campaign/i }));
@@ -113,11 +113,31 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
     );
   });
 
-  it("marks blog-only block as aria-hidden when social_only is selected", () => {
+  it("makes the article-only block inert when posts only is selected", () => {
     const { container } = render(<NewCampaignPage />, { wrapper });
-    fireEvent.click(screen.getByRole("radio", { name: /social post only/i }));
-    const hiddenBlock = container.querySelector('.overflow-hidden[aria-hidden="true"]');
-    expect(hiddenBlock).not.toBeNull();
+    expect(container.querySelector(".overflow-hidden[inert]")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Posts only" }));
+    expect(container.querySelector(".overflow-hidden[inert]")).not.toBeNull();
+    expect(container.querySelector(".overflow-hidden[aria-hidden]")).toBeNull();
+  });
+
+  it("names the content type choices and moves focus with arrows without choosing", () => {
+    render(<NewCampaignPage />, { wrapper });
+    const group = screen.getByRole("radiogroup", { name: "Content type" });
+    const article = within(group).getByRole("radio", { name: "Article and posts" });
+    const posts = within(group).getByRole("radio", { name: "Posts only" });
+    expect(article).toHaveAttribute("aria-checked", "true");
+    expect(article).toHaveAccessibleDescription(
+      "An article, a post for each connected platform and a featured image."
+    );
+    expect(group).toHaveClass("grid");
+    article.focus();
+    fireEvent.keyDown(article, { key: "ArrowRight" });
+    expect(posts).toHaveFocus();
+    expect(posts).toHaveAttribute("aria-checked", "false");
+    expect(article).toHaveAttribute("aria-checked", "true");
+    fireEvent.keyDown(posts, { key: " " });
+    expect(posts).toHaveAttribute("aria-checked", "true");
   });
 });
 
@@ -168,5 +188,21 @@ describe("NewCampaignPage mobile UX (Story 22.2)", () => {
       "max-md:min-h-[44px]",
       "max-md:self-start",
     );
+  });
+});
+
+describe("NewCampaignPage tips disclosure", () => {
+  it("keeps the closed tips panel hidden and out of the accessibility tree", () => {
+    render(<NewCampaignPage />, { wrapper });
+    const toggle = screen.getByRole("button", { name: "Tips for better results" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(panel).toHaveAttribute("hidden");
+    expect(screen.queryByText(/Mention tools or platforms by name/)).not.toBeVisible();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAccessibleName("Tips for better results");
+    expect(panel).not.toHaveAttribute("hidden");
   });
 });

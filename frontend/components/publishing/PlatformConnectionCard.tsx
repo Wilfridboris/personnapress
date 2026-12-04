@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, ExternalLink, Loader2, Sparkles, User } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Modal } from "@/components/ui/Modal";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { GitHubConnect } from "@/components/publishing/GitHubConnect";
@@ -26,6 +28,10 @@ const PLATFORM_LABELS: Record<string, string> = {
   threads: "Threads",
 };
 
+const LINKEDIN_TARGET_OPTIONS: ChoiceOption<"personal" | "organization">[] = [
+  { value: "personal", label: "Personal Account", hint: "Your LinkedIn profile", icon: User },
+  { value: "organization", label: "Company Page", hint: "A LinkedIn Page you admin", icon: Building2 },
+];
 
 export function PlatformConnectionCard({ clientId, connection }: Props) {
   const queryClient = useQueryClient();
@@ -321,69 +327,34 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
 
         {showTargetPicker && connection.platform === "linkedin" && (
           <div className="border-t border-[#E5E5E5] mt-4 pt-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-medium text-[#111111]">Posting destination</p>
-              <button
-                onClick={handleCancelPicker}
-                className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
-
-            {/* Personal Account option */}
-            <button
-              type="button"
-              onClick={() => setPickerTarget("personal")}
-              className={`w-full text-left px-3 py-2.5 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
-                pickerTarget === "personal"
-                  ? "border-[#111111] ring-1 ring-[#111111]"
-                  : "border-[#E5E5E5] hover:border-[#111111]"
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <User className="size-4 shrink-0 text-[#111111]" />
-                <div>
-                  <span className="block text-sm font-medium text-[#111111]">Personal Account</span>
-                  <span className="block text-xs text-[#555555]">Your LinkedIn profile</span>
-                </div>
-              </div>
-            </button>
-
-            {/* Company Page option */}
-            <button
-              type="button"
-              onClick={handleSelectCompanyPage}
-              className={`w-full text-left px-3 py-2.5 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
-                pickerTarget === "organization"
-                  ? "border-[#111111] ring-1 ring-[#111111]"
-                  : "border-[#E5E5E5] hover:border-[#111111]"
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <Building2 className="size-4 shrink-0 text-[#111111]" />
-                <div>
-                  <span className="block text-sm font-medium text-[#111111]">Company Page</span>
-                  <span className="block text-xs text-[#555555]">A LinkedIn Page you admin</span>
-                </div>
-              </div>
-            </button>
+            <ChoiceGroup
+              label="Posting destination"
+              layout="cards"
+              options={LINKEDIN_TARGET_OPTIONS}
+              value={pickerTarget}
+              onChange={(target) => {
+                // Choosing Company Page loads the Pages; passing over it with
+                // the arrow keys does not. Nothing saves until "Save".
+                if (target === "organization") void handleSelectCompanyPage();
+                else setPickerTarget("personal");
+              }}
+            />
 
             {/* Org list, shown when Company Page is selected */}
             {pickerTarget === "organization" && (
               <div className="pl-1 space-y-2">
                 {orgsLoading && (
                   <div className="flex items-center gap-2 py-2">
-                    <Loader2 className="size-3.5 animate-spin text-[#555555]" />
-                    <span className="text-xs text-[#555555]">Loading your pages...</span>
+                    <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none text-graphite" aria-hidden="true" />
+                    <span className="text-xs text-graphite">Loading your pages...</span>
                   </div>
                 )}
                 {!orgsLoading && orgsError === "token_insufficient_scope" && (
-                  <p className="text-xs text-[#555555]">
+                  <p className="text-xs text-graphite">
                     Please{" "}
                     <a
                       href={`/api/auth/linkedin?client_id=${clientId}`}
-                      className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-[#111111] transition-colors"
+                      className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-ink transition-colors"
                     >
                       reconnect LinkedIn
                     </a>{" "}
@@ -391,43 +362,35 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                   </p>
                 )}
                 {!orgsLoading && orgsError && orgsError !== "token_insufficient_scope" && (
-                  <p className="text-xs text-[#C0392B]" role="alert">{orgsError}</p>
+                  <InlineAlert tone="danger">{orgsError}</InlineAlert>
                 )}
                 {!orgsLoading && !orgsError && orgs !== null && orgs.length === 0 && (
-                  <p className="text-xs text-[#555555]">
+                  <p className="text-xs text-graphite">
                     No pages found. You must be an admin of a LinkedIn Page to post to it.
                   </p>
                 )}
                 {!orgsLoading && !orgsError && orgs !== null && orgs.length > 0 && (
-                  <div className="space-y-1">
-                    {orgs.map((org) => (
-                      <button
-                        key={org.id}
-                        type="button"
-                        onClick={() => { setSelectedOrgId(org.id); setSelectedOrgName(org.name); }}
-                        className={`w-full text-left px-3 py-2 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 ${
-                          selectedOrgId === org.id
-                            ? "border-[#111111] ring-1 ring-[#111111]"
-                            : "border-[#E5E5E5] hover:border-[#111111]"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Building2 className="size-4 shrink-0 text-[#555555]" />
-                          <div>
-                            <span className="block text-sm font-medium text-[#111111]">{org.name}</span>
-                            <span className="block text-xs text-[#555555]">{org.follower_count.toLocaleString()} followers</span>
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
+                  <ChoiceGroup
+                    label="LinkedIn Page"
+                    layout="cards"
+                    options={orgs.map((org) => ({
+                      value: org.id,
+                      label: org.name,
+                      hint: `${org.follower_count.toLocaleString()} followers`,
+                      icon: Building2,
+                    }))}
+                    value={selectedOrgId || null}
+                    onChange={(id) => {
+                      const org = orgs.find((o) => o.id === id);
+                      setSelectedOrgId(id);
+                      setSelectedOrgName(org?.name ?? "");
+                    }}
+                  />
                 )}
               </div>
             )}
 
-            {targetError && (
-              <p className="text-xs text-[#C0392B]" role="alert">{targetError}</p>
-            )}
+            {targetError && <InlineAlert tone="danger">{targetError}</InlineAlert>}
 
             <div className="flex gap-3 pt-1">
               <Button

@@ -31,7 +31,7 @@
   },
   "app/(app)/campaigns/new/page.tsx": {
     "no-restricted-syntax": {
-      "count": 12
+      "count": 4
     }
   },
   "app/(app)/clients/[id]/page.tsx": {
@@ -89,27 +89,12 @@
       "count": 3
     }
   },
-  "components/campaigns/FormatSelector.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "components/campaigns/GenerationModeSelector.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "components/campaigns/ImagePanel.tsx": {
     "no-restricted-syntax": {
       "count": 1
     }
   },
   "components/campaigns/LegVideoPicker.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "components/campaigns/LengthSelector.tsx": {
     "no-restricted-syntax": {
       "count": 1
     }
@@ -122,11 +107,6 @@
   "components/campaigns/SocialPostEditors.tsx": {
     "no-restricted-syntax": {
       "count": 5
-    }
-  },
-  "components/campaigns/TemplateSelector.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "components/clients/ClientCard.tsx": {
@@ -219,11 +199,6 @@
       "count": 2
     }
   },
-  "components/layout/TrialNudgeToast.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "components/layout/sidebar.tsx": {
     "no-restricted-syntax": {
       "count": 2
@@ -261,12 +236,12 @@
   },
   "components/publishing/PlatformConnectionCard.tsx": {
     "no-restricted-syntax": {
-      "count": 78
+      "count": 51
     }
   },
   "components/publishing/PlatformConnectionsClient.tsx": {
     "no-restricted-syntax": {
-      "count": 20
+      "count": 15
     }
   },
   "components/publishing/RetryPanel.tsx": {
@@ -274,19 +249,9 @@
       "count": 4
     }
   },
-  "components/roadmap/PlanMyWeekClient.tsx": {
-    "no-restricted-syntax": {
-      "count": 10
-    }
-  },
   "components/roadmap/PostCard.tsx": {
     "no-restricted-syntax": {
       "count": 8
-    }
-  },
-  "components/roadmap/PostEditPanel.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "components/roadmap/RoadmapReviewClient.tsx": {

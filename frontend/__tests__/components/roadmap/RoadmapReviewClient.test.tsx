@@ -86,6 +86,7 @@ vi.mock("@/components/roadmap/WeekGrid", () => ({
 import { RoadmapReviewClient, buildProgressLines } from "@/components/roadmap/RoadmapReviewClient";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useUIStore } from "@/lib/stores/useUIStore";
+import { resetStickyFootersForTest } from "@/hooks/useStickyFooter";
 import { APIError } from "@/lib/api";
 import {
   scheduleSummary,
@@ -263,7 +264,29 @@ describe("RoadmapReviewClient", () => {
     const button = await screen.findByRole("button", { name: "Schedule 2 posts" });
     approve.mockRejectedValueOnce(new APIError("Your trial has ended.", "TRIAL_EXPIRED", 403));
     fireEvent.click(button);
-    expect(await screen.findByText("Your trial has ended.")).toBeInTheDocument();
+    // Announced through an InlineAlert danger above the button.
+    const message = await screen.findByText("Your trial has ended.");
+    const alert = message.closest("[role='alert']") as HTMLElement;
+    expect(alert).not.toBeNull();
+    expect(alert.className).toContain("bg-danger-muted");
+    expect(
+      alert.compareDocumentPosition(screen.getByRole("button", { name: "Schedule 2 posts" })) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it.each([
+    ["ready", "Schedule 2 posts"],
+    ["approved", "Open calendar"],
+  ] as const)("keeps toasts above the %s footer and clears the offset on unmount", async (status, control) => {
+    resetStickyFootersForTest();
+    getRoadmap.mockResolvedValue(roadmap(status));
+    const { unmount } = renderReview();
+    await screen.findByRole(status === "ready" ? "button" : "link", { name: control });
+    // jsdom has no layout: the footer measures 0, plus the 16px gap.
+    expect(document.documentElement.style.getPropertyValue("--toast-bottom")).toBe("16px");
+    unmount();
+    expect(document.documentElement.style.getPropertyValue("--toast-bottom")).toBe("");
   });
 
   it("names the review page and its back link, and summarises the plan", async () => {
@@ -351,8 +374,13 @@ describe("RoadmapReviewClient", () => {
     // A mouse click: focus stays off the toast, so its timer runs.
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }), { detail: 1 });
     expect(await screen.findByText("Post removed")).toBeInTheDocument();
+    // An Undo toast stays 10 s.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(8100);
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(screen.getByText("Post removed")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
     });
     expect(screen.queryByText("Post removed")).not.toBeInTheDocument();
     expect(restore).not.toHaveBeenCalled();

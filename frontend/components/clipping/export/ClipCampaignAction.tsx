@@ -12,6 +12,7 @@ import {
   type ClipCampaignPreview,
 } from "@/lib/clipping/campaignApi";
 import { campaignHref } from "@/lib/routes";
+import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 
 const BUTTON =
   "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50";
@@ -45,6 +46,21 @@ export function createdSummary(created: ClipCampaignCreated): string {
   const video = created.platforms.map((p) => p.label);
   const text = (created.text_only ?? []).map((p) => p.label);
   return `${video.length ? `Video on ${video.join(", ")}. ` : ""}${text.length ? `Text only on ${text.join(", ")}. ` : ""}`;
+}
+
+/**
+ * One option per connected platform: video platforms first, then the ones the
+ * video does not fit, as text only with the reason, or not choosable with it.
+ */
+export function platformOptions(preview: ClipCampaignPreview): ChoiceOption<string>[] {
+  return [
+    ...preview.platforms.map((p) => ({ value: p.platform, label: p.label, hint: "With the video" })),
+    ...preview.skipped.map((s) =>
+      s.text_only
+        ? { value: s.platform, label: s.label, hint: `Text only, without the video. ${s.reason}` }
+        : { value: s.platform, label: s.label, disabledReason: `Cannot post text alone. ${s.reason}` }
+    ),
+  ];
 }
 
 /** Video platforms the clip fits are ticked by default; text-only ones are not. */
@@ -138,11 +154,8 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
     }
   };
 
-  const toggle = (platform: string, on: boolean) => {
+  const choose = (chosen: string[]) => {
     if (step.kind !== "confirm") return;
-    const chosen = on
-      ? [...step.chosen.filter((p) => p !== platform), platform]
-      : step.chosen.filter((p) => p !== platform);
     setStep({ kind: "confirm", preview: step.preview, chosen });
   };
 
@@ -198,40 +211,23 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
           >
             Make a Campaign from this clip
           </h5>
-          <fieldset className="min-w-0 space-y-2">
-            <legend className="text-sm text-ink">Choose where it goes:</legend>
-            <ul className="space-y-1">
-              {step.preview.platforms.map((p) => (
-                <PlatformChoice
-                  key={p.platform}
-                  id={`${headingId}-${p.platform}`}
-                  label={p.label}
-                  note="with the video"
-                  checked={step.chosen.includes(p.platform)}
-                  disabled={step.kind === "creating"}
-                  onChange={(on) => toggle(p.platform, on)}
-                />
-              ))}
-              {step.preview.skipped.map((s) => (
-                <PlatformChoice
-                  key={s.platform}
-                  id={`${headingId}-${s.platform}`}
-                  label={s.label}
-                  note={s.text_only ? "text only, without the video" : "cannot post text alone"}
-                  reason={s.reason}
-                  checked={step.chosen.includes(s.platform)}
-                  disabled={step.kind === "creating" || !s.text_only}
-                  onChange={(on) => toggle(s.platform, on)}
-                />
-              ))}
-            </ul>
+          <div className="min-w-0 space-y-2">
+            <ChoiceGroup
+              multiple
+              label="Choose where it goes"
+              layout="cards"
+              options={platformOptions(step.preview)}
+              value={step.chosen}
+              disabled={step.kind === "creating"}
+              onChange={choose}
+            />
             {step.kind === "confirm" && step.problem && (
               <p key={step.problemCount} role="alert" className="flex items-start gap-2 text-sm text-ink">
                 <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{step.problem}</span>
               </p>
             )}
-          </fieldset>
+          </div>
           <p className="text-sm text-ink/80">The Campaign waits for your approval. Nothing is published until you approve it.</p>
           <div className="flex flex-wrap gap-3">
             <button
@@ -280,52 +276,5 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
         </p>
       )}
     </section>
-  );
-}
-
-function PlatformChoice({
-  id,
-  label,
-  note,
-  reason,
-  checked,
-  disabled,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  note: string;
-  reason?: string;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (on: boolean) => void;
-}) {
-  const reasonId = reason ? `${id}-reason` : undefined;
-  return (
-    <li className="min-w-0">
-      <label
-        htmlFor={id}
-        className={`flex min-h-11 min-w-0 items-start gap-3 py-2 text-sm text-ink ${disabled ? "" : "cursor-pointer"}`}
-      >
-        <input
-          id={id}
-          type="checkbox"
-          className="mt-0.5 size-5 shrink-0 accent-ink"
-          checked={checked}
-          disabled={disabled}
-          aria-describedby={reasonId}
-          onChange={(e) => onChange(e.target.checked)}
-        />
-        <span className="min-w-0">
-          <span className={disabled ? "font-medium text-ink/60" : "font-medium"}>{label}</span>
-          <span className="text-ink/70"> ({note})</span>
-          {reason && (
-            <span id={reasonId} className="block text-ink/80 text-pretty">
-              {reason}
-            </span>
-          )}
-        </span>
-      </label>
-    </li>
   );
 }

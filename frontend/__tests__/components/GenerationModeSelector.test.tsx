@@ -32,6 +32,17 @@ describe("GenerationModeSelector", () => {
     expect(screen.queryByText("Keep my writing and only fix grammar and logic")).not.toBeInTheDocument();
   });
 
+  it("labels the group and moves focus with arrows without choosing", () => {
+    const onChange = vi.fn();
+    render(<GenerationModeSelector value="generate" onChange={onChange} />);
+    expect(screen.getByRole("radiogroup", { name: "Generation mode" })).toBeInTheDocument();
+    const generate = screen.getByRole("radio", { name: /generate from my notes/i });
+    generate.focus();
+    fireEvent.keyDown(generate, { key: "ArrowDown" });
+    expect(screen.getByRole("radio", { name: /assist my writing/i })).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("calls onChange when a different mode is selected", () => {
     const onChange = vi.fn();
     render(<GenerationModeSelector value="generate" onChange={onChange} />);
@@ -41,15 +52,15 @@ describe("GenerationModeSelector", () => {
 
   it("marks the current value as checked", () => {
     render(<GenerationModeSelector value="assist" onChange={vi.fn()} />);
-    expect(screen.getByRole("radio", { name: /assist my writing/i })).toBeChecked();
-    expect(screen.getByRole("radio", { name: /generate from my notes/i })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /assist my writing/i })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: /generate from my notes/i })).toHaveAttribute("aria-checked", "false");
   });
 
   it("renders for social_only without crashing", () => {
     const { container } = render(
       <GenerationModeSelector value="generate" onChange={vi.fn()} contentType="social_only" />
     );
-    expect(container.querySelector("fieldset")).toBeInTheDocument();
-    expect(container.querySelectorAll("input[type=radio]")).toHaveLength(2);
+    expect(container.querySelector('[role="radiogroup"]')).toBeInTheDocument();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
   });
 });

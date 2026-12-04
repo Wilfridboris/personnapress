@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ChevronDown, ChevronUp, Feather, FileText, Lightbulb, Link as LinkIcon, Loader2 } from "lucide-react";
+import { ArrowLeft, Feather, FileText, Lightbulb, Link as LinkIcon, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { Button } from "@/components/ui/Button";
+import { Disclosure } from "@/components/ui/Disclosure";
+import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
@@ -39,6 +41,19 @@ const DRAFT_KEY = (clientId: string) =>
   `personnapress:brain-dump-draft:${clientId}`;
 
 const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const CAMPAIGN_TYPE_OPTIONS: ChoiceOption<"blog_full" | "social_only">[] = [
+  {
+    value: "blog_full",
+    label: "Article and posts",
+    hint: "An article, a post for each connected platform and a featured image.",
+  },
+  {
+    value: "social_only",
+    label: "Posts only",
+    hint: "A post for each connected platform, no article. Featured image optional.",
+  },
+];
 
 const VALID_GENERATION_MODES: CampaignGenerationMode[] = ["generate", "assist"];
 
@@ -96,9 +111,6 @@ export default function NewCampaignPage() {
   const [targetKeyword, setTargetKeyword] = useState("");
   const [supportingKeywords, setSupportingKeywords] = useState("");
   const [targetAudience, setTargetAudience] = useState("");
-  const [tipsOpen, setTipsOpen] = useState(false);
-  const tipsToggleId = useId();
-  const tipsPanelId = useId();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [limitExceeded, setLimitExceeded] = useState<{ message: string; nextTier: string } | null>(null);
@@ -458,59 +470,14 @@ export default function NewCampaignPage() {
         </div>
       )}
 
-      <fieldset className="mb-6">
-        <legend className="font-mono text-xs text-graphite uppercase tracking-widest mb-3">
-          Content type
-        </legend>
-        <div className="flex flex-col border border-ink/10">
-          <label
-            className={cn(
-              "flex items-start gap-3 px-4 py-3 cursor-pointer transition-colors duration-100",
-              "hover:bg-ink/[0.02]",
-              campaignType === "blog_full" ? "bg-ink/[0.03]" : ""
-            )}
-          >
-            <input
-              type="radio"
-              name="campaign_type"
-              value="blog_full"
-              checked={campaignType === "blog_full"}
-              onChange={() => setCampaignType("blog_full")}
-              className="mt-0.5 accent-ink"
-              aria-describedby="ct-blog-desc"
-            />
-            <span className="flex flex-col gap-0.5">
-              <span className="font-mono text-sm text-ink">Blog + Social</span>
-              <span id="ct-blog-desc" className="font-mono text-xs text-graphite">
-                Blog post, social posts, and featured image
-              </span>
-            </span>
-          </label>
-          <div className="border-t border-ink/10" />
-          <label
-            className={cn(
-              "flex items-start gap-3 px-4 py-3 cursor-pointer transition-colors duration-100",
-              "hover:bg-ink/[0.02]",
-              campaignType === "social_only" ? "bg-ink/[0.03]" : ""
-            )}
-          >
-            <input
-              type="radio"
-              name="campaign_type"
-              value="social_only"
-              checked={campaignType === "social_only"}
-              onChange={() => setCampaignType("social_only")}
-              className="mt-0.5 accent-ink"
-              aria-describedby="ct-social-desc"
-            />
-            <span className="flex flex-col gap-0.5">
-              <span className="font-mono text-sm text-ink">Social post only</span>
-              <span id="ct-social-desc" className="font-mono text-xs text-graphite">
-                Social posts for all connected platforms - no blog article. Featured image optional.
-              </span>
-            </span>
-          </label>
-        </div>
+      <div className="mb-6">
+        <ChoiceGroup
+          label="Content type"
+          layout="cards"
+          options={CAMPAIGN_TYPE_OPTIONS}
+          value={campaignType}
+          onChange={setCampaignType}
+        />
         {campaignType === "social_only" && (
           <p
             role="status"
@@ -520,7 +487,7 @@ export default function NewCampaignPage() {
             Shorter generation time. Publish to all connected social platforms after approval.
           </p>
         )}
-      </fieldset>
+      </div>
 
       <div className="space-y-2 mb-4">
         <VoiceBrainDump
@@ -583,53 +550,29 @@ export default function NewCampaignPage() {
             </p>
           )}
         </div>
-        <div className="mt-2">
-          <button
-            id={tipsToggleId}
-            type="button"
-            onClick={() => setTipsOpen(!tipsOpen)}
-            aria-expanded={tipsOpen}
-            aria-controls={tipsPanelId}
-            className="flex items-center gap-1 text-xs text-[#555555] min-h-[44px] px-2 py-0 hover:text-[#111111] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-1"
-          >
-            {tipsOpen
-              ? <ChevronUp size={12} aria-hidden="true" />
-              : <ChevronDown size={12} aria-hidden="true" />}
-            {tipsOpen ? "Hide tips" : "Tips for better results"}
-          </button>
-          <div
-            id={tipsPanelId}
-            role="region"
-            aria-labelledby={tipsToggleId}
-            className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${
-              tipsOpen ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
-            }`}
-          >
-            <div className="overflow-hidden">
-              <ul role="list" className="mt-2 border border-[#E5E5E5] bg-[#F9F9F6] p-3 rounded-none list-none space-y-2 text-sm text-[#555555]">
-                <li className="text-[#111111]">
-                  Write the sentences you care most about in full, they will appear in your article nearly word for word
-                </li>
-                <li>Start with a specific number, date, or outcome:{" "}
-                  <code className="font-mono text-xs bg-[#F0F0ED] px-1">
-                    I increased conversion 28% in 6 weeks
-                  </code>
-                </li>
-                <li>Mention tools or platforms by name:{" "}
-                  <code className="font-mono text-xs bg-[#F0F0ED] px-1">
-                    We switched from Mailchimp to ConvertKit
-                  </code>
-                </li>
-                <li>Use first-person:{" "}
-                  <code className="font-mono text-xs bg-[#F0F0ED] px-1">I found</code>,{" "}
-                  <code className="font-mono text-xs bg-[#F0F0ED] px-1">I tested</code>,{" "}
-                  <code className="font-mono text-xs bg-[#F0F0ED] px-1">my client saw</code>
-                </li>
-                <li>Describe the before/after or the problem you solved</li>
-              </ul>
-            </div>
-          </div>
-        </div>
+        <Disclosure className="mt-2" label="Tips for better results">
+          <ul role="list" className="mt-2 border border-border bg-paper p-3 rounded-none list-none space-y-2 text-sm text-graphite">
+            <li className="text-ink">
+              Write the sentences you care most about in full, they will appear in your article nearly word for word
+            </li>
+            <li>Start with a specific number, date, or outcome:{" "}
+              <code className="font-mono text-xs bg-paper-deep px-1">
+                I increased conversion 28% in 6 weeks
+              </code>
+            </li>
+            <li>Mention tools or platforms by name:{" "}
+              <code className="font-mono text-xs bg-paper-deep px-1">
+                We switched from Mailchimp to ConvertKit
+              </code>
+            </li>
+            <li>Use first-person:{" "}
+              <code className="font-mono text-xs bg-paper-deep px-1">I found</code>,{" "}
+              <code className="font-mono text-xs bg-paper-deep px-1">I tested</code>,{" "}
+              <code className="font-mono text-xs bg-paper-deep px-1">my client saw</code>
+            </li>
+            <li>Describe the before/after or the problem you solved</li>
+          </ul>
+        </Disclosure>
       </div>
 
       <GenerationModeSelector value={generationMode} onChange={setGenerationMode} contentType={campaignType} />
@@ -637,7 +580,7 @@ export default function NewCampaignPage() {
       <div className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${
         campaignType === "blog_full" ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
       }`}>
-        <div className="overflow-hidden" aria-hidden={campaignType === "social_only" || undefined}>
+        <div className="overflow-hidden" inert={campaignType === "social_only"}>
           {generationMode === "generate" && (
             <>
               <LengthSelector value={targetLength} onChange={setTargetLength} />
@@ -656,7 +599,6 @@ export default function NewCampaignPage() {
               maxLength={200}
               placeholder="e.g. how to scale a subscription mobile app"
               className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
-              tabIndex={campaignType === "social_only" ? -1 : undefined}
             />
           </div>
 
@@ -671,7 +613,6 @@ export default function NewCampaignPage() {
               maxLength={500}
               placeholder="e.g. SaaS growth, bootstrapped startup, MRR expansion"
               className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
-              tabIndex={campaignType === "social_only" ? -1 : undefined}
             />
             <p className="font-mono text-xs text-graphite/50 normal-case tracking-normal">
               Comma-separated. Each mentioned once naturally within the first 500 words.

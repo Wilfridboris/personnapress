@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { useStickyFooter } from "@/hooks/useStickyFooter";
 import { APIError, roadmapsApi } from "@/lib/api";
 import { getPlatformInfo } from "./PostCard";
 import { formatClockTime, formatDayLabel, isSchedulable, postTime } from "./planDates";
@@ -128,22 +130,8 @@ export function StickyApproveFooter({
   const [error, setError] = useState<string | null>(null);
   const [partialResult, setPartialResult] = useState<string | null>(null);
   const approvingRef = useRef(false);
-  const barRef = useRef<HTMLDivElement>(null);
-
   // Toasts sit above this fixed bar while it is on screen.
-  useEffect(() => {
-    const bar = barRef.current;
-    const root = document.documentElement;
-    if (!bar) return;
-    const update = () => root.style.setProperty("--toast-bottom", `${bar.offsetHeight + 16}px`);
-    update();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
-    observer?.observe(bar);
-    return () => {
-      observer?.disconnect();
-      root.style.removeProperty("--toast-bottom");
-    };
-  }, []);
+  const barRef = useStickyFooter();
 
   async function handleApprove() {
     if (approvingRef.current) return;
@@ -201,9 +189,11 @@ export function StickyApproveFooter({
             <p className="font-body text-[15px] text-graphite" role="status" aria-atomic="true">
               {summary.text}
             </p>
-            <div className="flex items-center gap-3 max-md:flex-col max-md:items-stretch max-md:gap-2">
+            <div className="flex flex-col items-end gap-2 max-md:items-stretch">
               {error && (
-                <p className="font-body text-xs text-danger" role="alert">{error}</p>
+                <InlineAlert tone="danger" className="py-2">
+                  {error}
+                </InlineAlert>
               )}
               <Button
                 type="button"

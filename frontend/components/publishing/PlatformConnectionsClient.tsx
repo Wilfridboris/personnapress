@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Info } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { publishingApi, clientsApi } from "@/lib/api";
+import { publishingApi, clientsApi, APIError } from "@/lib/api";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "./PlatformConnectionCard";
 import { DeliveryTokensCard } from "./DeliveryTokensCard";
 import { Modal } from "@/components/ui/Modal";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
 
 type MetaPageOption = {
   id: string;
@@ -120,8 +122,12 @@ export function PlatformConnectionsClient({ clientId }: Props) {
       setPickerOpen(false);
       addToast("Meta platforms connected.", "success");
     } catch (err: unknown) {
+      // Only the server's own message is shown; anything else (a network
+      // failure, a bug) gets copy that names the fix.
       const msg =
-        err instanceof Error ? err.message : "Failed to connect. Please try again.";
+        err instanceof APIError && err.message
+          ? err.message
+          : "We could not connect this page. Try again.";
       setPickerError(msg);
     } finally {
       setPickerLoading(false);
@@ -236,53 +242,34 @@ export function PlatformConnectionsClient({ clientId }: Props) {
           Choose which page PersonnaPress should publish to.
         </p>
 
-        <div role="radiogroup" aria-labelledby="meta-page-picker-title">
-          {pickerPages.map((page) => (
-            <button
-              key={page.id}
-              role="radio"
-              aria-checked={selectedPageId === page.id}
-              onClick={() => setSelectedPageId(page.id)}
-              className={
-                selectedPageId === page.id
-                  ? "w-full text-left border border-[#111111] bg-[#FFF1B8] p-3 mb-2 rounded-none"
-                  : "w-full text-left border border-[#E5E5E5] p-3 mb-2 rounded-none hover:border-[#999999]"
-              }
-            >
-              <div className="flex items-center gap-1.5">
-                <PlatformIcon
-                  platform="facebook_page"
-                  className="size-4 text-graphite"
-                  color="mono"
-                  aria-hidden="true"
-                />
-                <span className="text-sm font-medium text-[#111111]">{page.name}</span>
-              </div>
-              <div className="flex items-center mt-1">
-                {page.has_instagram ? (
-                  <>
-                    <PlatformIcon
-                      platform="instagram"
-                      className="size-3 text-graphite"
-                      color="mono"
-                      aria-hidden="true"
-                    />
-                    <span className="text-xs text-[#555555] ml-1">
-                      Linked Instagram: @{page.instagram_username}
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-xs text-[#555555]">
-                    No linked Instagram Business Account
-                  </span>
+        <ChoiceGroup
+          label="Facebook Page"
+          layout="cards"
+          options={pickerPages.map((page) => ({
+            value: page.id,
+            label: page.name,
+            hint: !page.has_instagram
+              ? "No linked Instagram Business Account"
+              : page.instagram_username
+                ? `Linked Instagram: @${page.instagram_username}`
+                : "Linked Instagram account",
+            icon: (
+              <>
+                <PlatformIcon platform="facebook_page" className="size-4 text-graphite" color="mono" />
+                {page.has_instagram && (
+                  <PlatformIcon platform="instagram" className="size-4 text-graphite" color="mono" />
                 )}
-              </div>
-            </button>
-          ))}
-        </div>
+              </>
+            ),
+          }))}
+          value={selectedPageId}
+          onChange={setSelectedPageId}
+        />
 
         {pickerError && (
-          <p className="text-xs text-red-600 mt-2">{pickerError}</p>
+          <InlineAlert tone="danger" className="mt-2">
+            {pickerError}
+          </InlineAlert>
         )}
 
         <div data-modal-actions className="flex gap-3 mt-4">

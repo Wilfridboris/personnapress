@@ -26,7 +26,6 @@ export interface ProgressLine {
   done: boolean;
 }
 
-const UNDO_TOAST_MS = 8000;
 const PLAN_SCHEDULED_COPY = "This plan is already scheduled.";
 const PLAN_NOT_READY_COPY = "This plan is not ready yet.";
 const REMOVE_ERROR_COPY = "We could not remove this post. Try again.";
@@ -280,9 +279,9 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
     await refetchPlan();
     setPostPending(id, null);
     dismissUndo(id);
+    // kind "undo": the toast store keeps it 10 s.
     const toastId = addToast("Post removed", "info", {
-      duration: UNDO_TOAST_MS,
-      action: { label: "Undo", onClick: () => void handleRestore(id, true) },
+      action: { label: "Undo", kind: "undo", onClick: () => void handleRestore(id, true) },
     });
     undoToastsRef.current.set(id, toastId);
     requestAnimationFrame(() => {

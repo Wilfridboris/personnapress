@@ -1,14 +1,32 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import { Button } from "@/components/ui/Button";
+import { Field } from "@/components/ui/Field";
+import { FieldError } from "@/components/ui/FieldError";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { campaignsApi, roadmapsApi, APIError } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { useStickyFooter } from "@/hooks/useStickyFooter";
 import { cn } from "@/lib/utils";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+// The actions bar is a sticky bottom bar only below md (Tailwind's max-md).
+const NARROW_QUERY = "(max-width: 767.98px)";
+
+function subscribeNarrow(onChange: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const mql = window.matchMedia(NARROW_QUERY);
+  mql.addEventListener("change", onChange);
+  return () => mql.removeEventListener("change", onChange);
+}
+
+function isNarrowViewport() {
+  return typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
+}
 
 interface PostEditPanelProps {
   campaign: RoadmapCampaignSummary;
@@ -30,17 +48,57 @@ export function PostEditPanel({
   onUpdate,
 }: PostEditPanelProps) {
   const { activeClientId } = useClientStore();
+  // Below md the actions bar sticks to the bottom: keep toasts above it.
+  const stickyFooterRef = useStickyFooter();
+  const isNarrow = useSyncExternalStore(subscribeNarrow, isNarrowViewport, () => false);
 
   // State is initialized from props on mount (parent uses AnimatePresence to remount on each open)
   const [text, setText] = useState(postText ?? "");
   const [imagePreview, setImagePreview] = useState<string | null>(campaign.image_url);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  // Errors that belong to one control sit under it; anything else is a save failure.
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [bodyError, setBodyError] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // The control to focus once it is enabled again (it may be disabled while saving).
+  const focusTargetRef = useRef<"title" | "body" | "image" | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const imageButtonRef = useRef<HTMLButtonElement>(null);
   const isBlog = campaign.platform_hint === "blog_full";
   const titleInputId = `post-edit-title-${campaign.id}`;
+  const bodyInputId = `post-edit-body-${campaign.id}`;
+  const imageErrorId = `post-edit-image-error-${campaign.id}`;
+
+  // After the render that shows an error, move focus to the invalid control
+  // so its error is read through aria-describedby.
+  useEffect(() => {
+    const target = focusTargetRef.current;
+    if (!target || isSaving || isUploading) return;
+    focusTargetRef.current = null;
+    const el =
+      target === "title"
+        ? titleInputRef.current
+        : target === "body"
+          ? textareaRef.current
+          : imageButtonRef.current;
+    el?.focus();
+  });
+
+  function clearErrors() {
+    setTitleError(null);
+    setBodyError(null);
+    setImageError(null);
+    setSaveError(null);
+  }
+
+  /** A 422 is about the value the user typed; anything else is a failed save. */
+  function isValidationError(err: unknown): err is APIError {
+    return err instanceof APIError && err.status === 422;
+  }
 
   // Auto-resize textarea
   useEffect(() => {
@@ -50,8 +108,6 @@ export function PostEditPanel({
     ta.style.height = `${ta.scrollHeight}px`;
   }, [text]);
 
-  const charCount = text.length;
-  const atCapacity = charLimit > 0 && charCount >= charLimit * 0.95;
 
   function getPostFieldKey():
     | "x_post"
@@ -68,20 +124,26 @@ export function PostEditPanel({
 
   async function handleSaveTitle() {
     const title = text.trim();
+    clearErrors();
     if (!title) {
-      setSaveError("Enter a title.");
+      setTitleError("Enter a title.");
+      focusTargetRef.current = "title";
       return;
     }
     setIsSaving(true);
-    setSaveError(null);
     try {
       await campaignsApi.patch(campaign.id, { blog_title: title });
       onUpdate({ blog_title: title });
       onClose();
     } catch (err: unknown) {
-      setSaveError(
-        err instanceof APIError ? err.message : "We could not save this title. Try again."
-      );
+      if (isValidationError(err)) {
+        setTitleError(err.message);
+        focusTargetRef.current = "title";
+      } else {
+        setSaveError(
+          err instanceof APIError ? err.message : "We could not save this title. Try again."
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -93,8 +155,8 @@ export function PostEditPanel({
       await handleSaveTitle();
       return;
     }
+    clearErrors();
     setIsSaving(true);
-    setSaveError(null);
     const patchData: {
       x_post?: string;
       linkedin_post?: string;
@@ -107,9 +169,14 @@ export function PostEditPanel({
       onClose();
     } catch (err: unknown) {
       onUpdate({ [postFieldKey]: postText });
-      setSaveError(
-        err instanceof Error ? err.message : "We could not save this post. Try again."
-      );
+      if (isValidationError(err)) {
+        setBodyError(err.message);
+        focusTargetRef.current = "body";
+      } else {
+        setSaveError(
+          err instanceof APIError ? err.message : "We could not save this post. Try again."
+        );
+      }
     } finally {
       setIsSaving(false);
     }
@@ -118,12 +185,14 @@ export function PostEditPanel({
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !activeClientId) return;
+    clearErrors();
     if (file.size > MAX_FILE_BYTES) {
-      setSaveError("Image must be under 5 MB.");
+      setImageError("Choose an image under 5 MB.");
+      focusTargetRef.current = "image";
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
     setIsUploading(true);
-    setSaveError(null);
     const localUrl = URL.createObjectURL(file);
     setImagePreview(localUrl);
     try {
@@ -136,9 +205,10 @@ export function PostEditPanel({
       onUpdate({ image_url });
     } catch (err: unknown) {
       setImagePreview(campaign.image_url);
-      setSaveError(
-        err instanceof APIError ? err.message : "Image upload failed."
+      setImageError(
+        err instanceof APIError ? err.message : "The image did not upload. Try again."
       );
+      focusTargetRef.current = "image";
     } finally {
       setIsUploading(false);
       URL.revokeObjectURL(localUrl);
@@ -160,18 +230,15 @@ export function PostEditPanel({
 
       {/* Blog: only the title is editable here (the full post is on the campaign page) */}
       {isBlog && (
-        <div>
-          <label
-            htmlFor={titleInputId}
-            className="block font-body text-xs text-graphite uppercase tracking-[0.08em] mb-1"
-          >
-            Title
-          </label>
+        <Field id={titleInputId} label="Title" error={titleError}>
           <input
-            id={titleInputId}
+            ref={titleInputRef}
             type="text"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              setTitleError(null);
+            }}
             maxLength={300}
             disabled={readOnly}
             className={cn(
@@ -181,16 +248,24 @@ export function PostEditPanel({
               readOnly && "opacity-50 cursor-default"
             )}
           />
-        </div>
+        </Field>
       )}
 
       {/* Text area: not shown for blog (only the title is edited here) */}
       {!isBlog && (
-        <div>
+        <Field
+          id={bodyInputId}
+          label={`${platformLabel} post`}
+          error={bodyError}
+          counter={charLimit > 0 ? { value: text.length, max: charLimit } : undefined}
+        >
           <textarea
             ref={textareaRef}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              setBodyError(null);
+            }}
             maxLength={charLimit > 0 ? charLimit : undefined}
             disabled={readOnly}
             className={cn(
@@ -200,19 +275,8 @@ export function PostEditPanel({
               readOnly && "opacity-50 cursor-default"
             )}
             rows={4}
-            aria-label={`${platformLabel} post content`}
           />
-          {charLimit > 0 && (
-            <p
-              className={cn(
-                "font-body text-xs mt-1",
-                atCapacity ? "text-danger" : "text-graphite"
-              )}
-            >
-              {charCount} / {charLimit}
-            </p>
-          )}
-        </div>
+        </Field>
       )}
 
       {/* Image section — hidden in read-only mode */}
@@ -240,24 +304,28 @@ export function PostEditPanel({
                 />
               )}
               <Button
+                ref={imageButtonRef}
                 type="button"
                 variant="secondary"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isUploading}
                 className="text-xs self-start"
                 aria-label="Replace image"
+                aria-describedby={imageError ? imageErrorId : undefined}
               >
                 {isUploading ? "Uploading..." : "Replace image"}
               </Button>
             </div>
           ) : (
             <Button
+              ref={imageButtonRef}
               type="button"
               variant="secondary"
               onClick={() => fileInputRef.current?.click()}
               disabled={isUploading}
               className="text-xs"
               aria-label="Upload your own image"
+              aria-describedby={imageError ? imageErrorId : undefined}
             >
               {isUploading ? "Uploading..." : "Upload your own image"}
             </Button>
@@ -271,23 +339,23 @@ export function PostEditPanel({
             aria-hidden="true"
             onChange={handleFileSelect}
           />
+          {imageError && <FieldError id={imageErrorId}>{imageError}</FieldError>}
         </div>
       )}
 
-      {saveError && (
-        <p className="font-body text-xs text-danger" role="alert">{saveError}</p>
-      )}
+      {saveError && <InlineAlert tone="danger">{saveError}</InlineAlert>}
 
       {/* Footer: below md a full-width bar, sticky to the bottom of the
           full-screen editor and lifted above the keyboard by --kb-offset. */}
       <div
+        ref={isNarrow ? stickyFooterRef : undefined}
         data-post-edit-actions
         className={cn(
           "flex gap-2",
           "max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto",
           "max-md:-mx-6 max-md:-mb-6 max-md:gap-3 max-md:p-4",
           "max-md:pb-[calc(1rem+env(safe-area-inset-bottom))]",
-          "max-md:border-t max-md:border-[#111111] max-md:bg-[#FFFFFF]"
+          "max-md:border-t max-md:border-ink max-md:bg-white"
         )}
       >
         {readOnly ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import { cn } from "@/lib/utils";
+import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
 import type { CampaignGenerationMode } from "@/lib/types";
 
 type ContentType = "blog_full" | "social_only";
@@ -38,36 +38,13 @@ interface GenerationModeSelectorProps {
 
 export function GenerationModeSelector({ value, onChange, contentType = "blog_full" }: GenerationModeSelectorProps) {
   return (
-    <fieldset className="mb-6">
-      <legend className="font-mono text-xs text-graphite uppercase tracking-widest mb-3">
-        Generation mode
-      </legend>
-      <div className="flex flex-col border border-ink/10">
-        {MODES.map((mode, i) => (
-          <label
-            key={mode.value}
-            className={cn(
-              "flex items-start gap-3 px-4 py-3 cursor-pointer transition-colors duration-100",
-              "hover:bg-ink/[0.02]",
-              i > 0 && "border-t border-ink/10",
-              value === mode.value ? "bg-[#FFF1B8]" : ""
-            )}
-          >
-            <input
-              type="radio"
-              name="generation_mode"
-              value={mode.value}
-              checked={value === mode.value}
-              onChange={() => onChange(mode.value)}
-              className="mt-0.5 accent-ink"
-            />
-            <span className="flex flex-col gap-0.5">
-              <span className="font-mono text-sm text-ink">{mode.label}</span>
-              <span className="font-mono text-xs text-graphite">{mode.taglines[contentType]}</span>
-            </span>
-          </label>
-        ))}
-      </div>
-    </fieldset>
+    <ChoiceGroup
+      className="mb-6"
+      label="Generation mode"
+      layout="cards"
+      options={MODES.map((mode) => ({ value: mode.value, label: mode.label, hint: mode.taglines[contentType] }))}
+      value={value}
+      onChange={onChange}
+    />
   );
 }

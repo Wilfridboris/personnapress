@@ -457,7 +457,7 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
     );
     renderCard(orgTarget);
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
-    fireEvent.click(screen.getByRole("button", { name: /Personal Account/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "Personal Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
@@ -474,17 +474,63 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
     vi.mocked(publishingApi.getLinkedInOrganizations).mockResolvedValue({ organizations: [] } as unknown as Awaited<ReturnType<typeof publishingApi.getLinkedInOrganizations>>);
     renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
-    const company = screen.getByRole("button", { name: /Company Page/ });
+    const company = screen.getByRole("radio", { name: "Company Page" });
     expect(company).toBeEnabled();
+    expect(company).not.toHaveAttribute("aria-disabled");
     fireEvent.click(company);
     expect(publishingApi.getLinkedInOrganizations).toHaveBeenCalledWith("client-123");
+  });
+
+  it("moves between targets with the arrow keys without loading Pages until Enter", async () => {
+    vi.mocked(publishingApi.getLinkedInOrganizations).mockClear();
+    vi.mocked(publishingApi.getLinkedInOrganizations).mockResolvedValue({ organizations: [] } as unknown as Awaited<ReturnType<typeof publishingApi.getLinkedInOrganizations>>);
+    renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    expect(screen.getByRole("radiogroup", { name: "Posting destination" })).toBeInTheDocument();
+    const personal = screen.getByRole("radio", { name: "Personal Account" });
+    const company = screen.getByRole("radio", { name: "Company Page" });
+    personal.focus();
+    fireEvent.keyDown(personal, { key: "ArrowDown" });
+    expect(company).toHaveFocus();
+    expect(company).toHaveAttribute("aria-checked", "false");
+    expect(publishingApi.getLinkedInOrganizations).not.toHaveBeenCalled();
+    fireEvent.keyDown(company, { key: "Enter" });
+    expect(company).toHaveAttribute("aria-checked", "true");
+    expect(publishingApi.getLinkedInOrganizations).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/No pages found/)).toBeInTheDocument();
+  });
+
+  it("lists Pages as a radio group and saves the chosen Page", async () => {
+    vi.mocked(publishingApi.getLinkedInOrganizations).mockResolvedValue({
+      organizations: [
+        { id: "o1", name: "Acme", follower_count: 1200 },
+        { id: "o2", name: "Beta Co", follower_count: 30 },
+      ],
+    } as unknown as Awaited<ReturnType<typeof publishingApi.getLinkedInOrganizations>>);
+    vi.mocked(publishingApi.updateLinkedInTarget).mockResolvedValue(
+      undefined as unknown as Awaited<ReturnType<typeof publishingApi.updateLinkedInTarget>>,
+    );
+    renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Company Page" }));
+    const beta = await screen.findByRole("radio", { name: "Beta Co" });
+    expect(screen.getByRole("radio", { name: "Acme" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(beta);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(publishingApi.updateLinkedInTarget).toHaveBeenCalledWith("client-123", {
+        target: "organization",
+        org_id: "o2",
+        org_name: "Beta Co",
+      });
+    });
   });
 
   it("shows the save error when saving Personal Account fails", async () => {
     vi.mocked(publishingApi.updateLinkedInTarget).mockRejectedValue(new Error("Could not save."));
     renderCard(orgTarget);
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
-    fireEvent.click(screen.getByRole("button", { name: /Personal Account/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "Personal Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not save.");

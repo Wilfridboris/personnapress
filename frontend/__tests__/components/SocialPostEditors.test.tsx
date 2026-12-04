@@ -796,13 +796,13 @@ describe("SocialPostEditors", () => {
 
       const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
       const carousel = within(ig).getByRole("radio", { name: "Carousel" });
-      expect(carousel).toBeDisabled();
+      expect(carousel).toHaveAttribute("aria-disabled", "true");
       fireEvent.click(carousel);
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
-      expect(screen.getByText("Format can't change while this post is publishing.")).toBeInTheDocument();
+      expect(screen.getByText("Format cannot change while this post is publishing.")).toBeInTheDocument();
       // Other legs stay choosable.
       const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
-      expect(within(li).getByRole("radio", { name: "Multi-image" })).toBeEnabled();
+      expect(within(li).getByRole("radio", { name: "Multi-image" })).not.toHaveAttribute("aria-disabled");
     });
 
     it("hides the Instagram Feed image notice until the format is known", async () => {

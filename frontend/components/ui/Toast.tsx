@@ -1,15 +1,20 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import Link from "next/link";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEFAULT_TOAST_DURATION, useUIStore, type Toast } from "@/lib/stores/useUIStore";
+import { toastDuration, useUIStore, type Toast } from "@/lib/stores/useUIStore";
 
+// Focus uses the global :focus-visible outline; data-surface on dark toasts
+// turns it white.
 const CLOSE_BUTTON_CLASSES = [
   "shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-none",
-  "text-current opacity-80 hover:opacity-100 transition-opacity motion-reduce:transition-none",
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current",
+  "text-current opacity-80 hover:opacity-100 motion-safe:transition-opacity motion-safe:duration-150",
 ].join(" ");
+
+const ACTION_CLASSES =
+  "shrink-0 inline-flex items-center min-h-[44px] px-2 font-body text-sm font-medium underline underline-offset-2 text-current hover:no-underline";
 
 /**
  * Two persistent live regions: errors in an assertive alert region, every
@@ -47,7 +52,8 @@ interface ToastItemProps {
 
 function ToastItem({ toast, onRemove }: ToastItemProps) {
   const { id, message, type, action } = toast;
-  const duration = toast.duration ?? DEFAULT_TOAST_DURATION;
+  // null: the toast stays until dismissed (errors by default).
+  const duration = toastDuration(toast);
   const onRemoveRef = useRef(onRemove);
   useEffect(() => {
     onRemoveRef.current = onRemove;
@@ -56,13 +62,13 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
   // The countdown pauses while the pointer is over the toast or focus is
   // inside it, and resumes with the time that was left.
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const remainingRef = useRef(duration);
+  const remainingRef = useRef(duration ?? 0);
   const startedAtRef = useRef(0);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
 
   function start() {
-    if (timerRef.current !== null) return;
+    if (duration === null || timerRef.current !== null) return;
     startedAtRef.current = Date.now();
     timerRef.current = setTimeout(() => onRemoveRef.current(id), remainingRef.current);
   }
@@ -80,7 +86,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
   }
 
   useEffect(() => {
-    remainingRef.current = duration;
+    remainingRef.current = duration ?? 0;
     start();
     return () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
@@ -94,6 +100,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
     <div
       data-toast-id={id}
       data-toast-type={type}
+      data-surface={type === "info" ? "light" : "ink"}
       onMouseEnter={() => {
         hoveredRef.current = true;
         sync();
@@ -120,19 +127,32 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
       )}
     >
       <span className="flex-1 py-2">{message}</span>
-      {action && (
-        <button
-          type="button"
-          data-toast-action=""
-          onClick={() => {
-            onRemoveRef.current(id);
-            action.onClick();
-          }}
-          className="shrink-0 min-h-[44px] px-2 font-mono text-xs uppercase tracking-[0.08em] underline underline-offset-2 text-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current"
-        >
-          {action.label}
-        </button>
-      )}
+      {action &&
+        (action.href !== undefined ? (
+          <Link
+            href={action.href}
+            data-toast-action=""
+            onClick={() => {
+              onRemoveRef.current(id);
+              action.onClick?.();
+            }}
+            className={ACTION_CLASSES}
+          >
+            {action.label}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            data-toast-action=""
+            onClick={() => {
+              onRemoveRef.current(id);
+              action.onClick?.();
+            }}
+            className={ACTION_CLASSES}
+          >
+            {action.label}
+          </button>
+        ))}
       <button
         type="button"
         onClick={() => onRemoveRef.current(id)}

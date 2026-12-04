@@ -3,12 +3,15 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronDown, ChevronUp, Minus, Plus } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { Button } from "@/components/ui/Button";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { NumberStepper } from "@/components/ui/NumberStepper";
+import { DisclosureButton, DisclosurePanel } from "@/components/ui/Disclosure";
 import { cn } from "@/lib/utils";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { browserTimeZone } from "@/lib/utcDate";
@@ -87,67 +90,22 @@ function Toggle({
       >
         <span
           className={cn(
-            "relative inline-flex h-5 w-9 items-center border border-[#111111] transition-colors motion-reduce:transition-none",
-            "group-focus-visible:ring-2 group-focus-visible:ring-[#111111] group-focus-visible:ring-offset-1",
-            checked ? "bg-[#111111]" : "bg-white"
+            "relative inline-flex h-5 w-9 items-center border border-ink transition-colors motion-reduce:transition-none",
+            "group-focus-visible:ring-2 group-focus-visible:ring-ink group-focus-visible:ring-offset-1",
+            checked ? "bg-ink" : "bg-white"
           )}
           aria-hidden="true"
         >
           <span
             className={cn(
-              "inline-block h-3 w-3 transform transition-transform motion-reduce:transition-none border border-[#111111]",
-              checked ? "translate-x-[18px] bg-white" : "translate-x-1 bg-[#111111]"
+              "inline-block h-3 w-3 transform transition-transform motion-reduce:transition-none border border-ink",
+              checked ? "translate-x-[18px] bg-white" : "translate-x-1 bg-ink"
             )}
           />
         </span>
       </button>
       <span className="font-body text-sm text-ink">{label}</span>
     </label>
-  );
-}
-
-const STEPPER_BUTTON_CLASSES =
-  "size-11 flex items-center justify-center border border-[#111111] text-ink disabled:opacity-40 hover:bg-[#FFF1B8] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1";
-
-function Spinner({
-  platform,
-  value,
-  onChange,
-  min,
-  max,
-}: {
-  /** Names the buttons and the value: "Fewer LinkedIn posts". */
-  platform: string;
-  value: number;
-  onChange: (v: number) => void;
-  min: number;
-  max: number;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <button
-        type="button"
-        aria-label={`Fewer ${platform} posts`}
-        disabled={value <= min}
-        onClick={() => onChange(Math.max(min, value - 1))}
-        className={STEPPER_BUTTON_CLASSES}
-      >
-        <Minus className="size-4" aria-hidden="true" />
-      </button>
-      <span className="font-mono text-sm text-ink min-w-[2ch] text-center" aria-live="polite">
-        {value}
-        <span className="sr-only"> {platform} post{value === 1 ? "" : "s"}</span>
-      </span>
-      <button
-        type="button"
-        aria-label={`More ${platform} posts`}
-        disabled={value >= max}
-        onClick={() => onChange(Math.min(max, value + 1))}
-        className={STEPPER_BUTTON_CLASSES}
-      >
-        <Plus className="size-4" aria-hidden="true" />
-      </button>
-    </div>
   );
 }
 
@@ -401,19 +359,18 @@ export function PlanMyWeekClient() {
       </header>
 
       {roadmapLimitHit && (
-        <div className="mb-6 border border-danger px-4 py-3" role="alert">
-          <p className="font-body text-sm text-danger">
-            You have used all your Plan My Week plans for this billing cycle.{" "}
-            <Link href={CHOOSE_PLAN_HREF} className="underline">
-              Upgrade your plan
-            </Link>
-          </p>
-        </div>
+        <InlineAlert
+          tone="act"
+          className="mb-6"
+          action={{ href: CHOOSE_PLAN_HREF, children: "See plans" }}
+        >
+          You have used all your Plan My Week plans for this billing cycle.
+        </InlineAlert>
       )}
 
       {/* Settings panel */}
-      <div className="mb-6 bg-white border border-[#E5E5E5]">
-        <div className="flex items-center justify-between px-4 py-1 border-b border-[#E5E5E5]">
+      <div className="mb-6 bg-white border border-border">
+        <div className="flex items-center justify-between px-4 py-1 border-b border-border">
           <p className="font-body text-xs text-graphite uppercase tracking-[0.08em]">
             This week&apos;s plan
           </p>
@@ -432,28 +389,22 @@ export function PlanMyWeekClient() {
                 Change plan
               </button>
             )}
-            <button
-              type="button"
+            <DisclosureButton
+              iconOnly
               aria-label="Plan settings"
-              aria-expanded={panelOpen}
-              aria-controls={panelId}
-              onClick={() => togglePanel(!panelOpen)}
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] -mr-3 text-graphite hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
-            >
-              {panelOpen ? (
-                <ChevronUp className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="w-4 h-4" aria-hidden="true" />
-              )}
-            </button>
+              open={panelOpen}
+              onOpenChange={togglePanel}
+              controls={panelId}
+              className="-mr-3"
+            />
           </div>
         </div>
 
-        <div id={panelId} hidden={!panelOpen}>
+        <DisclosurePanel id={panelId} open={panelOpen}>
           <div className="px-4 py-4 space-y-4">
             {/* LinkedIn */}
             <div className="space-y-1">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <Toggle
                   id="linkedin-toggle"
                   label="LinkedIn"
@@ -462,8 +413,9 @@ export function PlanMyWeekClient() {
                   disabled={!hasLinkedIn}
                 />
                 {config.linkedinOn && (
-                  <Spinner
-                    platform="LinkedIn"
+                  <NumberStepper
+                    label="LinkedIn posts per week"
+                    thing="LinkedIn posts"
                     value={config.linkedinCount}
                     onChange={(v) => updateConfig({ linkedinCount: v })}
                     min={1}
@@ -483,7 +435,7 @@ export function PlanMyWeekClient() {
 
             {/* X/Twitter */}
             <div className="space-y-1">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <Toggle
                   id="twitter-toggle"
                   label="X / Twitter"
@@ -492,8 +444,9 @@ export function PlanMyWeekClient() {
                   disabled={!hasTwitter}
                 />
                 {config.twitterOn && (
-                  <Spinner
-                    platform="X"
+                  <NumberStepper
+                    label="X posts per week"
+                    thing="X posts"
                     value={config.twitterCount}
                     onChange={(v) => updateConfig({ twitterCount: v })}
                     min={1}
@@ -513,7 +466,7 @@ export function PlanMyWeekClient() {
 
             {/* Facebook */}
             <div className="space-y-1">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <Toggle
                   id="facebook-toggle"
                   label="Facebook"
@@ -522,8 +475,9 @@ export function PlanMyWeekClient() {
                   disabled={!hasFacebook}
                 />
                 {config.facebookOn && (
-                  <Spinner
-                    platform="Facebook"
+                  <NumberStepper
+                    label="Facebook posts per week"
+                    thing="Facebook posts"
                     value={config.facebookCount}
                     onChange={(v) => updateConfig({ facebookCount: v })}
                     min={1}
@@ -543,7 +497,7 @@ export function PlanMyWeekClient() {
 
             {/* Instagram */}
             <div className="space-y-1">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <Toggle
                   id="instagram-toggle"
                   label="Instagram"
@@ -552,8 +506,9 @@ export function PlanMyWeekClient() {
                   disabled={!hasInstagram}
                 />
                 {config.instagramOn && (
-                  <Spinner
-                    platform="Instagram"
+                  <NumberStepper
+                    label="Instagram posts per week"
+                    thing="Instagram posts"
                     value={config.instagramCount}
                     onChange={(v) => updateConfig({ instagramCount: v })}
                     min={1}
@@ -580,7 +535,7 @@ export function PlanMyWeekClient() {
             />
 
             {/* Image generation */}
-            <div className="pt-1 border-t border-[#E5E5E5]">
+            <div className="pt-1 border-t border-border">
               <div className="flex items-center gap-4 mt-3">
                 <Toggle
                   id="images-toggle"
@@ -596,12 +551,10 @@ export function PlanMyWeekClient() {
               {!imageQuotaLocked && config.generateImages && imageQuota !== null && (
                 <>
                   {imageQuota < totalPosts ? (
-                    <div className="mt-2 bg-[#FFF1B8] border border-[#111111] px-3 py-2">
-                      <p className="font-body text-xs text-ink">
-                        You have {imageQuota} generated image{imageQuota === 1 ? "" : "s"} left this cycle, so{" "}
-                        {imageQuota} of your {totalPosts} posts will get one.
-                      </p>
-                    </div>
+                    <InlineAlert tone="act" className="mt-2">
+                      You have {imageQuota} generated image{imageQuota === 1 ? "" : "s"} left this cycle, so{" "}
+                      {imageQuota} of your {totalPosts} posts will get one.
+                    </InlineAlert>
                   ) : (
                     <p className="font-body text-xs text-graphite mt-2">
                       You have {imageQuota} image generation{imageQuota === 1 ? "" : "s"} left this cycle.
@@ -613,7 +566,7 @@ export function PlanMyWeekClient() {
                 <p className="font-body text-xs text-graphite mt-2">
                   No image generations remaining this cycle.{" "}
                   <Link href={CHOOSE_PLAN_HREF} className="underline hover:text-ink">
-                    Upgrade
+                    See plans
                   </Link>
                 </p>
               )}
@@ -621,11 +574,9 @@ export function PlanMyWeekClient() {
 
             {/* Instagram publish-safety warning */}
             {instagramImageShortfall && (
-              <div className="bg-[#FFF1B8] border border-[#111111] px-3 py-2" role="status">
-                <p className="font-body text-xs text-ink">
-                  Instagram posts need an image to publish. Turn on Generate images or they will be skipped.
-                </p>
-              </div>
+              <InlineAlert tone="act" live>
+                Instagram posts need an image to publish. Turn on Generate images or they will be skipped.
+              </InlineAlert>
             )}
 
             <div className="pt-2 space-y-2">
@@ -639,13 +590,11 @@ export function PlanMyWeekClient() {
                 {saveState === "saving" ? "Saving..." : "Save settings"}
               </Button>
               {SAVE_ERROR_COPY[saveState] && (
-                <p className="font-body text-xs text-danger" role="alert">
-                  {SAVE_ERROR_COPY[saveState]}
-                </p>
+                <InlineAlert tone="danger">{SAVE_ERROR_COPY[saveState]}</InlineAlert>
               )}
             </div>
           </div>
-        </div>
+        </DisclosurePanel>
       </div>
 
       {/* Brain dump */}
@@ -679,9 +628,9 @@ export function PlanMyWeekClient() {
       </div>
 
       {error && (
-        <div className="mb-4 border border-danger/20 bg-danger/5 px-4 py-3" role="alert">
-          <p className="font-body text-sm text-danger">{error}</p>
-        </div>
+        <InlineAlert tone="danger" className="mb-4">
+          {error}
+        </InlineAlert>
       )}
 
       <Button

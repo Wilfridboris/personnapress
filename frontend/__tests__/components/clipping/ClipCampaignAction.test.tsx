@@ -174,16 +174,19 @@ describe("ClipCampaignAction", () => {
     const { api } = setup();
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
-    const ig = screen.getByRole("checkbox", { name: /Instagram Reel/ }) as HTMLInputElement;
-    const li = screen.getByRole("checkbox", { name: /LinkedIn/ }) as HTMLInputElement;
-    const fb = screen.getByRole("checkbox", { name: /Facebook Page/ }) as HTMLInputElement;
-    expect(ig.checked).toBe(true);
-    expect(li.checked).toBe(false);
-    expect(screen.getByText(/text only, without the video/)).toBeTruthy();
-    expect(li.getAttribute("aria-describedby")).toBeTruthy();
-    expect(document.getElementById(li.getAttribute("aria-describedby") as string)?.textContent).toMatch(/too long/);
-    // A platform that cannot post text alone cannot be ticked.
-    expect(fb.disabled).toBe(true);
+    expect(screen.getByRole("group", { name: "Choose where it goes" })).toBeInTheDocument();
+    const ig = screen.getByRole("checkbox", { name: "Instagram Reel" });
+    const li = screen.getByRole("checkbox", { name: "LinkedIn" });
+    const fb = screen.getByRole("checkbox", { name: "Facebook Page" });
+    expect(ig).toBeChecked();
+    expect(li).not.toBeChecked();
+    expect(screen.getByText(/Text only, without the video/)).toBeTruthy();
+    expect(li).toHaveAccessibleDescription(/too long/);
+    // A platform that cannot post text alone cannot be ticked, and says why.
+    expect(fb).toHaveAttribute("aria-disabled", "true");
+    expect(fb).toHaveAccessibleDescription(/Cannot post text alone\. Facebook Reel: too long\./);
+    fireEvent.click(fb);
+    expect(fb).not.toBeChecked();
     // Unconnected platforms are not listed at all.
     expect(screen.queryByRole("checkbox", { name: /X/ })).toBeNull();
     fireEvent.click(li);
