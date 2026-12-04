@@ -3,12 +3,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { Button } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { NumberStepper } from "@/components/ui/NumberStepper";
 import { DisclosureButton, DisclosurePanel } from "@/components/ui/Disclosure";
@@ -345,18 +345,7 @@ export function PlanMyWeekClient() {
 
   return (
     <div className="max-w-2xl mx-auto">
-      <Link
-        href="/roadmap"
-        className="inline-flex items-center gap-2 min-h-[44px] text-sm text-graphite hover:text-ink transition-colors font-mono mb-6"
-      >
-        <ArrowLeft className="size-4" aria-hidden="true" />
-        Back to plans
-      </Link>
-      <header className="mb-8">
-        <h1 className="font-display text-3xl font-bold text-ink">
-          Plan My Week
-        </h1>
-      </header>
+      <PageHeader title="Plan My Week" back={{ href: "/roadmap", label: "Back to Plan My Week" }} />
 
       {roadmapLimitHit && (
         <InlineAlert

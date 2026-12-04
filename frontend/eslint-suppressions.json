@@ -6,17 +6,12 @@
   },
   "app/(app)/account/support/page.tsx": {
     "no-restricted-syntax": {
-      "count": 5
+      "count": 4
     }
   },
   "app/(app)/blog/[id]/article-editor.tsx": {
     "no-restricted-syntax": {
-      "count": 72
-    }
-  },
-  "app/(app)/blog/blog-list.tsx": {
-    "no-restricted-syntax": {
-      "count": 27
+      "count": 66
     }
   },
   "app/(app)/campaigns/[id]/ApprovalGateClient.tsx": {
@@ -32,21 +27,6 @@
   "app/(app)/campaigns/new/page.tsx": {
     "no-restricted-syntax": {
       "count": 4
-    }
-  },
-  "app/(app)/clients/[id]/page.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
-  "app/(app)/clients/loading.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "app/(app)/dashboard/DashboardEmptyState.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
     }
   },
   "app/(app)/dashboard/NudgeCard.tsx": {
@@ -74,19 +54,9 @@
       "count": 1
     }
   },
-  "components/calendar/ContentCalendar.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
   "components/campaigns/BlogEditor.tsx": {
     "no-restricted-syntax": {
       "count": 25
-    }
-  },
-  "components/campaigns/CampaignList.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
     }
   },
   "components/campaigns/ImagePanel.tsx": {
@@ -109,16 +79,6 @@
       "count": 5
     }
   },
-  "components/clients/ClientCard.tsx": {
-    "no-restricted-syntax": {
-      "count": 5
-    }
-  },
-  "components/clients/ClientCardSkeleton.tsx": {
-    "no-restricted-syntax": {
-      "count": 5
-    }
-  },
   "components/clients/ClientDetail.tsx": {
     "no-restricted-syntax": {
       "count": 1
@@ -126,7 +86,7 @@
   },
   "components/clients/CreateClientForm.tsx": {
     "no-restricted-syntax": {
-      "count": 6
+      "count": 4
     }
   },
   "components/clients/ExpandedProfileReview.tsx": {
@@ -151,12 +111,7 @@
   },
   "components/clients/VoiceSetupPage.tsx": {
     "no-restricted-syntax": {
-      "count": 19
-    }
-  },
-  "components/clipping/library/ClipsLibrary.tsx": {
-    "no-restricted-syntax": {
-      "count": 7
+      "count": 14
     }
   },
   "components/clipping/library/RecordingPage.tsx": {
@@ -189,11 +144,6 @@
       "count": 6
     }
   },
-  "components/layout/SidebarSkeleton.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "components/layout/TrialBanner.tsx": {
     "no-restricted-syntax": {
       "count": 2
@@ -206,7 +156,7 @@
   },
   "components/onboarding/OnboardingFlow.tsx": {
     "no-restricted-syntax": {
-      "count": 43
+      "count": 42
     }
   },
   "components/onboarding/OnboardingPlatformStep.tsx": {
@@ -224,24 +174,14 @@
       "count": 1
     }
   },
-  "components/publishing/DeliveryTokensCard.tsx": {
-    "no-restricted-syntax": {
-      "count": 13
-    }
-  },
-  "components/publishing/GitHubConnect.tsx": {
-    "no-restricted-syntax": {
-      "count": 41
-    }
-  },
   "components/publishing/PlatformConnectionCard.tsx": {
     "no-restricted-syntax": {
-      "count": 51
+      "count": 46
     }
   },
   "components/publishing/PlatformConnectionsClient.tsx": {
     "no-restricted-syntax": {
-      "count": 15
+      "count": 13
     }
   },
   "components/publishing/RetryPanel.tsx": {
@@ -251,12 +191,7 @@
   },
   "components/roadmap/PostCard.tsx": {
     "no-restricted-syntax": {
-      "count": 8
-    }
-  },
-  "components/roadmap/RoadmapReviewClient.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
+      "count": 7
     }
   },
   "components/roadmap/StickyApproveFooter.tsx": {

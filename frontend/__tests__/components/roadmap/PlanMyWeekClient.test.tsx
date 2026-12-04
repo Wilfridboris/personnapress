@@ -248,7 +248,7 @@ describe("PlanMyWeekClient Save settings", () => {
   it("uses the Plan My Week names", async () => {
     renderClient();
     expect(screen.getByRole("heading", { level: 1, name: "Plan My Week" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to plans" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to Plan My Week" })).toBeInTheDocument();
   });
 
   it("turns X off when it is not connected, and saves 0 X posts", async () => {

@@ -69,7 +69,11 @@ describe("VoiceSetupPage initial mode", () => {
   it("keeps showing progress when a job is running", () => {
     render(<VoiceSetupPage client={makeClient({ brand_voice_profile: null, job_id: "job-1" })} initialMode="questionnaire" />);
     expect(screen.queryByTestId("questionnaire")).not.toBeInTheDocument();
-    expect(screen.getByText(/Extracting your voice profile/)).toBeInTheDocument();
+    const progress = screen.getByText(/Extracting your voice profile/);
+    expect(progress).toHaveAttribute("role", "status");
+    const spinner = progress.querySelector("svg")!;
+    expect(spinner).toHaveAttribute("aria-hidden", "true");
+    expect(spinner.getAttribute("class")).toContain("motion-safe:animate-spin");
   });
 
   it("switches to review when a new profile arrives after the job", () => {

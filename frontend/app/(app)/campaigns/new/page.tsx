@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Feather, FileText, Lightbulb, Link as LinkIcon, Loader2 } from "lucide-react";
+import { Feather, FileText, Lightbulb, Link as LinkIcon, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { Button } from "@/components/ui/Button";
 import { Disclosure } from "@/components/ui/Disclosure";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
@@ -352,20 +353,10 @@ export default function NewCampaignPage() {
       data-testid="brain-dump-page"
       className="max-w-2xl mx-auto max-md:min-h-[calc(100dvh-7.5rem)] max-md:flex max-md:flex-col"
     >
-      <Link
-        href="/campaigns"
-        className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10 max-md:min-h-[44px] max-md:self-start"
-      >
-        <ArrowLeft className="size-4" aria-hidden="true" />
-        Back to campaigns
-      </Link>
-
-      <header className="mb-8">
-        <p className="font-mono text-xs text-graphite uppercase tracking-widest mb-1">
-          New Campaign
-        </p>
-        <h1 className="font-display text-3xl font-bold text-ink">Brain Dump</h1>
-      </header>
+      <PageHeader
+        title="Brain Dump"
+        back={{ href: "/campaigns", label: "Back to Content" }}
+      />
 
       {draftBanner && (
         <div

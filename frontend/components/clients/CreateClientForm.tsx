@@ -4,6 +4,7 @@ import { useActionState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { fetchAPI, APIError } from "@/lib/api";
 import type { ClientResponse } from "@/lib/types";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
@@ -69,14 +70,12 @@ export function CreateClientForm() {
 
   return (
     <form action={dispatch} noValidate>
-      <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-6">
-        New client
-      </h1>
+      <PageHeader title="New client" />
 
-      <hr className="border-[#E5E5E5] my-6" />
+      <hr className="border-border my-6" />
 
       {state?.formError && (
-        <p role="alert" className="text-[#8B0000] text-sm mb-6">
+        <p role="alert" className="text-danger text-sm mb-6">
           {state.formError}
         </p>
       )}
@@ -102,7 +101,7 @@ export function CreateClientForm() {
             className={inputClass}
           />
           {state?.nameError && (
-            <p id="name-error" className="text-[#8B0000] text-xs mt-1">
+            <p id="name-error" className="text-danger text-xs mt-1">
               {state.nameError}
             </p>
           )}

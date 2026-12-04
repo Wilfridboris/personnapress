@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { roadmapsApi } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { planDisplayStatus } from "@/lib/status";
@@ -32,6 +34,7 @@ function formatWeekLabel(item: RoadmapListItem): string {
 
 export function RoadmapListClient() {
   const activeClientId = useClientStore((s) => s.activeClientId);
+  const isInitialized = useClientStore((s) => s.isInitialized);
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["roadmaps", activeClientId],
@@ -44,15 +47,17 @@ export function RoadmapListClient() {
 
   return (
     <div>
-      <header className="flex items-center justify-between mb-10">
-        <h1 className="font-display text-3xl font-bold text-ink">Plan My Week</h1>
-        <Button href="/roadmap/new">
-          Plan a new week
-        </Button>
-      </header>
+      <PageHeader
+        title="Plan My Week"
+        actions={<Button href="/roadmap/new">Plan a new week</Button>}
+      />
 
-      {!activeClientId && (
-        <p className="font-body text-sm text-graphite">Select a client to see your plans.</p>
+      {isInitialized && !activeClientId && (
+        <EmptyState
+          title="No client selected."
+          body="Choose a client in the sidebar or create one."
+          action={{ href: "/clients/new", children: "New client" }}
+        />
       )}
 
       {isError && (
@@ -77,12 +82,11 @@ export function RoadmapListClient() {
       )}
 
       {activeClientId && !isLoading && !isError && items.length === 0 && (
-        <div className="border border-dashed border-graphite p-16 text-center">
-          <p className="font-body text-sm text-graphite mb-6">No week plans yet.</p>
-          <Button href="/roadmap/new">
-            Plan a new week
-          </Button>
-        </div>
+        <EmptyState
+          title="No week plans yet."
+          body="Plan a week of posts from one brief."
+          action={{ href: "/roadmap/new", children: "Plan my week" }}
+        />
       )}
 
       {activeClientId && !isLoading && !isError && items.length > 0 && (

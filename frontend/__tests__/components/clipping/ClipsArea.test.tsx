@@ -47,10 +47,19 @@ vi.mock("@/components/clipping/TranscriptView", () => ({
   TranscriptView: () => <p>read-only transcript</p>,
 }));
 let opened: ((result: unknown, file: File) => void) | null = null;
+// Out of clipping time, the real control shows "Choose a plan" before a
+// disabled file input; the mock does the same when this is false.
+let mockFileInputEnabled = true;
 vi.mock("@/components/clipping/OpenRecording", () => ({
   OpenRecording: (props: { onOpened: (result: unknown, file: File) => void }) => {
     opened = props.onOpened;
-    return <p>open recording</p>;
+    return (
+      <>
+        <p>open recording</p>
+        <a href="/account#choose-plan">Choose a plan</a>
+        <input type="file" aria-label="Choose a video file" disabled={!mockFileInputEnabled} />
+      </>
+    );
   },
 }));
 
@@ -198,6 +207,9 @@ describe("ClipsLibrary", () => {
   it("lists recordings with status, clip counts, date and an Open link", async () => {
     wrap(<ClipsLibrary {...props} api={fakeApi()} />);
     expect(screen.getByRole("heading", { level: 1, name: "Clips" })).toBeTruthy();
+    // Until the Client's name loads the subtitle says "Client"; the description sits below the header.
+    expect(screen.getByText("Client")).toBeTruthy();
+    expect(screen.getByText(/Turn a long recording into short vertical clips/).closest("header")).toBeNull();
     expect(screen.getByText("Loading recordings.")).toBeTruthy();
     const item = await screen.findByRole("listitem", { name: /Episode 12 pricing/ });
     expect(within(item).getByText("Transcribed")).toBeTruthy();
@@ -209,9 +221,31 @@ describe("ClipsLibrary", () => {
     expect(document.body.textContent).not.toMatch(BANNED);
   });
 
+  it("moves focus to the first enabled control when the file picker is not available", async () => {
+    mockFileInputEnabled = false;
+    try {
+      wrap(<ClipsLibrary {...props} api={fakeApi({ list: vi.fn(async () => ({ items: [] })) })} />);
+      await screen.findByRole("heading", { level: 3, name: "No recordings yet." });
+      fireEvent.click(screen.getByRole("button", { name: "Open a recording" }));
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: "Choose a plan" }));
+    } finally {
+      mockFileInputEnabled = true;
+    }
+  });
+
   it("shows the empty state and the error state with a retry", async () => {
     const { unmount } = wrap(<ClipsLibrary {...props} api={fakeApi({ list: vi.fn(async () => ({ items: [] })) })} />);
-    expect(await screen.findByText("No recordings yet.")).toBeTruthy();
+    const emptyHeading = await screen.findByRole("heading", { level: 3, name: "No recordings yet." });
+    // The h3 sits inside the "Recordings" section, under its h2.
+    const recordings = screen.getByRole("heading", { level: 2, name: "Recordings" });
+    expect(recordings.compareDocumentPosition(emptyHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Open a long video to find clips in it.")).toBeTruthy();
+    // "Open a recording" opens the file picker above the list, not the plan link before it.
+    const input = screen.getByLabelText("Choose a video file") as HTMLInputElement;
+    const pick = vi.spyOn(input, "click");
+    fireEvent.click(screen.getByRole("button", { name: "Open a recording" }));
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
     unmount();
     const list = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ items: [recording()] });
     wrap(<ClipsLibrary {...props} api={fakeApi({ list })} />);
@@ -329,7 +363,7 @@ describe("RecordingPage", () => {
     const missing = fakeApi({ get: vi.fn().mockRejectedValue(new APIError("nf", "NOT_FOUND", 404)) });
     const { unmount } = wrap(<RecordingPage {...props} api={missing} />);
     expect(await screen.findByRole("heading", { name: "This recording was not found" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "All recordings" }).getAttribute("href")).toBe("/clients/c1/clips");
+    expect(screen.getByRole("link", { name: "Back to Clips" }).getAttribute("href")).toBe("/clients/c1/clips");
     unmount();
     const offline = fakeApi({ get: vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValue(recording()) });
     wrap(<RecordingPage {...props} api={offline} />);
@@ -340,7 +374,7 @@ describe("RecordingPage", () => {
   it("names the tab after the recording", async () => {
     wrap(<RecordingPage {...props} api={fakeApi()} />);
     await screen.findByTestId("studio");
-    expect(document.title).toBe("Episode 12 pricing.mp4 | Clips | PersonnaPress");
+    expect(document.title).toBe("Episode 12 pricing.mp4 | PersonnaPress");
   });
 
   it("a different file opened from the page goes to its own recording", async () => {

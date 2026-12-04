@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useId, useRef } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { APIError } from "@/lib/api";
 import { recordingsApi as defaultRecordingsApi, type RecordingsApi } from "@/lib/clipping/recordingsApi";
 import type { TranscriptionApi } from "@/lib/clipping/transcriptionApi";
@@ -19,6 +18,8 @@ import {
 } from "@/lib/clipping/library";
 import { setSessionFile, useSessionFile } from "@/lib/clipping/sessionFiles";
 import { clipsLibraryHref, clipsRecordingHref } from "@/lib/routes";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
 import { ClipStudioWorkspace, type ClipStudioWorkspaceProps } from "../ClipStudioWorkspace";
 import { OpenRecording, type CreateMediaRunner } from "../OpenRecording";
@@ -35,8 +36,12 @@ const STEPS: Array<{ stage: RecordingStage; label: string }> = [
   { stage: "clips", label: "Find and edit clips" },
 ];
 const PANEL = "min-w-0 border-[1.5px] border-ink bg-white p-4 shadow-[4px_4px_0px_#111111] sm:p-6";
-const LINK =
-  "inline-flex min-h-11 items-center gap-2 text-sm font-medium text-ink underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink";
+
+/** " · Added 3 Dec 2026" for the header line, or nothing when the date is unknown. */
+function recordingCreatedLine(recording: { created_at: string }): string {
+  const created = formatCreatedDate(recording.created_at);
+  return created ? ` · Added ${created}` : "";
+}
 
 /** A 404, or a 422 for an id that is not a UUID: the recording cannot exist. */
 function isMissing(err: unknown): boolean {
@@ -119,29 +124,46 @@ export function RecordingPage({
     refresh();
   };
 
+  // The H1 and the tab: the file name, or "Recording" when it is empty.
+  const recordingTitle = recording?.file_name?.trim() || "Recording";
   // The route's metadata cannot read the API (server components must not), so name the tab here.
-  const fileName = recording?.file_name;
-  useEffect(() => {
-    if (!fileName) return;
-    const previous = document.title;
-    document.title = `${fileName} | Clips | PersonnaPress`;
-    return () => {
-      document.title = previous;
-    };
-  }, [fileName]);
+  useDocumentTitle(recording ? recordingTitle : null);
 
-  const back = (
-    <Link href={clipsLibraryHref(clientId) ?? "/clients"} className={LINK}>
-      <ArrowLeft className="size-4" aria-hidden="true" />
-      All recordings
-    </Link>
+  const libraryHref = clipsLibraryHref(clientId);
+  const back = libraryHref
+    ? { href: libraryHref, label: "Back to Clips" }
+    : { href: "/clients", label: "Back to Clients" };
+
+  // One PageHeader, first child of the page in every state, so loading, error
+  // and loaded keep the same H1 element and focus after navigation stays on it.
+  const missing = !query.isPending && !recording && isMissing(query.error);
+  const headerTitle = query.isPending
+    ? "Recording"
+    : !recording
+      ? missing
+        ? "This recording was not found"
+        : "The recording could not be loaded"
+      : recordingTitle;
+  const header = (
+    <PageHeader
+      title={headerTitle}
+      back={back}
+      className="mb-0"
+      meta={
+        recording ? (
+          <p className="font-mono text-xs">
+            {formatRecordingDuration(recording.duration_seconds)}
+            {recordingCreatedLine(recording)} · {recordingStatusText(recording).label}
+          </p>
+        ) : undefined
+      }
+    />
   );
 
   if (query.isPending) {
     return (
       <div className="min-w-0 space-y-6">
-        {back}
-        <h1 className="sr-only">Recording</h1>
+        {header}
         <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
           Loading the recording.
         </p>
@@ -151,15 +173,11 @@ export function RecordingPage({
 
   // A failed background refresh keeps the page (and the editor) on screen; only a first load failure replaces it.
   if (!recording) {
-    const missing = isMissing(query.error);
     return (
       <div className="min-w-0 space-y-6">
-        {back}
+        {header}
         <div role="alert" className={PANEL}>
-          <h1 className="text-xl font-semibold text-ink">
-            {missing ? "This recording was not found" : "The recording could not be loaded"}
-          </h1>
-          <p className="mt-2 text-sm text-graphite text-pretty">
+          <p className="text-sm text-graphite text-pretty">
             {missing
               ? "It may have been deleted. Go back to the list of recordings."
               : "Check your connection and try again."}
@@ -179,28 +197,18 @@ export function RecordingPage({
   }
 
   const status = recordingStatusText(recording);
-  const created = formatCreatedDate(recording.created_at);
   const currentIndex = STEPS.findIndex((s) => s.stage === stage);
   const stepTitle =
     stage === "audio" ? "Prepare the sound" : stage === "transcribe" ? "Transcribe the recording" : "Find and edit clips";
 
   return (
     <div className="min-w-0 space-y-8">
+      {header}
       {query.isError && (
         <p role="status" className="border-[1.5px] border-ink bg-[#FFF1B8] px-3 py-2 text-sm text-ink">
           The latest status could not be loaded. What you see may be out of date.
         </p>
       )}
-      <div className="min-w-0">
-        {back}
-        <h1 className="mt-2 break-words font-display text-[1.75rem] font-bold leading-tight tracking-[-0.01em] text-ink [overflow-wrap:anywhere] sm:text-[2.25rem]">
-          {recording.file_name}
-        </h1>
-        <p className="mt-1 font-mono text-xs text-graphite">
-          {formatRecordingDuration(recording.duration_seconds)}
-          {created ? ` · Added ${created}` : ""} · {status.label}
-        </p>
-      </div>
 
       <ol aria-label="Steps" className="flex min-w-0 flex-wrap gap-x-6 gap-y-2">
         {STEPS.map((step, i) => {

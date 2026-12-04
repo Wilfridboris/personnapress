@@ -32,20 +32,10 @@ async function getClient(id: string, session: string): Promise<GetClientResult> 
   }
 }
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { id } = await params;
-  const cookieStore = await cookies();
-  const session = cookieStore.get("session")?.value;
-  if (!session) return { title: "Brand Voice" };
-  const result = await getClient(id, session);
-  const client = result === "expired" || result === null ? null : result;
-  return {
-    title: client
-      ? `Brand Voice | ${client.name}`
-      : "Brand Voice",
-    robots: { index: false },
-  };
-}
+export const metadata: Metadata = {
+  title: "Brand Voice",
+  robots: { index: false },
+};
 
 export default async function VoicePage({ params, searchParams }: Props) {
   const { id } = await params;

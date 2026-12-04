@@ -1,8 +1,14 @@
+import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { PlatformConnectionsClient } from "@/components/publishing/PlatformConnectionsClient";
 
 type Props = { params: Promise<{ id: string }> };
+
+export const metadata: Metadata = {
+  title: "Platform Connections",
+  robots: { index: false },
+};
 
 export default async function PlatformConnectionsPage({ params }: Props) {
   const { id } = await params;

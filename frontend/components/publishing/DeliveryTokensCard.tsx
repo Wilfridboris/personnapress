@@ -5,8 +5,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus, Trash2 } from "lucide-react";
 import { deliveryTokensApi } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
+import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { Dialog } from "@/components/ui/Dialog";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import type { DeliveryTokenCreateResponse, DeliveryTokenScope } from "@/lib/types";
 
@@ -111,11 +113,11 @@ export function DeliveryTokensCard({ clientId }: Props) {
   const tokens = data?.items ?? [];
 
   return (
-    <div className="border border-[#111111] rounded-none p-5">
+    <div className="border border-ink rounded-none p-5">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
-          <KeyRound size={16} className="text-[#111111]" />
-          <span className="font-medium text-sm text-[#111111]">Delivery API Tokens</span>
+          <KeyRound size={16} className="text-ink" />
+          <span className="font-medium text-sm text-ink">Delivery API Tokens</span>
         </div>
         <Button
           ref={newTokenBtnRef}
@@ -132,31 +134,30 @@ export function DeliveryTokensCard({ clientId }: Props) {
         </Button>
       </div>
 
-      <p className="text-xs text-[#555555] mb-4">
+      <p className="text-xs text-graphite mb-4">
         Use delivery tokens to fetch your published articles from the public API at{" "}
-        <code className="bg-[#f5f5f5] px-1">/public/v1/articles</code>.
+        <code className="bg-paper-deep px-1">/public/v1/articles</code>.
         Tokens are shown once at creation.
       </p>
 
       {isLoading ? (
-        <div className="space-y-2">
-          {[0, 1].map((i) => (
-            <div key={i} className="h-9 bg-[#f0f0f0] animate-pulse rounded-none" />
-          ))}
-        </div>
+        <SkeletonGroup label="delivery tokens" className="space-y-2">
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-full" />
+        </SkeletonGroup>
       ) : tokens.length === 0 ? (
-        <p className="text-xs text-[#888888]">No tokens yet. Create one to access your public API.</p>
+        <EmptyState variant="inline" title="No tokens yet." body="Create one to access your public API." />
       ) : (
-        <div className="divide-y divide-[#e8e8e8]">
+        <div className="divide-y divide-border">
           {tokens.map((token) => (
             <div key={token.id} className="flex items-center justify-between py-2.5">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-[#111111] font-medium truncate max-w-[180px]">
+                  <span className="text-sm text-ink font-medium truncate max-w-[180px]">
                     {token.name}
                   </span>
                   <span
-                    className="text-[10px] text-[#555555] border border-[#111111] px-1 py-0 leading-4 uppercase tracking-wide"
+                    className="text-[10px] text-graphite border border-ink px-1 py-0 leading-4 uppercase tracking-wide"
                     title={
                       token.scope === "write"
                         ? "Write token: can create articles via the API"
@@ -166,12 +167,12 @@ export function DeliveryTokensCard({ clientId }: Props) {
                     {token.scope === "write" ? "write" : "read"}
                   </span>
                   {token.revoked && (
-                    <span className="text-[10px] text-[#cc3300] border border-[#cc3300] px-1 py-0 leading-4">
+                    <span className="text-[10px] text-danger border border-danger px-1 py-0 leading-4">
                       revoked
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-[#888888] mt-0.5">
+                <div className="text-[11px] text-graphite mt-0.5">
                   <code>{token.token_prefix}…</code>
                   {token.last_used_at && (
                     <span className="ml-2">
@@ -183,7 +184,7 @@ export function DeliveryTokensCard({ clientId }: Props) {
               {!token.revoked && (
                 <button
                   onClick={() => openRevoke({ id: token.id, name: token.name })}
-                  className="ml-3 text-[#888888] hover:text-[#cc3300] transition-colors"
+                  className="ml-3 text-graphite hover:text-danger transition-colors"
                   aria-label={`Revoke token ${token.name}`}
                 >
                   <Trash2 size={14} />

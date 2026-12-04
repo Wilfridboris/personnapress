@@ -93,10 +93,14 @@ describe("TypewriterAnimation", () => {
               />
     );
 
-    // Should show static "Generating..." text, not the character reveal
-    expect(screen.getByText("Generating...")).toBeInTheDocument();
-    // The aria-hidden animated span should NOT be present
-    expect(document.querySelector('[aria-hidden="true"]')).toBeNull();
+    // Static "Generating..." with a spinner that only turns when motion is allowed, not the character reveal
+    const label = screen.getByText("Generating...");
+    expect(label).toBeInTheDocument();
+    expect(label.querySelector("svg")!.getAttribute("class")).toContain("motion-safe:animate-spin");
+    expect(document.body.textContent).not.toContain("▌");
+    // The status line still announces the message; the visible label is not announced twice
+    expect(screen.getByRole("status")).toHaveTextContent(MESSAGES[0]);
+    expect(label).toHaveAttribute("aria-hidden", "true");
   });
 
   it("aria-live region is present (screen-reader announcements)", () => {

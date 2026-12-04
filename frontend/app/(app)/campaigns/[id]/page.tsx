@@ -101,7 +101,7 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
           className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10"
         >
           <ArrowLeft className="size-4" aria-hidden="true" />
-          Back to Campaigns
+          Back to Content
         </Link>
 
         {isPublished && (

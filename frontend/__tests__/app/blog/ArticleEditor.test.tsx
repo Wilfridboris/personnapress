@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ArticleEditor } from "@/app/(app)/blog/[id]/article-editor";
-import { articlesApi } from "@/lib/api";
+import { APIError, articlesApi } from "@/lib/api";
 import type { Article } from "@/lib/types";
 
 vi.mock("next/link", () => ({
@@ -25,7 +25,15 @@ vi.mock("@/lib/api", () => ({
     restoreRevision: vi.fn(),
   },
   imagesApi: { upload: vi.fn() },
-  APIError: class APIError extends Error {},
+  APIError: class APIError extends Error {
+    code: string;
+    status: number;
+    constructor(message: string, code = "ERROR", status = 0) {
+      super(message);
+      this.code = code;
+      this.status = status;
+    }
+  },
 }));
 
 vi.mock("@/components/campaigns/BlogEditor", () => ({
@@ -88,5 +96,67 @@ describe("ArticleEditor featured image button", () => {
 
     expect(await screen.findByRole("button", { name: "Replace" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Upload image" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ArticleEditor page header and tab title", () => {
+  beforeEach(() => {
+    vi.mocked(articlesApi.get).mockReset();
+    document.title = "Article | PersonnaPress";
+  });
+
+  it("shows the saved title in the only H1, unchanged while the title is typed", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ title: "Pricing notes" }) as never);
+    renderEditor();
+    const h1 = await screen.findByRole("heading", { level: 1, name: "Pricing notes" });
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Back to Blog" })).toHaveAttribute("href", "/articles");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Article title" }), {
+      target: { value: "Pricing notes, edited" },
+    });
+    expect(h1).toHaveTextContent("Pricing notes");
+    expect(h1).not.toHaveTextContent("edited");
+    expect(document.title).toBe("Pricing notes | PersonnaPress");
+  });
+
+  it("falls back to Untitled article for an empty title", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ title: "  " }) as never);
+    renderEditor();
+    expect(await screen.findByRole("heading", { level: 1, name: "Untitled article" })).toBeInTheDocument();
+    expect(document.title).toBe("Untitled article | PersonnaPress");
+  });
+
+  it("names the tab after the saved title and restores the route title on unmount", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ title: "Pricing notes" }) as never);
+    const { unmount } = renderEditor();
+    await screen.findByRole("heading", { level: 1, name: "Pricing notes" });
+    expect(document.title).toBe("Pricing notes | PersonnaPress");
+    unmount();
+    expect(document.title).toBe("Article | PersonnaPress");
+  });
+
+  it("says the article was not found, with a way back to the Blog", async () => {
+    vi.mocked(articlesApi.get).mockRejectedValue(new APIError("Not found", "NOT_FOUND", 404));
+    renderEditor();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "This article was not found." })
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Back to Blog" })).toHaveAttribute("href", "/articles");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("offers Try again when the article did not load, and loads it again", async () => {
+    vi.mocked(articlesApi.get)
+      .mockRejectedValueOnce(new APIError("Request failed", "NETWORK_ERROR", 0))
+      .mockResolvedValue(makeArticle({ title: "Pricing notes" }) as never);
+    renderEditor();
+    expect(await screen.findByRole("alert")).toHaveTextContent("This article did not load.");
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Pricing notes" })).toBeInTheDocument();
+    expect(articlesApi.get).toHaveBeenCalledTimes(2);
   });
 });

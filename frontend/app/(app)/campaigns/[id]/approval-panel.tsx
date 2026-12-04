@@ -26,6 +26,7 @@ import { Modal } from "@/components/ui/Modal";
 import { PullRequestLink } from "@/components/campaigns/PullRequestLink";
 import { cn } from "@/lib/utils";
 import { asUtcDate } from "@/lib/utcDate";
+import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import type { Campaign, CampaignStatus, CampaignPostFormatState } from "@/lib/types";
 import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
 import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
@@ -1429,10 +1430,10 @@ export function ApprovalPanel({
           ) : connectionsError ? (
             renderConnectionsError()
           ) : clientHasPlatforms === null ? (
-            <div className="flex items-center gap-2">
-              <div className="h-8 w-24 bg-border animate-pulse" />
-              <div className="h-8 w-20 bg-border animate-pulse" />
-            </div>
+            <SkeletonGroup label="publish options" className="flex items-center gap-2">
+              <Skeleton className="h-8 w-24" />
+              <Skeleton className="h-8 w-20" />
+            </SkeletonGroup>
           ) : availablePlatforms.length === 0 ? (
             <div className="flex items-center gap-4 flex-wrap">
               <p className="text-sm text-ink">Connect a platform to publish. Your campaign is approved and ready.</p>

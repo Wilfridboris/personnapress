@@ -6,18 +6,10 @@ import { useQuery } from "@tanstack/react-query";
 import { articlesApi } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
 import type { ArticleListItem } from "@/lib/types";
-
-// ── shimmer skeleton ─────────────────────────────────────────────────────────
-function SkeletonRow() {
-  return (
-    <div className="flex items-center gap-4 px-6 py-4 border-b border-[#E5E5E5] animate-pulse">
-      <div className="h-4 bg-[#E5E5E5] rounded-none flex-1" />
-      <div className="h-4 w-20 bg-[#E5E5E5] rounded-none" />
-      <div className="h-4 w-24 bg-[#E5E5E5] rounded-none" />
-    </div>
-  );
-}
 
 // ── article row ──────────────────────────────────────────────────────────────
 function ArticleRow({ article }: { article: ArticleListItem }) {
@@ -31,41 +23,22 @@ function ArticleRow({ article }: { article: ArticleListItem }) {
   return (
     <Link
       href={`/articles/${article.id}`}
-      className="flex items-center gap-4 px-6 py-4 border-b border-[#E5E5E5] min-h-[44px] hover:bg-[#FFF1B8]/30 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:outline-none"
+      className="flex items-center gap-4 px-6 py-4 border-b border-border min-h-[44px] hover:bg-highlighter/30 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:outline-none"
     >
-      <span className="flex-1 font-display font-semibold text-[#111111] text-sm leading-snug truncate">
+      <span className="flex-1 font-display font-semibold text-ink text-sm leading-snug truncate">
         {article.title}
       </span>
-      <span className="font-mono text-[13px] text-[#555555] hidden sm:block truncate max-w-[180px]">
+      <span className="font-mono text-[13px] text-graphite hidden sm:block truncate max-w-[180px]">
         {article.slug}
       </span>
       <StatusBadge domain="article" status={article.status} />
-      <span className="font-mono text-[12px] text-[#555555] hidden md:block whitespace-nowrap">
+      <span className="font-mono text-[12px] text-graphite hidden md:block whitespace-nowrap">
         {pubDate}
       </span>
-      <span className="font-mono text-[12px] text-[#555555] hidden lg:block whitespace-nowrap">
+      <span className="font-mono text-[12px] text-graphite hidden lg:block whitespace-nowrap">
         Updated {updatedDate}
       </span>
     </Link>
-  );
-}
-
-// ── empty state ──────────────────────────────────────────────────────────────
-function EmptyState() {
-  return (
-    <div className="border border-[#111111] p-10 flex flex-col items-center gap-4 text-center">
-      <Newspaper className="size-10 text-[#555555]" aria-hidden="true" />
-      <h2 className="font-display text-xl font-bold text-[#111111]">No articles yet</h2>
-      <p className="text-sm text-[#555555] max-w-sm">
-        Publish a campaign and it appears here as an article you can keep editing.
-      </p>
-      <Link
-        href="/campaigns"
-        className="mt-2 text-sm text-[#111111] underline underline-offset-2 hover:text-[#555555] focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:outline-none"
-      >
-        Go to Campaigns
-      </Link>
-    </div>
   );
 }
 
@@ -80,51 +53,52 @@ export function BlogList() {
     staleTime: 30_000,
   });
 
+  const noClient = isInitialized && !activeClientId;
+  const isEmpty =
+    isInitialized && !!activeClientId && !isLoading && !isError && data?.items.length === 0;
+
   return (
     <div>
-      <header className="mb-8">
-        <h1 className="font-display text-3xl font-bold text-[#111111] mb-1">Article Manager</h1>
-        <p className="text-sm text-[#555555] font-mono">Edit and manage your published articles.</p>
-      </header>
+      <PageHeader title="Article Manager" subtitle="Edit and manage your published articles." />
 
-      <div className="border border-[#111111]">
+      {noClient ? (
+        <EmptyState
+          title="No client selected."
+          body="Choose a client in the sidebar or create one."
+          action={{ href: "/clients/new", children: "New client" }}
+        />
+      ) : isEmpty ? (
+        <EmptyState
+          icon={Newspaper}
+          title="No articles yet."
+          body="Articles come from Campaigns with a blog part."
+          action={{ href: "/campaigns/new?type=blog_full", children: "New article" }}
+        />
+      ) : (
+      <div className="border border-ink">
         {/* Column headers */}
-        <div className="flex items-center gap-4 px-6 py-2 border-b border-[#E5E5E5] bg-[#F9F9F6]">
-          <span className="flex-1 text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555]">Title</span>
-          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555] hidden sm:block w-[180px]">Slug</span>
-          <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555] w-[80px]">Status</span>
-          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555] hidden md:block w-[100px]">Published</span>
-          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555] hidden lg:block w-[120px]">Updated</span>
+        <div className="flex items-center gap-4 px-6 py-2 border-b border-border bg-paper">
+          <span className="flex-1 text-[11px] font-medium uppercase tracking-[0.06em] text-graphite">Title</span>
+          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-graphite hidden sm:block w-[180px]">Slug</span>
+          <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-graphite w-[80px]">Status</span>
+          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-graphite hidden md:block w-[100px]">Published</span>
+          <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-graphite hidden lg:block w-[120px]">Updated</span>
         </div>
 
         {/* Loading */}
         {(isLoading || !isInitialized) && (
-          <>
-            <SkeletonRow />
-            <SkeletonRow />
-            <SkeletonRow />
-          </>
+          <SkeletonGroup label="Blog">
+            <SkeletonRow thumbnail={false} />
+            <SkeletonRow thumbnail={false} />
+            <SkeletonRow thumbnail={false} />
+          </SkeletonGroup>
         )}
 
         {/* Error */}
         {isError && !isLoading && (
-          <p className="px-6 py-8 text-sm text-[#8B0000]">
+          <p className="px-6 py-8 text-sm text-danger">
             Failed to load articles. Please refresh.
           </p>
-        )}
-
-        {/* No active client */}
-        {isInitialized && !activeClientId && (
-          <p className="px-6 py-8 text-sm text-[#555555]">
-            Select a client to view their blog articles.
-          </p>
-        )}
-
-        {/* Empty */}
-        {isInitialized && activeClientId && !isLoading && !isError && data?.items.length === 0 && (
-          <div className="px-6 py-10">
-            <EmptyState />
-          </div>
         )}
 
         {/* Articles */}
@@ -132,6 +106,7 @@ export function BlogList() {
           <ArticleRow key={article.id} article={article} />
         ))}
       </div>
+      )}
     </div>
   );
 }

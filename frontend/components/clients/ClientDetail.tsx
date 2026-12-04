@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw, Trash2 } from "lucide-react";
+import { Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
@@ -420,7 +420,8 @@ export function ClientDetail({ client }: Props) {
         </p>
 
         {isIngesting ? (
-          <p className="font-mono text-sm text-graphite animate-pulse">
+          <p role="status" className="flex items-center gap-2 font-mono text-sm text-graphite">
+            <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
             {ingestionMessage || `Scraping ${domain}...`}
           </p>
         ) : jobFailed ? (

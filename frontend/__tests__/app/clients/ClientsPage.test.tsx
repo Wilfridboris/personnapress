@@ -17,7 +17,8 @@ beforeEach(() => {
 describe("ClientsPage", () => {
   it("shows the notice and does not redirect when the URL carries an error", async () => {
     render(await ClientsPage({ searchParams: Promise.resolve({ error: "connection_not_finished" }) }));
-    expect(screen.getByRole("alert")).toHaveTextContent("The connection did not finish");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("The connection did not finish");
+    expect(screen.getByRole("alert")).toHaveAccessibleName("The connection did not finish");
     expect(replace).not.toHaveBeenCalled();
   });
 

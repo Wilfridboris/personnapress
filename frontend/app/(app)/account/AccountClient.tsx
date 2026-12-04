@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { accountApi, fetchAPI, subscriptionsApi, APIError } from "@/lib/api";
 import { logout } from "@/lib/auth";
@@ -268,12 +269,17 @@ export function AccountClient({
 
   return (
     <>
-      <h1 className="font-display text-3xl text-ink">Account</h1>
-      {me && (
-        <p className="font-body text-sm text-graphite mt-2">
-          Signed in as <span className="text-ink">{me.email}</span>
-        </p>
-      )}
+      <PageHeader
+        title="Account"
+        className="mb-0"
+        meta={
+          me ? (
+            <p className="font-body text-sm">
+              Signed in as <span className="text-ink">{me.email}</span>
+            </p>
+          ) : undefined
+        }
+      />
 
       <hr className="border-border my-6" />
 

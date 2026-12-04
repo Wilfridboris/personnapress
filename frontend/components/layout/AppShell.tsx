@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { clientsApi, subscriptionsApi } from "@/lib/api";
+import { markClientNavigation } from "@/lib/navigation-focus";
 import { Sidebar } from "./sidebar";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileDrawer } from "./MobileDrawer";
@@ -26,6 +27,17 @@ export function AppShell({ children }: AppShellProps) {
   useEffect(() => {
     closeMobileDrawer();
   }, [pathname, closeMobileDrawer]);
+
+  // A pathname change after the first render is a client-side navigation:
+  // PageHeader moves focus to the new page's H1 (Kit 4.5). Comparing with the
+  // last pathname keeps the first load (and Strict Mode's re-run) out of it.
+  const lastPathname = useRef(pathname);
+  useEffect(() => {
+    if (lastPathname.current === pathname) return;
+    lastPathname.current = pathname;
+    // The address bar's pathname, which PageHeader compares against.
+    markClientNavigation(window.location.pathname);
+  }, [pathname]);
 
   useEffect(() => {
     subscriptionsApi

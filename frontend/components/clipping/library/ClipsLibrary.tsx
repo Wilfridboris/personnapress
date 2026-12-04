@@ -19,6 +19,8 @@ import { clearSessionFile, setSessionFile } from "@/lib/clipping/sessionFiles";
 import { clipsRecordingHref } from "@/lib/routes";
 import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
 import { ClippingUsage } from "../ClippingUsage";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { OpenRecording, type CreateMediaRunner } from "../OpenRecording";
 
 export const recordingsQueryKey = (clientId: string) => ["clip-recordings", clientId] as const;
@@ -27,9 +29,9 @@ const BUTTON =
   "inline-flex min-h-11 items-center justify-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
 const TONE: Record<string, string> = {
   neutral: "border-ink text-ink",
-  working: "border-ink bg-[#FFF1B8] text-ink",
+  working: "border-ink bg-highlighter text-ink",
   done: "border-ink bg-ink text-white",
-  problem: "border-[#B42318] text-[#B42318]",
+  problem: "border-danger text-danger",
 };
 
 export interface ClipsLibraryProps {
@@ -64,6 +66,7 @@ export function ClipsLibrary({
   const [usageKey, setUsageKey] = useState(0);
   const [announcement, setAnnouncement] = useState("");
   const listHeadingRef = useRef<HTMLHeadingElement>(null);
+  const openRecordingRef = useRef<HTMLDivElement>(null);
   const clientQuery = useQuery({
     queryKey: ["client", clientId],
     queryFn: () => loadClient(clientId),
@@ -86,23 +89,48 @@ export function ClipsLibrary({
 
   const recordings = query.data?.items ?? [];
 
+  // "Open a recording" in the empty state opens the file picker of the
+  // open-recording control above (the action is the user's own click). When
+  // the picker is not available (no allowance left, browser not supported),
+  // focus goes to the first enabled control there, or to the area itself.
+  const openRecordingFromEmptyState = () => {
+    const area = openRecordingRef.current;
+    if (!area) return;
+    area.scrollIntoView?.({ block: "nearest" });
+    const fileInput = area.querySelector<HTMLInputElement>('input[type="file"]:not([disabled])');
+    if (fileInput) {
+      fileInput.focus();
+      fileInput.click();
+      return;
+    }
+    const control = Array.from(
+      area.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")
+    ).find(
+      (el) =>
+        el !== area &&
+        el.tabIndex >= 0 &&
+        !(el as HTMLButtonElement).disabled &&
+        el.getAttribute("aria-disabled") !== "true"
+    );
+    (control ?? area).focus();
+  };
+
   return (
     <div className="min-w-0 space-y-10">
-      <header className="min-w-0">
-        <p className="font-mono text-xs uppercase tracking-widest text-graphite">
-          {clientName ? <span className="break-words">{clientName}</span> : "Client"}
-        </p>
-        <h1 className="mt-1 font-display text-[2.25rem] font-bold leading-tight tracking-[-0.01em] text-ink text-balance">
-          Clips
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm text-graphite text-pretty">
+      <div className="min-w-0">
+        <PageHeader title="Clips" subtitle={clientName || "Client"} className="mb-4" />
+        <p className="max-w-2xl text-sm text-graphite text-pretty">
           Turn a long recording into short vertical clips. The video stays on your computer; only its sound is
           sent for transcription.
         </p>
-      </header>
+      </div>
 
       <div className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_24rem]">
-        <div className="min-w-0">
+        <div
+          ref={openRecordingRef}
+          tabIndex={-1}
+          className="min-w-0 focus:outline-2 focus:outline-offset-2 focus:outline-ink"
+        >
           <ClippingCapabilityGate detect={detect}>
             {() => (
               <OpenRecording
@@ -141,22 +169,22 @@ export function ClipsLibrary({
           ) : query.isError && !query.data ? (
             <div role="alert" className="border-[1.5px] border-ink bg-white p-4">
               <p className="text-sm text-ink">The recordings could not be loaded. Check your connection and try again.</p>
-              <button type="button" className={`${BUTTON} mt-3 bg-white hover:bg-[#FFF1B8]`} onClick={() => void query.refetch()}>
+              <button type="button" className={`${BUTTON} mt-3 bg-white hover:bg-highlighter`} onClick={() => void query.refetch()}>
                 Try again
               </button>
             </div>
           ) : recordings.length === 0 ? (
-            <div className="border-[1.5px] border-dashed border-ink bg-white p-6">
-              <Clapperboard className="size-6 text-ink" aria-hidden="true" />
-              <p className="mt-3 text-sm font-medium text-ink">No recordings yet.</p>
-              <p className="mt-1 text-sm text-graphite text-pretty">
-                Open a podcast, webinar or call recording above. Its clips will be listed here.
-              </p>
-            </div>
+            <EmptyState
+              icon={Clapperboard}
+              title="No recordings yet."
+              body="Open a long video to find clips in it."
+              headingLevel={3}
+              action={{ type: "button", onClick: openRecordingFromEmptyState, children: "Open a recording" }}
+            />
           ) : (
             <>
             {query.isError && (
-              <p role="status" className="mb-4 border-[1.5px] border-ink bg-[#FFF1B8] px-3 py-2 text-sm text-ink">
+              <p role="status" className="mb-4 border-[1.5px] border-ink bg-highlighter px-3 py-2 text-sm text-ink">
                 The list could not be refreshed. It may be out of date.
               </p>
             )}
@@ -274,14 +302,14 @@ function RecordingRow({
         {!confirming && (
           <div className="flex shrink-0 flex-wrap gap-2">
             {href && (
-              <Link href={href} className={`${BUTTON} bg-ink text-white hover:bg-[#333333]`} aria-describedby={titleId}>
+              <Link href={href} className={`${BUTTON} bg-ink text-white hover:bg-graphite`} aria-describedby={titleId}>
                 Open
               </Link>
             )}
             <button
               ref={deleteButtonRef}
               type="button"
-              className={`${BUTTON} bg-white hover:bg-[#FFF1B8]`}
+              className={`${BUTTON} bg-white hover:bg-highlighter`}
               onClick={startConfirm}
               aria-describedby={titleId}
             >
@@ -310,7 +338,7 @@ function RecordingRow({
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
-              className={`${BUTTON} border-[#B42318] bg-[#B42318] text-white hover:bg-[#8F1C13]`}
+              className={`${BUTTON} border-danger bg-danger text-white hover:opacity-85`}
               onClick={() => void confirmDelete()}
               disabled={deleting}
             >
@@ -319,7 +347,7 @@ function RecordingRow({
             <button
               ref={keepButtonRef}
               type="button"
-              className={`${BUTTON} bg-white hover:bg-[#FFF1B8]`}
+              className={`${BUTTON} bg-white hover:bg-highlighter`}
               onClick={cancel}
               disabled={deleting}
             >
@@ -327,7 +355,7 @@ function RecordingRow({
             </button>
           </div>
           {error && (
-            <p role="alert" className="mt-2 text-sm text-[#B42318]">
+            <p role="alert" className="mt-2 text-sm text-danger">
               {error}
             </p>
           )}

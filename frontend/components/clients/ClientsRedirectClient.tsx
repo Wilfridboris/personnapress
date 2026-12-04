@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CircleAlert } from "lucide-react";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 
 interface ClientsRedirectClientProps {
   /**
@@ -33,10 +35,15 @@ export function ClientsRedirectClient({ connectionError = false }: ClientsRedire
   );
 }
 
+const NOTICE_TITLE = "The connection did not finish";
+
 function ConnectionNotFinishedNotice({ initialized, href }: { initialized: boolean; href: string | null }) {
   const titleId = useId();
+  // The route's title says "Clients"; this notice is the page, so the tab names it.
+  useDocumentTitle(NOTICE_TITLE);
   return (
     <div className="mx-auto max-w-xl px-4 py-12">
+      <PageHeader title={NOTICE_TITLE} titleId={titleId} />
       <section
         role="alert"
         aria-labelledby={titleId}
@@ -45,10 +52,7 @@ function ConnectionNotFinishedNotice({ initialized, href }: { initialized: boole
         <div className="flex items-start gap-4">
           <CircleAlert className="size-6 shrink-0 text-danger mt-0.5" aria-hidden="true" />
           <div className="min-w-0">
-            <h1 id={titleId} className="text-xl font-semibold tracking-tight text-ink text-balance">
-              The connection did not finish
-            </h1>
-            <p className="mt-3 text-sm text-graphite text-pretty">
+            <p className="text-sm text-graphite text-pretty">
               PersonnaPress could not tell which client this sign-in was for, so nothing was connected. This can
               happen when the sign-in takes too long or is finished in another tab. Open the client&apos;s
               connections and connect again.

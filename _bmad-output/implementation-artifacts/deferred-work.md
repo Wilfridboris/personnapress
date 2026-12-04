@@ -1924,3 +1924,13 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b01-errors-toasts-and-controls.md`
   summary: Pre-existing `react-hooks/set-state-in-effect` lint errors remain in `app/(app)/campaigns/new/page.tsx` (three), `components/publishing/PlatformConnectionsClient.tsx` (Meta picker cookie effect) and `app/(app)/campaigns/[id]/approval-panel.tsx`.
   evidence: The batch 1 implementers linted copies of these files from the baseline commit and found the same errors in effect code the batch did not edit.
+
+- source_spec: `ux-rollout/stories/b02-page-frame.md`
+  summary: Dashboard, Campaigns and Plan My Week show two primary actions for the same place when the list is empty (header "New Campaign" or "Plan a new week" plus the empty state's "Create" or "Plan my week").
+  evidence: Found in the batch 2 review; s12 replaces both with the Create dialog and inline create cards, which should leave one primary action.
+- source_spec: `ux-rollout/stories/b02-page-frame.md`
+  summary: Back links and empty-state actions use glossary names ("Back to Content", "Back to Blog") while the pages they lead to still have the old H1s and tab titles ("Campaigns", "Article Manager").
+  evidence: Batch 2 kept H1 wording on purpose; s14 and s15 rename the H1s, tab titles and skeleton labels so one name is used per destination.
+- source_spec: `ux-rollout/stories/b02-page-frame.md`
+  summary: A React Compiler lint error ("Existing memoization could not be preserved") remains on the month-grid memo in `components/calendar/ContentCalendar.tsx`.
+  evidence: The s08 implementer linted the file at the baseline commit and found the same error.

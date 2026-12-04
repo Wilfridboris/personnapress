@@ -2,11 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Check, Loader2 } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { APIError, campaignsApi, clientsApi, roadmapsApi } from "@/lib/api";
 import { removeToast, useUIStore } from "@/lib/stores/useUIStore";
 import { Button } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { WeekGrid } from "./WeekGrid";
 import { StickyApproveFooter } from "./StickyApproveFooter";
 import type {
@@ -100,28 +102,19 @@ export function buildProgressLines(
   return lines;
 }
 
-function BackLink() {
-  return (
-    <Link
-      href="/roadmap"
-      className="inline-flex items-center gap-2 min-h-[44px] text-sm text-graphite hover:text-ink transition-colors font-mono mb-6"
-    >
-      <ArrowLeft className="size-4" aria-hidden="true" />
-      Back to plans
-    </Link>
-  );
-}
-
 const HEADING_ID = "review-week-heading";
 
-function PageHeader() {
+// Every state (writing, failed, loaded) renders ReviewHeader as the first child
+// of its top-level div, so React keeps the same H1 element across states and
+// the focus it takes after a navigation stays on it when the plan loads.
+function ReviewHeader() {
+  // The H1 also takes focus when a post it was on goes away.
   return (
-    <header className="mb-6">
-      {/* Takes focus when a post it was on goes away. */}
-      <h1 id={HEADING_ID} tabIndex={-1} className="font-display text-3xl font-bold text-ink focus:outline-none">
-        Review your week
-      </h1>
-    </header>
+    <PageHeader
+      title="Review your week"
+      titleId={HEADING_ID}
+      back={{ href: "/roadmap", label: "Back to Plan My Week" }}
+    />
   );
 }
 
@@ -312,8 +305,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
       : [{ label: "Getting your plan ready", done: false }];
     return (
       <div className="max-w-3xl mx-auto">
-        <BackLink />
-        <PageHeader />
+        <ReviewHeader />
         {loadFailed ? (
           <div className="border border-danger px-6 py-5" role="alert">
             <p className="font-body text-sm text-danger mb-3">{LOAD_ERROR_COPY}</p>
@@ -338,8 +330,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
   if (roadmap.status === "failed") {
     return (
       <div className="max-w-3xl mx-auto">
-        <BackLink />
-        <PageHeader />
+        <ReviewHeader />
         <div className="border border-danger px-6 py-5" role="alert">
           <p className="font-body text-sm text-danger font-medium mb-2">
             We could not write this plan.
@@ -363,19 +354,13 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
   return (
     <>
       <div className="max-w-7xl mx-auto pb-24 max-md:pb-[calc(12rem+env(safe-area-inset-bottom))]">
-        <BackLink />
-        <PageHeader />
+        <ReviewHeader />
 
         {campaigns.length === 0 ? (
-          <div className="border border-[#E5E5E5] px-6 py-10 text-center">
-            <p className="font-body text-sm text-graphite">No posts were written for this plan.</p>
-            <Link
-              href="/roadmap/new"
-              className="inline-flex items-center min-h-[44px] font-body text-sm text-ink underline hover:text-graphite transition-colors mt-2"
-            >
-              Start a new plan
-            </Link>
-          </div>
+          <EmptyState
+            title="No posts were written for this plan."
+            action={{ href: "/roadmap/new", children: "Start a new plan" }}
+          />
         ) : (
           <WeekGrid
             campaigns={campaigns}

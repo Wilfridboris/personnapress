@@ -44,6 +44,20 @@ describe("ClientsRedirectClient", () => {
     );
   });
 
+  it("puts the page H1 above the alert card and names the tab after it", () => {
+    document.title = "Clients | PersonnaPress";
+    const { unmount } = render(<ClientsRedirectClient connectionError />);
+    const h1 = screen.getByRole("heading", { level: 1, name: "The connection did not finish" });
+    const alert = screen.getByRole("alert");
+    expect(alert.contains(h1)).toBe(false);
+    expect(h1.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(alert).toHaveAccessibleName("The connection did not finish");
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(document.title).toBe("The connection did not finish | PersonnaPress");
+    unmount();
+    expect(document.title).toBe("Clients | PersonnaPress");
+  });
+
   it("offers the dashboard when there is no active client", () => {
     useClientStore.setState({ activeClientId: null });
     render(<ClientsRedirectClient connectionError />);

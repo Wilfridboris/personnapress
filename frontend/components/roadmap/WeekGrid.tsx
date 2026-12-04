@@ -10,6 +10,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
 import { getFocusableElements, trapTabKey } from "@/lib/focus";
 import { MODAL_CLOSE_BUTTON_CLASSES } from "@/components/ui/Modal";
+import { EmptyState } from "@/components/ui/EmptyState";
 import {
   dateFromKey,
   formatDayLabel,
@@ -225,7 +226,7 @@ export function WeekGrid({
       {rows.map((row) => (
         <PlanRow key={row.key} headingId={`${baseId}-row-${row.key}`} label={row.label}>
           {row.posts.length === 0 ? (
-            <p className="font-body text-xs text-graphite pt-1 min-w-0 flex-1">No posts</p>
+            <EmptyState variant="inline" title="No posts." className="pt-1 min-w-0 flex-1" />
           ) : (
             <PostList posts={row.posts} {...listProps} />
           )}

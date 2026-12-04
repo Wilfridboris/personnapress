@@ -9,6 +9,7 @@ import { useClientStore } from "@/lib/stores/useClientStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { extractTitle } from "@/lib/utils";
 import { asUtcDate } from "@/lib/utcDate";
 import type { Campaign } from "@/lib/types";
@@ -168,7 +169,7 @@ function MobileDayEntry({
         aria-label={`${shortLabel(title)}: ${isPublished ? "Published" : `Scheduled ${timeLabel ?? ""}`.trim()}`}
         className={clsx(
           "w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 text-left",
-          "border-b border-[#E5E5E5] font-body text-sm text-ink",
+          "border-b border-border font-body text-sm text-ink",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset"
         )}
       >
@@ -409,7 +410,7 @@ export function ContentCalendar() {
           <section
             id={dayPanelId}
             aria-labelledby={dayPanelTitleId}
-            className="mt-4 border-t border-[#111111]"
+            className="mt-4 border-t border-ink"
           >
             <h3
               id={dayPanelTitleId}
@@ -419,11 +420,9 @@ export function ContentCalendar() {
               {selectedLabel}
             </h3>
             {selectedCampaigns.length === 0 ? (
-              <p className="text-sm text-graphite font-body pb-2">
-                Nothing scheduled on this day.
-              </p>
+              <EmptyState variant="inline" title="Nothing scheduled on this day." className="pb-2" />
             ) : (
-              <ul className="border-t border-[#E5E5E5]">
+              <ul className="border-t border-border">
                 {selectedCampaigns.map((c) => (
                   <MobileDayEntry key={c.id} campaign={c} onNavigate={navigate} />
                 ))}
@@ -511,11 +510,15 @@ export function ContentCalendar() {
         </div>
       )}
 
-      {/* Empty state — fires only when loaded and no campaigns fall in this month */}
+      {/* Empty state: only when loaded and no campaigns fall in this month */}
       {!isLoading && !isError && !hasVisibleCampaigns && (
-        <p className="mt-6 text-sm text-graphite font-body text-center">
-          Nothing scheduled. Approve a campaign to see it here.
-        </p>
+        <EmptyState
+          className="mt-6"
+          headingLevel={3}
+          title="Nothing scheduled this month."
+          body="Approve and schedule a Campaign to see it here."
+          action={{ href: "/campaigns", children: "Go to Content" }}
+        />
       )}
     </div>
   );

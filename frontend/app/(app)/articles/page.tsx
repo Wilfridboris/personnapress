@@ -1,6 +1,12 @@
+import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { BlogList } from "../blog/blog-list";
+
+export const metadata: Metadata = {
+  title: "Article Manager",
+  robots: { index: false },
+};
 
 export default async function ArticlesPage() {
   const cookieStore = await cookies();

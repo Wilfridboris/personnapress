@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useId, useMemo, useRef, useCallback } from "react";
-import { ChevronDown, ChevronUp, Lightbulb, Link as LinkIcon } from "lucide-react";
+import { ChevronDown, ChevronUp, Lightbulb, Link as LinkIcon, Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { authApi, clientsApi, campaignsApi } from "@/lib/api";
@@ -260,7 +260,8 @@ function Step2Content({ view, jobId, clientId, websiteUrl, errorDetails, onStep2
 
   if (currentView === "in-progress") {
     return (
-      <p className="font-mono text-sm text-[#555555] animate-pulse">
+      <p role="status" className="flex items-center gap-2 font-mono text-sm text-graphite">
+        <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
         {statusText}
       </p>
     );

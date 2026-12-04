@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) => (
@@ -8,21 +8,24 @@ vi.mock("next/link", () => ({
     </a>
   ),
 }));
+const clientState: { activeClientId: string | null; isInitialized: boolean } = {
+  activeClientId: "client-1",
+  isInitialized: true,
+};
 vi.mock("@/lib/stores/useClientStore", () => ({
-  useClientStore: () => ({ activeClientId: "client-1", isInitialized: true }),
+  useClientStore: () => clientState,
 }));
 vi.mock("@/lib/api", () => ({
   articlesApi: { list: vi.fn() },
 }));
+const ARTICLES = [
+  { id: "a1", slug: "spring-launch", title: "Spring launch", status: "published", published_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-02T00:00:00Z" },
+  { id: "a2", slug: "pricing-notes", title: "Pricing notes", status: "hidden", published_at: "2026-06-03T00:00:00Z", updated_at: "2026-06-04T00:00:00Z" },
+];
+let mockItems: typeof ARTICLES = ARTICLES;
 vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({
-    data: {
-      items: [
-        { id: "a1", slug: "spring-launch", title: "Spring launch", status: "published", published_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-02T00:00:00Z" },
-        { id: "a2", slug: "pricing-notes", title: "Pricing notes", status: "hidden", published_at: "2026-06-03T00:00:00Z", updated_at: "2026-06-04T00:00:00Z" },
-      ],
-      total: 2,
-    },
+    data: { items: mockItems, total: mockItems.length },
     isLoading: false,
     isError: false,
   }),
@@ -40,5 +43,40 @@ describe("BlogList status badges", () => {
     expect(published).toHaveAttribute("data-family", "done");
     expect(hidden).toHaveAttribute("data-family", "waiting");
     expect(hidden).not.toHaveClass("uppercase");
+  });
+});
+
+describe("BlogList empty state", () => {
+  it("shows the kit empty state with New article in a dashed box", () => {
+    mockItems = [];
+    try {
+      render(<BlogList />);
+      const heading = screen.getByRole("heading", { level: 2, name: "No articles yet." });
+      const box = heading.closest("[data-empty-state]");
+      expect(box).toHaveAttribute("data-empty-state", "page");
+      expect(box).toHaveClass("border-dashed");
+      expect(screen.getByText("Articles come from Campaigns with a blog part.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "New article" })).toHaveAttribute(
+        "href",
+        "/campaigns/new?type=blog_full",
+      );
+    } finally {
+      mockItems = ARTICLES;
+    }
+  });
+});
+
+describe("BlogList with no client", () => {
+  it("asks for a client instead of showing an empty table", () => {
+    clientState.activeClientId = null;
+    try {
+      render(<BlogList />);
+      expect(screen.getByRole("heading", { level: 2, name: "No client selected." })).toBeInTheDocument();
+      expect(screen.getByText("Choose a client in the sidebar or create one.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "New client" })).toHaveAttribute("href", "/clients/new");
+      expect(screen.queryByText("Title")).not.toBeInTheDocument();
+    } finally {
+      clientState.activeClientId = "client-1";
+    }
   });
 });

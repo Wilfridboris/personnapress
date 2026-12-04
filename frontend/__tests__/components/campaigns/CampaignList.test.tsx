@@ -89,8 +89,11 @@ describe("CampaignList", () => {
   it("renders skeleton while loading", () => {
     vi.mocked(useCampaigns).mockReturnValue({ data: undefined, isLoading: true } as ReturnType<typeof useCampaigns>);
     const { container } = render(<CampaignList />, { wrapper });
-    expect(container.querySelector('[aria-label="Loading campaigns"]')).toBeTruthy();
-    expect(container.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
+    const group = container.querySelector('[aria-busy="true"]');
+    expect(group).toBeTruthy();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading Campaigns");
+    // Same shape as the route's loading.tsx: five list rows.
+    expect(group!.querySelectorAll('[data-skeleton="row"]')).toHaveLength(5);
   });
 
   it("renders campaign rows with title, status badge, date", () => {
@@ -116,23 +119,26 @@ describe("CampaignList", () => {
 
     render(<CampaignList />, { wrapper });
 
-    expect(screen.getByText("No campaigns yet.")).toBeInTheDocument();
-    expect(screen.getByText(/Start with a Brain Dump/)).toBeInTheDocument();
-    // Inline CTA plus the mobile-only FAB (jsdom ignores md:hidden).
-    expect(screen.getAllByRole("link", { name: /New Campaign/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("heading", { level: 2, name: "No Campaigns yet." })).toBeInTheDocument();
+    expect(screen.getByText("Start from notes, media, a recording or a week plan.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create" })).toHaveAttribute("href", "/campaigns/new");
   });
 
   it("shows loading, not the empty state, until the active client is known", () => {
     mockClientState = { activeClientId: null, isInitialized: false };
     (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false });
     const { rerender } = render(<CampaignList />);
-    expect(screen.getByLabelText("Loading campaigns")).toBeInTheDocument();
-    expect(screen.queryByText("No campaigns yet.")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading Campaigns")).toBeInTheDocument();
+    expect(screen.queryByText("No Campaigns yet.")).not.toBeInTheDocument();
 
-    // No client at all: the empty state, never endless loading.
+    // No client at all: ask for one, never endless loading and never "No Campaigns yet."
     mockClientState = { activeClientId: null, isInitialized: true };
     rerender(<CampaignList basePath="/campaigns" />);
-    expect(screen.getByText("No campaigns yet.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "No client selected." })).toBeInTheDocument();
+    expect(screen.getByText("Choose a client in the sidebar or create one.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "New client" })).toHaveAttribute("href", "/clients/new");
+    expect(screen.queryByText("No Campaigns yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "New Campaign" })).not.toBeInTheDocument();
     mockClientState = { activeClientId: "client-abc", isInitialized: true };
   });
 
@@ -140,7 +146,7 @@ describe("CampaignList", () => {
     (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false, isError: true });
     const { rerender } = render(<CampaignList />);
     expect(screen.getByRole("alert")).toHaveTextContent("could not be loaded");
-    expect(screen.queryByText("No campaigns yet.")).not.toBeInTheDocument();
+    expect(screen.queryByText("No Campaigns yet.")).not.toBeInTheDocument();
 
     (useCampaigns as ReturnType<typeof vi.fn>).mockReturnValue({ data: undefined, isLoading: false });
     mockClientState = { activeClientId: null, isInitialized: true, loadFailed: true };
@@ -391,7 +397,7 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     const strip = screen.getByTestId("campaign-card-strip");
     for (const cls of [
       "max-md:border-t",
-      "max-md:border-[#E5E5E5]",
+      "max-md:border-border",
       "max-md:pt-2",
       "max-md:mt-2",
       "max-md:justify-between",
@@ -451,9 +457,9 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     mockList([]);
     render(<CampaignList />, { wrapper });
 
-    const empty = screen.getByText("No campaigns yet.").parentElement!;
-    expect(empty).toHaveClass("p-8", "md:p-16", "text-center");
-    expect(empty).not.toHaveClass("p-16");
+    const empty = screen.getByText("No Campaigns yet.").parentElement!;
+    expect(empty).toHaveAttribute("data-empty-state", "page");
+    expect(empty).toHaveClass("border-dashed", "p-12", "text-center");
 
     const fab = screen
       .getAllByRole("link", { name: "New Campaign" })
@@ -481,13 +487,13 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     mockList([]);
     mockSearch = "status=failed";
     const view = render(<CampaignList />, { wrapper });
-    expect(screen.getAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
+    expect(screen.queryAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
     view.unmount();
     mockSearch = "";
 
     act(() => useUIStore.setState({ isMobileDrawerOpen: true }));
     render(<CampaignList />, { wrapper });
-    expect(screen.getAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
+    expect(screen.queryAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
     act(() => useUIStore.setState({ isMobileDrawerOpen: false }));
   });
 

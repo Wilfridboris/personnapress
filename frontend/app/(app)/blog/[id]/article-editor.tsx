@@ -1,8 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect } from "react";
-import Link from "next/link";
-import { ArrowLeft, Eye, EyeOff, History, ImageOff, Loader2, RotateCcw } from "lucide-react";
+import { Eye, EyeOff, History, ImageOff, Loader2, RotateCcw } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { articlesApi, imagesApi } from "@/lib/api";
 import { APIError } from "@/lib/api";
@@ -12,6 +11,12 @@ import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { BlogEditor, BlogEditorHandle, _DOMPURIFY_CONFIG } from "@/components/campaigns/BlogEditor";
 import { cn } from "@/lib/utils";
 import type { Article, RevisionListItem, RevisionDetail } from "@/lib/types";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { Skeleton, SkeletonGroup, SkeletonHeader } from "@/components/ui/Skeleton";
+
+const BACK_TO_BLOG = { href: "/articles", label: "Back to Blog" };
 
 const META_MAX = 160;
 const HISTORY_VISIBLE = 5;
@@ -53,7 +58,14 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
   const qc = useQueryClient();
 
   // ── fetch article ──────────────────────────────────────────────────────────
-  const { data: article, isLoading, isError } = useQuery<Article>({
+  const {
+    data: article,
+    isLoading,
+    isError,
+    error: loadError,
+    refetch: refetchArticle,
+    isFetching: isFetchingArticle,
+  } = useQuery<Article>({
     queryKey: ["article", articleId],
     queryFn: () => articlesApi.get(articleId),
     staleTime: 30_000,
@@ -302,41 +314,52 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
   const currentStatus = qc.getQueryData<Article>(["article", articleId])?.status ?? article?.status;
   const isVisible = currentStatus === "published";
   const isSaving = saveMutation.isPending;
+  // The H1 and the tab name show the saved title, not the one being typed.
+  const savedTitle = article?.title?.trim() || "Untitled article";
+
+  // The route's metadata cannot read the API (server components must not), so name the tab here.
+  useDocumentTitle(article ? savedTitle : null);
 
   // ── loading / error states ────────────────────────────────────────────────
   if (isLoading) {
     return (
-      <div className="space-y-4">
-        <div className="h-8 w-64 bg-[#E5E5E5] animate-pulse" />
-        <div className="h-4 w-48 bg-[#E5E5E5] animate-pulse" />
-        <div className="h-64 bg-[#E5E5E5] animate-pulse" />
-      </div>
+      <SkeletonGroup label="Article">
+        <SkeletonHeader back />
+        <Skeleton className="h-64 w-full" />
+      </SkeletonGroup>
     );
   }
 
   if (isError || !article) {
+    const notFound = loadError instanceof APIError && loadError.status === 404;
+    if (notFound) {
+      return (
+        <div>
+          <PageHeader title="This article was not found." back={BACK_TO_BLOG} />
+        </div>
+      );
+    }
     return (
-      <div className="space-y-4">
-        <Link href="/articles" className="inline-flex items-center gap-2 text-sm text-[#555555] hover:text-[#111111]">
-          <ArrowLeft className="size-4" aria-hidden="true" /> Back to Blog
-        </Link>
-        <p className="text-sm text-[#8B0000]">Failed to load article. Please go back and try again.</p>
+      <div>
+        <PageHeader title="Article" back={BACK_TO_BLOG} />
+        <InlineAlert
+          tone="danger"
+          action={{
+            children: "Try again",
+            onClick: () => void refetchArticle(),
+            loading: isFetchingArticle,
+            loadingLabel: "Trying again",
+          }}
+        >
+          This article did not load. Check your connection and try again.
+        </InlineAlert>
       </div>
     );
   }
 
   return (
     <div>
-      {/* Header */}
-      <div className="mb-6 flex items-center gap-3">
-        <Link
-          href="/articles"
-          className="inline-flex items-center gap-2 text-sm text-[#555555] hover:text-[#111111] focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:outline-none"
-        >
-          <ArrowLeft className="size-4" aria-hidden="true" />
-          My Blog
-        </Link>
-      </div>
+      <PageHeader title={savedTitle} back={BACK_TO_BLOG} />
 
       {/* Two-column layout */}
       <div className="flex flex-col lg:flex-row gap-8">

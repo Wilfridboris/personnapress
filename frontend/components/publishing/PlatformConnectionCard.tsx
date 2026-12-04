@@ -8,6 +8,7 @@ import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Modal } from "@/components/ui/Modal";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { GitHubConnect } from "@/components/publishing/GitHubConnect";
 import { publishingApi } from "@/lib/api";
 import type { LinkedInOrg, PlatformConnectionStatus, ConnectionCreatePayload } from "@/lib/types";
@@ -680,16 +681,16 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
 
 export function PlatformConnectionCardSkeleton() {
   return (
-    <div className="bg-white border border-[#E5E5E5] rounded-none p-5 animate-pulse">
+    <div className="rounded-none border border-border bg-white p-5" aria-hidden="true" data-skeleton="card">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="size-5 bg-[#E5E5E5] rounded-sm" />
+          <Skeleton className="size-5" />
           <div className="space-y-1.5">
-            <div className="h-2.5 w-20 bg-[#E5E5E5] rounded" />
-            <div className="h-2 w-16 bg-[#E5E5E5] rounded" />
+            <Skeleton className="h-2.5 w-20" />
+            <Skeleton className="h-2 w-16" />
           </div>
         </div>
-        <div className="h-8 w-20 bg-[#E5E5E5] rounded" />
+        <Skeleton className="h-8 w-20" />
       </div>
     </div>
   );

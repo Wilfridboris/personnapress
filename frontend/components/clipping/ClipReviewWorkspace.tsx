@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { FileVideo, RotateCcw } from "lucide-react";
 import { APIError } from "@/lib/api";
+import { EmptyState } from "@/components/ui/EmptyState";
 import {
   clipReviewApi,
   clipsApi,
@@ -336,9 +337,11 @@ export function ClipReviewWorkspace({
             </div>
           )}
           {clips.state === "ready" && clipList.length === 0 && (
-            <p className="text-sm text-graphite text-pretty">
-              No clips yet. Find clips above, or select words in the transcript and choose Create clip.
-            </p>
+            <EmptyState
+              variant="inline"
+              title="No clips yet."
+              body="Find clips above, or select words in the transcript and choose Create clip."
+            />
           )}
           {clipList.length > 0 && (
             <ClipReviewList

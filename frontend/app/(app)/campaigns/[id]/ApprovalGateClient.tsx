@@ -17,6 +17,7 @@ import { RetryPanel } from "@/components/publishing/RetryPanel";
 import { isPublishJobOpen } from "@/lib/publishJob";
 import { postSectionId } from "@/lib/publishReadiness";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { SkeletonGroup, SkeletonText } from "@/components/ui/Skeleton";
 import { PullRequestLink } from "@/components/campaigns/PullRequestLink";
 import { campaignDisplayStatus } from "@/lib/status";
 import { BookOpen, ArrowRight, Info } from "lucide-react";
@@ -469,18 +470,11 @@ export function ApprovalGateClient({ campaign, jobErrorDetails, jobIsActive = fa
   );
 }
 
-function GeneratingPlaceholder({ lines }: { lines: number }) {
+/** Text still being written: the status line names the work (Writing), not a load. */
+function GeneratingPlaceholder({ lines, message = "Writing the article" }: { lines: number; message?: string }) {
   return (
-    <div className="space-y-2 animate-pulse">
-      {Array.from({ length: lines }).map((_, i) => (
-        <div
-          key={i}
-          className="relative overflow-hidden h-3 bg-border rounded-none"
-          style={{ width: `${60 + (i % 3) * 15}%` }}
-        >
-          <div className="absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-paper/60 to-transparent animate-[shimmer_2s_infinite]" />
-        </div>
-      ))}
-    </div>
+    <SkeletonGroup label="Campaign" message={message}>
+      <SkeletonText lines={lines} />
+    </SkeletonGroup>
   );
 }

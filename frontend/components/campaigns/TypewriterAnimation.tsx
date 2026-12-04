@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { Loader2 } from "lucide-react";
 
 interface TypewriterAnimationProps {
   statusMessages: string[];
@@ -55,14 +56,18 @@ export function TypewriterAnimation({
   return (
     <div className="flex flex-col items-center justify-center min-h-[400px] bg-paper px-8 py-12 max-md:px-4">
       {prefersReducedMotion ? (
-        <p className="font-mono text-sm text-graphite animate-pulse">Generating...</p>
+        // Visible only: the status line below already announces each message.
+        <p aria-hidden="true" className="flex items-center gap-2 font-mono text-sm text-graphite">
+          <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+          Generating...
+        </p>
       ) : (
         <p
           aria-hidden="true"
           className="font-mono text-sm text-graphite leading-[1.7] whitespace-pre max-md:whitespace-pre-wrap max-md:break-words"
         >
           {displayedText}
-          <span className="animate-pulse">▌</span>
+          <span className="motion-safe:animate-caret-blink">▌</span>
         </p>
       )}
 

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Mail, ArrowUpRight } from "lucide-react";
+import { PageHeader } from "@/components/ui/PageHeader";
 
 export const metadata: Metadata = {
   title: "Help & Support",
@@ -16,9 +17,9 @@ const QUICK_ACTIONS = [
 export default function SupportPage() {
   return (
     <div className="max-w-lg">
-      <h1 className="font-display text-3xl text-ink">Help &amp; Support</h1>
+      <PageHeader title="Help & Support" className="mb-0" />
 
-      <hr className="border-[#E5E5E5] my-6" />
+      <hr className="border-border my-6" />
 
       <section>
         <p className="font-body text-xs font-medium uppercase tracking-[0.08em] text-graphite mb-2">

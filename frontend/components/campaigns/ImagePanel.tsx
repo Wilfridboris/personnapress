@@ -5,6 +5,7 @@ import Image from "next/image";
 import { Loader2 } from "lucide-react";
 import { campaignsApi, imagesApi, APIError } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
+import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 
@@ -115,10 +116,9 @@ export function ImagePanel({
           </h2>
         </div>
         <div className="p-6">
-          <div
-            className="w-full animate-pulse bg-border"
-            style={{ aspectRatio: "1200/630" }}
-          />
+          <SkeletonGroup label="featured image">
+            <Skeleton className="aspect-[1200/630] w-full" />
+          </SkeletonGroup>
         </div>
       </div>
     );

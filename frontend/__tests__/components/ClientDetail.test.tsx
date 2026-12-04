@@ -114,6 +114,16 @@ describe("ClientDetail – Update brand voice button", () => {
     expect(screen.queryByRole("button", { name: /^update brand voice$/i })).not.toBeInTheDocument();
   });
 
+  it("announces scraping as a status with a spinner, and does not pulse", () => {
+    render(<ClientDetail client={makeClient({ job_id: "job-123" })} />);
+    const status = screen.getByText(/Scraping/).closest('[role="status"]')!;
+    expect(status).toBeTruthy();
+    const spinner = status.querySelector("svg")!;
+    expect(spinner).toHaveAttribute("aria-hidden", "true");
+    expect(spinner.getAttribute("class")).toContain("motion-safe:animate-spin");
+    expect(status.className).not.toContain("pulse");
+  });
+
   it("does not show the refresh button when no voice profile exists", () => {
     render(<ClientDetail client={makeClient({ brand_voice_profile: null })} />);
     expect(screen.queryByRole("button", { name: /^update brand voice$/i })).not.toBeInTheDocument();

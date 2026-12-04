@@ -40,9 +40,12 @@ beforeEach(() => {
 });
 
 describe("PlatformConnectionCardSkeleton", () => {
-  it("renders skeleton placeholder", () => {
+  it("renders a card-shaped placeholder hidden from assistive tech", () => {
     const { container } = render(<PlatformConnectionCardSkeleton />);
-    expect(container.querySelector(".animate-pulse")).toBeTruthy();
+    const card = container.querySelector('[data-skeleton="card"]');
+    expect(card).toBeTruthy();
+    expect(card).toHaveAttribute("aria-hidden", "true");
+    expect(card!.querySelectorAll("div").length).toBeGreaterThan(3);
   });
 });
 

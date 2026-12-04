@@ -184,10 +184,7 @@ describe("NewCampaignPage mobile UX (Story 22.2)", () => {
 
   it("gives the back link a 44px mobile floor", () => {
     render(<NewCampaignPage />, { wrapper });
-    expect(screen.getByRole("link", { name: /back to campaigns/i })).toHaveClass(
-      "max-md:min-h-[44px]",
-      "max-md:self-start",
-    );
+    expect(screen.getByRole("link", { name: "Back to Content" })).toHaveClass("min-h-11");
   });
 });
 

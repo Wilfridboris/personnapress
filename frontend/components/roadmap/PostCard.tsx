@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ExternalLink, Loader2, UploadCloud } from "lucide-react";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
 import { roadmapsApi, APIError } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { cn } from "@/lib/utils";
@@ -139,15 +140,16 @@ export function PostCard({
   }
 
   return (
-    <div
+    <Card
+      as="div"
+      padding="sm"
       data-card-id={campaign.id}
       tabIndex={-1}
       aria-label={`${platformLabel} post${descriptor}`}
       role="group"
       className={cn(
-        "bg-white border border-[#E5E5E5] p-3 flex flex-col gap-2",
+        "flex flex-col gap-2",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink",
-        "hover:shadow-[4px_4px_0px_#111111] transition-shadow duration-150",
         isRemoved && "opacity-50"
       )}
     >
@@ -367,6 +369,6 @@ export function PostCard({
             </Link>
           </div>
         )}
-    </div>
+    </Card>
   );
 }

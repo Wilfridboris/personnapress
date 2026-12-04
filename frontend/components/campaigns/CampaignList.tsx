@@ -6,9 +6,9 @@ import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Map as MapIcon, Plus }
 import { useCampaigns } from "@/hooks/useCampaigns";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useUIStore } from "@/lib/stores/useUIStore";
-import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { extractTitle } from "@/lib/utils";
 import { campaignDisplayStatus, statusLabel } from "@/lib/status";
@@ -50,6 +50,8 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
   // does not call loading: without this the empty state shows for a moment.
   const isLoading = isFetchingFirst || (!activeClientId && !isInitialized);
   const failed = isError || (clientsFailed && !activeClientId);
+  // Clients are known and none is active: nothing to list until one is chosen.
+  const noClient = !isLoading && !failed && isInitialized && !activeClientId;
   const campaigns = data?.items ?? [];
   const total = data?.total ?? 0;
   const totalPages = Math.ceil(total / 20);
@@ -92,22 +94,14 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
         })}
       </nav>
 
-      {/* Loading skeletons */}
+      {/* Loading skeletons: the same rows as the route's loading.tsx, so the
+          placeholder does not change shape when the page takes over. */}
       {isLoading && (
-        <div className="border border-border divide-y divide-border" aria-label="Loading campaigns">
-          {Array.from({ length: 20 }).map((_, i) => (
-            <div key={i} className="flex flex-col gap-2 p-5 md:flex-row md:items-center md:justify-between">
-              <div className="flex-1 space-y-2">
-                <Skeleton className="h-4 w-3/5" />
-                <Skeleton className="h-3 w-1/4" />
-              </div>
-              <div className="flex items-center gap-4 md:ml-4">
-                <Skeleton className="h-5 w-24" />
-                <Skeleton className="h-3 w-20" />
-              </div>
-            </div>
+        <SkeletonGroup label="Campaigns" className="border-t border-border">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <SkeletonRow key={i} />
           ))}
-        </div>
+        </SkeletonGroup>
       )}
 
       {!isLoading && failed && campaigns.length === 0 && (
@@ -116,16 +110,22 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
         </p>
       )}
 
+      {noClient && (
+        <EmptyState
+          title="No client selected."
+          body="Choose a client in the sidebar or create one."
+          action={{ href: "/clients/new", children: "New client" }}
+        />
+      )}
+
       {/* Empty state */}
-      {!isLoading && !failed && campaigns.length === 0 && (
-        <div className="border border-border p-8 md:p-16 text-center">
-          <h2 className="font-display text-xl font-bold text-ink mb-2">No campaigns yet.</h2>
-          <p className="text-sm text-graphite font-body mb-6">
-            Start with a Brain Dump and publish your first post.
-          </p>
-          <Button href="/campaigns/new" iconEnd={ArrowRight}>
-            New Campaign
-          </Button>
+      {!isLoading && !failed && !noClient && campaigns.length === 0 && (
+        <>
+          <EmptyState
+            title="No Campaigns yet."
+            body="Start from notes, media, a recording or a week plan."
+            action={{ href: "/campaigns/new", iconStart: Plus, children: "Create" }}
+          />
           {/* Mobile-only floating New Campaign button: only for a truly empty
               account view (not a filtered or out-of-range page), and hidden
               while the mobile nav drawer is open so it never floats above it. */}
@@ -138,7 +138,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
             <span className="sr-only">New Campaign</span>
           </Link>
           )}
-        </div>
+        </>
       )}
 
       {/* Campaign rows */}
@@ -164,7 +164,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                 </div>
                 <div
                   data-testid="campaign-card-strip"
-                  className="flex items-center gap-2 md:ml-4 max-md:justify-between max-md:border-t max-md:border-[#E5E5E5] max-md:pt-2 max-md:mt-2"
+                  className="flex items-center gap-2 md:ml-4 max-md:justify-between max-md:border-t max-md:border-border max-md:pt-2 max-md:mt-2"
                   onClick={(e) => {
                     // Controls in the strip handle their own clicks; empty
                     // strip space still opens the campaign like the card.
@@ -180,7 +180,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                       <span
                         aria-label="Featured image could not be generated"
                         title="Featured image could not be generated"
-                        className="inline-flex items-center gap-1 border border-[#E5E5E5] px-1.5 py-0.5 font-mono text-[10px] text-graphite/60"
+                        className="inline-flex items-center gap-1 border border-border px-1.5 py-0.5 font-mono text-[10px] text-graphite/60"
                       >
                         <ImageOff className="size-3" aria-hidden="true" />
                         No image
@@ -190,7 +190,7 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
                       <Link
                         href={`/roadmap/${campaign.roadmap_id}/review`}
                         onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 font-body text-xs uppercase tracking-[0.08em] text-graphite border border-[#E5E5E5] px-2 py-0.5 hover:text-ink hover:border-ink transition-colors max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px]"
+                        className="inline-flex items-center gap-1 font-body text-xs uppercase tracking-[0.08em] text-graphite border border-border px-2 py-0.5 hover:text-ink hover:border-ink transition-colors max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px]"
                         aria-label="View source roadmap"
                       >
                         <MapIcon className="size-3" aria-hidden="true" />

@@ -88,6 +88,7 @@ import { ToastContainer } from "@/components/ui/Toast";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { resetStickyFootersForTest } from "@/hooks/useStickyFooter";
 import { APIError } from "@/lib/api";
+import { markClientNavigation, resetNavigationFocus } from "@/lib/navigation-focus";
 import {
   scheduleSummary,
   scheduledSummary,
@@ -289,12 +290,29 @@ describe("RoadmapReviewClient", () => {
     expect(document.documentElement.style.getPropertyValue("--toast-bottom")).toBe("");
   });
 
+  it("keeps navigation focus on the H1 from loading to the loaded plan", async () => {
+    let resolvePlan: (value: RoadmapStatusResponse) => void = () => {};
+    getRoadmap.mockReturnValue(new Promise<RoadmapStatusResponse>((resolve) => (resolvePlan = resolve)));
+    window.history.pushState({}, "", "/roadmap/r1/review");
+    markClientNavigation("/roadmap/r1/review");
+    renderReview();
+    const loadingHeading = screen.getByRole("heading", { level: 1, name: "Review your week" });
+    expect(document.activeElement).toBe(loadingHeading);
+
+    await act(async () => resolvePlan(roadmap("ready")));
+    expect(await screen.findByRole("button", { name: "Schedule 2 posts" })).toBeInTheDocument();
+    // The same H1 element: one PageHeader at a stable place in every state.
+    expect(screen.getByRole("heading", { level: 1, name: "Review your week" })).toBe(loadingHeading);
+    expect(document.activeElement).toBe(loadingHeading);
+    resetNavigationFocus();
+  });
+
   it("names the review page and its back link, and summarises the plan", async () => {
     getRoadmap.mockResolvedValue(roadmap("ready"));
     renderReview();
     expect(await screen.findByRole("button", { name: "Schedule 2 posts" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Review your week" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to plans" })).toHaveAttribute("href", "/roadmap");
+    expect(screen.getByRole("link", { name: "Back to Plan My Week" })).toHaveAttribute("href", "/roadmap");
     expect(screen.getByText("2 posts: 2 LinkedIn. Tue 8 Dec, first at 9:00 AM.")).toBeInTheDocument();
   });
 

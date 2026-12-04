@@ -130,9 +130,12 @@ describe("ContentCalendar", () => {
 
     render(<ContentCalendar />, { wrapper });
 
-    expect(
-      screen.getByText("Nothing scheduled. Approve a campaign to see it here.")
-    ).toBeInTheDocument();
+    const empty = screen.getByRole("heading", { level: 3, name: "Nothing scheduled this month." });
+    // An h3 only fits the outline because the month name (h2) comes before it.
+    const month = screen.getByRole("heading", { level: 2 });
+    expect(month.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Approve and schedule a Campaign to see it here.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to Content" })).toHaveAttribute("href", "/campaigns");
   });
 
   it("does not show empty state when campaigns exist in other months but not current", () => {
@@ -148,9 +151,7 @@ describe("ContentCalendar", () => {
     // Navigate to August (no campaigns there)
     fireEvent.click(screen.getByRole("button", { name: "Next month" }));
 
-    expect(
-      screen.getByText("Nothing scheduled. Approve a campaign to see it here.")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Nothing scheduled this month.")).toBeInTheDocument();
   });
 
   it("navigates to campaign page on entry click", () => {

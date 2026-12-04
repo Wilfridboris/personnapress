@@ -33,6 +33,13 @@
   --sidebar-collapsed: 56px;
   --content-max: 720px;
 
+  /* Typewriter caret: use as motion-safe:animate-caret-blink, so it holds still under reduced motion. */
+  --animate-caret-blink: caret-blink 1s steps(1, end) infinite;
+  @keyframes caret-blink {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0; }
+  }
+
   /* prose overrides */
   --tw-prose-body: #111111;
   --tw-prose-headings: #111111;

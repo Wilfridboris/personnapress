@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ExternalLink, Heart, MessageCircle, Repeat2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { PlatformUnavailableState } from "./PlatformUnavailableState";
 import type { PostMetricItem, SeriesPoint } from "@/hooks/usePostMetrics";
 import { fmt } from "@/lib/formatters";
@@ -129,6 +130,14 @@ interface Props {
 
 export function PostMetricsTable({ items, isLoading }: Props) {
   const [filter, setFilter] = useState<PlatformFilter>("all");
+  const allChipRef = useRef<HTMLButtonElement>(null);
+
+  // The Clear filters button goes away with the empty state: focus moves to
+  // the "All" chip it selected.
+  const clearFilters = () => {
+    setFilter("all");
+    allChipRef.current?.focus();
+  };
 
   const displayed = (items ?? []).filter(
     (item) => filter === "all" || item.platform === filter
@@ -145,6 +154,7 @@ export function PostMetricsTable({ items, isLoading }: Props) {
         {FILTER_OPTIONS.map((opt) => (
           <button
             key={opt.value}
+            ref={opt.value === "all" ? allChipRef : undefined}
             aria-pressed={filter === opt.value}
             onClick={() => setFilter(opt.value)}
             className={cn(
@@ -174,9 +184,15 @@ export function PostMetricsTable({ items, isLoading }: Props) {
           ))}
         </div>
       ) : displayed.length === 0 ? (
-        <div className="py-12 text-center font-mono text-sm text-graphite border border-dashed border-border">
-          No posts match this filter.
-        </div>
+        filter === "all" ? (
+          <EmptyState variant="inline" title="No posts to show yet." />
+        ) : (
+          <EmptyState
+            variant="inline"
+            title="No posts match this filter."
+            action={{ type: "button", onClick: clearFilters, children: "Clear filters" }}
+          />
+        )
       ) : (
         <>
         <div className="overflow-x-auto">

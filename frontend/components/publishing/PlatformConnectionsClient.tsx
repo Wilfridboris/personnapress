@@ -5,6 +5,8 @@ import { Info } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { publishingApi, clientsApi, APIError } from "@/lib/api";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { SkeletonGroup } from "@/components/ui/Skeleton";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "./PlatformConnectionCard";
 import { DeliveryTokensCard } from "./DeliveryTokensCard";
@@ -182,18 +184,15 @@ export function PlatformConnectionsClient({ clientId }: Props) {
 
   return (
     <>
-      <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
-        Platform Connections
-      </h1>
-      <p className="text-[#555555] text-sm mb-8">{client?.name ?? " "}</p>
+      <PageHeader title="Platform Connections" subtitle={client?.name || undefined} />
 
       {isLoading ? (
-        <div className="space-y-4" aria-label="Loading platform connections">
+        <SkeletonGroup label="platform connections" className="space-y-4">
           {ALL_PLATFORMS.filter((p) => !META_PLATFORMS.has(p)).map((p) => (
             <PlatformConnectionCardSkeleton key={p} />
           ))}
           <PlatformConnectionCardSkeleton key="meta-skeleton" />
-        </div>
+        </SkeletonGroup>
       ) : (
         <div className="space-y-4">
           {normalItems.map((connection) => (

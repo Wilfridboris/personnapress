@@ -141,7 +141,7 @@ describe("WeekGrid", () => {
         "Sun 12 Jul",
       ]);
       expect(within(row("Wed 8 Jul")).getByTestId("card-c1")).toBeInTheDocument();
-      expect(within(row("Mon 6 Jul")).getByText("No posts")).toBeInTheDocument();
+      expect(within(row("Mon 6 Jul")).getByText("No posts.")).toBeInTheDocument();
       expect(screen.queryByText("Not scheduled")).not.toBeInTheDocument();
     });
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { ClientDetail } from "@/components/clients/ClientDetail";
+import { PageHeader } from "@/components/ui/PageHeader";
 import type { ClientResponse } from "@/lib/types";
 
 // Server side: the API directly, never its public address (which may ask for a login).
@@ -57,23 +58,23 @@ export default async function ClientDetailPage({ params }: Props) {
 
   return (
     <>
-      <header className="mb-10">
-        <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1 break-words">
-          {client.name}
-        </h1>
-        {client.website_url && (
-          <a
-            href={client.website_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-sm text-[#555555] hover:text-[#111111] underline underline-offset-2 break-all"
-          >
-            {client.website_url}
-          </a>
-        )}
-      </header>
+      <PageHeader
+        title={client.name}
+        meta={
+          client.website_url ? (
+            <a
+              href={client.website_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm text-graphite hover:text-ink underline underline-offset-2 break-all"
+            >
+              {client.website_url}
+            </a>
+          ) : undefined
+        }
+      />
 
-      <hr className="border-[#E5E5E5] my-6" />
+      <hr className="border-border my-6" />
 
       <ClientDetail client={client} />
     </>

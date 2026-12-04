@@ -161,6 +161,37 @@ function nothingFocused() {
   return !active || active === document.body;
 }
 
+/** Hidden from the user: itself or an ancestor is aria-hidden, inert or hidden. */
+function isHiddenByTree(el: Element): boolean {
+  return el.closest('[aria-hidden="true"], [inert], [hidden]') !== null;
+}
+
+function matchesModal(el: Element): boolean {
+  try {
+    return el.matches(":modal");
+  } catch {
+    // Environments without the :modal selector.
+    return false;
+  }
+}
+
+/**
+ * True while a modal dialog is open: an element marked aria-modal that no
+ * ancestor hides, or a native dialog opened with showModal(). The mobile
+ * drawer and the client sheet stay in the DOM when closed, marked aria-hidden
+ * and inert, so those do not count. PageHeader uses this to leave focus in an
+ * open dialog.
+ */
+export function isModalOpen(): boolean {
+  for (const el of document.querySelectorAll('[aria-modal="true"]')) {
+    if (!isHiddenByTree(el)) return true;
+  }
+  for (const el of document.querySelectorAll("dialog[open]")) {
+    if (matchesModal(el)) return true;
+  }
+  return false;
+}
+
 /** Last resort when the opener is gone: the page heading, so focus is not lost on body. */
 function focusH1IfNothingFocused() {
   if (!nothingFocused()) return;

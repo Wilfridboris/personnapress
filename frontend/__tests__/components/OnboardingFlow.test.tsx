@@ -434,6 +434,26 @@ describe("OnboardingFlow -- Step 2 scrape failure explanation (AC: 3)", () => {
     _mockJob = null;
   });
 
+  it("shows scraping progress as a status with a spinner while the job runs", async () => {
+    _mockJob = { status: "in_progress" };
+    vi.mocked(clientsApi.create).mockResolvedValue({
+      id: "client-1",
+      name: "Test",
+      job_id: "job-1",
+    } as never);
+
+    render(<OnboardingFlow />);
+    fireEvent.change(screen.getByLabelText(/client name/i), { target: { value: "Test" } });
+    fireEvent.change(screen.getByLabelText(/website url/i), { target: { value: "https://example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /create client/i }));
+
+    const progress = await screen.findByText(/Scraping/);
+    expect(progress).toHaveAttribute("role", "status");
+    const spinner = progress.querySelector("svg")!;
+    expect(spinner).toHaveAttribute("aria-hidden", "true");
+    expect(spinner.getAttribute("class")).toContain("motion-safe:animate-spin");
+  });
+
   it("shows no_content explanation copy above questionnaire", async () => {
     // Set _mockJob BEFORE render so the mock is active when Step2Content mounts.
     // The job returned by useJobStatus drives the questionnaire view.

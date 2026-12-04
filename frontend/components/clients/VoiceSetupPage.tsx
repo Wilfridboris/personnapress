@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { clientsApi } from "@/lib/api";
 import { useJobStatus } from "@/hooks/useJobStatus";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { TagChip } from "@/components/ui/TagChip";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { VoiceQuestionnaire } from "@/components/clients/VoiceQuestionnaire";
 import {
   UpdateBrandVoiceDialog,
@@ -283,7 +283,8 @@ function ProfileReview({ bvp, clientId, onRefresh, refreshDisabled, refreshBtnRe
 // ── In-progress state ─────────────────────────────────────────────────────────
 function InProgressState() {
   return (
-    <p className="font-mono text-sm text-[#555555] animate-pulse">
+    <p role="status" className="flex items-center gap-2 font-mono text-sm text-graphite">
+      <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
       Extracting your voice profile...
     </p>
   );
@@ -402,24 +403,14 @@ export function VoiceSetupPage({ client, initialMode }: Props) {
 
   return (
     <>
-      {/* Back link */}
-      <Link
-        href={`/clients/${client.id}`}
-        className="inline-flex items-center gap-2 text-sm text-[#555555] hover:text-[#111111] transition-colors mb-10"
-      >
-        <ArrowLeft className="size-4" aria-hidden="true" />
-        Back to client
-      </Link>
+      <PageHeader
+        title="Brand Voice"
+        subtitle={client.name}
+        back={{ href: `/clients/${client.id}`, label: "Back to Client" }}
+        className="mb-10"
+      />
 
-      {/* Page header */}
-      <header className="mb-10">
-        <h1 className="font-display text-[2.25rem] font-bold tracking-[-0.01em] text-[#111111] mb-1">
-          Brand Voice
-        </h1>
-        <p className="text-sm text-[#555555]">{client.name}</p>
-      </header>
-
-      <hr className="border-[#E5E5E5] mb-10" />
+      <hr className="border-border mb-10" />
 
       {/* Content area */}
       {rescanFailed && view === "review" && (
