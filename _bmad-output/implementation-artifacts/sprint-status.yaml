@@ -73,7 +73,8 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-03 # batch 2 (34-7, 34-8, 34-9) in-progress -> review (spec ux-rollout/stories/b02-page-frame.md; 38 review patches applied, full suite 2182 pass)
+last_updated: 2026-12-03 # batch 3 (34-12, 34-13) in-progress -> review (spec ux-rollout/stories/b03-create-and-nav.md; 20 review patches applied, full suite 2255 pass)
+# last_updated: 2026-12-03 # batch 2 (34-7, 34-8, 34-9) in-progress -> review (spec ux-rollout/stories/b02-page-frame.md; 38 review patches applied, full suite 2182 pass)
 # last_updated: 2026-12-03 # batch 1 (34-5, 34-6, 34-10, 34-11) backlog -> review (spec ux-rollout/stories/b01-errors-toasts-and-controls.md; 30 review patches applied, full suite 2072 pass)
 # last_updated: 10-01-2026 21:57 # 27-8-pre-publish-format-validation-framework-with-phase-1-rules review (business-rule validation authority: thread per-post 280 via over_limit, poll 2-to-4 options, poll positive duration; surfaced on post-formats review endpoint + enforced as 422 gate on publish/schedule scoped to requested platforms; feed path + dispatch_publish untouched; 3-layer review applied 5 patches: platform-subset scoping of the gate, thread limit decoupled from hardcoded x, +3 new tests (thread multi-over-limit, approve-gate block/allow, inline validation render); 1 deferred: re-validate inside scheduled run_publish worker at fire time)  # 27-3-per-format-content-schema-registry-and-typed-dispatch review: content_schemas.py registry (feed/thread/poll Pydantic v2 + validate/parse + version) + publish_dispatch.py typed dispatch (PublishStepResult, (platform,post_format) registry, reference (x,feed) step); foundation only, live dispatch_publish untouched; 36 tests pass; review applied 5 patches (blank-validator sibling tests, FrozenInstanceError assert, duplicate-registration guard, Platform enum-or-value normalization, Phase-1 excluded-format boundary lock); 1 deferred (pre-existing stylometry/voice suite failures, unrelated)
 # last_updated: 2026-09-30  # 27-1-expand-migration-for-campaign_posts-and-media_items review: model+expand migration+lossless backfill+dual-write done; adversarial review applied 8 patches (UTC timestamps in backfill, content JSONB non-null server_default {}, media_items.position default, strip-aware _resolve_platform_content matching backfill, distinct dual-write-failure warning for 27.2, backfill count logging, enum-values test, facebook fallback test), 4 deferred (X live dual-write gap -> 27.9/27.10, no real-DB migration test, backfill batching, media_items position uniqueness -> Epic 28); backfill regenerated to 209 rows (35 published matching published_posts, 174 pending), 18 story tests pass, alembic check clean
@@ -529,8 +530,8 @@ development_status:
   34-9-skeleton-variants-plus-loading-and-error-screens-for-every-main-sectio: review
   34-10-choicegroup-for-every-radio-group-drawn-as-buttons-or-cards: review
   34-11-numberstepper-tooltip-and-disclosure: review
-  34-12-create-dialog-with-starting-point-choices-and-blog-new-article: backlog
-  34-13-sidebar-drawer-and-client-switcher-from-one-nav-source: backlog
+  34-12-create-dialog-with-starting-point-choices-and-blog-new-article: review
+  34-13-sidebar-drawer-and-client-switcher-from-one-nav-source: review
   34-14-glossary-copy-part-1-notes-campaign-post-format-and-post-text: backlog
   34-15-glossary-copy-part-2-blog-plan-my-week-brand-voice-connections-clips-a: backlog
   34-16-dashboard-as-a-summary-of-what-needs-review-what-goes-out-next-and-rec: backlog

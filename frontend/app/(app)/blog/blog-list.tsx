@@ -1,15 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { Newspaper } from "lucide-react";
+import { Newspaper, Plus } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { articlesApi } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Button } from "@/components/ui/Button";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
 import type { ArticleListItem } from "@/lib/types";
+
+/** The notes page with "Article and posts" chosen. */
+const NEW_ARTICLE_HREF = "/campaigns/new?type=blog_full";
 
 // ── article row ──────────────────────────────────────────────────────────────
 function ArticleRow({ article }: { article: ArticleListItem }) {
@@ -56,10 +60,24 @@ export function BlogList() {
   const noClient = isInitialized && !activeClientId;
   const isEmpty =
     isInitialized && !!activeClientId && !isLoading && !isError && data?.items.length === 0;
+  // One primary per place: the header action shows only beside a loaded list
+  // with articles. The empty and no-client states carry their own action.
+  const hasArticles =
+    isInitialized && !!activeClientId && !isLoading && !isError && (data?.items.length ?? 0) > 0;
 
   return (
     <div>
-      <PageHeader title="Article Manager" subtitle="Edit and manage your published articles." />
+      <PageHeader
+        title="Article Manager"
+        subtitle="Edit and manage your published articles."
+        actions={
+          hasArticles ? (
+            <Button href={NEW_ARTICLE_HREF} iconStart={Plus}>
+              New article
+            </Button>
+          ) : undefined
+        }
+      />
 
       {noClient ? (
         <EmptyState
@@ -72,7 +90,7 @@ export function BlogList() {
           icon={Newspaper}
           title="No articles yet."
           body="Articles come from Campaigns with a blog part."
-          action={{ href: "/campaigns/new?type=blog_full", children: "New article" }}
+          action={{ href: NEW_ARTICLE_HREF, children: "New article" }}
         />
       ) : (
       <div className="border border-ink">

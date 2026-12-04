@@ -67,6 +67,11 @@ interface UIStore {
   openMobileDrawer: () => void;
   closeMobileDrawer: () => void;
 
+  /** The Create dialog (kit 5.1), mounted once in AppShell. */
+  isCreateDialogOpen: boolean;
+  openCreateDialog: () => void;
+  closeCreateDialog: () => void;
+
   upgradePromptMessage: string | null;
   showUpgradePrompt: (message: string) => void;
   hideUpgradePrompt: () => void;
@@ -100,6 +105,10 @@ export const useUIStore = create<UIStore>((set) => ({
   isMobileDrawerOpen: false,
   openMobileDrawer: () => set({ isMobileDrawerOpen: true }),
   closeMobileDrawer: () => set({ isMobileDrawerOpen: false }),
+
+  isCreateDialogOpen: false,
+  openCreateDialog: () => set({ isCreateDialogOpen: true }),
+  closeCreateDialog: () => set({ isCreateDialogOpen: false }),
 
   upgradePromptMessage: null,
   showUpgradePrompt: (message) => set({ upgradePromptMessage: message }),

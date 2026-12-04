@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Feather, FileText, Lightbulb, Link as LinkIcon, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
@@ -43,7 +44,14 @@ const DRAFT_KEY = (clientId: string) =>
 
 const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const CAMPAIGN_TYPE_OPTIONS: ChoiceOption<"blog_full" | "social_only">[] = [
+type CampaignType = "blog_full" | "social_only";
+
+/** The `?type` of the address ("blog_full" from Blog's "New article"); anything else is the default. */
+function initialCampaignType(value: string | null): CampaignType {
+  return value === "social_only" ? "social_only" : "blog_full";
+}
+
+const CAMPAIGN_TYPE_OPTIONS: ChoiceOption<CampaignType>[] = [
   {
     value: "blog_full",
     label: "Article and posts",
@@ -98,12 +106,24 @@ function resizeTextarea(ta: HTMLTextAreaElement, maxH: number) {
 
 export default function NewCampaignPage() {
   const router = useRouter();
+  // The segment's loading.tsx is the Suspense boundary useSearchParams needs.
+  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const { clients, activeClientId, isInitialized } = useClientStore();
   const showUpgradePrompt = useUIStore((s) => s.showUpgradePrompt);
   const activeClient = clients.find((c) => c.id === activeClientId) ?? null;
 
-  const [campaignType, setCampaignType] = useState<"blog_full" | "social_only">("blog_full");
+  const typeParam = searchParams.get("type");
+  const [campaignType, setCampaignType] = useState<CampaignType>(() => initialCampaignType(typeParam));
+  // A new `?type` while the page stays mounted (Blog's "New article" from
+  // here, or Create's notes card) sets the choice again. Adjusted during
+  // render, not in an effect. The saved notes draft holds no content type, so
+  // restoring it never overrides this.
+  const [appliedTypeParam, setAppliedTypeParam] = useState(typeParam);
+  if (typeParam !== appliedTypeParam) {
+    setAppliedTypeParam(typeParam);
+    setCampaignType(initialCampaignType(typeParam));
+  }
   const [targetLength, setTargetLength] = useState<TargetLength>("600-1000");
   const [articleTemplate, setArticleTemplate] = useState<ArticleTemplate>("standard");
   const [generationMode, setGenerationMode] = useState<CampaignGenerationMode>("generate");
@@ -444,15 +464,13 @@ export default function NewCampaignPage() {
       )}
 
       {limitExceeded && (
-        <div className="mb-6 border border-danger/20 bg-danger/5 px-4 py-3 space-y-2">
-          <p className="text-sm font-mono text-danger">{limitExceeded.message}</p>
-          <Link
-            href={CHOOSE_PLAN_HREF}
-            className="text-xs font-mono text-danger underline inline-block"
-          >
-            Upgrade your plan
-          </Link>
-        </div>
+        <InlineAlert
+          tone="act"
+          className="mb-6"
+          action={{ href: CHOOSE_PLAN_HREF, children: "See plans" }}
+        >
+          {limitExceeded.message}
+        </InlineAlert>
       )}
 
       {error && (

@@ -1,16 +1,13 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Clapperboard, HelpCircle, Newspaper, Plug, X } from "lucide-react";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/stores/useUIStore";
-import { useClientStore } from "@/lib/stores/useClientStore";
 import { ClientSwitcher } from "./ClientSwitcher";
-import { NavItem } from "./NavItem";
+import { DrawerCreateButton } from "./CreateButton";
+import { FooterNav, MainNav } from "./NavSections";
 import {
-  clientSectionHrefs,
-  NAV_ITEMS,
-  ACCOUNT_NAV_ITEM,
   MOBILE_NAV_TRIGGER_ID,
   MOBILE_NAV_DRAWER_ID,
   OPEN_CLIENT_SHEET_SELECTOR,
@@ -19,18 +16,9 @@ import { FOCUSABLE_SELECTOR, trapTabKey } from "@/lib/focus";
 
 export { FOCUSABLE_SELECTOR };
 
-const NAV_LABEL_CLASS = "font-mono";
-const SECTION_HEADING_CLASS =
-  "font-heading text-xs font-bold uppercase tracking-wider text-[#111111] px-3 pt-4 pb-2";
-
 export function MobileDrawer() {
   const isOpen = useUIStore((s) => s.isMobileDrawerOpen);
   const close = useUIStore((s) => s.closeMobileDrawer);
-  const { activeClientId } = useClientStore();
-  const calendarIdx = NAV_ITEMS.findIndex((item) => item.label === "Calendar");
-  const clientsHref = activeClientId ? `/clients/${activeClientId}` : "/clients";
-  const section = activeClientId ? clientSectionHrefs(activeClientId) : null;
-  const clientsExclude = section ? [section.connections, section.clips] : undefined;
 
   const panelRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -107,7 +95,7 @@ export function MobileDrawer() {
         data-testid="mobile-drawer-backdrop"
         onClick={dismiss}
         className={cn(
-          "md:hidden fixed inset-0 z-40 bg-[#111111]/40 transition-opacity duration-300 motion-reduce:transition-none",
+          "md:hidden fixed inset-0 z-40 bg-ink/40 transition-opacity duration-300 motion-reduce:transition-none",
           isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
         )}
       />
@@ -123,13 +111,13 @@ export function MobileDrawer() {
         className={cn(
           // right-14 leaves a 56px strip of backdrop visible and tappable.
           "md:hidden fixed inset-0 right-14 z-50 flex flex-col overscroll-contain",
-          "bg-[#FFFFFF] border-r-0 rounded-none",
+          "bg-white border-r-0 rounded-none",
           "transition-transform duration-300 ease-out motion-reduce:transition-none",
           isOpen ? "translate-x-0" : "-translate-x-full"
         )}
       >
-        <div className="flex items-center justify-between h-14 px-2 border-b border-[#E5E5E5] shrink-0">
-          <span className="font-display font-bold text-[#111111] text-lg px-2">
+        <div className="flex items-center justify-between h-14 px-2 border-b border-border shrink-0">
+          <span className="font-display font-bold text-ink text-lg px-2">
             PersonnaPress
           </span>
           <button
@@ -137,84 +125,16 @@ export function MobileDrawer() {
             type="button"
             onClick={dismiss}
             aria-label="Close navigation"
-            className="flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 rounded-none text-[#111111] hover:bg-[#FFF1B8] transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
+            className="flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 rounded-none text-ink hover:bg-highlighter transition-colors motion-reduce:transition-none"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
         <ClientSwitcher mobileSheet />
-        <nav aria-label="Main navigation" className="flex-1 overflow-y-auto pb-2">
-          <h2 className={SECTION_HEADING_CLASS}>Workspace</h2>
-          {NAV_ITEMS.slice(0, calendarIdx).map((item) => (
-            <NavItem
-              key={item.href}
-              {...item}
-              href={item.href === "/clients" ? clientsHref : item.href}
-              excludePrefixes={item.href === "/clients" ? clientsExclude : undefined}
-              onClick={close}
-              forceLabel
-              labelClassName={NAV_LABEL_CLASS}
-            />
-          ))}
-          {activeClientId && (
-            <NavItem
-              href="/articles"
-              label="My Blog"
-              icon={Newspaper}
-              onClick={close}
-              forceLabel
-              labelClassName={NAV_LABEL_CLASS}
-            />
-          )}
-          {activeClientId && (
-            <NavItem
-              href={`/clients/${activeClientId}/connections`}
-              label="Connections"
-              icon={Plug}
-              onClick={close}
-              forceLabel
-              labelClassName={NAV_LABEL_CLASS}
-            />
-          )}
-          {section && (
-            <NavItem
-              href={section.clips}
-              label="Clips"
-              icon={Clapperboard}
-              onClick={close}
-              forceLabel
-              labelClassName={NAV_LABEL_CLASS}
-            />
-          )}
-          {NAV_ITEMS.slice(calendarIdx).map((item) => (
-            <NavItem
-              key={item.href}
-              {...item}
-              href={item.href === "/clients" ? clientsHref : item.href}
-              excludePrefixes={item.href === "/clients" ? clientsExclude : undefined}
-              onClick={close}
-              forceLabel
-              labelClassName={NAV_LABEL_CLASS}
-            />
-          ))}
-        </nav>
-        <div className="border-t border-[#E5E5E5] shrink-0 pb-2">
-          <h2 className={SECTION_HEADING_CLASS}>Account</h2>
-          <NavItem
-            href="/account/support"
-            label="Help"
-            icon={HelpCircle}
-            onClick={close}
-            forceLabel
-            labelClassName={NAV_LABEL_CLASS}
-          />
-          <NavItem
-            {...ACCOUNT_NAV_ITEM}
-            onClick={close}
-            forceLabel
-            labelClassName={NAV_LABEL_CLASS}
-          />
-        </div>
+        <DrawerCreateButton />
+        {/* The same items in the same order as the sidebar (kit section 3). */}
+        <MainNav forceLabel onNavigate={close} />
+        <FooterNav forceLabel onNavigate={close} className="pb-2" />
       </div>
     </>
   );

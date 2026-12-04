@@ -44,15 +44,20 @@ export function RoadmapListClient() {
   });
 
   const items = data?.items ?? [];
+  const noClient = isInitialized && !activeClientId;
+  const isEmpty = !!activeClientId && !isLoading && !isError && items.length === 0;
+  // One primary per place: the header action shows only beside a loaded list
+  // with week plans. The empty and no-client states carry their own action.
+  const hasPlans = isInitialized && !!activeClientId && !isLoading && !isError && items.length > 0;
 
   return (
     <div>
       <PageHeader
         title="Plan My Week"
-        actions={<Button href="/roadmap/new">Plan a new week</Button>}
+        actions={hasPlans ? <Button href="/roadmap/new">Plan a new week</Button> : undefined}
       />
 
-      {isInitialized && !activeClientId && (
+      {noClient && (
         <EmptyState
           title="No client selected."
           body="Choose a client in the sidebar or create one."
@@ -81,7 +86,7 @@ export function RoadmapListClient() {
         </div>
       )}
 
-      {activeClientId && !isLoading && !isError && items.length === 0 && (
+      {isEmpty && (
         <EmptyState
           title="No week plans yet."
           body="Plan a week of posts from one brief."

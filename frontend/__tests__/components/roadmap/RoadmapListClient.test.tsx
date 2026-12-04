@@ -10,9 +10,12 @@ vi.mock("@/lib/api", () => ({
   roadmapsApi: { list: vi.fn() },
 }));
 // Default: the empty list, no plans yet for the active client.
-const queryItems = vi.hoisted(() => ({ items: [] as unknown[] }));
+const queryItems = vi.hoisted(() => ({ items: [] as unknown[], loading: false }));
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: { items: queryItems.items }, isLoading: false, isError: false }),
+  useQuery: () =>
+    queryItems.loading
+      ? { data: undefined, isLoading: true, isError: false }
+      : { data: { items: queryItems.items }, isLoading: false, isError: false },
 }));
 
 import { RoadmapListClient } from "@/components/roadmap/RoadmapListClient";
@@ -20,6 +23,7 @@ import { RoadmapListClient } from "@/components/roadmap/RoadmapListClient";
 describe("RoadmapListClient", () => {
   afterEach(() => {
     queryItems.items = [];
+    queryItems.loading = false;
     clientState.activeClientId = "client-1";
     clientState.isInitialized = true;
   });
@@ -53,17 +57,46 @@ describe("RoadmapListClient", () => {
     expect(screen.queryByText("Scheduled")).not.toBeInTheDocument();
   });
 
-  it("renders the header and empty-state calls to action as Button links to /roadmap/new", () => {
+  it("hides the header action while the list is empty: the empty state carries Plan my week", () => {
     render(<RoadmapListClient />);
-    const links = [
-      screen.getByRole("link", { name: "Plan a new week" }),
-      screen.getByRole("link", { name: "Plan my week" }),
-    ];
-    for (const link of links) {
-      expect(link).toHaveAttribute("href", "/roadmap/new");
-      expect(link).toHaveClass("bg-ink", "text-white", "shadow-brutal", "min-h-11");
-    }
+    expect(screen.queryByRole("link", { name: "Plan a new week" })).not.toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Plan my week" });
+    expect(link).toHaveAttribute("href", "/roadmap/new");
+    expect(link).toHaveClass("bg-ink", "text-white", "shadow-brutal", "min-h-11");
     expect(screen.getByRole("heading", { level: 2, name: "No week plans yet." })).toBeInTheDocument();
     expect(screen.getByText("Plan a week of posts from one brief.")).toBeInTheDocument();
+  });
+
+  it("shows the header Plan a new week as a Button link once there are week plans", () => {
+    queryItems.items = [
+      { id: "plan-1", status: "ready", week_start_date: "2026-06-01", campaign_count: 3, created_at: "2026-06-01T00:00:00Z" },
+    ];
+    render(<RoadmapListClient />);
+    const link = screen.getByRole("link", { name: "Plan a new week" });
+    expect(link).toHaveAttribute("href", "/roadmap/new");
+    expect(link).toHaveClass("bg-ink", "text-white", "shadow-brutal", "min-h-11");
+    expect(screen.queryByText("No week plans yet.")).not.toBeInTheDocument();
+  });
+
+  it("hides the header action when there is no client", () => {
+    clientState.activeClientId = null;
+    render(<RoadmapListClient />);
+    expect(screen.queryByRole("link", { name: "Plan a new week" })).not.toBeInTheDocument();
+  });
+
+  it("hides the header action while the client store or the list is loading", () => {
+    queryItems.loading = true;
+    const { rerender } = render(<RoadmapListClient />);
+    expect(screen.queryByRole("link", { name: "Plan a new week" })).not.toBeInTheDocument();
+    queryItems.loading = false;
+    queryItems.items = [
+      { id: "plan-1", status: "ready", week_start_date: "2026-06-01", campaign_count: 3, created_at: "2026-06-01T00:00:00Z" },
+    ];
+    clientState.isInitialized = false;
+    rerender(<RoadmapListClient />);
+    expect(screen.queryByRole("link", { name: "Plan a new week" })).not.toBeInTheDocument();
+    clientState.isInitialized = true;
+    rerender(<RoadmapListClient />);
+    expect(screen.getByRole("link", { name: "Plan a new week" })).toBeInTheDocument();
   });
 });

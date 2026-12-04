@@ -1934,3 +1934,9 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b02-page-frame.md`
   summary: A React Compiler lint error ("Existing memoization could not be preserved") remains on the month-grid memo in `components/calendar/ContentCalendar.tsx`.
   evidence: The s08 implementer linted the file at the baseline commit and found the same error.
+- source_spec: `ux-rollout/stories/b03-create-and-nav.md`
+  summary: The Create dialog's past-due alert says "update your payment to create more" but its only action is "See plans" to `/account#choose-plan`, not a payment update.
+  evidence: Found in the batch 3 review; the approved spec gives "See plans" for every blocked status. Pair with the earlier past-due "Change plan" item and point past-due users at billing.
+- source_spec: `ux-rollout/stories/b03-create-and-nav.md`
+  summary: The Create dialog's "Make clips from a recording" card stays enabled when the plan has no clip allowance; only the Clips page says "Choose a plan".
+  evidence: Found in the batch 3 review; kit 5.4 says choices 3 and 4 follow their own allowances, but the spec listed only the Campaign and week plan limits.

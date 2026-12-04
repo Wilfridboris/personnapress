@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, act, within } from "@testing-library/react";
-import { useUIStore } from "@/lib/stores/useUIStore";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // Mock next/navigation
@@ -18,6 +17,11 @@ let mockClientState: { activeClientId: string | null; isInitialized: boolean; lo
 };
 vi.mock("@/lib/stores/useClientStore", () => ({
   useClientStore: (selector: (s: typeof mockClientState) => unknown) => selector(mockClientState),
+}));
+
+// The inline Create choices read the subscription: within limits here.
+vi.mock("@/hooks/useSubscription", () => ({
+  useSubscription: () => ({ data: undefined }),
 }));
 
 // Mock hooks
@@ -121,7 +125,9 @@ describe("CampaignList", () => {
 
     expect(screen.getByRole("heading", { level: 2, name: "No Campaigns yet." })).toBeInTheDocument();
     expect(screen.getByText("Start from notes, media, a recording or a week plan.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Create" })).toHaveAttribute("href", "/campaigns/new");
+    // The Create choices inline, not a second Create action.
+    expect(screen.queryByRole("link", { name: "Create" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Write from my notes" })).toHaveAttribute("href", "/campaigns/new");
   });
 
   it("shows loading, not the empty state, until the active client is known", () => {
@@ -453,48 +459,42 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     expect(mockPush).not.toHaveBeenCalled();
   });
 
-  it("renders the empty state with mobile padding and a mobile-only FAB", () => {
+  it("renders the inline Create choices in the empty state and no other primary action", () => {
     mockList([]);
-    render(<CampaignList />, { wrapper });
+    const { container } = render(<CampaignList />, { wrapper });
 
     const empty = screen.getByText("No Campaigns yet.").parentElement!;
     expect(empty).toHaveAttribute("data-empty-state", "page");
     expect(empty).toHaveClass("border-dashed", "p-12", "text-center");
 
-    const fab = screen
-      .getAllByRole("link", { name: "New Campaign" })
-      .find((el) => el.classList.contains("fixed"));
-    expect(fab).toBeDefined();
-    expect(fab).toHaveAttribute("href", "/campaigns/new");
-    expect(fab).toHaveClass(
-      "md:hidden",
-      "fixed",
-      "bottom-[calc(1.5rem+env(safe-area-inset-bottom))]",
-      "right-4",
-      "z-40",
-      "h-11",
-      "w-11",
-      "min-h-[44px]",
-      "min-w-[44px]",
-      "bg-ink",
-      "rounded-none",
-    );
-    expect(fab!.querySelector(".sr-only")).toHaveTextContent("New Campaign");
-    expect(fab!.querySelector("svg.lucide-plus")).not.toBeNull();
+    const links = within(empty).getAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual([
+      "Write from my notes",
+      "Make clips from a recording",
+      "Plan my week",
+    ]);
+    expect(links[1]).toHaveAttribute("href", "/clients/client-abc/clips?open=1");
+    for (const link of links) {
+      expect(link.getAttribute("aria-describedby")).toBeTruthy();
+    }
+    // No header button, empty-state button or mobile FAB besides the choices.
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.queryByRole("link", { name: "New Campaign" })).not.toBeInTheDocument();
+    expect(container.querySelector(".fixed")).toBeNull();
   });
 
-  it("hides the FAB for a filtered empty result and while the mobile drawer is open", () => {
+  it.each([
+    ["a status filter", "status=failed", "/dashboard", undefined],
+    ["a page past the end", "page=3", "/campaigns", "/campaigns"],
+  ])("with %s and nothing to show, offers the whole list instead of the Create choices", (_, search, href, basePath) => {
     mockList([]);
-    mockSearch = "status=failed";
-    const view = render(<CampaignList />, { wrapper });
-    expect(screen.queryAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
-    view.unmount();
-    mockSearch = "";
-
-    act(() => useUIStore.setState({ isMobileDrawerOpen: true }));
-    render(<CampaignList />, { wrapper });
-    expect(screen.queryAllByRole("link", { name: "New Campaign" }).some((el) => el.classList.contains("fixed"))).toBe(false);
-    act(() => useUIStore.setState({ isMobileDrawerOpen: false }));
+    mockSearch = search;
+    render(<CampaignList basePath={basePath} />, { wrapper });
+    expect(screen.queryByText("No Campaigns yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Write from my notes" })).not.toBeInTheDocument();
+    const empty = screen.getByText("No Campaigns match this filter.").closest("[data-empty-state]");
+    expect(empty).toHaveAttribute("data-empty-state", "inline");
+    expect(screen.getByRole("link", { name: "Show all Campaigns" })).toHaveAttribute("href", href);
   });
 
   it("opens the campaign when empty strip space is tapped", () => {
@@ -504,10 +504,10 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
     expect(mockPush).toHaveBeenCalledWith("/campaigns/camp-a");
   });
 
-  it("does not render the FAB when campaigns exist", () => {
+  it("does not render the Create choices when campaigns exist", () => {
     mockList([makeCampaign()]);
     render(<CampaignList />, { wrapper });
-    expect(screen.queryByRole("link", { name: "New Campaign" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Write from my notes" })).not.toBeInTheDocument();
   });
 
   it("gives filter tabs and pagination buttons a 44px mobile floor", () => {

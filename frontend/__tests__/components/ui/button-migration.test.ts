@@ -3,9 +3,9 @@ import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 
 // Files whose hand-copied hard-shadow primaries moved to the shared Button (s02).
+// The Dashboard and Campaigns pages lost their header action in s12 (Create
+// replaces it), so they have no button left to check.
 const MIGRATED = [
-  "app/(app)/dashboard/page.tsx",
-  "app/(app)/campaigns/page.tsx",
   "components/campaigns/CampaignList.tsx",
   "components/clients/CreateClientForm.tsx",
   "components/roadmap/RoadmapListClient.tsx",

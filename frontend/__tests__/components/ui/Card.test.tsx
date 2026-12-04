@@ -141,4 +141,41 @@ describe("Card", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(screen.getAllByRole("link")).toHaveLength(1);
   });
+
+  it("links the description through aria-describedby and runs onClick", () => {
+    const onClick = vi.fn();
+    render(
+      <Card interactive>
+        <CardLink href="/a" aria-describedby="d" onClick={onClick}>
+          Title
+        </CardLink>
+        <p id="d">What it does.</p>
+      </Card>
+    );
+    const link = screen.getByRole("link", { name: "Title" });
+    expect(link).toHaveAccessibleDescription("What it does.");
+    fireEvent.click(link);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("has a disabled form: still a focusable link, aria-disabled, no href", () => {
+    const onClick = vi.fn();
+    render(
+      <Card>
+        <CardLink href="/a" disabled aria-describedby="r" onClick={onClick}>
+          Title
+        </CardLink>
+        <p id="r">Not available this month.</p>
+      </Card>
+    );
+    const link = screen.getByRole("link", { name: "Title" });
+    expect(link).toHaveAttribute("aria-disabled", "true");
+    expect(link).not.toHaveAttribute("href");
+    expect(link.tabIndex).toBe(0);
+    expect(link).toHaveAccessibleDescription("Not available this month.");
+    link.focus();
+    expect(link).toHaveFocus();
+    fireEvent.click(link);
+    expect(onClick).not.toHaveBeenCalled();
+  });
 });

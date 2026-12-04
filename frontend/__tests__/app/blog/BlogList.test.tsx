@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) => (
@@ -23,12 +23,12 @@ const ARTICLES = [
   { id: "a2", slug: "pricing-notes", title: "Pricing notes", status: "hidden", published_at: "2026-06-03T00:00:00Z", updated_at: "2026-06-04T00:00:00Z" },
 ];
 let mockItems: typeof ARTICLES = ARTICLES;
+let mockLoading = false;
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({
-    data: { items: mockItems, total: mockItems.length },
-    isLoading: false,
-    isError: false,
-  }),
+  useQuery: () =>
+    mockLoading
+      ? { data: undefined, isLoading: true, isError: false }
+      : { data: { items: mockItems, total: mockItems.length }, isLoading: false, isError: false },
 }));
 
 import { BlogList } from "@/app/(app)/blog/blog-list";
@@ -46,6 +46,37 @@ describe("BlogList status badges", () => {
   });
 });
 
+describe("BlogList header action", () => {
+  it("offers a primary New article that opens the notes page with Article and posts", () => {
+    render(<BlogList />);
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!;
+    const link = within(header).getByRole("link", { name: "New article" });
+    expect(link).toHaveAttribute("href", "/campaigns/new?type=blog_full");
+    expect(link).toHaveClass("bg-ink");
+    expect(link.querySelector("svg.lucide-plus")).not.toBeNull();
+  });
+});
+
+describe("BlogList header action while loading", () => {
+  it("is hidden until the list has loaded with articles", () => {
+    mockLoading = true;
+    try {
+      const { rerender } = render(<BlogList />);
+      expect(screen.queryByRole("link", { name: "New article" })).not.toBeInTheDocument();
+      mockLoading = false;
+      clientState.isInitialized = false;
+      rerender(<BlogList />);
+      expect(screen.queryByRole("link", { name: "New article" })).not.toBeInTheDocument();
+      clientState.isInitialized = true;
+      rerender(<BlogList />);
+      expect(screen.getByRole("link", { name: "New article" })).toBeInTheDocument();
+    } finally {
+      mockLoading = false;
+      clientState.isInitialized = true;
+    }
+  });
+});
+
 describe("BlogList empty state", () => {
   it("shows the kit empty state with New article in a dashed box", () => {
     mockItems = [];
@@ -56,10 +87,11 @@ describe("BlogList empty state", () => {
       expect(box).toHaveAttribute("data-empty-state", "page");
       expect(box).toHaveClass("border-dashed");
       expect(screen.getByText("Articles come from Campaigns with a blog part.")).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "New article" })).toHaveAttribute(
-        "href",
-        "/campaigns/new?type=blog_full",
-      );
+      // Only the empty state's own New article: the header one is hidden.
+      const newArticle = screen.getAllByRole("link", { name: "New article" });
+      expect(newArticle).toHaveLength(1);
+      expect(box).toContainElement(newArticle[0]);
+      expect(newArticle[0]).toHaveAttribute("href", "/campaigns/new?type=blog_full");
     } finally {
       mockItems = ARTICLES;
     }
@@ -75,6 +107,7 @@ describe("BlogList with no client", () => {
       expect(screen.getByText("Choose a client in the sidebar or create one.")).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "New client" })).toHaveAttribute("href", "/clients/new");
       expect(screen.queryByText("Title")).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "New article" })).not.toBeInTheDocument();
     } finally {
       clientState.activeClientId = "client-1";
     }

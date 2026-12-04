@@ -29,11 +29,6 @@
       "count": 4
     }
   },
-  "app/(app)/dashboard/NudgeCard.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
   "app/(public)/pricing/page.tsx": {
     "no-restricted-syntax": {
       "count": 8
@@ -124,32 +119,7 @@
       "count": 1
     }
   },
-  "components/layout/ClientSwitcher.tsx": {
-    "no-restricted-syntax": {
-      "count": 26
-    }
-  },
-  "components/layout/MobileDrawer.tsx": {
-    "no-restricted-syntax": {
-      "count": 6
-    }
-  },
-  "components/layout/MobileTopBar.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
-  "components/layout/NavItem.tsx": {
-    "no-restricted-syntax": {
-      "count": 6
-    }
-  },
   "components/layout/TrialBanner.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "components/layout/sidebar.tsx": {
     "no-restricted-syntax": {
       "count": 2
     }

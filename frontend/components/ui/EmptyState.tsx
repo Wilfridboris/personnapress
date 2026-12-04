@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button, type ButtonProps, type ButtonVariant } from "./Button";
@@ -18,6 +18,13 @@ export interface EmptyStateProps {
   variant?: EmptyStateVariant;
   /** Heading level of the title in the page variant; fits the page outline. */
   headingLevel?: 2 | 3;
+  /**
+   * Page variant only: content under the body in place of the actions, such
+   * as the Create choices on an empty list. Left-aligned inside the box. When
+   * given, `action` and `secondaryAction` are not rendered, so the box never
+   * shows two primaries.
+   */
+  children?: ReactNode;
   className?: string;
 }
 
@@ -53,6 +60,7 @@ export function EmptyState({
   secondaryAction,
   variant = "page",
   headingLevel = 2,
+  children,
   className,
 }: EmptyStateProps) {
   if (variant === "inline") {
@@ -73,12 +81,17 @@ export function EmptyState({
   }
 
   const Heading = headingLevel === 3 ? "h3" : "h2";
+  // null, undefined and false render nothing, so they do not count.
+  const hasChildren = children != null && children !== false;
+  const showActions = !hasChildren && (action || secondaryAction);
 
   return (
     <div
       data-empty-state="page"
       className={cn(
         "flex flex-col items-center border border-dashed border-border p-12 text-center",
+        // Room for cards on a phone.
+        hasChildren && "max-md:px-4 max-md:py-8",
         className
       )}
     >
@@ -94,12 +107,13 @@ export function EmptyState({
         {title}
       </Heading>
       {body && <p className="mt-2 max-w-md text-sm text-graphite text-pretty">{body}</p>}
-      {(action || secondaryAction) && (
+      {showActions && (
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           {action && renderAction(action, "primary")}
           {secondaryAction && renderAction(secondaryAction, "secondary")}
         </div>
       )}
+      {hasChildren && <div className="mt-6 w-full max-w-lg text-left">{children}</div>}
     </div>
   );
 }

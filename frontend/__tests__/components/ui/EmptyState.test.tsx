@@ -121,4 +121,39 @@ describe("EmptyState", () => {
     expect(button).toHaveClass("min-h-11", "md:min-h-11", "min-w-11");
     expect(button).not.toHaveClass("md:min-h-8");
   });
+
+  it("renders children under the body in the page variant, left-aligned", () => {
+    render(
+      <EmptyState title="No Campaigns yet." body="Start somewhere.">
+        <ul>
+          <li>Choice</li>
+        </ul>
+      </EmptyState>
+    );
+    const box = screen.getByText("No Campaigns yet.").parentElement!;
+    const item = screen.getByRole("listitem");
+    expect(box).toContainElement(item);
+    expect(item.closest("ul")!.parentElement).toHaveClass("text-left");
+    expect(screen.getByText("Start somewhere.").compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("renders only the children when both an action and children are given", () => {
+    render(
+      <EmptyState title="No Campaigns yet." action={{ href: "/x", children: "Create" }}>
+        <p>Choices</p>
+      </EmptyState>
+    );
+    expect(screen.getByText("Choices")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create" })).not.toBeInTheDocument();
+  });
+
+  it("treats false children as none: the action shows and the padding is unchanged", () => {
+    render(
+      <EmptyState title="Nothing." action={{ href: "/x", children: "Create" }}>
+        {false}
+      </EmptyState>
+    );
+    expect(screen.getByRole("link", { name: "Create" })).toBeInTheDocument();
+    expect(screen.getByText("Nothing.").parentElement).not.toHaveClass("max-md:px-4");
+  });
 });

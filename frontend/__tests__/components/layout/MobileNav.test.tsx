@@ -79,7 +79,7 @@ describe("Mobile navigation (Story 22.1)", () => {
     mockClientSheetOpen = false;
     document.body.style.overflow = "";
     act(() => {
-      useUIStore.setState({ isMobileDrawerOpen: false });
+      useUIStore.setState({ isMobileDrawerOpen: false, isCreateDialogOpen: false });
       useClientStore.setState({ activeClientId: null });
     });
   });
@@ -97,6 +97,15 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(header.className).not.toContain("lg:hidden");
       expect(header.firstElementChild).toBe(trigger);
     });
+
+    it("has a 44px Create icon button beside the hamburger that opens the Create dialog", () => {
+      renderNav();
+      const create = screen.getByRole("button", { name: "Create" });
+      expect(getTrigger().nextElementSibling).toBe(create);
+      expect(create.className).toContain("size-11");
+      fireEvent.click(create);
+      expect(useUIStore.getState().isCreateDialogOpen).toBe(true);
+    });
   });
 
   describe("MobileDrawer", () => {
@@ -110,7 +119,7 @@ describe("Mobile navigation (Story 22.1)", () => {
         "inset-0",
         "right-14",
         "z-50",
-        "bg-[#FFFFFF]",
+        "bg-white",
         "border-r-0",
         "rounded-none",
         "transition-transform",
@@ -160,7 +169,7 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(backdrop.className).toContain("fixed");
       expect(backdrop.className).toContain("inset-0");
       expect(backdrop.className).toContain("z-40");
-      expect(backdrop.className).toContain("bg-[#111111]/40");
+      expect(backdrop.className).toContain("bg-ink/40");
       fireEvent.click(backdrop);
       expect(useUIStore.getState().isMobileDrawerOpen).toBe(false);
       expect(getTrigger()).toHaveFocus();
@@ -278,19 +287,54 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(getDrawer().contains(document.activeElement)).toBe(true);
     });
 
-    it("uses serif section headings, mono nav labels and 44px links", () => {
+    it("uses sans nav labels, no section headings and 44px links", () => {
       renderNav();
       const drawer = getDrawer();
-      const headings = Array.from(drawer.querySelectorAll("h2"));
-      expect(headings.map((h) => h.textContent)).toEqual(["Workspace", "Account"]);
-      headings.forEach((h) => expect(h.className).toContain("font-heading"));
-
+      expect(drawer.querySelectorAll("h2")).toHaveLength(0);
       const links = Array.from(drawer.querySelectorAll("a"));
       expect(links.length).toBeGreaterThan(0);
       links.forEach((link) => {
         expect(link.className).toContain("min-h-[44px]");
-        expect(link.querySelector("span")?.className).toContain("font-mono");
+        expect(link.querySelector("span")?.className).toContain("font-body");
+        expect(link.querySelector("span")?.className).not.toContain("font-mono");
       });
+    });
+
+    it("lists the sidebar items in the same order", () => {
+      act(() => useClientStore.setState({ activeClientId: "c1", clients: [{ id: "c1", name: "Acme" }] as never }));
+      renderNav();
+      const labels = Array.from(getDrawer().querySelectorAll("a")).map((a) => a.textContent);
+      expect(labels).toEqual([
+        "Dashboard",
+        "Content",
+        "Calendar",
+        "Clips",
+        "Blog",
+        "Plan My Week",
+        "Analytics",
+        "Client",
+        "Help",
+        "Account",
+      ]);
+      expect(getDrawer().textContent).toContain("Acme");
+    });
+
+    it("Create closes the drawer first, then opens the Create dialog", () => {
+      renderNav();
+      openDrawer();
+      const create = Array.from(getDrawer().querySelectorAll("button")).find(
+        (b) => b.textContent === "Create"
+      ) as HTMLButtonElement;
+      const order: string[] = [];
+      const unsubscribe = useUIStore.subscribe((s, prev) => {
+        if (prev.isMobileDrawerOpen && !s.isMobileDrawerOpen) order.push("drawer closed");
+        if (!prev.isCreateDialogOpen && s.isCreateDialogOpen) order.push("dialog opened");
+      });
+      fireEvent.click(create);
+      unsubscribe();
+      expect(order).toEqual(["drawer closed", "dialog opened"]);
+      // Focus waits on the hamburger, where the dialog returns it on close.
+      expect(getTrigger()).toHaveFocus();
     });
 
     it("contains no emojis or em-dashes in its copy", () => {
@@ -312,6 +356,12 @@ describe("Mobile navigation (Story 22.1)", () => {
         </QueryClientProvider>
       );
     }
+
+    it("mounts the Create dialog: the top-bar Create opens it", async () => {
+      renderShell();
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+      expect(await screen.findByRole("dialog", { name: "Create" })).toBeInTheDocument();
+    });
 
     it("removes the top padding from md up", () => {
       renderShell();

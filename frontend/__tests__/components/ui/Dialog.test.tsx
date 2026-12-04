@@ -497,3 +497,41 @@ describe("Dialog exports (Kit 4.4)", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Dialog returnFocus", () => {
+  function Chooser() {
+    const [open, setOpen] = useState(false);
+    const [chosen, setChosen] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => { setChosen(false); setOpen(true); }}>
+          Open
+        </button>
+        <Dialog isOpen={open} onClose={() => setOpen(false)} title="Example" returnFocus={!chosen}>
+          <button type="button" onClick={() => { setChosen(true); setOpen(false); }}>
+            Go somewhere
+          </button>
+        </Dialog>
+      </>
+    );
+  }
+
+  it("does not return focus when closed with returnFocus false in the same update", () => {
+    render(<Chooser />);
+    const opener = screen.getByRole("button", { name: "Open" });
+    act(() => opener.focus());
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByRole("button", { name: "Go somewhere" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).not.toBe(opener);
+  });
+
+  it("still returns focus on Esc", () => {
+    render(<Chooser />);
+    const opener = screen.getByRole("button", { name: "Open" });
+    act(() => opener.focus());
+    fireEvent.click(opener);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.activeElement).toBe(opener);
+  });
+});

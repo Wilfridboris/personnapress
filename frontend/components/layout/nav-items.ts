@@ -1,38 +1,96 @@
-import { BarChart3, CalendarDays, LayoutDashboard, Users, Calendar, Settings } from "lucide-react";
+import {
+  BarChart3,
+  BookOpen,
+  Building2,
+  CalendarDays,
+  CalendarRange,
+  CircleHelp,
+  Files,
+  LayoutDashboard,
+  Scissors,
+  UserRound,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export interface NavItemConfig {
   href: string;
   label: string;
   icon: LucideIcon;
+  /** Sub-paths that have their own nav entry, so this item is not also marked current there. */
+  excludePrefixes?: string[];
 }
 
-export const NAV_ITEMS: NavItemConfig[] = [
-  { href: "/dashboard",   label: "Dashboard",    icon: LayoutDashboard },
-  { href: "/clients",     label: "Clients",      icon: Users },
-  { href: "/roadmap",     label: "Plan My Week", icon: CalendarDays },
-  { href: "/calendar",    label: "Calendar",     icon: Calendar },
-  { href: "/analytics",  label: "Analytics",    icon: BarChart3 },
-];
+export interface NavSections {
+  /** Dashboard to Analytics, in kit section 3 order. */
+  main: NavItemConfig[];
+  /** The active Client's group; null without an active Client. */
+  client: { label: string; items: NavItemConfig[] } | null;
+  /** Help and Account, at the foot. */
+  footer: NavItemConfig[];
+}
 
 export const ACCOUNT_NAV_ITEM: NavItemConfig = {
   href: "/account",
   label: "Account",
-  icon: Settings,
+  icon: UserRound,
+};
+
+export const HELP_NAV_ITEM: NavItemConfig = {
+  href: "/account/support",
+  label: "Help",
+  icon: CircleHelp,
 };
 
 /** DOM ids shared by MobileTopBar (trigger) and MobileDrawer (dialog). */
 export const MOBILE_NAV_TRIGGER_ID = "mobile-nav-trigger";
 export const MOBILE_NAV_DRAWER_ID = "mobile-nav-drawer";
 
-/** Matches the client switcher's mobile bottom sheet while it is open. */
+/** Matches the client switcher's mobile sheet while it is open. */
 export const OPEN_CLIENT_SHEET_SELECTOR = '[data-client-sheet="open"]';
 
 /**
- * Client-scoped entries that live under `/clients/{id}/...` (Connections, and
- * Clips since Story 31.12). The Clients entry is not marked current on them.
+ * The active Client's Clips library, the one client-scoped entry in the main
+ * group (Story 31.12). The Client entry is not marked current there.
  */
-export function clientSectionHrefs(clientId: string): { connections: string; clips: string } {
-  const base = `/clients/${encodeURIComponent(clientId)}`;
-  return { connections: `${base}/connections`, clips: `${base}/clips` };
+export function clientClipsHref(clientId: string): string {
+  return `/clients/${encodeURIComponent(clientId)}/clips`;
+}
+
+/**
+ * The one source for the sidebar, the collapsed sidebar and the mobile drawer
+ * (kit section 3). Without an active Client, Clips and the Client group are
+ * hidden. Create is not a link and is rendered by each surface above `main`.
+ */
+export function buildNavSections(
+  activeClientId: string | null,
+  activeClientName?: string
+): NavSections {
+  const clipsHref = activeClientId ? clientClipsHref(activeClientId) : null;
+
+  const main: NavItemConfig[] = [
+    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/campaigns", label: "Content", icon: Files },
+    { href: "/calendar", label: "Calendar", icon: CalendarDays },
+    ...(clipsHref ? [{ href: clipsHref, label: "Clips", icon: Scissors }] : []),
+    { href: "/articles", label: "Blog", icon: BookOpen },
+    { href: "/roadmap", label: "Plan My Week", icon: CalendarRange },
+    { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  ];
+
+  const client =
+    activeClientId && clipsHref
+      ? {
+          label: activeClientName ?? "",
+          items: [
+            {
+              href: `/clients/${encodeURIComponent(activeClientId)}`,
+              label: "Client",
+              icon: Building2,
+              excludePrefixes: [clipsHref],
+            },
+          ],
+        }
+      : null;
+
+  return { main, client, footer: [HELP_NAV_ITEM, ACCOUNT_NAV_ITEM] };
 }

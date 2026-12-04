@@ -15,12 +15,12 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { accountApi, fetchAPI, subscriptionsApi, APIError } from "@/lib/api";
 import { logout } from "@/lib/auth";
 import { CHOOSE_PLAN_ID } from "@/lib/plans/links";
+import { isUnlimited } from "@/lib/plans/limits";
 import { subscriptionDisplayStatus } from "@/lib/status";
 import type { SubscriptionInfo } from "@/lib/types";
 import { PlanPickerClient } from "./PlanPickerClient";
 
-const UNLIMITED_SENTINEL = 999_999;
-const fmtLimit = (n: number) => (n >= UNLIMITED_SENTINEL ? "Unlimited" : String(n));
+const fmtLimit = (n: number) => (isUnlimited(n) ? "Unlimited" : String(n));
 
 export const DELETE_ACCOUNT_DESCRIPTION =
   "Delete your account and everything in it: clients, content, connections, files and scheduled posts. Posts already published on other platforms stay there. Any paid subscription is cancelled now with no refund. This cannot be undone.";

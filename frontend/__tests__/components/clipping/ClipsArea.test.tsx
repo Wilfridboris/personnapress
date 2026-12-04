@@ -13,11 +13,13 @@ import {
   recordingStatusText,
 } from "@/lib/clipping/library";
 import { clearSessionFile, getSessionFile, setSessionFile } from "@/lib/clipping/sessionFiles";
+import { markClientNavigation, resetNavigationFocus } from "@/lib/navigation-focus";
 
 const push = vi.fn();
+const replace = vi.fn();
 vi.mock("next/navigation", () => ({
   usePathname: () => "/clients/c1/clips",
-  useRouter: () => ({ push, refresh: vi.fn() }),
+  useRouter: () => ({ push, replace, refresh: vi.fn() }),
 }));
 
 // The studio and transcription status have their own tests; here they are stubs that show their props.
@@ -219,6 +221,145 @@ describe("ClipsLibrary", () => {
     expect(await screen.findByText("Acme")).toBeTruthy();
     expect(screen.getByText("open recording")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(BANNED);
+  });
+
+  it("from Create (?open=1) focuses the open-recording control without opening the picker, then drops the parameter", async () => {
+    replace.mockClear();
+    const clicks = vi.spyOn(HTMLInputElement.prototype, "click");
+    try {
+      wrap(<ClipsLibrary {...props} api={fakeApi()} focusOpenRecording />);
+      // The capability gate shows the control after its check resolves.
+      const input = await screen.findByLabelText("Choose a video file");
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      expect(clicks).not.toHaveBeenCalled();
+      expect(replace).toHaveBeenCalledTimes(1);
+      expect(replace).toHaveBeenCalledWith("/clients/c1/clips", { scroll: false });
+    } finally {
+      clicks.mockRestore();
+    }
+  });
+
+  it("from Create focuses the first enabled control when the file picker is not available", async () => {
+    mockFileInputEnabled = false;
+    try {
+      wrap(<ClipsLibrary {...props} api={fakeApi()} focusOpenRecording />);
+      const plan = await screen.findByRole("link", { name: "Choose a plan" });
+      await waitFor(() => expect(document.activeElement).toBe(plan));
+    } finally {
+      mockFileInputEnabled = true;
+    }
+  });
+
+  describe("from Create, paths", () => {
+    afterEach(() => {
+      resetNavigationFocus();
+      vi.useRealTimers();
+    });
+
+    /** A capability check the test finishes by hand. */
+    function pendingDetect() {
+      let resolve: (value: typeof full) => void = () => {};
+      const detect = () => new Promise<typeof full>((r) => (resolve = r));
+      return { detect, finish: (value = full) => resolve(value) };
+    }
+
+    function Host({ open, detect }: { open: boolean; detect: () => Promise<typeof full> }) {
+      return (
+        <>
+          <input aria-label="Other field" />
+          <ClipsLibrary {...props} detect={detect} api={fakeApi()} focusOpenRecording={open} />
+        </>
+      );
+    }
+
+    it("keeps focus on the control when the arrival's navigation mark comes, before or after it shows", async () => {
+      replace.mockClear();
+      const gate = pendingDetect();
+      wrap(<Host open detect={gate.detect} />);
+      // AppShell marks the navigation after the page mounts (its effect runs last).
+      act(() => markClientNavigation(window.location.pathname));
+      const h1 = screen.getByRole("heading", { level: 1, name: "Clips" });
+      expect(document.activeElement).not.toBe(h1);
+      await act(async () => gate.finish());
+      const input = await screen.findByLabelText("Choose a video file");
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      act(() => markClientNavigation(window.location.pathname));
+      expect(document.activeElement).toBe(input);
+      expect(replace).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves focus where the user put it when they act first, and still drops the parameter", async () => {
+      replace.mockClear();
+      const gate = pendingDetect();
+      wrap(<Host open detect={gate.detect} />);
+      const other = screen.getByLabelText("Other field");
+      act(() => other.focus());
+      expect(replace).toHaveBeenCalledWith("/clients/c1/clips", { scroll: false });
+      await act(async () => gate.finish());
+      await screen.findByLabelText("Choose a video file");
+      expect(document.activeElement).toBe(other);
+      expect(replace).toHaveBeenCalledTimes(1);
+    });
+
+    it("aborts on a key press outside the area", async () => {
+      replace.mockClear();
+      const gate = pendingDetect();
+      wrap(<Host open detect={gate.detect} />);
+      fireEvent.keyDown(document.body, { key: "a" });
+      expect(replace).toHaveBeenCalledTimes(1);
+      await act(async () => gate.finish());
+      await screen.findByLabelText("Choose a video file");
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("focuses the area and drops the parameter when the control never shows", () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      replace.mockClear();
+      const gate = pendingDetect();
+      wrap(<Host open detect={gate.detect} />);
+      expect(replace).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      const area = screen.getByText("Checking this browser for video editing support.").closest("[tabindex='-1']");
+      expect(document.activeElement).toBe(area);
+      expect(replace).toHaveBeenCalledWith("/clients/c1/clips", { scroll: false });
+    });
+
+    it("focuses the control again when Create is chosen again on the same page", async () => {
+      replace.mockClear();
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const detect = async () => full;
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Host open detect={detect} />
+        </QueryClientProvider>
+      );
+      const input = await screen.findByLabelText("Choose a video file");
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      // The parameter is dropped: the page renders without it.
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <Host open={false} detect={detect} />
+        </QueryClientProvider>
+      );
+      act(() => input.blur());
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <Host open detect={detect} />
+        </QueryClientProvider>
+      );
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      expect(replace).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("does not move focus without ?open=1", async () => {
+    replace.mockClear();
+    wrap(<ClipsLibrary {...props} api={fakeApi()} />);
+    await screen.findByLabelText("Choose a video file");
+    expect(document.activeElement).toBe(document.body);
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("moves focus to the first enabled control when the file picker is not available", async () => {

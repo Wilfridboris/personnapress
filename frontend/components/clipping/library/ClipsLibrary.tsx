@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +17,7 @@ import {
 } from "@/lib/clipping/library";
 import { clearSessionFile, setSessionFile } from "@/lib/clipping/sessionFiles";
 import { clipsRecordingHref } from "@/lib/routes";
+import { subscribeNavigation, takeNavigationFocus } from "@/lib/navigation-focus";
 import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
 import { ClippingUsage } from "../ClippingUsage";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -43,6 +44,46 @@ export interface ClipsLibraryProps {
   detect?: DetectClippingSupport;
   createRunner?: CreateMediaRunner;
   fingerprint?: (file: Blob) => Promise<string>;
+  /**
+   * Arrived from Create (`?open=1`): focus the open-recording control once it
+   * shows, then drop the parameter from the address. Focus only: the file
+   * picker opens on the user's own action.
+   */
+  focusOpenRecording?: boolean;
+}
+
+/** A field the user types into: focus there means they started something. */
+function isEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  );
+}
+
+/** How long to wait for the capability gate to show the control. */
+const OPEN_FOCUS_WAIT_MS = 5000;
+
+/**
+ * The file input of the open-recording area when it can be used, else its
+ * first enabled control (no allowance left, browser not supported), or null.
+ */
+function findOpenRecordingControl(area: HTMLElement): HTMLElement | null {
+  const fileInput = area.querySelector<HTMLInputElement>('input[type="file"]:not([disabled])');
+  if (fileInput) return fileInput;
+  return (
+    Array.from(
+      area.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")
+    ).find(
+      (el) =>
+        el !== area &&
+        el.tabIndex >= 0 &&
+        !(el as HTMLButtonElement).disabled &&
+        el.getAttribute("aria-disabled") !== "true"
+    ) ?? null
+  );
 }
 
 /**
@@ -59,6 +100,7 @@ export function ClipsLibrary({
   detect,
   createRunner,
   fingerprint,
+  focusOpenRecording = false,
 }: ClipsLibraryProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -66,7 +108,13 @@ export function ClipsLibrary({
   const [usageKey, setUsageKey] = useState(0);
   const [announcement, setAnnouncement] = useState("");
   const listHeadingRef = useRef<HTMLHeadingElement>(null);
-  const openRecordingRef = useRef<HTMLDivElement>(null);
+  const openRecordingRef = useRef<HTMLDivElement | null>(null);
+  // The same element as state, so the ?open=1 effect runs once it is mounted.
+  const [openRecordingArea, setOpenRecordingArea] = useState<HTMLDivElement | null>(null);
+  const attachOpenRecordingArea = useCallback((el: HTMLDivElement | null) => {
+    openRecordingRef.current = el;
+    setOpenRecordingArea(el);
+  }, []);
   const clientQuery = useQuery({
     queryKey: ["client", clientId],
     queryFn: () => loadClient(clientId),
@@ -97,23 +145,86 @@ export function ClipsLibrary({
     const area = openRecordingRef.current;
     if (!area) return;
     area.scrollIntoView?.({ block: "nearest" });
-    const fileInput = area.querySelector<HTMLInputElement>('input[type="file"]:not([disabled])');
-    if (fileInput) {
-      fileInput.focus();
-      fileInput.click();
+    const control = findOpenRecordingControl(area);
+    (control ?? area).focus();
+    if (control instanceof HTMLInputElement && control.type === "file") control.click();
+  };
+
+  // From Create: focus the control (never click it), waiting for the
+  // capability gate to render it, then drop `?open=1` so a reload or Back
+  // does not move focus again. The parameter is dropped on every path: found,
+  // timed out, or the user did something else first (then focus stays theirs).
+  const libraryHref = `/clients/${encodeURIComponent(clientId)}/clips`;
+  const routerRef = useRef(router);
+  useEffect(() => {
+    routerRef.current = router;
+  });
+  // Set once this request is handled; cleared when the parameter is gone, so
+  // choosing the card again on this page focuses the control again.
+  const handledOpenRequest = useRef(false);
+
+  // The arrival's navigation focus belongs to the control, not the H1: take
+  // AppShell's mark for this page before PageHeader can (this layout effect
+  // subscribes before PageHeader's passive effect does), while ?open=1 is set.
+  useLayoutEffect(() => {
+    if (!focusOpenRecording) return;
+    const takeMark = () => {
+      takeNavigationFocus(window.location.pathname);
+    };
+    takeMark();
+    return subscribeNavigation(takeMark);
+  }, [focusOpenRecording]);
+
+  useEffect(() => {
+    if (!focusOpenRecording) {
+      handledOpenRequest.current = false;
       return;
     }
-    const control = Array.from(
-      area.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")
-    ).find(
-      (el) =>
-        el !== area &&
-        el.tabIndex >= 0 &&
-        !(el as HTMLButtonElement).disabled &&
-        el.getAttribute("aria-disabled") !== "true"
-    );
-    (control ?? area).focus();
-  };
+    const area = openRecordingArea;
+    if (handledOpenRequest.current || !area) return;
+    let done = false;
+    const finish = (target: HTMLElement | null) => {
+      if (done) return;
+      done = true;
+      handledOpenRequest.current = true;
+      stopWatching();
+      if (target) {
+        target.scrollIntoView?.({ block: "nearest" });
+        target.focus();
+      }
+      routerRef.current.replace(libraryHref, { scroll: false });
+    };
+    const tryFocus = () => {
+      const control = findOpenRecordingControl(area);
+      if (control) finish(control);
+    };
+    // The user acted before the control showed: leave focus where they put it.
+    const onUserAction = (event: Event) => {
+      if (event.target instanceof Node && area.contains(event.target)) return;
+      finish(null);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (isEditable(event.target)) onUserAction(event);
+    };
+    const observer = new MutationObserver(tryFocus);
+    const timer = window.setTimeout(() => finish(area), OPEN_FOCUS_WAIT_MS);
+    function stopWatching() {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      document.removeEventListener("keydown", onUserAction, true);
+      document.removeEventListener("pointerdown", onUserAction, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    }
+    observer.observe(area, { childList: true, subtree: true, attributes: true });
+    document.addEventListener("keydown", onUserAction, true);
+    document.addEventListener("pointerdown", onUserAction, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    tryFocus();
+    return () => {
+      done = true;
+      stopWatching();
+    };
+  }, [focusOpenRecording, openRecordingArea, libraryHref]);
 
   return (
     <div className="min-w-0 space-y-10">
@@ -127,7 +238,7 @@ export function ClipsLibrary({
 
       <div className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div
-          ref={openRecordingRef}
+          ref={attachOpenRecordingArea}
           tabIndex={-1}
           className="min-w-0 focus:outline-2 focus:outline-offset-2 focus:outline-ink"
         >

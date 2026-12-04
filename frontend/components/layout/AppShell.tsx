@@ -13,6 +13,7 @@ import { MobileDrawer } from "./MobileDrawer";
 import { TrialNudgeToast } from "./TrialNudgeToast";
 import { TrialBanner } from "./TrialBanner";
 import { UpgradePromptModal } from "@/components/common/UpgradePromptModal";
+import { CreateDialog } from "@/components/create/CreateDialog";
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -82,6 +83,7 @@ export function AppShell({ children }: AppShellProps) {
       <MobileTopBar />
       <TrialNudgeToast />
       <UpgradePromptModal />
+      <CreateDialog />
       <main
         inert={isMobileDrawerOpen}
         className="md:ml-14 lg:ml-60 pt-14 md:pt-0 min-h-screen"

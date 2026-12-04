@@ -6,8 +6,11 @@ import NewCampaignPage from "@/app/(app)/campaigns/new/page";
 const mockCreate = vi.hoisted(() => vi.fn());
 const mockPush = vi.hoisted(() => vi.fn());
 
+const mockSearch = vi.hoisted(() => ({ value: "" }));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(mockSearch.value),
 }));
 
 vi.mock("next/link", () => ({
@@ -96,7 +99,67 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
     expect(mockCreate.mock.calls[0][0].generation_mode).not.toBeNull();
   });
 
-  it("points the campaign limit Upgrade your plan link at the plan picker", async () => {
+  it.each([
+    ["type=blog_full", "Article and posts"],
+    ["type=social_only", "Posts only"],
+    ["type=unknown", "Article and posts"],
+    ["", "Article and posts"],
+  ])("chooses the content type from ?%s", (search, chosen) => {
+    mockSearch.value = search;
+    try {
+      render(<NewCampaignPage />, { wrapper });
+      const group = screen.getByRole("radiogroup", { name: "Content type" });
+      expect(within(group).getByRole("radio", { name: chosen })).toHaveAttribute("aria-checked", "true");
+    } finally {
+      mockSearch.value = "";
+    }
+  });
+
+  it("follows a new ?type while the page stays mounted", () => {
+    mockSearch.value = "type=social_only";
+    try {
+      const { rerender } = render(<NewCampaignPage />, { wrapper });
+      const group = screen.getByRole("radiogroup", { name: "Content type" });
+      expect(within(group).getByRole("radio", { name: "Posts only" })).toHaveAttribute("aria-checked", "true");
+      mockSearch.value = "type=blog_full";
+      rerender(<NewCampaignPage />);
+      expect(within(group).getByRole("radio", { name: "Article and posts" })).toHaveAttribute("aria-checked", "true");
+    } finally {
+      mockSearch.value = "";
+    }
+  });
+
+  it("keeps an explicit ?type when a saved notes draft is restored", () => {
+    mockSearch.value = "type=social_only";
+    const key = "personnapress:brain-dump-draft:client-1";
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        brainDump: "Notes from last time, long enough.",
+        targetKeyword: "",
+        supportingKeywords: "",
+        targetAudience: "",
+        targetLength: "600-1000",
+        articleTemplate: "standard",
+        generationMode: "generate",
+        // Older drafts may carry a type; the address wins.
+        campaignType: "blog_full",
+        savedAt: new Date().toISOString(),
+      }),
+    );
+    try {
+      render(<NewCampaignPage />, { wrapper });
+      fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+      expect(document.querySelector("textarea")!.value).toBe("Notes from last time, long enough.");
+      const group = screen.getByRole("radiogroup", { name: "Content type" });
+      expect(within(group).getByRole("radio", { name: "Posts only" })).toHaveAttribute("aria-checked", "true");
+    } finally {
+      localStorage.removeItem(key);
+      mockSearch.value = "";
+    }
+  });
+
+  it("shows the campaign limit as an act alert with See plans", async () => {
     const { APIError } = await import("@/lib/api");
     mockCreate.mockRejectedValueOnce(
       new APIError("You have used all 10 campaigns this month.", "CAMPAIGN_LIMIT_EXCEEDED"),
@@ -106,8 +169,11 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
     fireEvent.change(textarea, { target: { value: "C".repeat(25) } });
     fireEvent.click(screen.getByRole("button", { name: /generate campaign/i }));
 
-    expect(await screen.findByText("You have used all 10 campaigns this month.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Upgrade your plan" })).toHaveAttribute(
+    const message = await screen.findByText("You have used all 10 campaigns this month.");
+    // The kit InlineAlert (act tone: highlighter fill), not a red box.
+    expect(message.closest(".bg-highlighter")).not.toBeNull();
+    expect(screen.queryByRole("link", { name: "Upgrade your plan" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute(
       "href",
       "/account#choose-plan",
     );

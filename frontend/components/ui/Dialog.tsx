@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { clsx } from "clsx";
 import { X } from "lucide-react";
 import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
@@ -31,6 +31,15 @@ export interface DialogProps {
    * example while a confirmed action is running. True by default.
    */
   dismissible?: boolean;
+  /**
+   * False when the dialog closes because the user chose to go somewhere (a
+   * link inside it): focus is left for the next page instead of going back
+   * to the opener. Read when the dialog closes; Esc and the close button
+   * normally run with it true. True by default.
+   */
+  returnFocus?: boolean;
+  /** Paints above toasts (z-[80] over their z-[70]), e.g. the client switcher sheet. */
+  aboveToasts?: boolean;
   children: ReactNode;
   className?: string;
 }
@@ -213,6 +222,8 @@ export function Dialog({
   size = "md",
   variant = "dialog",
   dismissible = true,
+  returnFocus = true,
+  aboveToasts = false,
   children,
   className,
 }: DialogProps) {
@@ -221,6 +232,12 @@ export function Dialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const triggerRefRef = useRef(triggerRef);
+  const returnFocusRef = useRef(returnFocus);
+  // A layout effect, so the value set in the same update that closes the
+  // dialog is seen by the focus-return cleanup (passive cleanups run later).
+  useLayoutEffect(() => {
+    returnFocusRef.current = returnFocus;
+  });
   const initialFocusRefRef = useRef(initialFocusRef);
   const dismissibleRef = useRef(dismissible);
   const keyboardOffset = useKeyboardOffset(isOpen);
@@ -245,6 +262,8 @@ export function Dialog({
     const panel = panelRef.current;
     const opener = findOpener(panel);
     return () => {
+      // Closed to go somewhere else: the next page places focus.
+      if (!returnFocusRef.current) return;
       const active = document.activeElement;
       // The caller already moved focus somewhere else (an editor, a field).
       if (active && active !== document.body && !panel?.contains(active)) return;
@@ -304,7 +323,8 @@ export function Dialog({
       aria-labelledby={resolvedTitleId}
       aria-describedby={descriptionId}
       className={clsx(
-        "fixed inset-0 z-50 flex",
+        "fixed inset-0 flex",
+        aboveToasts ? "z-[80]" : "z-50",
         isSheet ? "items-stretch justify-end" : "items-center justify-center"
       )}
     >

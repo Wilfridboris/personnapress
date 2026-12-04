@@ -2,10 +2,9 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Map as MapIcon, Plus } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Map as MapIcon } from "lucide-react";
 import { useCampaigns } from "@/hooks/useCampaigns";
 import { useClientStore } from "@/lib/stores/useClientStore";
-import { useUIStore } from "@/lib/stores/useUIStore";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -14,6 +13,7 @@ import { extractTitle } from "@/lib/utils";
 import { campaignDisplayStatus, statusLabel } from "@/lib/status";
 import type { Campaign } from "@/lib/types";
 import { RevoiceButton } from "@/components/campaigns/RevoiceButton";
+import { CreateChoices } from "@/components/create/CreateChoices";
 
 // Values are stored Campaign statuses (the backend filters on those); labels
 // come from the status set. Writing, Publishing and Scheduled are derived, so
@@ -40,7 +40,6 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
   const activeClientId = useClientStore((s) => s.activeClientId);
   const isInitialized = useClientStore((s) => s.isInitialized);
   const clientsFailed = useClientStore((s) => s.loadFailed);
-  const isMobileDrawerOpen = useUIStore((s) => s.isMobileDrawerOpen);
 
   const status = searchParams.get("status") ?? "";
   const page = parseInt(searchParams.get("page") ?? "1", 10) || 1;
@@ -118,27 +117,25 @@ export function CampaignList({ basePath = "/dashboard" }: { basePath?: string })
         />
       )}
 
-      {/* Empty state */}
+      {/* Empty state. Truly empty (no filter, first page): the Create choices
+          inline (kit 5.1), the one primary action here; the sidebar and
+          top-bar Create open the same choices. A filtered or paged view that
+          is empty only offers the way back to the whole list. */}
       {!isLoading && !failed && !noClient && campaigns.length === 0 && (
-        <>
+        !status && page === 1 ? (
           <EmptyState
             title="No Campaigns yet."
             body="Start from notes, media, a recording or a week plan."
-            action={{ href: "/campaigns/new", iconStart: Plus, children: "Create" }}
-          />
-          {/* Mobile-only floating New Campaign button: only for a truly empty
-              account view (not a filtered or out-of-range page), and hidden
-              while the mobile nav drawer is open so it never floats above it. */}
-          {!status && page === 1 && !isMobileDrawerOpen && (
-          <Link
-            href="/campaigns/new"
-            className="md:hidden fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] right-4 z-40 inline-flex items-center justify-center h-11 w-11 min-h-[44px] min-w-[44px] rounded-none bg-ink text-paper hover:bg-graphite active:bg-graphite transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
           >
-            <Plus className="size-5" aria-hidden="true" />
-            <span className="sr-only">New Campaign</span>
-          </Link>
-          )}
-        </>
+            <CreateChoices />
+          </EmptyState>
+        ) : (
+          <EmptyState
+            variant="inline"
+            title="No Campaigns match this filter."
+            action={{ href: basePath, children: "Show all Campaigns" }}
+          />
+        )
       )}
 
       {/* Campaign rows */}

@@ -1,4 +1,4 @@
-import { createElement, type HTMLAttributes, type ReactNode } from "react";
+import { createElement, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
@@ -79,23 +79,56 @@ export interface CardLinkProps {
   href: string;
   children: ReactNode;
   className?: string;
+  /** Ids of the text that describes the card (its description, a reason). */
+  "aria-describedby"?: string;
+  /**
+   * The choice is unavailable. The link keeps its role and stays focusable
+   * (aria-disabled) so its reason is heard, but has no href and goes nowhere.
+   */
+  disabled?: boolean;
+  /** Runs when the link is followed, e.g. to close the dialog it sits in. */
+  onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
+
+const cardLinkClasses =
+  // The card draws the focus outline (see Card), so the link drops its own.
+  // `!` because the global :focus-visible rule is unlayered.
+  "text-ink after:absolute after:inset-0 after:content-[''] focus-visible:outline-none!";
 
 /**
  * The one link of an interactive Card, on its title. Its box is stretched
  * over the whole card, so the card has one accessible name: the title.
  */
-export function CardLink({ href, children, className }: CardLinkProps) {
+export function CardLink({
+  href,
+  children,
+  className,
+  "aria-describedby": describedBy,
+  disabled = false,
+  onClick,
+}: CardLinkProps) {
+  if (disabled) {
+    return (
+      <a
+        role="link"
+        aria-disabled="true"
+        tabIndex={0}
+        aria-describedby={describedBy}
+        data-card-link=""
+        className={cn(cardLinkClasses, "cursor-not-allowed", className)}
+      >
+        {children}
+      </a>
+    );
+  }
+
   return (
     <Link
       href={href}
       data-card-link=""
-      className={cn(
-        // The card draws the focus outline (see Card), so the link drops its own.
-        // `!` because the global :focus-visible rule is unlayered.
-        "text-ink after:absolute after:inset-0 after:content-[''] hover:underline hover:underline-offset-4 focus-visible:outline-none!",
-        className
-      )}
+      aria-describedby={describedBy}
+      onClick={onClick}
+      className={cn(cardLinkClasses, "hover:underline hover:underline-offset-4", className)}
     >
       {children}
     </Link>
