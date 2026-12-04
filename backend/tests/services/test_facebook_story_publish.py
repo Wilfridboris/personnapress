@@ -518,7 +518,7 @@ async def test_missing_or_non_image_item_fails_plainly():
 @pytest.mark.parametrize(
     "status,expected_start",
     [
-        (401, "Facebook Page connection expired."),
+        (401, "Facebook connection expired."),
         (403, "Facebook refused this Story."),
         (400, "Facebook returned 400: Bad"),
     ],

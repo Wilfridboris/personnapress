@@ -780,5 +780,5 @@ def test_x_slide_caption_entries():
     assert (X_MULTI_IMAGE_RANGE.min_items, X_MULTI_IMAGE_RANGE.max_items) == (1, 4)
     assert slide_caption_limit("x", PostFormat.multi_image) == X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS == 280
     hint = slide_caption_hint("x", "multi_image")
-    assert "Only the post caption is published on X" in hint
+    assert "Only the post text is published on X" in hint
     assert "—" not in hint and "--" not in hint and "!" not in hint

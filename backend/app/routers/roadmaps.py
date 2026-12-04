@@ -41,8 +41,8 @@ router = APIRouter(prefix="/roadmaps", tags=["roadmaps"])
 _INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}}
 _NOT_FOUND = {"error": {"code": "ROADMAP_NOT_FOUND", "message": "Roadmap not found.", "detail": {}}}
 _FORBIDDEN = {"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}}
-_ALREADY_APPROVED = {"error": {"code": "ALREADY_APPROVED", "message": "This plan is already scheduled.", "detail": {}}}
-_NOT_READY = {"error": {"code": "ROADMAP_NOT_READY", "message": "This plan is not ready yet.", "detail": {}}}
+_ALREADY_APPROVED = {"error": {"code": "ALREADY_APPROVED", "message": "This week plan is already scheduled.", "detail": {}}}
+_NOT_READY = {"error": {"code": "ROADMAP_NOT_READY", "message": "This week plan is not ready yet.", "detail": {}}}
 
 
 class RoadmapListItem(BaseModel):

@@ -178,7 +178,7 @@ async def test_approve_of_an_unfinished_plan_gets_409_not_ready(status):
             )
     assert exc.value.status_code == 409
     assert exc.value.detail["error"]["code"] == "ROADMAP_NOT_READY"
-    assert exc.value.detail["error"]["message"] == "This plan is not ready yet."
+    assert exc.value.detail["error"]["message"] == "This week plan is not ready yet."
     create_job.assert_not_awaited()
 
 

@@ -469,7 +469,7 @@ describe("RoadmapReviewClient", () => {
   it("explains a remove refused because the plan is scheduled, then refetches", async () => {
     getRoadmap.mockResolvedValueOnce(roadmap("ready")).mockResolvedValue(roadmap("approved"));
     reject.mockRejectedValue(
-      new APIError("This plan is already scheduled.", "PLAN_NOT_EDITABLE", 409, { plan_status: "approved" })
+      new APIError("This week plan is already scheduled.", "PLAN_NOT_EDITABLE", 409, { plan_status: "approved" })
     );
     renderReview();
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }));

@@ -3102,7 +3102,7 @@ _FB_STORY_NOT_IMAGE = "A Facebook Story takes one image or one video."
 _FB_STORY_COUNT = "A Facebook Story needs exactly one image or one video."
 _FB_STORY_UNEXPECTED = "Facebook Story publishing failed unexpectedly. Try publishing again."
 _FB_STORY_FORMAT_CHANGED = "This Facebook post is no longer a Story. Review it and publish again."
-_FB_STORY_EXPIRED = "Facebook Page connection expired. Reconnect it in Connections, then publish again."
+_FB_STORY_EXPIRED = "Facebook connection expired. Reconnect it in Connections, then publish again."
 _FB_STORY_RATE_LIMITED = (
     "Facebook is limiting posts to this Page right now. Wait a few minutes, then publish again."
 )
@@ -3387,7 +3387,7 @@ _FB_VIDEO_STORY_NOT_READY = (
     "The video for this Facebook Story is not ready yet. Wait until the upload is checked, then publish."
 )
 _FB_VIDEO_STORY_NO_CONNECTION = (
-    "The Facebook Page connection is missing details PersonnaPress needs to publish. "
+    "The Facebook connection is missing details PersonnaPress needs to publish. "
     "Reconnect Facebook in Connections, then publish again."
 )
 _FB_VIDEO_STORY_UNREACHABLE = "PersonnaPress could not reach Facebook to publish this Story. Try publishing again."
@@ -3597,11 +3597,11 @@ _FB_REEL_NOT_VIDEO = "A Facebook Reel needs a video. Choose one of the campaign'
 _FB_REEL_NOT_READY = "The video for this Facebook Reel is not ready yet. Wait until the upload is checked, then publish."
 _FB_REEL_COUNT = "A Facebook Reel needs exactly one video."
 _FB_REEL_NO_CONNECTION = (
-    "The Facebook Page connection is missing details PersonnaPress needs to publish. "
+    "The Facebook connection is missing details PersonnaPress needs to publish. "
     "Reconnect Facebook in Connections, then publish again."
 )
 _FB_REEL_UNEXPECTED = "Facebook Reel publishing failed unexpectedly. Try publishing again."
-_FB_REEL_EXPIRED = "Facebook Page connection expired. Reconnect it in Connections, then publish again."
+_FB_REEL_EXPIRED = "Facebook connection expired. Reconnect it in Connections, then publish again."
 _FB_REEL_UNREACHABLE = "PersonnaPress could not reach Facebook to publish this Reel. Try publishing again."
 _FB_REEL_FORMAT_CHANGED = "This Facebook post is no longer a Reel. Review it and publish again."
 _FB_REEL_REFUSED = (
@@ -4797,12 +4797,12 @@ _LI_POLL_POST_PREFIX = "li_poll_post_"
 _LI_POLL_UNEXPECTED = "LinkedIn Poll publishing failed unexpectedly. Try publishing again."
 _LI_POLL_FORMAT_CHANGED = "This LinkedIn post is no longer a Poll. Review it and publish again."
 # Built from the limits so the wording never drifts from the accepted set. A
-# user redrafts a poll by switching the LinkedIn format to Feed and back to Poll.
+# user redrafts a poll by switching the LinkedIn format to Post and back to Poll.
 _LI_POLL_DURATION_UNSUPPORTED = (
     "A LinkedIn poll must run for "
     + ", ".join(LINKEDIN_POLL_DURATION_LABELS[m] for m in sorted(LINKEDIN_POLL_DURATION_LABELS)[:-1])
     + f", or {LINKEDIN_POLL_DURATION_LABELS[max(LINKEDIN_POLL_DURATION_LABELS)]}. "
-    "Switch the LinkedIn format to Feed and back to Poll to draft it again."
+    "Switch the LinkedIn format to Post and back to Poll to draft it again."
 )
 
 

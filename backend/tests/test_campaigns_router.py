@@ -2166,10 +2166,10 @@ async def _call(action, campaign, client, user_id, db):
 @pytest.mark.parametrize(
     "plan_status,message",
     [
-        ("approved", "This plan is already scheduled."),
-        ("pending", "This plan is not ready yet."),
-        ("generating", "This plan is not ready yet."),
-        ("failed", "This plan is not ready yet."),
+        ("approved", "This week plan is already scheduled."),
+        ("pending", "This week plan is not ready yet."),
+        ("generating", "This week plan is not ready yet."),
+        ("failed", "This week plan is not ready yet."),
     ],
 )
 async def test_plan_post_refused_with_409_when_plan_not_ready(action, start, plan_status, message):

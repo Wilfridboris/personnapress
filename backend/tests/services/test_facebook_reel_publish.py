@@ -590,7 +590,7 @@ async def test_refused_video_shows_plain_message():
 
 @pytest.mark.parametrize(
     "status, start",
-    [(401, "Facebook Page connection expired"), (403, "Facebook refused this Reel"), (429, "Facebook is limiting Reels"), (400, "Facebook returned 400")],
+    [(401, "Facebook connection expired"), (403, "Facebook refused this Reel"), (429, "Facebook is limiting Reels"), (400, "Facebook returned 400")],
 )
 async def test_platform_errors_read_plainly(status, start):
     leg, pool, _ = _one_video_leg()
@@ -693,7 +693,7 @@ async def test_missing_connection_details_fail_before_any_call():
     leg, pool, _ = _one_video_leg()
     mocks = _meta_mocks()
     result, _ = await _run(leg, pool, mocks, creds={"page_access_token": "t"})
-    assert result.startswith("The Facebook Page connection is missing details")
+    assert result.startswith("The Facebook connection is missing details")
     mocks["start_facebook_reel_upload"].assert_not_awaited()
 
 

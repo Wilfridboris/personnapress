@@ -253,7 +253,7 @@ SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
         "image is published as its alt text, the description screen readers announce."
     ),
     ("x", "multi_image"): (
-        "X does not show a caption on each image. Only the post caption is published "
+        "X does not show a caption on each image. Only the post text is published "
         "on X; the text you add to an image stays in PersonnaPress as a note."
     ),
     ("linkedin", "multi_image"): (

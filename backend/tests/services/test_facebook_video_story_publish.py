@@ -416,7 +416,7 @@ async def test_without_a_page_id_a_recorded_story_is_never_stamped():
     )
     mocks = _meta_mocks()
     result, repo = await _run(leg, pool, mocks, creds={"page_access_token": "secret-token"})
-    assert result.startswith("The Facebook Page connection is missing details")
+    assert result.startswith("The Facebook connection is missing details")
     assert [u for u in repo.upserts if u["status"] == "published"] == []
     for mock in mocks.values():
         mock.assert_not_awaited()
@@ -456,7 +456,7 @@ async def test_post_format_route_shows_the_status_line_for_a_published_video_sto
 
 
 @pytest.mark.parametrize("error, start", [
-    (PlatformError("facebook_page", 401, "x"), "Facebook Page connection expired."),
+    (PlatformError("facebook_page", 401, "x"), "Facebook connection expired."),
     (PlatformError("facebook_page", 429, "x"), "Facebook is limiting posts to this Page"),
     (httpx.ConnectError("down"), "PersonnaPress could not reach Facebook to publish this Story."),
 ])
@@ -548,7 +548,7 @@ async def test_caption_unready_video_and_missing_connection_block_before_any_met
 
     leg, pool, _ = _one_video_story()
     result, _ = await _run(leg, pool, mocks, creds={"page_access_token": "secret-token"})
-    assert result.startswith("The Facebook Page connection is missing details")
+    assert result.startswith("The Facebook connection is missing details")
     for mock in mocks.values():
         mock.assert_not_awaited()
 

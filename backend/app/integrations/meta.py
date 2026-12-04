@@ -497,7 +497,7 @@ async def publish_facebook_page_post(
     if resp.status_code == 429:
         raise PlatformError("facebook_page", 429, "Facebook Page rate limit reached")
     if resp.status_code == 401:
-        raise PlatformError("facebook_page", 401, "Facebook Page connection expired - reconnect in Connections")
+        raise PlatformError("facebook_page", 401, "Facebook connection expired. Reconnect it in Connections.")
     if resp.status_code != 200:
         raise PlatformError("facebook_page", resp.status_code, _extract_error(resp))
     body = resp.json()
@@ -538,7 +538,7 @@ def _facebook_page_error(resp: httpx.Response) -> PlatformError:
     status = resp.status_code
     if status == 401 or code in _GRAPH_TOKEN_ERROR_CODES:
         return PlatformError(
-            "facebook_page", 401, "Facebook Page connection expired. Reconnect it in Connections."
+            "facebook_page", 401, "Facebook connection expired. Reconnect it in Connections."
         )
     if status == 429 or code in _GRAPH_RATE_LIMIT_ERROR_CODES:
         return PlatformError("facebook_page", 429, "Facebook Page rate limit reached")

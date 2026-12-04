@@ -607,9 +607,9 @@ _INVALID_RESTORE_NOT_PLAN = {"error": {"code": "INVALID_STATUS_TRANSITION", "mes
 def _plan_not_editable(roadmap_status: str) -> dict:
     """409 detail for a plan post that can no longer be removed or restored."""
     message = (
-        "This plan is already scheduled."
+        "This week plan is already scheduled."
         if roadmap_status == RoadmapStatus.approved.value
-        else "This plan is not ready yet."
+        else "This week plan is not ready yet."
     )
     return {"error": {"code": "PLAN_NOT_EDITABLE", "message": message, "detail": {"plan_status": roadmap_status}}}
 
