@@ -10,6 +10,16 @@ function wrapper({ children }: { children: React.ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
+/** A wrapper whose client records invalidations, for the Dashboard refresh checks. */
+function spiedWrapper() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = vi.spyOn(qc, "invalidateQueries");
+  function Spied({ children }: { children: React.ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  }
+  return { Spied, invalidate };
+}
+
 const mockPush = vi.fn();
 const mockRefresh = vi.fn();
 
@@ -128,11 +138,14 @@ describe("ApprovalPanel — pending_approval state", () => {
     const onOptimisticStatus = vi.fn();
     mockApprove.mockResolvedValueOnce({ id: "campaign-123", status: "approved", client_id: "client-456" });
 
-    render(<ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />, { wrapper });
+    const { Spied, invalidate } = spiedWrapper();
+    render(<ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />, { wrapper: Spied });
     fireEvent.click(screen.getByRole("button", { name: /approve/i }));
 
     expect(onOptimisticStatus).toHaveBeenCalledWith("approved");
     await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
+    // The Dashboard and the Content list read ["campaigns"].
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] }));
   });
 
   it("reverts optimistic status and shows error toast on approve failure", async () => {
@@ -157,7 +170,8 @@ describe("ApprovalPanel — pending_approval state", () => {
   it("calls campaignsApi.reject with reason when confirmed", async () => {
     mockReject.mockResolvedValueOnce({ id: "campaign-123", status: "rejected", rejection_reason: "Too vague" });
 
-    render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
+    const { Spied, invalidate } = spiedWrapper();
+    render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper: Spied });
     fireEvent.click(screen.getByRole("button", { name: "Reject campaign" }));
 
     const textarea = screen.getByPlaceholderText(/reason \(optional\)/i);
@@ -170,6 +184,7 @@ describe("ApprovalPanel — pending_approval state", () => {
 
     await waitFor(() => expect(mockReject).toHaveBeenCalledWith("campaign-123", "Too vague"));
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] });
   });
 
   it("calls campaignsApi.reject with undefined when no reason provided", async () => {
@@ -647,17 +662,19 @@ describe("ApprovalPanel — scheduled state", () => {
   it("calls campaignsApi.cancelSchedule and refreshes on Cancel schedule click", async () => {
     mockCancelSchedule.mockResolvedValueOnce({ campaign_id: "campaign-123", status: "approved" });
 
+    const { Spied, invalidate } = spiedWrapper();
     render(
       <ApprovalPanel
         campaign={makeCampaign({ status: "approved", scheduled_at: "2099-07-10T13:00:00Z" })}
       />,
-      { wrapper },
+      { wrapper: Spied },
     );
 
     fireEvent.click(screen.getByRole("button", { name: /cancel schedule/i }));
 
     await waitFor(() => expect(mockCancelSchedule).toHaveBeenCalledWith("campaign-123"));
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] });
   });
 
   it("shows Reschedule button in scheduled state", () => {

@@ -1,4 +1,4 @@
-import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
+import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const API_BASE = `${API_URL}/api/v1`;
@@ -296,6 +296,8 @@ export const campaignVideosApi = {
 
 export const dashboardApi = {
   stats: () => apiFetch<DashboardStats>("/dashboard/stats"),
+  /** Needs review, Going out next and Recent results for one Client. */
+  get: (clientId: string) => apiFetch<DashboardSummary>(`/clients/${encodeURIComponent(clientId)}/dashboard`),
 };
 
 export const authApi = {

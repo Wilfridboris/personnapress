@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, CircleAlert, Megaphone, X } from "lucide-react";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
@@ -83,6 +84,7 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
   const startRef = useRef<HTMLButtonElement>(null);
   const openRef = useRef<HTMLAnchorElement>(null);
   const focusNext = useRef<FocusTarget>(null);
+  const queryClient = useQueryClient();
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const [seenClip, setSeenClip] = useState(clip.id);
   if (seenClip !== clip.id) {
@@ -138,6 +140,8 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
     setStep({ kind: "creating", preview, chosen });
     try {
       const created = await api.create(clientId, recordingId, clip.id, chosen);
+      // A new Campaign: the Dashboard and the Content list change.
+      void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
       onClipChange(created.clip);
       go({ kind: "created", campaignId: created.campaign_id, summary: createdSummary(created) }, "open");
     } catch (err) {

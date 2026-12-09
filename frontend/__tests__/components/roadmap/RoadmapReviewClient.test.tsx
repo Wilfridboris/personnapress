@@ -250,11 +250,14 @@ describe("RoadmapReviewClient", () => {
 
   it("redirects to the calendar when every post was scheduled, excluding nothing", async () => {
     getRoadmap.mockResolvedValue(roadmap("ready"));
-    renderReview();
+    const { queryClient } = renderReview();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const button = await screen.findByRole("button", { name: "Schedule 2 posts" });
     approve.mockResolvedValueOnce({ scheduled_count: 2, excluded_count: 0, unscheduled_count: 0 });
     fireEvent.click(button);
     await waitFor(() => expect(push).toHaveBeenCalledWith("/calendar?month=2026-12"));
+    // The Dashboard and the Content list read ["campaigns"].
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] });
     // Removed posts are rejected on the server: approve excludes nothing.
     expect(approve).toHaveBeenCalledWith("r1", []);
   });

@@ -1943,3 +1943,21 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b04-glossary-copy.md`
   summary: Platform display names are copied into five maps (`approval-panel.tsx` twice, `PlatformConnectionCard`, `RetryPanel`, `publishReadiness`), so renames like "Facebook Page" to "Facebook" and "Headless Blog" to "Blog" had to be made by hand in each.
   evidence: Found in the batch 4 review; one shared platform name module would stop the names drifting.
+- source_spec: `ux-rollout/stories/b05-dashboard.md`
+  summary: Dashboard "Recent results" reads published `campaign_posts` rows, which several publish paths never write: plain X posts (text or one image, `create_tweet` with no capture), WordPress, WordPress.com and Webflow, GitHub Pages, and the built-in Blog (stored as `Article` rows). Those publishes never show in Recent results.
+  evidence: Found by the batch 5 implementer while checking the spec's design note; `_atomic_dual_write` covers Facebook, Instagram, Threads and LinkedIn feed posts and `run_resumable_publish` covers the rich formats. Writing a published leg for the other paths fixes it.
+- source_spec: `ux-rollout/stories/b05-dashboard.md`
+  summary: `formatScheduledDetail` in `lib/status.ts` parses with `new Date(iso)`, so a naive UTC `scheduled_at` from the API reads as local time on the Campaign status badge. The Dashboard has its own `formatDashboardTime` that parses with `asUtcDate`, a second copy of the same format.
+  evidence: Found in the batch 5 review; switching the shared helper to `asUtcDate` and reusing it from the Dashboard removes both the bug and the copy.
+- source_spec: `ux-rollout/stories/b05-dashboard.md`
+  summary: The Dashboard shows only Campaigns that need review, are scheduled in the future, or were published. Campaigns that need another action are invisible there: Failed, Partly published with failed legs, Approved but never scheduled (Plan My Week leaves some for scheduling by hand), and approved Campaigns just past their time while the scheduler is still in its misfire grace or catch-up.
+  evidence: Found in the batch 5 edge-case review; a product decision (for example a "Needs attention" section or an overdue state in Going out next), not covered by the s16 spec.
+- source_spec: `ux-rollout/stories/b05-dashboard.md`
+  summary: The Dashboard "See all {total} in Content" count leaves out Campaigns still being written, but Content's Needs review filter (`status=pending_approval`) includes them, so Content can list more. Clip-copy jobs are not `job_type="generation"`, so clip Campaigns still being drafted show as Needs review in both places.
+  evidence: Found in the batch 5 review; align the Content filter with the Dashboard rule in s26 (Content list) and count clip-copy jobs as Writing.
+- source_spec: `ux-rollout/stories/b05-dashboard.md`
+  summary: `routers/clients.py` imports `build_campaign_responses` and `_scheduled_platforms` from `routers/campaigns.py`, a router depending on another router's private helper.
+  evidence: Kept on purpose in batch 5 because existing tests patch those names on `app.routers.campaigns`; move them to a service module together with those test patches.
+- source_spec: `ux-rollout/stories/b05-dashboard.md`
+  summary: `__tests__/components/clipping/ClipStudioWorkspace.test.tsx` ("feeds the player into the crop overlay...") times out at the 5 s default in a loaded full-suite run and passes alone in under 2 s.
+  evidence: Seen twice in the batch 5 full runs; the test dynamically imports the workspace. Give it a longer timeout or import the module once at the top.

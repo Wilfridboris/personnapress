@@ -38,6 +38,16 @@ from app.db.repositories.jobs import (
     get_active_ingestion_job_for_client,
     get_latest_voice_job_for_client,
 )
+from app.db.repositories.dashboard import (
+    campaign_ids_with_hidden_article,
+    count_needs_review,
+    list_going_out_next,
+    list_needs_review,
+    list_recent_results,
+    scheduled_jobs_by_campaign,
+    stored_job_platforms,
+)
+from app.db.repositories.platform_connections import get_connections_for_client
 from app.schemas.client import (
     ClientCreate,
     ClientListItem,
@@ -50,6 +60,17 @@ from app.schemas.client import (
     DeliveryTokenResponse,
     QuestionnaireRequest,
 )
+from app.schemas.dashboard import (
+    DashboardCampaignTitle,
+    DashboardNeedsReview,
+    DashboardRecentResult,
+    DashboardResponse,
+    DashboardScheduledItem,
+)
+# The GET /campaigns list builder, imported from its router so the tests that
+# patch that module see the same function here.
+from app.routers.campaigns import build_campaign_responses
+from app.services.publishing import connected_publish_targets
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.integrations.generation_prompts import _build_voice_injection, _DEFAULT_VOICE
@@ -212,6 +233,103 @@ async def get_client_detail(
         ingestion_no_content=ingestion_no_content,
         ingestion_error=latest_job.error_details if ingestion_failed and latest_job else None,
         roadmap_config=client.roadmap_config,
+    )
+
+
+@router.get("/{client_id}/dashboard", response_model=DashboardResponse)
+async def get_client_dashboard(
+    client_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> DashboardResponse:
+    """The Dashboard summary: what needs review, what goes out next, what went out.
+
+    Read-only. Needs review and Going out next carry list-shaped Campaigns (the
+    same fields as GET /campaigns); Recent results come from published
+    campaign_posts rows, which carry the format and the live link.
+    """
+    try:
+        user_id = uuid.UUID(current_user["user_id"])
+    except (ValueError, KeyError):
+        raise HTTPException(status_code=401, detail=_INVALID_SESSION)
+
+    client = await get_client(db, client_id)
+    if not client or client.user_id != user_id:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    if await get_campaign_count(db, client_id) == 0:
+        return DashboardResponse(has_campaigns=False)
+
+    review_total = await count_needs_review(db, client_id)
+    review_campaigns = await list_needs_review(db, client_id) if review_total else []
+    scheduled_campaigns = await list_going_out_next(db, client_id, utcnow())
+    posts = await list_recent_results(db, client_id)
+
+    # One bulk build for both Campaign sections (a Campaign can be in both).
+    unique = {c.id: c for c in [*review_campaigns, *scheduled_campaigns]}
+    built = {r.id: r for r in await build_campaign_responses(db, list(unique.values()))}
+
+    going_out_next: list[DashboardScheduledItem] = []
+    jobs: dict = {}
+    blog_scheduled: set = set()
+    connection_names: list[str] = []
+    if scheduled_campaigns:
+        scheduled_ids = [c.id for c in scheduled_campaigns]
+        jobs = await scheduled_jobs_by_campaign(db, scheduled_ids)
+        # A Blog-only schedule has a hidden Article and no scheduled publish job
+        # (the same rule the publish catch-up worker uses).
+        unjobbed = [cid for cid in scheduled_ids if cid not in jobs]
+        blog_scheduled = await campaign_ids_with_hidden_article(db, unjobbed) if unjobbed else set()
+        connection_names = [
+            c.platform if isinstance(c.platform, str) else c.platform.value
+            for c in await get_connections_for_client(db, client_id)
+        ]
+    for campaign in scheduled_campaigns:
+        job = jobs.get(campaign.id)
+        if job is None:
+            platforms = ["headless"] if campaign.id in blog_scheduled else []
+        else:
+            stored = stored_job_platforms(job)
+            # Every stored list goes through the publish rule against today's
+            # connections: [] is all connected, a disconnected platform drops
+            # out, WordPress wins over WordPress.com.
+            platforms = (
+                []
+                if stored is None
+                else sorted(
+                    set(
+                        n
+                        for n in connected_publish_targets(connection_names, stored)
+                        if n != "meta_pending"
+                    )
+                )
+            )
+        going_out_next.append(
+            DashboardScheduledItem(
+                campaign=built[campaign.id],
+                scheduled_at=campaign.scheduled_at,
+                platforms=platforms,
+            )
+        )
+
+    return DashboardResponse(
+        has_campaigns=True,
+        needs_review=DashboardNeedsReview(
+            items=[built[c.id] for c in review_campaigns],
+            total=review_total,
+        ),
+        going_out_next=going_out_next,
+        recent_results=[
+            DashboardRecentResult(
+                campaign_id=post.campaign_id,
+                campaign=DashboardCampaignTitle.model_validate(campaign),
+                platform=post.platform,
+                post_format=post.post_format if isinstance(post.post_format, str) else post.post_format.value,
+                published_at=post.published_at,
+                permalink=post.permalink,
+            )
+            for post, campaign in posts
+        ],
     )
 
 

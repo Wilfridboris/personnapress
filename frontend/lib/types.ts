@@ -671,6 +671,40 @@ export interface DashboardStats {
   total_clients: number;
 }
 
+/** GET /clients/{client_id}/dashboard: one Campaign going out on a schedule. */
+export interface DashboardScheduledItem {
+  campaign: Campaign;
+  /** Naive UTC; parse with asUtcDate. */
+  scheduled_at: string;
+  /** The platforms it goes out to; "all connected" is already resolved. */
+  platforms: string[];
+}
+
+/** The Campaign fields that name it (see CampaignTitleSource). */
+export type DashboardCampaignTitle = Pick<
+  Campaign,
+  "blog_html" | "x_post" | "linkedin_post" | "facebook_post" | "instagram_caption" | "threads_post"
+> & { origin?: Campaign["origin"] };
+
+/** One published post. */
+export interface DashboardRecentResult {
+  campaign_id: string;
+  campaign: DashboardCampaignTitle;
+  platform: string;
+  post_format: PostFormat;
+  /** Naive UTC; parse with asUtcDate. */
+  published_at: string | null;
+  permalink: string | null;
+}
+
+/** GET /clients/{client_id}/dashboard: the Dashboard summary for one Client. */
+export interface DashboardSummary {
+  has_campaigns: boolean;
+  needs_review: { items: Campaign[]; total: number };
+  going_out_next: DashboardScheduledItem[];
+  recent_results: DashboardRecentResult[];
+}
+
 export interface PlanLimits {
   clients: number;
   campaigns: number;

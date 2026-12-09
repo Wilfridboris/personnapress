@@ -34,7 +34,7 @@ function formatDate(dateStr: string): string {
   return DATE_FORMAT.format(new Date(dateStr));
 }
 
-export function CampaignList({ basePath = "/dashboard" }: { basePath?: string }) {
+export function CampaignList({ basePath = "/campaigns" }: { basePath?: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const activeClientId = useClientStore((s) => s.activeClientId);

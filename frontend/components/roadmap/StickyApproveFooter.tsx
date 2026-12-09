@@ -142,6 +142,8 @@ export function StickyApproveFooter({
       // Removed posts are already rejected on the server: nothing to exclude.
       const result = await roadmapsApi.approve(roadmapId, []);
       void queryClient.invalidateQueries({ queryKey: ["roadmap", roadmapId] });
+      // Approving schedules the week's Campaigns: the Dashboard and Content list change.
+      void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
       if (result.unscheduled_count > 0) {
         // Stay on the page so the user sees what was left out.
         setPartialResult(unscheduledMessage(result.scheduled_count, result.unscheduled_count));

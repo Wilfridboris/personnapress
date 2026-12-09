@@ -1,6 +1,7 @@
 /** Story 31.10: "Create Campaign" in the export panel, with a fake API. */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import type { ClipCampaignApi, ClipCampaignPreview } from "@/lib/clipping/campaignApi";
@@ -47,13 +48,17 @@ function makeApi(over: Partial<ClipCampaignApi> = {}): ClipCampaignApi {
 
 function setup(c: Clip = clip(), api = makeApi()) {
   const onClipChange = vi.fn();
-  const view = render(<ClipCampaignAction clientId="cl" recordingId="r1" clip={c} onClipChange={onClipChange} api={api} />);
-  return { api, onClipChange, view };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+  const view = render(<ClipCampaignAction clientId="cl" recordingId="r1" clip={c} onClipChange={onClipChange} api={api} />, {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+  });
+  return { api, onClipChange, view, invalidate };
 }
 
 describe("ClipCampaignAction", () => {
   it("shows the platforms and skipped reasons before confirming, then links to the new Campaign", async () => {
-    const { api, onClipChange } = setup();
+    const { api, onClipChange, invalidate } = setup();
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     const heading = await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
@@ -66,6 +71,8 @@ describe("ClipCampaignAction", () => {
     expect(link.getAttribute("href")).toBe("/campaigns/camp1");
     expect(api.create).toHaveBeenCalledWith("cl", "r1", "c1", ["instagram"]);
     expect(onClipChange).toHaveBeenCalledWith(expect.objectContaining({ campaign_id: "camp1" }));
+    // The Dashboard and the Content list read ["campaigns"].
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] });
     expect(screen.getByRole("status").textContent).toMatch(/post text is being written/);
     await waitFor(() => expect(document.activeElement).toBe(link));
   });

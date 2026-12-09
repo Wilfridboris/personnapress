@@ -6382,6 +6382,18 @@ async def dispatch_publish_for_platform(
         return {platform: f"Unexpected error: {str(exc)[:100]}"}
 
 
+def connected_publish_targets(names: list[str], platforms: list[str] | None = None) -> list[str]:
+    """The connected platforms a publish posts to, from the connection names.
+
+    Requested platforms, or with none requested every connection except GitHub
+    Pages (it has its own worker); WordPress preferred over WordPress.com.
+    """
+    names = [n for n in names if n in platforms] if platforms else [n for n in names if n != "github_pages"]
+    if "wordpress" in names and "wordpress-com" in names:
+        names = [n for n in names if n != "wordpress-com"]
+    return names
+
+
 async def resolve_publish_targets(db: AsyncSession, campaign, platforms: list[str] | None) -> list[str]:
     """The platforms ``dispatch_publish`` will post to for this request, by the same rules.
 
@@ -6389,13 +6401,13 @@ async def resolve_publish_targets(db: AsyncSession, campaign, platforms: list[st
     preferred over WordPress.com, and on a re-publish without the platforms
     already reached. Kept on the job so crash recovery knows what the run was for.
     """
-    names = [
-        c.platform if isinstance(c.platform, str) else c.platform.value
-        for c in await get_connections_for_client(db, campaign.client_id)
-    ]
-    names = [n for n in names if n in platforms] if platforms else [n for n in names if n != "github_pages"]
-    if "wordpress" in names and "wordpress-com" in names:
-        names = [n for n in names if n != "wordpress-com"]
+    names = connected_publish_targets(
+        [
+            c.platform if isinstance(c.platform, str) else c.platform.value
+            for c in await get_connections_for_client(db, campaign.client_id)
+        ],
+        platforms,
+    )
     status = campaign.status if isinstance(campaign.status, str) else campaign.status.value
     if status == "published":
         reached = await get_published_platforms_for_campaign(db, campaign.id)

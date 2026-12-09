@@ -682,6 +682,13 @@ export function ApprovalPanel({
     }
   }, [showRepublishControls, availablePlatforms]);
 
+  // The Dashboard and the Content list read ["campaigns"]: refresh them after
+  // any status change made here.
+  const invalidateCampaignViews = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["campaign", campaign.id] });
+    void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+  }, [queryClient, campaign.id]);
+
   const handleApprove = useCallback(async () => {
     // Block approval if any leg fails pre-publish format validation (Story 27.8).
     // Read the cached post-formats query; the rules are derived by the backend
@@ -745,6 +752,7 @@ export function ApprovalPanel({
       }
       // The approved footer loads the connections itself once the status changes.
       await campaignsApi.approve(campaign.id);
+      invalidateCampaignViews();
       router.refresh();
     } catch (err) {
       onOptimisticStatus?.(previousStatus);
@@ -753,7 +761,7 @@ export function ApprovalPanel({
     } finally {
       setIsApproving(false);
     }
-  }, [campaign, blogEditorRef, socialEditorsRef, router, addToast, onOptimisticStatus, queryClient]);
+  }, [campaign, blogEditorRef, socialEditorsRef, router, addToast, onOptimisticStatus, queryClient, invalidateCampaignViews]);
 
   const handleRejectConfirm = useCallback(async () => {
     const previousStatus = campaign.status;
@@ -763,6 +771,7 @@ export function ApprovalPanel({
     try {
       await campaignsApi.reject(campaign.id, rejectionReason || undefined);
       setRejectionReason("");
+      invalidateCampaignViews();
       router.refresh();
     } catch (err) {
       onOptimisticStatus?.(previousStatus);
@@ -770,7 +779,7 @@ export function ApprovalPanel({
     } finally {
       setIsRejecting(false);
     }
-  }, [campaign, rejectionReason, router, addToast, onOptimisticStatus]);
+  }, [campaign, rejectionReason, router, addToast, onOptimisticStatus, invalidateCampaignViews]);
 
   const handleRegenerate = useCallback(async () => {
     setIsRegenerating(true);
@@ -886,11 +895,6 @@ export function ApprovalPanel({
       ? "Schedule the article"
       : `Schedule ${targetName}`;
 
-  const invalidateCampaignViews = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ["campaign", campaign.id] });
-    void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
-  }, [queryClient, campaign.id]);
-
   const handleConfirmSchedule = async () => {
     setIsScheduling(true);
     // Always the explicit list of ready platforms: an omitted list would run
@@ -936,13 +940,14 @@ export function ApprovalPanel({
   const handleCancelSchedule = useCallback(async () => {
     try {
       await campaignsApi.cancelSchedule(campaign.id);
+      invalidateCampaignViews();
       router.refresh();
     } catch (err) {
       addToast(err instanceof APIError ? err.message : "Could not cancel schedule.", "error");
     } finally {
       setIsCancelling(false);
     }
-  }, [campaign.id, router, addToast]);
+  }, [campaign.id, router, addToast, invalidateCampaignViews]);
 
   const handleConfirmReschedule = useCallback(async () => {
     setIsRescheduling(true);

@@ -498,7 +498,7 @@ describe("CampaignList mobile UX (Story 22.2)", () => {
   });
 
   it.each([
-    ["a status filter", "status=failed", "/dashboard", undefined],
+    ["a status filter", "status=failed", "/campaigns", undefined],
     ["a page past the end", "page=3", "/campaigns", "/campaigns"],
   ])("with %s and nothing to show, offers the whole list instead of the Create choices", (_, search, href, basePath) => {
     mockList([]);

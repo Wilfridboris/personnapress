@@ -350,6 +350,19 @@ async def list_campaigns(
     )
     campaigns = result.scalars().all()
 
+    return CampaignListResponse(
+        items=await build_campaign_responses(db, campaigns),
+        total=total,
+    )
+
+
+async def build_campaign_responses(db: AsyncSession, campaigns) -> list[CampaignResponse]:
+    """List-shaped responses for ``campaigns``, in the order given.
+
+    Client names, published platforms and the latest generation job status are
+    read in bulk (three queries whatever the number of Campaigns). Shared by
+    GET /campaigns and GET /clients/{id}/dashboard.
+    """
     client_ids = list({c.client_id for c in campaigns})
     client_name_map: dict[uuid.UUID, str] = {}
     if client_ids:
@@ -376,18 +389,15 @@ async def list_campaigns(
                 gen_job_map[row.campaign_id] = row.status
                 seen.add(row.campaign_id)
 
-    return CampaignListResponse(
-        items=[
-            CampaignResponse.model_validate({
-                **c.__dict__,
-                "client_name": client_name_map.get(c.client_id),
-                "generation_job_status": gen_job_map.get(c.id),
-                "published_platforms": sorted(pub_map.get(c.id, set())),
-            })
-            for c in campaigns
-        ],
-        total=total,
-    )
+    return [
+        CampaignResponse.model_validate({
+            **c.__dict__,
+            "client_name": client_name_map.get(c.client_id),
+            "generation_job_status": gen_job_map.get(c.id),
+            "published_platforms": sorted(pub_map.get(c.id, set())),
+        })
+        for c in campaigns
+    ]
 
 
 async def _scheduled_platforms(db: AsyncSession, campaign: Campaign) -> Optional[list[str]]:

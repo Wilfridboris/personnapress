@@ -60,10 +60,15 @@ export function AppShell({ children }: AppShellProps) {
         store.setClients(clients);
         store.setPlanInfo(data.plan_at_limit, data.plan_tier, data.client_limit);
 
+        // A saved id the loaded list does not hold (a deleted Client, another
+        // account) is replaced by the first Client, or cleared when there are
+        // none. Only here, after a successful load: never while loading or on error.
         const currentId = store.activeClientId;
         if (!currentId || !clients.some((c) => c.id === currentId)) {
           if (clients.length > 0) {
             store.setActiveClientId(clients[0].id);
+          } else if (currentId) {
+            useClientStore.setState({ activeClientId: null });
           }
         }
       } catch {

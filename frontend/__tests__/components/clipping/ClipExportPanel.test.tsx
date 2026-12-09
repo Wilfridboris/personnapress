@@ -1,6 +1,8 @@
 /** Story 31.9: the export panel with a fake worker, API and upload. */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import { abortedError } from "@/lib/clipping/engine";
 import { decideClippingSupport, type ClippingCapabilities } from "@/lib/clipping/capabilities";
@@ -82,6 +84,12 @@ const caps: ClippingCapabilities = {
   hardwareEncoder: true,
 };
 
+// Create Campaign in the panel refreshes the Campaign queries.
+function QueryWrapper({ children }: { children: React.ReactNode }) {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
 function setup(props: Partial<Parameters<typeof ClipExportPanel>[0]> = {}) {
   const onClipChange = vi.fn();
   const api = props.api ?? makeApi();
@@ -103,6 +111,7 @@ function setup(props: Partial<Parameters<typeof ClipExportPanel>[0]> = {}) {
       revokeObjectUrl={vi.fn()}
       {...props}
     />,
+    { wrapper: QueryWrapper },
   );
   return { ...utils, onClipChange, api, w };
 }
