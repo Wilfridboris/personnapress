@@ -315,6 +315,17 @@ class MediaItemListResponse(BaseModel):
     items: list[MediaItemResponse]
 
 
+class MediaItemAltPatch(BaseModel):
+    """Alt text for one Campaign pool image (Story 34-19). Empty clears it."""
+    alt: str = Field(..., max_length=500)
+
+    @field_validator("alt", mode="before")
+    @classmethod
+    def _strip_alt(cls, value):
+        # Strip before the 500 limit runs, so surrounding spaces never count.
+        return value.strip() if isinstance(value, str) else value
+
+
 # Upper bound on one selection payload; every platform range is far below it.
 _MEDIA_SELECTION_MAX_ITEMS = 50
 _SLIDE_CAPTION_MAX = 5_000

@@ -259,6 +259,12 @@ export const campaignMediaApi = {
     }
     return data as unknown as MediaItem;
   },
+  /** Set one pool image's alt text (Story 34-19); blank clears it. */
+  patchAlt: (campaignId: string, mediaItemId: string, alt: string) =>
+    apiFetch<MediaItem>(`/campaigns/${campaignId}/media-items/${encodeURIComponent(mediaItemId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ alt }),
+    }),
   remove: (campaignId: string, mediaItemId: string) =>
     apiFetch<void>(`/campaigns/${campaignId}/media-items/${encodeURIComponent(mediaItemId)}`, {
       method: "DELETE",

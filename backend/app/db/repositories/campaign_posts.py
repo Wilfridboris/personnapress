@@ -867,7 +867,7 @@ def strip_media_ref(
     return new_refs, new_content
 
 
-def _format_uses_media(post_format) -> bool:
+def format_uses_media(post_format) -> bool:
     """True when a leg of this format publishes its ``media_refs`` (FN-11).
 
     Media selection formats (carousel, multi_image, story) and the Document
@@ -898,7 +898,7 @@ async def strip_media_ref_from_posts(
         if stripped is None:
             continue
         if _status_value(post.status) == CampaignPostStatus.published.value:
-            if _format_uses_media(post.post_format):
+            if format_uses_media(post.post_format):
                 raise MediaInPublishedPostError(item_id)
             # FN-11: a published leg whose format holds no media (a Poll that
             # kept stale refs from an earlier format) never used this image;

@@ -15,6 +15,16 @@ import { TrialBanner } from "./TrialBanner";
 import { UpgradePromptModal } from "@/components/common/UpgradePromptModal";
 import { CreateDialog } from "@/components/create/CreateDialog";
 
+// The Campaign page (not /campaigns/new) is 1080px wide at lg (Kit 6.1).
+const WIDE_CONTENT_PATH = /^\/campaigns\/(?!new$)[^/]+$/;
+
+/** Content width: 1080px plus the lg side padding on the Campaign page, max-w-5xl elsewhere. */
+export function contentWidthClass(pathname: string | null): string {
+  return pathname && WIDE_CONTENT_PATH.test(pathname)
+    ? "max-w-5xl lg:max-w-[calc(1080px+6rem)]"
+    : "max-w-5xl";
+}
+
 interface AppShellProps {
   children: React.ReactNode;
 }
@@ -95,7 +105,7 @@ export function AppShell({ children }: AppShellProps) {
       >
         {/* Inside <main> so the fixed sidebar and mobile top bar never cover it. */}
         <TrialBanner />
-        <div className="max-w-5xl px-4 md:px-8 lg:px-12 py-8 mx-auto">
+        <div className={`${contentWidthClass(pathname)} px-4 md:px-8 lg:px-12 py-8 mx-auto`}>
           {children}
         </div>
       </main>

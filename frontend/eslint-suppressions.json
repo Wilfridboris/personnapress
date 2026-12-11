@@ -14,11 +14,6 @@
       "count": 66
     }
   },
-  "app/(app)/campaigns/[id]/ApprovalGateClient.tsx": {
-    "no-restricted-syntax": {
-      "count": 11
-    }
-  },
   "app/(app)/campaigns/[id]/approval-panel.tsx": {
     "no-restricted-syntax": {
       "count": 45
@@ -52,11 +47,6 @@
   "components/campaigns/BlogEditor.tsx": {
     "no-restricted-syntax": {
       "count": 25
-    }
-  },
-  "components/campaigns/ImagePanel.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "components/campaigns/LegVideoPicker.tsx": {

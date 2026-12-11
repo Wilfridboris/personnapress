@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
 import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
+import { MediaTray } from "@/components/campaigns/MediaTray";
 import { campaignsApi } from "@/lib/api";
 import type { Campaign } from "@/lib/types";
 
@@ -58,6 +59,10 @@ vi.mock("@/components/campaigns/BlogEditor", () => ({
 
 vi.mock("@/components/campaigns/SocialPostEditors", () => ({
   SocialPostEditors: vi.fn(() => null),
+}));
+
+vi.mock("@/components/campaigns/MediaTray", () => ({
+  MediaTray: vi.fn(() => <div data-testid="media-tray" />),
 }));
 
 vi.mock("@/app/(app)/campaigns/[id]/approval-panel", () => ({
@@ -167,49 +172,206 @@ describe("Edit toggle button", () => {
   });
 });
 
-describe("Mobile tab strip (Story 22.3)", () => {
+describe("Campaign page header (s17, Kit 4.5)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  const X_ONLY = "max-md:[&_[data-social-section]:not([data-social-section=x])]:hidden";
-  const HIDE_X = "max-md:[&_[data-social-section=x]]:hidden";
+  it("draws the back link, the title, the status and the source line in one PageHeader", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({ blog_html: "<h1>Spring launch</h1>" })}
+        back={{ href: "/campaigns", label: "Back to Content" }}
+      />,
+      { wrapper },
+    );
+    const header = screen.getByRole("banner");
+    expect(within(header).getByRole("link", { name: "Back to Content" })).toHaveAttribute("href", "/campaigns");
+    expect(within(header).getByRole("heading", { level: 1, name: "Spring launch" })).toBeInTheDocument();
+    expect(header.querySelector("[data-family]")).toHaveTextContent("Needs review");
+    expect(within(header).getByText("From notes, 1 Jul")).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("names a clip as the source", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          origin: { type: "clip", clip_id: "c", recording_id: "r", title: "Keynote", copy_job_id: null },
+          roadmap_id: "roadmap-1",
+        })}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByText("From a clip, 1 Jul")).toBeInTheDocument();
+  });
+
+  it("names Plan My Week as the source", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ roadmap_id: "roadmap-1" })} />, { wrapper });
+    expect(screen.getByText("From Plan My Week, 1 Jul")).toBeInTheDocument();
+  });
+
+  it("reads a naive server time as UTC", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ created_at: "2026-12-03T12:00:00" })} />, { wrapper });
+    expect(screen.getByText("From notes, 3 Dec")).toBeInTheDocument();
+  });
+
+  it("puts the Edit toggle in the header actions", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    const header = screen.getByRole("banner");
+    fireEvent.click(within(header).getByRole("button", { name: "Edit" }));
+    expect(within(header).getByRole("button", { name: "Done editing" })).toBeInTheDocument();
+  });
+
+  it("shows the notes under the header", () => {
+    render(<ApprovalGateClient campaign={makeCampaign()} notes={<p>Origin note</p>} />, { wrapper });
+    const header = screen.getByRole("banner");
+    const note = screen.getByText("Origin note");
+    expect(header.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("Campaign page tabs (s17, Kit 6.1)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    // @ts-expect-error jsdom has no matchMedia; a test may add one.
+    delete window.matchMedia;
+  });
+
+  function useMobileWidth() {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+  }
 
   function panes(container: HTMLElement) {
     return {
-      blog: container.querySelector("#approval-pane-blog"),
-      image: container.querySelector("#approval-pane-image"),
-      social: container.querySelector("#approval-pane-social"),
+      article: container.querySelector("#campaign-pane-article"),
+      media: container.querySelector("#campaign-pane-media"),
+      posts: container.querySelector("#campaign-pane-posts"),
     };
   }
 
-  function tabNames() {
-    return screen.getAllByRole("tab").map((t) => t.textContent);
+  const tabsOf = (prefix: string) =>
+    screen.getAllByRole("tab").filter((t) => t.id.startsWith(`${prefix}-tab-`));
+  const desktopTabNames = () => tabsOf("campaign").map((t) => t.textContent);
+  const mobileTabNames = () => tabsOf("campaign-mobile").map((t) => t.textContent);
+  const mobileTab = (name: string) => tabsOf("campaign-mobile").find((t) => t.textContent === name)!;
+  const desktopTab = (name: string) => tabsOf("campaign").find((t) => t.textContent === name)!;
+
+  function reportSections(sections: string[]) {
+    const props = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    act(() => props.onVisibleSectionsChange(sections));
   }
 
-  it("renders a 4-column md:hidden strip with Blog selected and only the blog pane visible on mobile", () => {
+  it("shows a social-only Campaign's posts with no desktop tabs", () => {
     const { container } = render(
-      <ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>post</p>" })} />,
+      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", linkedin_post: "li" })} />,
       { wrapper },
     );
-    const tablist = screen.getByRole("tablist");
-    expect(tablist).toHaveClass("md:hidden", "grid", "grid-cols-4", "border-b", "border-[#111111]");
-    expect(tabNames()).toEqual(["Blog", "X", "LinkedIn", "Image"]);
-
-    const blogTab = screen.getByRole("tab", { name: "Blog" });
-    expect(blogTab).toHaveAttribute("aria-selected", "true");
-    expect(blogTab).toHaveAttribute("tabindex", "0");
-    expect(blogTab).toHaveAttribute("aria-controls", "approval-pane-blog");
-    expect(blogTab).toHaveClass("min-h-[44px]", "font-mono", "uppercase");
-    expect(screen.getByRole("tab", { name: "X" })).toHaveAttribute("tabindex", "-1");
-
+    expect(desktopTabNames()).toEqual([]);
     const p = panes(container);
-    expect(p.blog).not.toHaveClass("max-md:hidden");
-    expect(p.image).toHaveClass("max-md:hidden");
-    expect(p.social).toHaveClass("max-md:hidden");
-    // Desktop classes untouched.
-    expect(p.blog).toHaveClass("lg:col-span-3", "space-y-6");
-    expect(p.social).toHaveClass("border", "border-border");
+    expect(p.article).toBeNull();
+    expect(p.posts).not.toHaveClass("md:hidden");
+    expect(p.posts).not.toHaveAttribute("role");
+  });
+
+  it("shows Article and Posts (n) on desktop when the Campaign has an article", () => {
+    const { container } = render(
+      <ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />,
+      { wrapper },
+    );
+    reportSections(["x", "linkedin", "instagram", "threads"]);
+    expect(desktopTabNames()).toEqual(["Article", "Posts (4)"]);
+    expect(desktopTab("Article")).toHaveAttribute("aria-selected", "true");
+    const p = panes(container);
+    expect(p.article).not.toHaveClass("md:hidden");
+    expect(p.posts).toHaveClass("md:hidden");
+    expect(p.posts).toHaveAttribute("aria-labelledby", "campaign-tab-posts");
+
+    fireEvent.click(desktopTab("Posts (4)"));
+    expect(p.article).toHaveClass("md:hidden");
+    expect(p.posts).not.toHaveClass("md:hidden");
+    // Both stay mounted.
+    expect(p.article).toBeInTheDocument();
+  });
+
+  it("keeps the media slot above the tabs on desktop and outside any tab panel", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    const media = panes(container).media!;
+    expect(media).not.toHaveClass("md:hidden");
+    expect(media).not.toHaveAttribute("role");
+    const desktopList = desktopTab("Article").closest("[role=tablist]")!;
+    expect(media.compareDocumentPosition(desktopList) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("gives every included platform its own mobile tab, in page order", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, { wrapper });
+    reportSections(["x", "linkedin", "instagram", "facebook", "threads"]);
+    expect(mobileTabNames()).toEqual(["Article", "Media", "X", "LinkedIn", "Instagram", "Facebook", "Threads"]);
+  });
+
+  it("shows Media then the Meta platforms for a Meta-only Campaign at 375px", () => {
+    useMobileWidth();
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", x_post: null })} />,
+      { wrapper },
+    );
+    reportSections(["instagram", "facebook", "threads"]);
+    expect(mobileTabNames()).toEqual(["Media", "Instagram", "Facebook", "Threads"]);
+    // Opens on the first post.
+    expect(mobileTab("Instagram")).toHaveAttribute("aria-selected", "true");
+    const list = mobileTab("Instagram").closest("[role=tablist]")!;
+    expect(list).toHaveClass("overflow-x-auto");
+  });
+
+  it("shows only the chosen platform's section on mobile, with the other panes mounted but hidden", () => {
+    useMobileWidth();
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, {
+      wrapper,
+    });
+    reportSections(["x", "linkedin", "facebook"]);
+    const p = panes(container);
+    expect(mobileTab("Article")).toHaveAttribute("aria-selected", "true");
+    expect(p.posts).toHaveClass("max-md:hidden");
+
+    fireEvent.click(mobileTab("Facebook"));
+    expect(p.posts).not.toHaveClass("max-md:hidden");
+    expect(p.posts).toHaveClass("max-md:[&_[data-social-section]:not([data-social-section=facebook])]:hidden");
+    expect(p.posts).toHaveAttribute("role", "tabpanel");
+    expect(p.posts).toHaveAttribute("aria-labelledby", "campaign-mobile-tab-facebook");
+    expect(p.article).toHaveClass("max-md:hidden");
+    expect(p.media).toHaveClass("max-md:hidden");
+    expect(p.posts).toHaveClass("max-md:[&_textarea]:text-base");
+
+    fireEvent.click(mobileTab("Media"));
+    expect(p.media).not.toHaveClass("max-md:hidden");
+    expect(p.media).toHaveAttribute("aria-labelledby", "campaign-mobile-tab-media");
+    expect(p.posts).toHaveClass("max-md:hidden");
+  });
+
+  it("keeps the mobile tab list sticky under the top bar", () => {
+    render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    const wrapperEl = mobileTab("Media").closest("[role=tablist]")!.parentElement!;
+    expect(wrapperEl).toHaveClass("sticky", "top-14", "z-30", "md:hidden");
+  });
+
+  it("shows Media for a Plan My Week social post too, with the tray in it (s18)", () => {
+    const { container } = render(
+      <ApprovalGateClient campaign={makeCampaign({ roadmap_id: "roadmap-abc", blog_html: null, linkedin_post: "li post" })} />,
+      { wrapper },
+    );
+    reportSections(["x", "linkedin"]);
+    expect(mobileTabNames()).toEqual(["Media", "X", "LinkedIn"]);
+    expect(within(panes(container).media as HTMLElement).getByTestId("media-tray")).toBeInTheDocument();
+    const editorProps = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(editorProps.imageUrl).toBeUndefined();
   });
 
   it("wraps the blog editor in a bounded mobile scroll area", () => {
@@ -220,71 +382,6 @@ describe("Mobile tab strip (Story 22.3)", () => {
     expect(
       container.querySelector(".max-md\\:max-h-\\[60dvh\\].max-md\\:overflow-y-auto"),
     ).not.toBeNull();
-  });
-
-  it("X tab shows only the X social section on mobile", () => {
-    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
-    fireEvent.click(screen.getByRole("tab", { name: "X" }));
-
-    expect(screen.getByRole("tab", { name: "X" })).toHaveAttribute("aria-selected", "true");
-    const p = panes(container);
-    expect(p.social).not.toHaveClass("max-md:hidden");
-    expect(p.social).toHaveClass(X_ONLY);
-    expect(p.social).not.toHaveClass(HIDE_X);
-    expect(p.blog).toHaveClass("max-md:hidden");
-    expect(p.image).toHaveClass("max-md:hidden");
-  });
-
-  it("LinkedIn tab shows the social pane with the X section hidden", () => {
-    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
-    fireEvent.click(screen.getByRole("tab", { name: "LinkedIn" }));
-
-    const p = panes(container);
-    expect(p.social).not.toHaveClass("max-md:hidden");
-    expect(p.social).toHaveClass(HIDE_X);
-    expect(p.social).not.toHaveClass(X_ONLY);
-    expect(p.blog).toHaveClass("max-md:hidden");
-    expect(p.image).toHaveClass("max-md:hidden");
-  });
-
-  it("Image tab shows only the image pane on mobile and keeps all panes mounted", () => {
-    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
-    fireEvent.click(screen.getByRole("tab", { name: "Image" }));
-
-    const p = panes(container);
-    expect(p.image).not.toHaveClass("max-md:hidden");
-    expect(p.social).toHaveClass("max-md:hidden");
-    expect(p.blog).toHaveClass("max-md:hidden");
-    expect(p.blog).toBeInTheDocument();
-    expect(p.social).toBeInTheDocument();
-  });
-
-  it("omits the Blog tab for social-only campaigns and selects the first available tab", () => {
-    render(
-      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", linkedin_post: "li post" })} />,
-      { wrapper },
-    );
-    expect(tabNames()).toEqual(["X", "LinkedIn", "Image"]);
-    expect(screen.getByRole("tablist")).toHaveClass("grid-cols-3");
-    expect(screen.getByRole("tab", { name: "X" })).toHaveAttribute("aria-selected", "true");
-  });
-
-  it("omits the Image tab for roadmap social posts", () => {
-    render(
-      <ApprovalGateClient campaign={makeCampaign({ roadmap_id: "roadmap-abc", blog_html: null, linkedin_post: "li post" })} />,
-      { wrapper },
-    );
-    expect(tabNames()).toEqual(["X", "LinkedIn"]);
-    expect(screen.getByRole("tablist")).toHaveClass("grid-cols-2");
-  });
-
-  it("omits the X tab when a social-only campaign has no X post", () => {
-    render(
-      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", x_post: null, linkedin_post: "li post" })} />,
-      { wrapper },
-    );
-    expect(tabNames()).toEqual(["LinkedIn", "Image"]);
-    expect(screen.getByRole("tab", { name: "LinkedIn" })).toHaveAttribute("aria-selected", "true");
   });
 
   function seededWrapper(platforms: string[]) {
@@ -302,14 +399,14 @@ describe("Mobile tab strip (Story 22.3)", () => {
     };
   }
 
-  it("keeps the X and LinkedIn tabs while their legs exist, even with empty text (review item 8)", () => {
+  it("keeps the X and LinkedIn sections while their legs exist, even with empty text (review item 8)", () => {
     render(
       <ApprovalGateClient
         campaign={makeCampaign({ campaign_type: "social_only", x_post: null, linkedin_post: null })}
       />,
       { wrapper: seededWrapper(["x", "linkedin"]) },
     );
-    expect(tabNames()).toEqual(["X", "LinkedIn", "Image"]);
+    expect(mobileTabNames()).toEqual(["Media", "X", "LinkedIn"]);
     const props = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
     expect(props.showXSection).toBe(true);
     expect(props.showLinkedInSection).toBe(true);
@@ -336,21 +433,27 @@ describe("Mobile tab strip (Story 22.3)", () => {
     expect(panelProps.editablePostSections).toEqual(["x", "instagram"]);
   });
 
-  it("switches to the social tab before scrolling to a post section", () => {
+  it("selects Posts and the platform's tab before scrolling to a post", () => {
     const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
       cb(0);
       return 0;
     });
     const section = document.createElement("div");
-    section.id = "post-instagram";
+    section.id = "post-facebook";
     section.scrollIntoView = vi.fn();
     document.body.appendChild(section);
     try {
-      render(<ApprovalGateClient campaign={makeCampaign({ linkedin_post: "li" })} />, { wrapper });
-      expect(screen.getByRole("tab", { name: "Blog" })).toHaveAttribute("aria-selected", "true");
+      const { container } = render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, {
+        wrapper,
+      });
+      reportSections(["x", "linkedin", "facebook"]);
+      expect(desktopTab("Article")).toHaveAttribute("aria-selected", "true");
+      expect(mobileTab("Article")).toHaveAttribute("aria-selected", "true");
       const panelProps = (ApprovalPanel as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
-      act(() => panelProps.onGoToPost("instagram"));
-      expect(screen.getByRole("tab", { name: "LinkedIn" })).toHaveAttribute("aria-selected", "true");
+      act(() => panelProps.onGoToPost("facebook_page"));
+      expect(desktopTab("Posts (3)")).toHaveAttribute("aria-selected", "true");
+      expect(mobileTab("Facebook")).toHaveAttribute("aria-selected", "true");
+      expect(panes(container).posts).not.toHaveClass("md:hidden");
       expect(section.scrollIntoView).toHaveBeenCalled();
     } finally {
       section.remove();
@@ -358,76 +461,122 @@ describe("Mobile tab strip (Story 22.3)", () => {
     }
   });
 
-  it("hides an empty X section once the post is read-only", () => {
-    render(
-      <ApprovalGateClient
-        campaign={makeCampaign({ campaign_type: "social_only", status: "published", x_post: null, linkedin_post: "li" })}
-      />,
-      { wrapper: seededWrapper(["x", "linkedin"]) },
-    );
-    expect(tabNames()).toEqual(["LinkedIn", "Image"]);
-  });
-
   it("tells the editors whether the Campaign has a featured image (review item 11)", () => {
     render(<ApprovalGateClient campaign={makeCampaign({ image_url: "https://img/a.png" })} />, { wrapper });
     const props = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
     expect(props.hasFeaturedImage).toBe(true);
-    // The preview image stays limited to roadmap posts.
-    expect(props.imageUrl).toBeNull();
+    // The image shows in the Media tray, not inside the posts.
+    expect(props.imageUrl).toBeUndefined();
   });
 
-  it("keeps a non-Post-format X section reachable when there is no X tab", () => {
+  const trayProps = () => (MediaTray as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+
+  it("puts the Media tray in the media slot with the featured image and the shown platforms (s18)", () => {
     const { container } = render(
-      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", x_post: null })} />,
-      { wrapper },
-    );
-    expect(panes(container).social).not.toHaveClass(HIDE_X);
-  });
-
-  it("labels the second social tab Social when the campaign has no LinkedIn section", () => {
-    render(
       <ApprovalGateClient
-        campaign={makeCampaign({ campaign_type: "social_only", linkedin_post: null })}
+        campaign={makeCampaign({ blog_html: "<p>a</p>", image_url: "https://img/a.png", image_alt: "Desk", image_regen_count: 2 })}
+        jobIsActive
+        jobErrorDetails="image generation failed"
       />,
       { wrapper },
     );
-    expect(tabNames()).toEqual(["X", "Social", "Image"]);
+    reportSections(["x", "facebook"]);
+    expect(within(panes(container).media as HTMLElement).getByTestId("media-tray")).toBeInTheDocument();
+    expect(trayProps()).toMatchObject({
+      campaignId: "campaign-123",
+      hasArticle: true,
+      featuredUrl: "https://img/a.png",
+      featuredAlt: "Desk",
+      imageRegenCount: 2,
+      readOnly: false,
+      includedPlatforms: ["x", "facebook_page"],
+      isGenerating: true,
+      jobErrorDetails: "image generation failed",
+    });
   });
 
-  it("links panes to tabs and keeps the strip sticky with 16px social textareas", () => {
-    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
-    const p = panes(container);
-    expect(p.blog).toHaveAttribute("role", "tabpanel");
-    expect(p.blog).toHaveAttribute("aria-labelledby", "approval-tab-blog");
-    expect(p.image).toHaveAttribute("aria-labelledby", "approval-tab-image");
-    expect(p.social).toHaveAttribute("aria-labelledby", "approval-tab-linkedin");
-    fireEvent.click(screen.getByRole("tab", { name: "X" }));
-    expect(p.social).toHaveAttribute("aria-labelledby", "approval-tab-x");
-    expect(p.social).toHaveClass("max-md:[&_textarea]:text-base");
-    expect(screen.getByRole("tablist")).toHaveClass("sticky", "top-14", "z-30");
+  it("makes the tray read-only on a published Campaign, and says a social Campaign has no article", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "published" })} />, { wrapper });
+    expect(trayProps().readOnly).toBe(true);
+    render(<ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only" })} />, { wrapper });
+    expect(trayProps()).toMatchObject({ readOnly: false, hasArticle: false });
   });
 
-  it("supports arrow, Home and End keys with wraparound and roving focus", () => {
+  it("keeps the tray read-only while an approved Campaign's posts are not being edited, and editable with Edit on", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    expect(trayProps()).toMatchObject({ readOnly: true, altEditable: true });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(trayProps()).toMatchObject({ readOnly: false, altEditable: true });
+  });
+
+  it("keeps the tray read-only, alt text included, on a scheduled Campaign even with Edit on", () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(trayProps()).toMatchObject({ readOnly: true, altEditable: false });
+  });
+
+  it("keeps the tray read-only, alt text included, while the Campaign is publishing", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          status: "pending_approval",
+          publish_job: { id: "job-1", attempt_count: 0, status: "in_progress", error_details: null },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(trayProps()).toMatchObject({ readOnly: true, altEditable: false });
+  });
+
+  it("keeps the tray read-only on a failed Campaign whose posts cannot change", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "failed", publish_job: null })} />, { wrapper });
+    expect(trayProps().readOnly).toBe(true);
+  });
+
+  it("falls back to the first platform tab and the top of the posts when the platform has no tab", () => {
+    useMobileWidth();
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    const scrolled = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrolled;
+    try {
+      const { container } = render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, {
+        wrapper,
+      });
+      reportSections(["x", "linkedin"]);
+      const panelProps = (ApprovalPanel as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+      act(() => panelProps.onGoToPost("threads"));
+      expect(mobileTab("X")).toHaveAttribute("aria-selected", "true");
+      expect(desktopTab("Posts (2)")).toHaveAttribute("aria-selected", "true");
+      expect(scrolled).toHaveBeenCalled();
+      expect(scrolled.mock.contexts[0]).toBe(panes(container).posts);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+      raf.mockRestore();
+    }
+  });
+
+  it("passes a featured image chosen in the tray on to the posts", () => {
     render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
-    const tab = (name: string) => screen.getByRole("tab", { name });
+    expect((SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].hasFeaturedImage).toBe(false);
+    act(() => trayProps().onFeaturedChange("https://img/new.png", null));
+    expect((SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].hasFeaturedImage).toBe(true);
+    expect(trayProps().featuredUrl).toBe("https://img/new.png");
+  });
 
-    tab("Blog").focus();
-    fireEvent.keyDown(tab("Blog"), { key: "ArrowLeft" });
-    expect(tab("Image")).toHaveAttribute("aria-selected", "true");
-    expect(tab("Image")).toHaveFocus();
-    expect(tab("Image")).toHaveAttribute("tabindex", "0");
-    expect(tab("Blog")).toHaveAttribute("tabindex", "-1");
-
-    fireEvent.keyDown(tab("Image"), { key: "ArrowRight" });
-    expect(tab("Blog")).toHaveAttribute("aria-selected", "true");
-    expect(tab("Blog")).toHaveFocus();
-
-    fireEvent.keyDown(tab("Blog"), { key: "End" });
-    expect(tab("Image")).toHaveFocus();
-
-    fireEvent.keyDown(tab("Image"), { key: "Home" });
-    expect(tab("Blog")).toHaveFocus();
-    expect(tab("Blog")).toHaveAttribute("aria-selected", "true");
+  it("moves between mobile tabs with the arrow keys", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, { wrapper });
+    reportSections(["x"]);
+    mobileTab("Article").focus();
+    fireEvent.keyDown(mobileTab("Article"), { key: "ArrowRight" });
+    expect(mobileTab("Media")).toHaveAttribute("aria-selected", "true");
+    expect(mobileTab("Media")).toHaveFocus();
+    fireEvent.keyDown(mobileTab("Media"), { key: "End" });
+    expect(mobileTab("X")).toHaveFocus();
   });
 });
 

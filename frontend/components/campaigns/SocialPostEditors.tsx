@@ -13,7 +13,6 @@ import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel"
 import { MediaItemsManager } from "@/components/campaigns/MediaItemsManager";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
-import { CampaignVideoPanel } from "@/components/campaigns/CampaignVideoPanel";
 import { LegVideoPicker } from "@/components/campaigns/LegVideoPicker";
 import { VideoFormatPreview } from "@/components/campaigns/VideoFormatPreview";
 import { useCampaignPostFormats, useSetCampaignPostFormat } from "@/hooks/useCampaignPostFormats";
@@ -136,13 +135,20 @@ interface SocialPostEditorsProps {
   showXSection?: boolean;
   showLinkedInSection?: boolean;
   metaContext?: MetaContext;
-  /** Shown as a preview at the top (a Plan My Week post); never used for the Instagram warning. */
-  imageUrl?: string | null;
   /** True when the Campaign has a featured image: an Instagram post needs one. */
   hasFeaturedImage?: boolean;
   /** Told which platforms have an editable post section on the page now. */
   onEditableSectionsChange?: (platforms: string[]) => void;
+  /**
+   * Told which post sections are shown, in page order, by their
+   * `data-social-section` key. Read-only sections count too.
+   */
+  onVisibleSectionsChange?: (sections: SocialSectionKey[]) => void;
 }
+
+/** The `data-social-section` keys, in page order. Facebook is "facebook", not "facebook_page". */
+export const SOCIAL_SECTION_KEYS = ["x", "linkedin", "instagram", "facebook", "threads"] as const;
+export type SocialSectionKey = (typeof SOCIAL_SECTION_KEYS)[number];
 
 export interface SocialPostEditorsHandle {
   isDirty: boolean;
@@ -169,9 +175,9 @@ export const SocialPostEditors = forwardRef<
   showXSection = true,
   showLinkedInSection = true,
   metaContext,
-  imageUrl,
   hasFeaturedImage,
   onEditableSectionsChange,
+  onVisibleSectionsChange,
 }, ref) => {
   const [xPost, setXPost] = useState(initialXPost ?? "");
   const [linkedinPost, setLinkedInPost] = useState(initialLinkedInPost ?? "");
@@ -408,6 +414,22 @@ export const SocialPostEditors = forwardRef<
     onEditableSectionsChange?.(editableSectionsKey ? editableSectionsKey.split(",") : []);
   }, [editableSectionsKey, onEditableSectionsChange]);
 
+  // The Campaign page builds one mobile tab per shown section.
+  const visibleSectionsKey = [
+    showXSectionEffective && "x",
+    showLinkedInSectionEffective && "linkedin",
+    showInstagram && "instagram",
+    showFacebook && "facebook",
+    showThreads && "threads",
+  ]
+    .filter(Boolean)
+    .join(",");
+  useEffect(() => {
+    onVisibleSectionsChange?.(
+      visibleSectionsKey ? (visibleSectionsKey.split(",") as SocialSectionKey[]) : [],
+    );
+  }, [visibleSectionsKey, onVisibleSectionsChange]);
+
   async function handleSave(): Promise<boolean> {
     setIsSaving(true);
     try {
@@ -473,19 +495,6 @@ export const SocialPostEditors = forwardRef<
           )}
         </button>
       )}
-      {imageUrl && (
-        <div className="border border-border overflow-hidden aspect-video w-full">
-          <img
-            src={imageUrl}
-            alt="Campaign image"
-            className="w-full h-full object-cover"
-          />
-        </div>
-      )}
-      {/* Story 29.2: the Campaign video, shared by every platform (not a per-platform section). */}
-      <div data-campaign-video>
-        <CampaignVideoPanel campaignId={campaignId} readOnly={readOnly} />
-      </div>
       {/* Story 29.3: per-leg durable video publish status (uploading, processing, result). */}
       {/* Story 29.11: single-video legs show this line in their preview instead. */}
       <VideoPublishStatus formatStates={formatStates} skipPreviewedLegs />
@@ -793,7 +802,7 @@ export const SocialPostEditors = forwardRef<
             />
           ) : (
             <>
-              {!isFormatsLoading && !(hasFeaturedImage ?? !!imageUrl) && (
+              {!isFormatsLoading && !hasFeaturedImage && (
                 <p className="flex items-center gap-1 text-[10px] font-mono text-graphite -mt-1 mb-2">
                   <Info className="size-3 shrink-0" aria-hidden="true" />
                   An Instagram post needs a featured image. Add one, or pick another format.

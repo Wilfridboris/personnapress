@@ -1961,3 +1961,12 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b05-dashboard.md`
   summary: `__tests__/components/clipping/ClipStudioWorkspace.test.tsx` ("feeds the player into the crop overlay...") times out at the 5 s default in a loaded full-suite run and passes alone in under 2 s.
   evidence: Seen twice in the batch 5 full runs; the test dynamically imports the workspace. Give it a longer timeout or import the module once at the top.
+- source_spec: `ux-rollout/stories/b06-campaign-layout-and-media.md`
+  summary: The Campaign page no longer lists the per-format video rules ("Rules for each connected video format", each format's blocker, the "Connect ... to see their video rules" hint) that the removed video panel showed; per-post fit lines remain in the post pickers.
+  evidence: Found in the batch 6 review; s20 destination cards show each post's readiness and are the place for per-format rules.
+- source_spec: `ux-rollout/stories/b06-campaign-layout-and-media.md`
+  summary: Replacing an image is a frontend sequence (upload, one media selection PUT per platform, featured patch, remove old). Batch 6 serializes it and re-reads the posts first, but a server-side swap (an image upload with `replaces_id`, as videos have) would make it atomic.
+  evidence: Found in the batch 6 review; a backend change beyond the alt text PATCH was Ask First in the spec.
+- source_spec: `ux-rollout/stories/b06-campaign-layout-and-media.md`
+  summary: `ClientSwitcher` still has its own hand-written `role="menu"` code; the new kit `Menu` (`components/ui/Menu.tsx`) copies that pattern but the switcher does not use it.
+  evidence: Kept apart in batch 6 to avoid touching the switcher; move it onto the kit Menu when the switcher next changes.

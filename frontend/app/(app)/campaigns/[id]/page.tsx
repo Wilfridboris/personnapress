@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cookies } from "next/headers";
-import { ArrowLeft } from "lucide-react";
 import { ApprovalGateClient } from "./ApprovalGateClient";
 import { GenerationGate } from "./GenerationGate";
 import { CampaignOriginNote } from "@/components/campaigns/CampaignOriginNote";
@@ -88,29 +86,27 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
 
   return (
     <>
-      {/* Generation overlay — shown only while job is active */}
+      {/* Generation overlay, shown only while the job is active */}
       <GenerationGate campaign={campaign} jobId={effectiveJobId} />
 
       <section aria-label="Campaign">
-        {/* Back */}
-        <Link
-          href="/campaigns"
-          className="inline-flex items-center gap-2 text-sm text-graphite hover:text-ink transition-colors font-mono mb-10"
-        >
-          <ArrowLeft className="size-4" aria-hidden="true" />
-          Back to Content
-        </Link>
-
-        {isPublished && (
-          <div className="border border-success/30 bg-success/5 p-4 mb-8 font-mono text-sm text-success">
-            This campaign has been published.
-          </div>
-        )}
-
-        <CampaignOriginNote campaign={campaign} />
-
-        {/* Interactive approval gate — client component owns header, content grid, and sticky footer */}
-        <ApprovalGateClient campaign={campaign} jobErrorDetails={jobErrorDetails} jobIsActive={!!effectiveJobId} />
+        {/* Interactive approval gate: the client component owns the header, tabs, panes and sticky footer. */}
+        <ApprovalGateClient
+          campaign={campaign}
+          back={{ href: "/campaigns", label: "Back to Content" }}
+          notes={
+            <>
+              {isPublished && (
+                <div className="border border-success/30 bg-success/5 p-4 mb-8 font-mono text-sm text-success">
+                  This campaign has been published.
+                </div>
+              )}
+              <CampaignOriginNote campaign={campaign} />
+            </>
+          }
+          jobErrorDetails={jobErrorDetails}
+          jobIsActive={!!effectiveJobId}
+        />
       </section>
     </>
   );

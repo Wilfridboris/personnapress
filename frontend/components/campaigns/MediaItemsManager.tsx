@@ -1,19 +1,11 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
-import { ArrowDown, ArrowUp, Film, ImagePlus, Info, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Film, Info, Plus, X } from "lucide-react";
 import { APIError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/stores/useUIStore";
-import { ConfirmModal } from "@/components/ui/ConfirmModal";
-import {
-  MEDIA_UPLOAD_EXTENSIONS,
-  MEDIA_UPLOAD_MAX_BYTES,
-  useCampaignMediaItems,
-  useDeleteCampaignMedia,
-  useSetMediaSelection,
-  useUploadCampaignMedia,
-} from "@/hooks/useCampaignMedia";
+import { useCampaignMediaItems, useSetMediaSelection } from "@/hooks/useCampaignMedia";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { FitLine, fitFor, videoFacts } from "@/components/campaigns/videoFit";
 import { HARD_LIMITS, countChars, dangerThreshold, overLimit } from "@/lib/platformLimits";
@@ -37,20 +29,6 @@ const FORMAT_NAMES: Record<string, string> = {
 // LinkedIn Multi-image (_publish_linkedin_multi_image). Elsewhere (X Multi-image,
 // Threads Carousel) the text stays in PersonnaPress as a note.
 const ALT_TEXT_FORMATS: ReadonlySet<string> = new Set(["instagram:carousel", "linkedin:multi_image"]);
-
-const ACCEPTED_TYPES = ["image/png", "image/jpeg", "image/webp", ...MEDIA_UPLOAD_EXTENSIONS].join(",");
-
-/** Client-side pre-check only; the server is authoritative. */
-function uploadProblem(file: File): string | null {
-  const name = file.name.toLowerCase();
-  if (!MEDIA_UPLOAD_EXTENSIONS.some((ext) => name.endsWith(ext))) {
-    return "Only .png, .jpg, .jpeg, and .webp files are supported.";
-  }
-  if (file.size > MEDIA_UPLOAD_MAX_BYTES) {
-    return "Image must be under 5 MB.";
-  }
-  return null;
-}
 
 interface MediaItemsManagerProps {
   campaignId: string;
@@ -87,8 +65,8 @@ function plural(n: number, word: string) {
 /**
  * Media Items manager (Story 28.2).
  *
- * Upload images into the Campaign pool and pick an ordered subset for one
- * carousel or multi-image post. Reordering uses explicit Move up, Move down,
+ * Pick an ordered subset of the Campaign's images (added in the Media tray)
+ * for one carousel or multi-image post. Reordering uses explicit Move up, Move down,
  * and Remove buttons only (no drag). Every order change is saved straight
  * away through the selection endpoint, so the order shown is the saved
  * order. Post text and per-image text are edited locally and saved on blur or with the save button;
@@ -109,15 +87,13 @@ export function MediaItemsManager({
 
   const { data: poolData, isLoading: isPoolLoading, isError: isPoolError } =
     useCampaignMediaItems(campaignId);
-  const uploadMutation = useUploadCampaignMedia(campaignId);
-  const deleteMutation = useDeleteCampaignMedia(campaignId);
   const selectionMutation = useSetMediaSelection(campaignId);
 
   const pool: MediaItem[] = poolData?.items ?? [];
   const poolById = new Map(pool.map((item) => [item.id, item]));
 
   // Story 29.10: a mixed carousel (Threads) also takes the Campaign's ready
-  // videos, from the Campaign video panel's data. Every label then says
+  // videos, from the Campaign video list. Every label then says
   // "item" instead of "image".
   const mixed = takesMixedMedia(platform, formatState.post_format);
   const altText = !mixed && ALT_TEXT_FORMATS.has(`${platform}:${formatState.post_format}`);
@@ -162,9 +138,7 @@ export function MediaItemsManager({
   }
 
   const [announcement, setAnnouncement] = useState("");
-  const [pendingDelete, setPendingDelete] = useState<MediaItem | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const focusTargetRef = useRef<FocusTarget>(null);
 
   // Restore keyboard focus after a save re-renders the list, so a keyboard
@@ -308,46 +282,6 @@ export function MediaItemsManager({
     if (next?.closest("[data-media-action]")) return;
     if (busy) return;
     saveCaptions();
-  }
-
-  async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0) return;
-    let uploaded = 0;
-    for (const file of Array.from(files)) {
-      const problem = uploadProblem(file);
-      if (problem) {
-        addToast(`${file.name}: ${problem}`, "error");
-        continue;
-      }
-      try {
-        await uploadMutation.mutateAsync({ file });
-        uploaded += 1;
-      } catch (err) {
-        const text = err instanceof APIError ? err.message : "Image upload failed. Please try again.";
-        addToast(`${file.name}: ${text}`, "error");
-      }
-    }
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    if (uploaded > 0) {
-      setAnnouncement(`${plural(uploaded, "image")} uploaded to the campaign.`);
-    }
-  }
-
-  function confirmDelete() {
-    const item = pendingDelete;
-    if (!item) return;
-    deleteMutation.mutate(item.id, {
-      onSuccess: () => {
-        setPendingDelete(null);
-        setAnnouncement("Image deleted from the campaign.");
-      },
-      onError: (err) => {
-        setPendingDelete(null);
-        const text = err instanceof APIError ? err.message : "The image could not be deleted.";
-        setAnnouncement(text);
-        addToast(text, "error");
-      },
-    });
   }
 
   const takes = limits
@@ -684,38 +618,15 @@ export function MediaItemsManager({
             >
               Campaign images
             </h4>
-            <div>
-              <input
-                ref={fileInputRef}
-                id={`${uid}-upload`}
-                type="file"
-                accept={ACCEPTED_TYPES}
-                multiple
-                className="sr-only"
-                onChange={(e) => handleFiles(e.target.files)}
-                disabled={uploadMutation.isPending}
-              />
-              <label
-                htmlFor={`${uid}-upload`}
-                className={cn(
-                  iconButton,
-                  "cursor-pointer focus-within:ring-2 focus-within:ring-ink focus-within:ring-offset-2",
-                  uploadMutation.isPending && "opacity-40 cursor-not-allowed",
-                )}
-              >
-                <ImagePlus className="size-4" aria-hidden="true" />
-                {uploadMutation.isPending ? "Uploading..." : "Upload images"}
-              </label>
-            </div>
           </div>
-          <p className="text-xs text-graphite mb-3">PNG, JPG, or WEBP, under 5 MB each.</p>
+          <p className="text-xs text-graphite mb-3">Add, replace or remove images in Media.</p>
 
           {isPoolLoading ? (
             <p role="status" className="text-sm text-graphite">Loading campaign images.</p>
           ) : isPoolError ? (
             <p role="status" className="text-sm text-graphite">Campaign images could not load.</p>
           ) : pool.length === 0 ? (
-            <p className="text-sm text-graphite">No campaign images yet. Upload images to start.</p>
+            <p className="text-sm text-graphite">No campaign images yet. Add images in Media.</p>
           ) : (
             <ul className="grid grid-cols-2 sm:grid-cols-3 gap-3" aria-label="Campaign images">
               {pool.map((item, index) => {
@@ -741,15 +652,6 @@ export function MediaItemsManager({
                         <Plus className="size-4" aria-hidden="true" />
                         <span>Add</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDelete(item)}
-                        disabled={busy || deleteMutation.isPending}
-                        aria-label={`Delete ${label} from the campaign`}
-                        className={iconButton}
-                      >
-                        <Trash2 className="size-4" aria-hidden="true" />
-                      </button>
                     </div>
                   </li>
                 );
@@ -760,7 +662,7 @@ export function MediaItemsManager({
       )}
 
       {/* Campaign videos (Story 29.10): ready videos can join a mixed carousel.
-          Uploading and removing videos stays in the campaign video panel. */}
+          Uploading and removing videos happens in the Media tray above. */}
       {!isReadOnly && mixed && (
         <section aria-labelledby={`${uid}-video-pool-heading`} data-testid="media-video-pool">
           <h4
@@ -775,7 +677,7 @@ export function MediaItemsManager({
             <p role="status" className="text-sm text-graphite">Campaign videos could not load.</p>
           ) : readyVideos.length === 0 ? (
             <p className="text-sm text-graphite">
-              No ready campaign videos. Upload a video in the campaign video panel to add it here.
+              No ready campaign videos. Upload or replace videos in Media.
             </p>
           ) : (
             <ul className="space-y-3" aria-label="Campaign videos">
@@ -820,16 +722,6 @@ export function MediaItemsManager({
         </section>
       )}
 
-      <ConfirmModal
-        isOpen={pendingDelete !== null}
-        onClose={() => setPendingDelete(null)}
-        onConfirm={confirmDelete}
-        title="Delete image from campaign"
-        description="This removes the image from the campaign and from every post that has not been published. Published posts keep their images."
-        confirmLabel="Delete image"
-        confirmVariant="danger"
-        isLoading={deleteMutation.isPending}
-      />
     </div>
   );
 }

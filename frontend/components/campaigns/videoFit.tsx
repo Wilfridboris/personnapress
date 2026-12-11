@@ -1,5 +1,5 @@
 import { CheckCircle2, Info, XCircle } from "lucide-react";
-import { formatBytes, formatLength } from "@/components/campaigns/CampaignVideoPanel";
+import { formatBytes, formatLength } from "@/lib/videoAssets";
 import type { VideoAsset, VideoFormatFit } from "@/lib/types";
 
 /*

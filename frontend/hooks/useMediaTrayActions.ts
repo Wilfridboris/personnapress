@@ -1,0 +1,150 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { APIError, campaignMediaApi, campaignsApi, campaignVideosApi } from "@/lib/api";
+import { campaignMediaKey, useDeleteCampaignMedia } from "@/hooks/useCampaignMedia";
+import { invalidateCampaignVideoState, useDeleteCampaignVideo } from "@/hooks/useCampaignVideos";
+import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import type { TrayItem } from "@/lib/mediaTray";
+
+const messageOf = (err: unknown, fallback: string) => (err instanceof APIError ? err.message : fallback);
+
+export const FEATURED_ALT_HALF_SAVED = "Alt text saved on the image, but not on the featured image. Try again.";
+
+/** The pool PATCH worked and the featured image PATCH did not. */
+class FeaturedAltError extends Error {
+  constructor() {
+    super(FEATURED_ALT_HALF_SAVED);
+  }
+}
+
+interface ActionOptions {
+  campaignId: string;
+  onFeaturedChange: (url: string, alt: string | null) => void;
+  onRegenCount: (count: number) => void;
+  announce: (message: string) => void;
+}
+
+/** The tray's item actions and "Generate image" (Stories 34-18 and 34-19). */
+export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount, announce }: ActionOptions) {
+  const queryClient = useQueryClient();
+  const router = useRouter();
+  const deleteImage = useDeleteCampaignMedia(campaignId);
+  const deleteVideo = useDeleteCampaignVideo(campaignId);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const refreshPool = () => queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaignId) });
+  /** The featured image changed: readiness, the Campaign and its lists read it. */
+  const refreshFeatured = () => {
+    void refreshPool();
+    void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+    void queryClient.invalidateQueries({ queryKey: ["campaign", campaignId] });
+    void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+    router.refresh();
+  };
+  // The alt text already saved on a pool item while the featured PATCH
+  // failed, so a retry with the same text redoes only the missing part.
+  const poolAltSaved = useRef<{ key: string; alt: string } | null>(null);
+
+  const generate = useMutation({
+    mutationFn: () => campaignsApi.regenerateImage(campaignId),
+    onMutate: () => {
+      setActionError(null);
+      announce("Generating an image.");
+    },
+    onSuccess: (result) => {
+      onFeaturedChange(result.image_url, result.image_alt);
+      onRegenCount(result.image_regen_count);
+      announce("Image generated. It is the featured image.");
+    },
+    onError: (err) => {
+      const message = messageOf(err, "The image could not be generated. Try again.");
+      setActionError(message);
+      announce(message);
+    },
+    onSettled: () => {
+      refreshFeatured();
+      void queryClient.invalidateQueries({ queryKey: ["subscription"] });
+    },
+  });
+
+  const makeFeatured = useMutation({
+    mutationFn: (item: TrayItem) =>
+      campaignsApi.patchImage(campaignId, { image_url: item.url ?? "", image_alt: item.alt ?? "" }),
+    onMutate: () => setActionError(null),
+    onSuccess: (result) => {
+      if (result.image_url) onFeaturedChange(result.image_url, result.image_alt);
+      announce("Featured image changed.");
+    },
+    onError: (err) => {
+      const message = messageOf(err, "The featured image could not change. Try again.");
+      setActionError(message);
+      announce(message);
+    },
+    onSettled: (result) => (result ? refreshFeatured() : void refreshPool()),
+  });
+
+  /** Saves to the pool item and, for the featured image, to the Campaign's image_alt too. */
+  const saveAlt = useMutation({
+    mutationFn: async ({ item, alt }: { item: TrayItem; alt: string }) => {
+      const saved = poolAltSaved.current;
+      const poolDone = !!saved && saved.key === item.key && saved.alt === alt;
+      if (item.id && !poolDone) await campaignMediaApi.patchAlt(campaignId, item.id, alt);
+      poolAltSaved.current = null;
+      if (item.featured && item.url) {
+        try {
+          const result = await campaignsApi.patchImage(campaignId, { image_alt: alt.trim() });
+          return { featured: result };
+        } catch {
+          if (item.id) {
+            poolAltSaved.current = { key: item.key, alt };
+            throw new FeaturedAltError();
+          }
+          throw new Error("The alt text could not be saved. Try again.");
+        }
+      }
+      return { featured: null };
+    },
+    onSuccess: ({ featured }) => {
+      if (featured?.image_url) onFeaturedChange(featured.image_url, featured.image_alt);
+      announce("Alt text saved.");
+    },
+    onSettled: () => void refreshPool(),
+  });
+
+  /** Removes an image or video; the server strips it from unpublished posts. */
+  const remove = useMutation({
+    mutationFn: (item: TrayItem) => {
+      if (!item.id) return Promise.resolve();
+      return item.kind === "video" ? deleteVideo.mutateAsync(item.id) : deleteImage.mutateAsync(item.id);
+    },
+    onSuccess: (_data, item) => announce(item.kind === "video" ? "Video removed." : "Image removed."),
+  });
+
+  /** Retry on a video upload the server holds but never checked. */
+  const check = useMutation({
+    mutationFn: (item: TrayItem) => {
+      // Never send an empty id: only a listed video can be checked.
+      if (!item.id) return Promise.reject(new Error("We could not check the uploaded video. Try again in a moment."));
+      return campaignVideosApi.confirm(campaignId, item.id);
+    },
+    onMutate: (item) => {
+      setActionError(null);
+      announce(`Checking ${item.filename ?? "the video"}.`);
+    },
+    onSuccess: (_data, item) => announce(`${item.filename ?? "The video"} uploaded.`),
+    onError: (err) => {
+      const message =
+        err instanceof APIError || err instanceof Error
+          ? err.message
+          : "We could not check the uploaded video. Try again in a moment.";
+      setActionError(message);
+      announce(message);
+    },
+    onSettled: () => invalidateCampaignVideoState(queryClient, campaignId),
+  });
+
+  return { generate, makeFeatured, saveAlt, remove, check, actionError };
+}

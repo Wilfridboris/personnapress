@@ -248,19 +248,7 @@ describe("SocialPostEditors", () => {
     expect(screen.queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
   });
 
-  it("renders campaign image thumbnail when imageUrl is provided", () => {
-    renderEditors({ imageUrl: "https://cdn.example.com/img.png" });
-    const img = screen.getByRole("img", { name: "Campaign image" });
-    expect(img).toBeInTheDocument();
-    expect(img).toHaveAttribute("src", "https://cdn.example.com/img.png");
-  });
-
-  it("does not render image thumbnail when imageUrl is null", () => {
-    renderEditors({ imageUrl: null });
-    expect(screen.queryByRole("img", { name: "Campaign image" })).not.toBeInTheDocument();
-  });
-
-  it("does not render image thumbnail when imageUrl is undefined", () => {
+  it("renders no image preview of its own (the Media tray shows the images)", () => {
     renderEditors({});
     expect(screen.queryByRole("img", { name: "Campaign image" })).not.toBeInTheDocument();
   });
@@ -312,7 +300,7 @@ describe("SocialPostEditors", () => {
     renderEditors({
       metaContext: { instagram: true },
       initialInstagramCaption: null,
-      imageUrl: "https://cdn.example.com/img.png",
+      hasFeaturedImage: true,
     });
     const textarea = screen.getByLabelText("Instagram post content");
     expect(textarea).toBeInTheDocument();
@@ -331,7 +319,7 @@ describe("SocialPostEditors", () => {
     ).toBeInTheDocument();
   });
 
-  it("does not warn when the Campaign has a featured image but no preview imageUrl (review item 11)", async () => {
+  it("does not warn when the Campaign has a featured image (review item 11)", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
       posts: [
         {
@@ -343,7 +331,7 @@ describe("SocialPostEditors", () => {
         },
       ],
     } as never);
-    renderEditors({ imageUrl: null, hasFeaturedImage: true, metaContext: { instagram: true } });
+    renderEditors({ hasFeaturedImage: true, metaContext: { instagram: true } });
     await screen.findByRole("radiogroup", { name: "Post format for instagram" });
     expect(screen.queryByText(/needs a featured image/i)).not.toBeInTheDocument();
   });
@@ -1240,5 +1228,44 @@ describe("SocialPostEditors", () => {
       await screen.findByRole("radiogroup", { name: /linkedin/i });
       await waitFor(() => expect(onEditableSectionsChange).toHaveBeenLastCalledWith(["x", "linkedin"]));
     });
+  });
+});
+
+describe("SocialPostEditors shown sections (s17)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [] } as never);
+  });
+
+  it("reports every shown section in page order, with Facebook as facebook", async () => {
+    const onVisibleSectionsChange = vi.fn();
+    renderEditors({
+      metaContext: { instagram: true, facebook_page: true, threads: true },
+      onVisibleSectionsChange,
+    });
+    await waitFor(() =>
+      expect(onVisibleSectionsChange).toHaveBeenLastCalledWith(["x", "linkedin", "instagram", "facebook", "threads"]),
+    );
+    const order = [...document.querySelectorAll("[data-social-section]")].map((el) =>
+      el.getAttribute("data-social-section"),
+    );
+    expect(order).toEqual(["x", "linkedin", "instagram", "facebook", "threads"]);
+  });
+
+  it("reports read-only sections too, and leaves out hidden ones", async () => {
+    const onVisibleSectionsChange = vi.fn();
+    renderEditors({
+      readOnly: true,
+      showXSection: false,
+      metaContext: { threads: true },
+      onVisibleSectionsChange,
+    });
+    await waitFor(() => expect(onVisibleSectionsChange).toHaveBeenLastCalledWith(["linkedin", "threads"]));
+  });
+  it("no longer holds the Campaign video panel; videos live in the Media tray (s18)", async () => {
+    const { container } = renderEditors({ metaContext: { instagram: true } });
+    await screen.findByLabelText("X post content");
+    expect(container.querySelector("[data-campaign-video]")).toBeNull();
+    expect(screen.queryByText("Campaign video")).toBeNull();
   });
 });

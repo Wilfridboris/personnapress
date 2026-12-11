@@ -2,6 +2,7 @@
 
 GET    /campaigns/{campaign_id}/media-items                       list the pool
 POST   /campaigns/{campaign_id}/media-items                       upload into the pool
+PATCH  /campaigns/{campaign_id}/media-items/{media_item_id}       set an image's alt text
 DELETE /campaigns/{campaign_id}/media-items/{media_item_id}       remove from the pool
 PUT    /campaigns/{campaign_id}/post-formats/{platform}/media     set a post's ordered selection
 
@@ -29,6 +30,7 @@ from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.campaign_posts import (
     MediaInPublishedPostError,
+    format_uses_media,
     list_campaign_posts_for_campaign,
     pick_active_campaign_post,
     set_media_selection,
@@ -56,6 +58,7 @@ from app.integrations import supabase_storage
 from app.routers.images import BUCKET as IMAGE_BUCKET, read_validated_image, store_validated_image
 from app.schemas.campaign import (
     CampaignPostFormatState,
+    MediaItemAltPatch,
     MediaItemListResponse,
     MediaItemResponse,
     SetMediaSelectionRequest,
@@ -211,6 +214,66 @@ async def upload_campaign_media_item(
                 "media upload cleanup failed campaign=%s path=%s: %s", campaign.id, object_path, exc
             )
         raise
+    return MediaItemResponse.model_validate(item)
+
+
+@router.patch(
+    "/{campaign_id}/media-items/{media_item_id}",
+    response_model=MediaItemResponse,
+)
+async def patch_campaign_media_item(
+    campaign_id: uuid.UUID,
+    media_item_id: uuid.UUID,
+    body: MediaItemAltPatch,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> MediaItemResponse:
+    """Set the alt text of one pool image (Story 34-19).
+
+    Allowed in any Campaign status, so a published Campaign can still fix the
+    alt text of images no published post uses. An image used by a published
+    post keeps its alt text (409), and so does an image used by a post that
+    is being published right now (409 ``MEDIA_PUBLISH_IN_PROGRESS``). Videos
+    and documents are not pool images here (404). Blank text clears the alt
+    text. The Campaign's ``image_alt`` is not touched: the caller sets it
+    through ``PATCH /image`` when the image is the featured one.
+    """
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
+
+    # Same order as the pool DELETE: lock, then read the item and the legs.
+    await lock_campaign_media(db, campaign.id)
+    item = await get_media_item(db, campaign.id, media_item_id)
+    if item is None or item.media_type in ("document", "video"):
+        raise HTTPException(status_code=404, detail=_MEDIA_NOT_FOUND)
+
+    legs = await list_campaign_posts_for_campaign(db, campaign.id)
+    # Epic 29 retro FN-3: a post publishing right now still uses this image.
+    refuse_if_media_in_flight(
+        legs,
+        media_item_id,
+        message="A post using this image is being published. Wait for the result before changing its alt text.",
+    )
+
+    item_ref = str(media_item_id)
+    for post in legs:
+        if _status_value(post.status) != CampaignPostStatus.published.value:
+            continue
+        if not format_uses_media(post.post_format):
+            continue
+        if any(str(ref) == item_ref for ref in (post.media_refs or [])):
+            raise HTTPException(
+                status_code=409,
+                detail=_error(
+                    "MEDIA_ITEM_PUBLISHED",
+                    "This image is part of a published post, so its alt text cannot change.",
+                ),
+            )
+
+    cleaned = body.alt.strip()
+    item.alt = cleaned or None
+    db.add(item)
+    await db.commit()
+    await db.refresh(item)
     return MediaItemResponse.model_validate(item)
 
 

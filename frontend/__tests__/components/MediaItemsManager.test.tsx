@@ -199,16 +199,19 @@ describe("MediaItemsManager", () => {
     );
   });
 
-  it("uploads images into the campaign pool", async () => {
-    vi.mocked(campaignMediaApi.upload).mockResolvedValue(pool("d")[0]);
-    const user = userEvent.setup();
+  it("leaves upload and delete to the Media tray and keeps choosing images (s18)", async () => {
     const { container } = renderHarness();
-    await screen.findByText("Upload images");
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    const file = new File(["png"], "d.png", { type: "image/png" });
-    await user.upload(input, file);
-    await waitFor(() => expect(campaignMediaApi.upload).toHaveBeenCalledWith("camp-1", file, undefined));
-    expect(await screen.findByText("1 image uploaded to the campaign.")).toBeInTheDocument();
+    expect(await screen.findByText("Add, replace or remove images in Media.")).toBeInTheDocument();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+    expect(screen.queryByText("Upload images")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete / })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Add Photo c to the post" })).toBeEnabled();
+  });
+
+  it("points an empty pool at Media", async () => {
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [] });
+    renderHarness();
+    expect(await screen.findByText("No campaign images yet. Add images in Media.")).toBeInTheDocument();
   });
 
   it("keeps the saved order after a reload", async () => {
@@ -354,82 +357,6 @@ describe("MediaItemsManager", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Images in this post" })),
     );
-  });
-
-  it("deletes a pool image after confirmation and refreshes the post", async () => {
-    vi.mocked(campaignMediaApi.remove).mockResolvedValue(undefined);
-    renderHarness();
-    fireEvent.click(await screen.findByRole("button", { name: "Delete Photo c from the campaign" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/removes the image from the campaign/)).toBeInTheDocument();
-    const callsBefore = vi.mocked(campaignsApi.getPostFormats).mock.calls.length;
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete image" }));
-
-    await waitFor(() => expect(campaignMediaApi.remove).toHaveBeenCalledWith("camp-1", "c"));
-    await waitFor(() =>
-      expect(vi.mocked(campaignsApi.getPostFormats).mock.calls.length).toBeGreaterThan(callsBefore),
-    );
-  });
-
-  it("returns focus to the image's Delete button when the dialog is closed with Esc (Kit 4.4)", async () => {
-    renderHarness();
-    const trigger = await screen.findByRole("button", { name: "Delete Photo c from the campaign" });
-    trigger.focus();
-    fireEvent.click(trigger);
-    await screen.findByRole("dialog");
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(trigger).toHaveFocus();
-  });
-
-  it("shows a 409 pool delete error as a toast", async () => {
-    const { APIError } = await import("@/lib/api");
-    vi.mocked(campaignMediaApi.remove).mockRejectedValue(
-      new APIError("This image is part of a published post and cannot be removed.", "MEDIA_ITEM_PUBLISHED", 409),
-    );
-    renderHarness();
-    fireEvent.click(await screen.findByRole("button", { name: "Delete Photo a from the campaign" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete image" }));
-    await waitFor(() =>
-      expect(mockAddToast).toHaveBeenCalledWith(
-        "This image is part of a published post and cannot be removed.",
-        "error",
-      ),
-    );
-  });
-
-  it("disables pool Delete while a selection save is in flight", async () => {
-    let resolveSave: (v: CampaignPostFormatState) => void = () => {};
-    vi.mocked(campaignMediaApi.setSelection).mockImplementationOnce(
-      () => new Promise((resolve) => (resolveSave = resolve)),
-    );
-    renderHarness();
-    fireEvent.click(await screen.findByRole("button", { name: "Move image 1 down" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Delete Photo c from the campaign" })).toBeDisabled(),
-    );
-    resolveSave(igState(["b", "a"]));
-  });
-
-  it("rejects oversized or unsupported files before uploading", async () => {
-    const user = userEvent.setup({ applyAccept: false });
-    const { container } = renderHarness();
-    await screen.findByText("Upload images");
-    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    const big = new File(["x"], "big.png", { type: "image/png" });
-    Object.defineProperty(big, "size", { value: 6 * 1024 * 1024 });
-    const gif = new File(["gif"], "anim.gif", { type: "image/gif" });
-    await user.upload(input, [big, gif]);
-
-    await waitFor(() =>
-      expect(mockAddToast).toHaveBeenCalledWith("big.png: Image must be under 5 MB.", "error"),
-    );
-    expect(mockAddToast).toHaveBeenCalledWith(
-      "anim.gif: Only .png, .jpg, .jpeg, and .webp files are supported.",
-      "error",
-    );
-    expect(campaignMediaApi.upload).not.toHaveBeenCalled();
   });
 
   it("labels the read-only post text without a label element", async () => {

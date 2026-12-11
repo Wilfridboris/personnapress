@@ -204,7 +204,17 @@ describe("LegVideoPicker (Story 29.4)", () => {
   it("says so when no video is ready", async () => {
     vi.mocked(campaignVideosApi.list).mockResolvedValue({ items: [], upload_limits: {} as never, formats: [] });
     renderPicker(leg({ media_refs: [] }));
-    expect(await screen.findByText(/No video is ready yet/)).toBeInTheDocument();
+    expect(
+      await screen.findByText("No video is ready yet. Upload one in Media, then choose it here."),
+    ).toBeInTheDocument();
+  });
+
+  it("points uploads and replacements at the Media tray (s18)", async () => {
+    renderPicker(leg());
+    await screen.findByRole("radio", { name: /v1\.mp4/ });
+    expect(
+      screen.getByText("Choose one of the campaign videos. Upload or replace videos in Media."),
+    ).toBeInTheDocument();
   });
 });
 

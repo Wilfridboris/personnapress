@@ -11,8 +11,6 @@ const SCANNED_DIRS = ["app/(app)", "components"];
 const SKIPPED_DIRS = ["components/marketing"];
 const H1_ALLOWED = new Set([
   "components/ui/PageHeader.tsx",
-  // Campaign page header (s17).
-  "app/(app)/campaigns/[id]/ApprovalGateClient.tsx",
   // Onboarding (s35).
   "components/onboarding/OnboardingFlow.tsx",
 ]);

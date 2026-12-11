@@ -43,7 +43,7 @@ interface LegVideoPickerProps {
  * The video for one single-video leg (Story 29.4, an Instagram Reel; reused by
  * the Facebook Reel with `withFeedChoice={false}`, Story 29.6, and other video
  * formats). Choose one of the Campaign's
- * ready videos (from the Campaign video panel's data), see whether it fits
+ * ready videos (from the Campaign video list), see whether it fits
  * this format from the API, and edit the caption and the Feed choice. With
  * `withCaption={false}` (a video Story, Story 29.5) there is no caption or
  * Feed choice; a choice saves an empty caption, and leftover text gets a
@@ -161,7 +161,7 @@ export function LegVideoPicker({
         <legend className="text-xs font-mono uppercase tracking-widest text-graphite">Video for this {formatLabel}</legend>
         <p id={`${groupId}-hint`} className="text-xs text-graphite">
           {editable
-            ? "Choose one of the campaign videos. Upload or replace videos in the campaign video section."
+            ? "Choose one of the campaign videos. Upload or replace videos in Media."
             : "The video that will be published."}
         </p>
         {videosQuery.isLoading ? (
@@ -181,7 +181,7 @@ export function LegVideoPicker({
         ) : ready.length === 0 ? (
           <p className="flex items-center gap-1.5 text-sm text-graphite">
             <Info className="size-3.5 shrink-0" aria-hidden="true" />
-            No video is ready yet. Upload one in the campaign video section, then choose it here.
+            No video is ready yet. Upload one in Media, then choose it here.
           </p>
         ) : (
           <ul className="space-y-2">

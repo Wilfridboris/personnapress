@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-09 # batch 5 (34-16) in-progress -> review (spec ux-rollout/stories/b05-dashboard.md; 15 review patches applied, frontend 2316 pass plus 1 known flaky timeout, backend 4128 pass)
+last_updated: 2026-12-10 # batch 6 (34-17, 34-18, 34-19) in-progress -> review (spec ux-rollout/stories/b06-campaign-layout-and-media.md; 27 review patches applied, frontend 2411 pass, backend 4148 pass; s17 and s18 await Boris sign-off)
+# last_updated: 2026-12-10 # batch 6 (34-17, 34-18, 34-19) backlog -> in-progress (spec ux-rollout/stories/b06-campaign-layout-and-media.md)
+# last_updated: 2026-12-09 # batch 5 (34-16) in-progress -> review (spec ux-rollout/stories/b05-dashboard.md; 15 review patches applied, frontend 2316 pass plus 1 known flaky timeout, backend 4128 pass)
 # last_updated: 2026-12-08 # batch 5 (34-16) backlog -> in-progress (spec ux-rollout/stories/b05-dashboard.md)
 # last_updated: 2026-12-04 # batch 4 (34-14, 34-15) in-progress -> review (spec ux-rollout/stories/b04-glossary-copy.md; 21 review patches applied, frontend 2284 pass, backend 4102 pass)
 # last_updated: 2026-12-03 # batch 3 (34-12, 34-13) in-progress -> review (spec ux-rollout/stories/b03-create-and-nav.md; 20 review patches applied, full suite 2255 pass)
@@ -538,9 +540,9 @@ development_status:
   34-14-glossary-copy-part-1-notes-campaign-post-format-and-post-text: review
   34-15-glossary-copy-part-2-blog-plan-my-week-brand-voice-connections-clips-a: review
   34-16-dashboard-as-a-summary-of-what-needs-review-what-goes-out-next-and-rec: review
-  34-17-campaign-page-layout-with-header-article-and-posts-tabs-and-mobile-tab: backlog
-  34-18-mediathumb-and-the-media-tray-replacing-the-image-panel-image-pool-and: backlog
-  34-19-media-tray-item-menu-for-featured-image-alt-text-replace-and-remove: backlog
+  34-17-campaign-page-layout-with-header-article-and-posts-tabs-and-mobile-tab: review
+  34-18-mediathumb-and-the-media-tray-replacing-the-image-panel-image-pool-and: review
+  34-19-media-tray-item-menu-for-featured-image-alt-text-replace-and-remove: review
   34-20-destination-card-with-header-not-included-state-and-format-choice-buil: backlog
   34-21-destination-card-media-picker-ordering-and-post-text-fields: backlog
   34-22-autosave-with-savestatus-and-one-readiness-source-for-ready-lines-and: backlog
