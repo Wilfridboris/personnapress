@@ -1,0 +1,48 @@
+{
+  "note": "Shared cases for campaignListTitle (frontend/lib/campaignTitle.ts) and campaign_title.py. Lengths count UTF-16 units, as JS does.",
+  "cases": [
+    {
+      "name": "article H1 with entities",
+      "campaign": {
+        "blog_html": "<h1>Spring &amp; <em>summer</em>&#39;s</h1>",
+        "x_post": "post"
+      },
+      "title": "Spring & summer's"
+    },
+    {
+      "name": "surrogate entity kept as text",
+      "campaign": {
+        "blog_html": "<h1>x&#xD83D;y &#128512;</h1>"
+      },
+      "title": "x&#xD83D;y \ud83d\ude00"
+    },
+    {
+      "name": "emoji inside the cap stays whole",
+      "campaign": {
+        "x_post": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00zz"
+      },
+      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00\u2026"
+    },
+    {
+      "name": "emoji filling the cap exactly is not capped",
+      "campaign": {
+        "x_post": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00"
+      },
+      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00"
+    },
+    {
+      "name": "emoji cut by the cap is dropped (JS keeps a lone high surrogate)",
+      "campaign": {
+        "x_post": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00zz"
+      },
+      "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026"
+    },
+    {
+      "name": "untitled",
+      "campaign": {
+        "brain_dump": "notes"
+      },
+      "title": "Untitled Campaign"
+    }
+  ]
+}

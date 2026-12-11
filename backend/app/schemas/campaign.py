@@ -56,6 +56,31 @@ class CampaignCreate(BaseModel):
         return v
 
 
+class CampaignListPost(BaseModel):
+    """One post on a Content list row (Story 34-25).
+
+    ``status`` is the stored post status. ``scheduled_at`` is the Campaign's
+    time when this post is in the scheduled run; ``published_at`` and
+    ``permalink`` are set only once it is published.
+    """
+
+    platform: str
+    post_format: str
+    status: Literal["pending", "published", "failed"]
+    permalink: Optional[str] = None
+    published_at: Optional[datetime] = None
+    scheduled_at: Optional[datetime] = None
+
+
+class CampaignThumbnail(BaseModel):
+    """The row thumbnail: an image with its URL, or a video tile (no poster, its duration)."""
+
+    kind: Literal["image", "video"]
+    url: Optional[str] = None
+    alt: Optional[str] = None
+    duration_seconds: Optional[float] = None
+
+
 class CampaignResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -138,8 +163,24 @@ class CampaignDetailResponse(CampaignResponse):
     publish_failure_reason: Optional[str] = None
 
 
+class CampaignListItem(CampaignResponse):
+    """A GET /campaigns row (Story 34-25).
+
+    The derived ``title``, its ``source``, the first publish time (never
+    ``updated_at``), one entry per post the row shows, and the thumbnail.
+    ``build_campaign_responses`` also feeds the Dashboard, whose schema
+    declares plain ``CampaignResponse``, so these fields are not sent there.
+    """
+
+    title: str = ""
+    source: Literal["clip", "plan", "media", "notes"] = "notes"
+    published_at: Optional[datetime] = None
+    posts: list[CampaignListPost] = Field(default_factory=list)
+    thumbnail: Optional[CampaignThumbnail] = None
+
+
 class CampaignListResponse(BaseModel):
-    items: list[CampaignResponse]
+    items: list[CampaignListItem]
     total: int
 
 

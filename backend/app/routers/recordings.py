@@ -35,7 +35,12 @@ from app.core.constants import CHOOSE_PLAN_PATH
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clients import get_client
-from app.db.repositories.clips import CLIP_COUNT_KEYS, clip_counts_by_recording
+from app.db.repositories.clips import (
+    CLIP_COUNT_KEYS,
+    RECORDING_CAMPAIGN_LIMIT,
+    campaigns_by_recording,
+    clip_counts_by_recording,
+)
 from app.db.repositories.models import Client, SourceRecording, SourceRecordingStatus, utcnow
 from app.db.repositories.source_transcripts import get_transcript_row
 from app.db.repositories.source_recordings import (
@@ -46,11 +51,13 @@ from app.db.repositories.source_recordings import (
     list_same_name_recordings,
 )
 from app.integrations import supabase_storage
+from app.services.campaign_title import campaign_list_title
 from app.schemas.recording import (
     FINGERPRINT_PATTERN,
     AudioUploadPlan,
     RecordingCreate,
     RecordingLimitsResponse,
+    RecordingCampaignLink,
     RecordingListResponse,
     RecordingMatchResponse,
     RecordingResponse,
@@ -206,12 +213,20 @@ async def list_client_recordings(
 ) -> RecordingListResponse:
     await _get_owned_client(client_id, current_user, db)
     recordings = await list_recordings(db, client_id)
-    counts = await clip_counts_by_recording(db, client_id, [r.id for r in recordings])
+    recording_ids = [r.id for r in recordings]
+    counts = await clip_counts_by_recording(db, client_id, recording_ids)
+    linked = await campaigns_by_recording(db, client_id, recording_ids)
     zero = dict.fromkeys(CLIP_COUNT_KEYS, 0)
     items = []
     for r in recordings:
         item = _response(r)
         item.clip_counts = {**zero, **counts.get(r.id, {})}
+        campaigns = linked.get(r.id, [])
+        item.campaigns = [
+            RecordingCampaignLink(id=c.id, title=campaign_list_title(c))
+            for c in campaigns[:RECORDING_CAMPAIGN_LIMIT]
+        ]
+        item.campaign_count = len(campaigns)
         items.append(item)
     return RecordingListResponse(items=items)
 

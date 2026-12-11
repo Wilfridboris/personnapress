@@ -1,38 +1,30 @@
 "use client";
 
-import Link from "next/link";
+import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, ChevronLeft, ChevronRight, ImageOff, Map as MapIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useCampaigns } from "@/hooks/useCampaigns";
 import { useClientStore } from "@/lib/stores/useClientStore";
-import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Button } from "@/components/ui/Button";
 import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { PlatformIcon } from "@/components/ui/PlatformIcon";
-import { campaignDisplayStatus, statusLabel } from "@/lib/status";
-import type { Campaign } from "@/lib/types";
-import { RevoiceButton } from "@/components/campaigns/RevoiceButton";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { CreateChoices } from "@/components/create/CreateChoices";
-import { campaignListTitle } from "@/lib/campaignTitle";
+import { CampaignRow } from "@/components/campaigns/CampaignRow";
+import { ContentFilters, type ContentFilterKey } from "@/components/campaigns/ContentFilters";
+import {
+  FORMAT_FILTERS,
+  PLATFORM_FILTERS,
+  SOURCE_FILTERS,
+  hasActiveFilters,
+  optionValue,
+  statusFilterValue,
+} from "@/lib/contentList";
 
-// Values are stored Campaign statuses (the backend filters on those); labels
-// come from the status set. Writing, Publishing and Scheduled are derived, so
-// they show in the list but are not filters.
-const FILTER_OPTIONS = [
-  { value: "", label: "All" },
-  { value: "pending_approval", label: statusLabel("campaign", "needs_review") },
-  { value: "approved", label: statusLabel("campaign", "approved") },
-  { value: "published", label: statusLabel("campaign", "published") },
-  { value: "partially_published", label: statusLabel("campaign", "partly_published") },
-  { value: "failed", label: statusLabel("campaign", "failed") },
-  { value: "rejected", label: statusLabel("campaign", "rejected") },
-];
+export const CONTENT_PAGE_SIZE = 20;
 
-const DATE_FORMAT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
-
-function formatDate(dateStr: string): string {
-  return DATE_FORMAT.format(new Date(dateStr));
-}
+// The URL keys the list owns; anything else in the query string is kept.
+const FILTER_KEYS: ContentFilterKey[] = ["status", "platform", "post_format", "source", "q"];
 
 export function CampaignList({ basePath = "/campaigns" }: { basePath?: string }) {
   const router = useRouter();
@@ -40,11 +32,28 @@ export function CampaignList({ basePath = "/campaigns" }: { basePath?: string })
   const activeClientId = useClientStore((s) => s.activeClientId);
   const isInitialized = useClientStore((s) => s.isInitialized);
   const clientsFailed = useClientStore((s) => s.loadFailed);
+  const [resetToken, setResetToken] = useState(0);
 
-  const status = searchParams.get("status") ?? "";
-  const page = parseInt(searchParams.get("page") ?? "1", 10) || 1;
+  const filters = {
+    status: statusFilterValue(searchParams.get("status")),
+    platform: optionValue(PLATFORM_FILTERS, searchParams.get("platform")),
+    postFormat: optionValue(FORMAT_FILTERS, searchParams.get("post_format")),
+    source: optionValue(SOURCE_FILTERS, searchParams.get("source")),
+    q: (searchParams.get("q") ?? "").trim(),
+  };
+  const page = Math.max(1, parseInt(searchParams.get("page") ?? "1", 10) || 1);
+  const filtered = hasActiveFilters(filters);
 
-  const { data, isLoading: isFetchingFirst, isError } = useCampaigns({ clientId: activeClientId, status: status || undefined, page });
+  const { data, isLoading: isFetchingFirst, isError, refetch } = useCampaigns({
+    clientId: activeClientId,
+    status: filters.status || undefined,
+    platform: filters.platform || undefined,
+    postFormat: filters.postFormat || undefined,
+    source: filters.source || undefined,
+    q: filters.q || undefined,
+    page,
+    perPage: CONTENT_PAGE_SIZE,
+  });
   // Until the active Client is known the query is disabled, which TanStack Query
   // does not call loading: without this the empty state shows for a moment.
   const isLoading = isFetchingFirst || (!activeClientId && !isInitialized);
@@ -53,45 +62,45 @@ export function CampaignList({ basePath = "/campaigns" }: { basePath?: string })
   const noClient = !isLoading && !failed && isInitialized && !activeClientId;
   const campaigns = data?.items ?? [];
   const total = data?.total ?? 0;
-  const totalPages = Math.ceil(total / 20);
+  const totalPages = Math.ceil(total / CONTENT_PAGE_SIZE);
+  // A page past the end (an old link) never reads "Page 5 of 3".
+  const shownPage = Math.min(page, Math.max(totalPages, 1));
 
-  function setFilter(newStatus: string) {
+  function navigate(params: URLSearchParams, mode: "push" | "replace" = "push") {
+    const qs = params.toString();
+    const href = qs ? `${basePath}?${qs}` : basePath;
+    if (mode === "replace") router.replace(href);
+    else router.push(href);
+  }
+
+  function setFilter(key: ContentFilterKey, value: string) {
     const params = new URLSearchParams(searchParams.toString());
-    if (newStatus) params.set("status", newStatus);
-    else params.delete("status");
-    params.set("page", "1");
-    router.push(`${basePath}?${params.toString()}`);
+    if (value) params.set(key, value);
+    else params.delete(key);
+    // Any change to the filters starts again at page 1.
+    params.delete("page");
+    // Search updates as the user types: replace, so Back is not one step per term.
+    navigate(params, key === "q" ? "replace" : "push");
+  }
+
+  function clearFilters() {
+    const params = new URLSearchParams(searchParams.toString());
+    for (const key of FILTER_KEYS) params.delete(key);
+    params.delete("page");
+    setResetToken((n) => n + 1);
+    navigate(params);
   }
 
   function goToPage(n: number) {
     const params = new URLSearchParams(searchParams.toString());
-    params.set("page", String(n));
-    router.push(`${basePath}?${params.toString()}`);
+    if (n > 1) params.set("page", String(n));
+    else params.delete("page");
+    navigate(params);
   }
 
   return (
     <div>
-      {/* Filter tabs */}
-      <nav role="tablist" className="flex border-b border-border mb-6 overflow-x-auto">
-        {FILTER_OPTIONS.map((opt) => {
-          const isActive = opt.value === status;
-          return (
-            <button
-              key={opt.value}
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => setFilter(opt.value)}
-              className={`px-4 py-2 text-sm font-body whitespace-nowrap transition-colors max-md:min-h-[44px] ${
-                isActive
-                  ? "border-b-2 border-ink text-ink font-medium -mb-px"
-                  : "text-graphite hover:text-ink"
-              }`}
-            >
-              {opt.label}
-            </button>
-          );
-        })}
-      </nav>
+      {!noClient && <ContentFilters values={filters} onChange={setFilter} resetToken={resetToken} />}
 
       {/* Loading skeletons: the same rows as the route's loading.tsx, so the
           placeholder does not change shape when the page takes over. */}
@@ -104,9 +113,13 @@ export function CampaignList({ basePath = "/campaigns" }: { basePath?: string })
       )}
 
       {!isLoading && failed && campaigns.length === 0 && (
-        <p role="alert" className="border border-border p-8 text-center text-sm text-ink">
-          Campaigns could not be loaded. Refresh the page to try again.
-        </p>
+        <InlineAlert
+          tone="danger"
+          title="Campaigns could not be loaded."
+          action={isError ? { children: "Try again", onClick: () => void refetch?.() } : undefined}
+        >
+          Check your connection, then try again.
+        </InlineAlert>
       )}
 
       {noClient && (
@@ -118,143 +131,60 @@ export function CampaignList({ basePath = "/campaigns" }: { basePath?: string })
       )}
 
       {/* Empty state. Truly empty (no filter, first page): the Create choices
-          inline (kit 5.1), the one primary action here; the sidebar and
-          top-bar Create open the same choices. A filtered or paged view that
-          is empty only offers the way back to the whole list. */}
+          inline (kit 5.1), the one primary action here. A filtered or paged
+          view that is empty only offers the way back to the whole list. */}
       {!isLoading && !failed && !noClient && campaigns.length === 0 && (
-        !status && page === 1 ? (
-          <EmptyState
-            title="No Campaigns yet."
-            body="Start from notes, media, a recording or a week plan."
-          >
+        !filtered && page === 1 ? (
+          <EmptyState title="No Campaigns yet." body="Start from notes, media, a recording or a week plan.">
             <CreateChoices />
           </EmptyState>
+        ) : !filtered ? (
+          <EmptyState
+            variant="inline"
+            title="This page has no Campaigns."
+            action={{ children: "Go to page 1", onClick: () => goToPage(1) }}
+          />
         ) : (
           <EmptyState
             variant="inline"
-            title="No Campaigns match this filter."
-            action={{ href: basePath, children: "Show all Campaigns" }}
+            title="No Campaigns match these filters."
+            action={{ children: "Clear filters", onClick: clearFilters }}
           />
         )
       )}
 
-      {/* Campaign rows */}
       {!isLoading && campaigns.length > 0 && (
-        <div className="border border-border divide-y divide-border max-md:border-0 max-md:divide-y-0 max-md:flex max-md:flex-col max-md:gap-3">
-          {campaigns.map((campaign: Campaign) => {
-            const title = campaignListTitle(campaign);
-            const displayStatus = campaignDisplayStatus(campaign);
-            return (
-              <div
-                key={campaign.id}
-                className="flex flex-col gap-2 p-5 hover:bg-ink/5 transition-colors cursor-pointer group md:flex-row md:items-center md:justify-between max-md:w-full max-md:border max-md:border-border max-md:p-4 max-md:gap-0"
-                onClick={() => router.push(`/campaigns/${campaign.id}`)}
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium text-ink text-sm truncate mb-1">{title}</p>
-                  <p className="text-xs text-graphite font-mono">{formatDate(campaign.created_at)}</p>
-                </div>
-                <div
-                  data-testid="campaign-card-strip"
-                  className="flex items-center gap-2 md:ml-4 max-md:justify-between max-md:border-t max-md:border-border max-md:pt-2 max-md:mt-2"
-                  onClick={(e) => {
-                    // Controls in the strip handle their own clicks; empty
-                    // strip space still opens the campaign like the card.
-                    if ((e.target as HTMLElement).closest("a,button")) e.stopPropagation();
-                  }}
-                >
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <StatusBadge domain="campaign" status={displayStatus.key} detail={displayStatus.detail} />
-                    {campaign.generation_job_status === "complete"
-                      && !campaign.image_url
-                      && !campaign.skip_image
-                      && campaign.campaign_type !== "social_only" && (
-                      <span
-                        aria-label="Featured image could not be generated"
-                        title="Featured image could not be generated"
-                        className="inline-flex items-center gap-1 border border-border px-1.5 py-0.5 font-mono text-[10px] text-graphite/60"
-                      >
-                        <ImageOff className="size-3" aria-hidden="true" />
-                        No image
-                      </span>
-                    )}
-                    {campaign.roadmap_id && (
-                      <Link
-                        href={`/roadmap/${campaign.roadmap_id}/review`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 font-body text-xs uppercase tracking-[0.08em] text-graphite border border-border px-2 py-0.5 hover:text-ink hover:border-ink transition-colors max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px]"
-                        aria-label="View the week plan"
-                      >
-                        <MapIcon className="size-3" aria-hidden="true" />
-                        Week plan
-                      </Link>
-                    )}
-                    {(campaign.status === "approved" || campaign.status === "published") && (
-                      <RevoiceButton
-                        campaignId={campaign.id}
-                        campaignTitle={title}
-                      />
-                    )}
-                    {(campaign.status === "published" || campaign.status === "partially_published") && (
-                      <div className="flex items-center gap-1">
-                        {(campaign.published_platforms ?? []).map((p) => (
-                          <PlatformIcon key={p} platform={p} className="size-3.5 text-graphite" />
-                        ))}
-                        <span className="text-xs text-graphite font-mono ml-1">
-                          {formatDate(campaign.updated_at)}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                  {campaign.status === "failed" ? (
-                    <Link
-                      href={`/campaigns/${campaign.id}`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center gap-1 text-xs font-mono text-danger underline underline-offset-2 hover:text-ink transition-colors shrink-0 max-md:min-h-[44px] max-md:px-2"
-                    >
-                      Retry <ArrowRight className="size-3 inline-block" aria-hidden="true" />
-                    </Link>
-                  ) : (
-                    <Link
-                      href={`/campaigns/${campaign.id}`}
-                      onClick={(e) => e.stopPropagation()}
-                      className="md:hidden inline-flex items-center gap-1.5 shrink-0 min-h-[44px] px-4 rounded-none bg-ink text-paper font-mono text-xs uppercase tracking-[0.08em] hover:bg-graphite active:bg-graphite transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-                    >
-                      Open<span className="sr-only">: {title}</span>
-                      <ArrowRight className="size-3.5" aria-hidden="true" />
-                    </Link>
-                  )}
-                  <ArrowRight className="hidden md:inline-block size-3.5 text-graphite opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <ul aria-label="Campaigns" className="flex flex-col gap-3">
+          {campaigns.map((campaign) => (
+            <CampaignRow key={campaign.id} campaign={campaign} />
+          ))}
+        </ul>
       )}
 
-      {/* Pagination */}
       {!isLoading && totalPages > 1 && (
-        <div className="flex items-center justify-between border-t border-border px-5 py-4">
-          <button
-            onClick={() => goToPage(page - 1)}
+        <nav aria-label="Pages" className="mt-6 flex items-center justify-between gap-4 border-t border-border pt-4">
+          <Button
+            variant="secondary"
+            size="sm"
+            iconStart={ChevronLeft}
+            onClick={() => goToPage(Math.min(page - 1, totalPages))}
             disabled={page <= 1}
-            className="inline-flex items-center gap-1 text-sm font-mono text-graphite hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors max-md:min-h-[44px] max-md:px-2"
           >
-            <ChevronLeft className="size-3.5" aria-hidden="true" />
             Previous
-          </button>
-          <span className="text-xs font-mono text-graphite">
-            Page {page} of {totalPages}
-          </span>
-          <button
+          </Button>
+          <p className="font-body text-sm text-graphite">
+            Page {shownPage} of {totalPages}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            iconEnd={ChevronRight}
             onClick={() => goToPage(page + 1)}
             disabled={page >= totalPages}
-            className="inline-flex items-center gap-1 text-sm font-mono text-graphite hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors max-md:min-h-[44px] max-md:px-2"
           >
             Next
-            <ChevronRight className="size-3.5" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </nav>
       )}
     </div>
   );

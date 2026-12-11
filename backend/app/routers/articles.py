@@ -4,7 +4,9 @@ import logging
 import uuid
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
@@ -14,6 +16,7 @@ from app.db.repositories.articles import (
     get_article_by_slug,
     get_revision,
     list_articles,
+    live_urls_for_campaigns,
     list_revisions,
     set_article_status,
     update_article_content,
@@ -68,15 +71,21 @@ async def _get_owned_article(article_id: uuid.UUID, user_id: uuid.UUID, db: Asyn
 # GET /api/v1/articles?client_id=&status=&page=&page_size=
 # ---------------------------------------------------------------------------
 
+def _status_value(status) -> str:
+    return status.value if hasattr(status, "value") else str(status)
+
+
 @router.get("/articles")
 async def list_articles_endpoint(
     client_id: uuid.UUID,
     status: str | None = None,
-    page: int = 1,
-    page_size: int = 20,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
+    """The Client's articles, newest first, with an optional title search (``q``)."""
     user_id = _parse_user_id(current_user)
 
     client = await get_client(db, client_id)
@@ -86,10 +95,18 @@ async def list_articles_endpoint(
             detail={"error": {"code": "NOT_FOUND", "message": "Client not found.", "detail": {}}},
         )
 
-    items, total = await list_articles(db, client_id, status=status, page=page, page_size=page_size)
-    from app.schemas.article import ArticleListItem
+    items, total = await list_articles(db, client_id, status=status, page=page, page_size=page_size, q=q)
+    live_urls = await live_urls_for_campaigns(db, [a.campaign_id for a in items if a.campaign_id])
+    from app.schemas.article import ArticleListItem, ArticleListRow
     return {
-        "items": [ArticleListItem.model_validate(a).model_dump() for a in items],
+        "items": [
+            ArticleListRow(
+                **ArticleListItem.model_validate(a).model_dump(),
+                # Only a published article has a live page to link to.
+                live_url=live_urls.get(a.campaign_id) if _status_value(a.status) == "published" else None,
+            ).model_dump()
+            for a in items
+        ],
         "total": total,
     }
 

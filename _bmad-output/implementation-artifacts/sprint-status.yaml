@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-11 # batch 8 (34-22, 34-23, 34-24) in-progress -> review (spec ux-rollout/stories/b08-save-and-publish.md; 33 review patches, frontend 2457 pass, backend 4314 pass; s22 and s24 await Boris sign-off; no migration)
+last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) in-progress -> review (spec ux-rollout/stories/b09-lists.md)
+# last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) backlog -> in-progress (spec ux-rollout/stories/b09-lists.md)
+# last_updated: 2026-12-11 # batch 8 (34-22, 34-23, 34-24) in-progress -> review (spec ux-rollout/stories/b08-save-and-publish.md; 33 review patches, frontend 2457 pass, backend 4314 pass; s22 and s24 await Boris sign-off; no migration)
 # last_updated: 2026-12-10 # batch 8 (34-22, 34-23, 34-24) backlog -> in-progress (spec ux-rollout/stories/b08-save-and-publish.md)
 # last_updated: 2026-12-10 # batch 7 (34-20, 34-21) in-progress -> review (spec ux-rollout/stories/b07-destination-cards.md; 31 review patches, frontend 2413 pass, backend 4212 pass; s20 awaits Boris sign-off; migration f3c7a1d9e5b2)
 # last_updated: 2026-12-10 # batch 7 (34-20, 34-21) backlog -> in-progress (spec ux-rollout/stories/b07-destination-cards.md)
@@ -552,10 +554,10 @@ development_status:
   34-22-autosave-with-savestatus-and-one-readiness-source-for-ready-lines-and: review
   34-23-publishing-stays-on-the-campaign-page-with-per-post-progress-failures: review
   34-24-editing-after-approval-returns-the-campaign-to-needs-review-and-holds: review
-  34-25-campaign-list-api-returns-publish-time-source-per-post-chips-thumbnail: backlog
-  34-26-content-page-with-thumbnails-sources-post-chips-times-view-live-and-fi: backlog
-  34-27-calendar-shows-posts-at-their-real-time-with-a-waiting-for-review-list: backlog
-  34-28-blog-list-and-clips-library-with-thumbnails-live-links-and-search: backlog
+  34-25-campaign-list-api-returns-publish-time-source-per-post-chips-thumbnail: review
+  34-26-content-page-with-thumbnails-sources-post-chips-times-view-live-and-fi: review
+  34-27-calendar-shows-posts-at-their-real-time-with-a-waiting-for-review-list: review
+  34-28-blog-list-and-clips-library-with-thumbnails-live-links-and-search: review
   34-29-post-my-media-step-1-add-media-on-a-new-route-with-its-own-progress: backlog
   34-30-post-my-media-steps-2-and-3-choose-where-it-goes-write-posts-open-the: backlog
   34-31-client-area-with-profile-brand-voice-and-connections-tabs-all-clients: backlog

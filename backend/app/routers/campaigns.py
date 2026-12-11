@@ -2,7 +2,7 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Annotated, Optional
 
 import nh3
 from bs4 import BeautifulSoup
@@ -38,6 +38,7 @@ from app.schemas.campaign import (
     CampaignCreate,
     CampaignCreateResponse,
     CampaignDetailResponse,
+    CampaignListItem,
     CampaignListResponse,
     CampaignPatch,
     CampaignPostFormatsResponse,
@@ -53,6 +54,9 @@ from app.schemas.campaign import (
     VideoLimits,
 )
 from app.services import image as image_service
+from app.services import campaign_list
+from app.services.campaign_title import campaign_list_title
+from app.db.repositories.dashboard import WRITING_JOB_STATUSES
 from app.services.video_constraints import video_limits_payload
 from app.services.video_publish import leg_publish_in_flight, publish_activity
 from app.routers.leg_guard import platform_legs, refuse_if_leg_in_flight
@@ -348,13 +352,28 @@ async def retry_clip_copy(
 
 @router.get("", response_model=CampaignListResponse)
 async def list_campaigns(
-    client_id: uuid.UUID | None = Query(default=None),
-    status: str | None = Query(default=None),
-    page: int = Query(default=1, ge=1),
-    per_page: int = Query(default=20, ge=1, le=100),
+    client_id: Annotated[uuid.UUID | None, Query()] = None,
+    status: Annotated[str | None, Query(max_length=300)] = None,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 20,
+    platform: Annotated[str | None, Query(max_length=200)] = None,
+    post_format: Annotated[str | None, Query(max_length=200)] = None,
+    source: Annotated[str | None, Query(max_length=100)] = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    from_: Annotated[datetime | None, Query(alias="from")] = None,
+    to: Annotated[datetime | None, Query()] = None,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> CampaignListResponse:
+    """The owner's Campaigns, newest first, with the Content list and Calendar filters (Story 34-25).
+
+    Filters are optional and combine with AND; a comma list ORs within
+    itself. ``status`` takes the display keys (``needs_review``, ``approved``,
+    ``scheduled``, ``published``, ``partially_published``, ``failed``,
+    ``rejected``, ``writing``) or stored statuses. ``from`` (inclusive) and
+    ``to`` (exclusive) keep Campaigns with a post published or scheduled in
+    that range.
+    """
     try:
         user_id = uuid.UUID(current_user["user_id"])
     except (ValueError, KeyError):
@@ -370,14 +389,30 @@ async def list_campaigns(
         if not client or client.user_id != user_id:
             raise HTTPException(status_code=403, detail={"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}})
         query = query.where(Campaign.client_id == client_id)
-    if status:
-        statuses = [s.strip() for s in status.split(",") if s.strip()]
-        query = query.where(Campaign.status.in_(statuses))
+    try:
+        conditions = campaign_list.list_filter_conditions(
+            status=status,
+            platform=platform,
+            post_format=post_format,
+            source=source,
+            q=q,
+            start=from_,
+            end=to,
+        )
+    except campaign_list.ListFilterError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": {"code": "INVALID_FILTER", "message": str(exc), "detail": {}}},
+        )
+    if conditions:
+        query = query.where(*conditions)
 
     count_result = await db.execute(select(func.count()).select_from(query.subquery()))
     total = count_result.scalar_one()
 
-    ordered_query = query.order_by(Campaign.created_at.desc())
+    # created_at alone ties for Campaigns made together (Plan My Week); the id
+    # keeps every page stable.
+    ordered_query = query.order_by(Campaign.created_at.desc(), Campaign.id.desc())
     result = await db.execute(
         ordered_query
              .offset((page - 1) * per_page)
@@ -386,17 +421,22 @@ async def list_campaigns(
     campaigns = result.scalars().all()
 
     return CampaignListResponse(
-        items=await build_campaign_responses(db, campaigns),
+        items=await build_campaign_responses(db, campaigns, with_list_details=True),
         total=total,
     )
 
 
-async def build_campaign_responses(db: AsyncSession, campaigns) -> list[CampaignResponse]:
+async def build_campaign_responses(
+    db: AsyncSession, campaigns, *, with_list_details: bool = False
+) -> list[CampaignListItem]:
     """List-shaped responses for ``campaigns``, in the order given.
 
     Client names, published platforms and the latest generation job status are
     read in bulk (three queries whatever the number of Campaigns). Shared by
-    GET /campaigns and GET /clients/{id}/dashboard.
+    GET /campaigns and GET /clients/{id}/dashboard. ``with_list_details``
+    (GET /campaigns only) adds the title, source, first publish time, posts
+    and thumbnail (``campaign_list.load_list_details``), and reports an open
+    clip-copy job as the writing status.
     """
     client_ids = list({c.client_id for c in campaigns})
     client_name_map: dict[uuid.UUID, str] = {}
@@ -424,15 +464,34 @@ async def build_campaign_responses(db: AsyncSession, campaigns) -> list[Campaign
                 gen_job_map[row.campaign_id] = row.status
                 seen.add(row.campaign_id)
 
-    return [
-        CampaignResponse.model_validate({
-            **c.__dict__,
-            "client_name": client_name_map.get(c.client_id),
-            "generation_job_status": gen_job_map.get(c.id),
-            "published_platforms": sorted(pub_map.get(c.id, set())),
-        })
-        for c in campaigns
-    ]
+    details = await campaign_list.load_list_details(db, campaigns) if with_list_details else {}
+
+    responses: list[CampaignListItem] = []
+    for c in campaigns:
+        gen_status = gen_job_map.get(c.id)
+        extra: dict = {}
+        if with_list_details:
+            extra = {"title": campaign_list_title(c), "source": campaign_list.campaign_source(c)}
+            row_details = details.get(c.id)
+            if row_details is not None:
+                # A clip-copy job drafting the text reads as Writing, like generation.
+                if row_details.copy_job_status and gen_status not in WRITING_JOB_STATUSES:
+                    gen_status = row_details.copy_job_status
+                extra.update(
+                    published_at=row_details.published_at,
+                    posts=row_details.posts,
+                    thumbnail=row_details.thumbnail,
+                )
+        responses.append(
+            CampaignListItem.model_validate({
+                **c.__dict__,
+                "client_name": client_name_map.get(c.client_id),
+                "generation_job_status": gen_status,
+                "published_platforms": sorted(pub_map.get(c.id, set())),
+                **extra,
+            })
+        )
+    return responses
 
 
 async def _scheduled_platforms(db: AsyncSession, campaign: Campaign) -> Optional[list[str]]:

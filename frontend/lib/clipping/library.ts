@@ -3,6 +3,7 @@
  * Pure: the components and their tests share these.
  */
 
+import { UNTITLED_CAMPAIGN } from "@/lib/campaignTitle";
 import type { RecordingClipCounts, SourceRecording, SourceRecordingStatus } from "./recordingsApi";
 
 export type RecordingStage = "audio" | "transcribe" | "clips";
@@ -113,4 +114,31 @@ export function formatCreatedDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+}
+
+export interface RecordingCampaignLinks {
+  /** The Campaigns to link to, as the server sent them (at most 3). */
+  links: { id: string; title: string }[];
+  /** How many more Campaigns use this recording's clips: "and 2 more". 0 when none. */
+  more: number;
+}
+
+/**
+ * The "In a Campaign: Spring launch" links of a library row (s28, kit 2.5),
+ * plus how many Campaigns the list leaves out. Entries without an id are
+ * dropped; an empty title reads "Untitled Campaign".
+ */
+export function recordingCampaignLinks(
+  recording: Pick<SourceRecording, "campaigns" | "campaign_count">,
+): RecordingCampaignLinks {
+  const links = (recording.campaigns ?? [])
+    .filter((c) => !!c && typeof c.id === "string" && c.id.length > 0)
+    .map((c) => ({ id: c.id, title: c.title?.trim() || UNTITLED_CAMPAIGN }));
+  const count = Number.isFinite(recording.campaign_count) ? Math.floor(recording.campaign_count as number) : 0;
+  return { links, more: Math.max(0, count - links.length) };
+}
+
+/** "and 2 more" (or "and 1 more") after the listed Campaigns; empty when none are left out. */
+export function moreCampaignsText(more: number): string {
+  return more > 0 ? `and ${more} more` : "";
 }

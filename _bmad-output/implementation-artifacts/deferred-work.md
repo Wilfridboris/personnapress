@@ -1908,6 +1908,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `_bmad-output/implementation-artifacts/spec-account-lists-connections-misleading-fixes.md`
   summary: UX review item 18 as its own story: place published Campaigns on the Calendar by their publish time (a new `published_at` on the Campaign response, from the publish jobs or `published_posts`), and show Campaigns waiting for review (and `partially_published` ones) in a separate "Waiting for review" list; also the list call's `per_page: 100` silently caps the Calendar.
   evidence: Planning Story B on 2026-12-03 found the list API has no publish time (needs a backend field) and review items have no date to place them by; Boris chose to split it out of Story B.
+  status: FIXED by batch 9 (s25, s27, 2026-12-11): list rows carry the first publish time, the Calendar places posts by it, fetches the whole month and shows a Waiting for review list.
 - source_spec: `_bmad-output/implementation-artifacts/spec-account-lists-connections-misleading-fixes.md`
   summary: The LinkedIn connection card no longer reads `NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED`, but the sign-in route (`frontend/app/api/auth/linkedin/route.ts:26`) still requests the org scopes only when it is `true`, and the backend `LINKEDIN_ORG_POSTING_ENABLED` still gates the organisation list; in a build or server where either is off, Company Page is selectable and the "reconnect for a Company Page" hint can never clear.
   evidence: Raised by the Story B review on 2026-12-03; Boris chose to remove the card's flag (both flags are on in production and development); the route was kept out of scope because the flag guards which scopes sign-in requests. Fix later by retiring the flag everywhere or exposing a server capability on the connection.
@@ -1955,6 +1956,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b05-dashboard.md`
   summary: The Dashboard "See all {total} in Content" count leaves out Campaigns still being written, but Content's Needs review filter (`status=pending_approval`) includes them, so Content can list more. Clip-copy jobs are not `job_type="generation"`, so clip Campaigns still being drafted show as Needs review in both places.
   evidence: Found in the batch 5 review; align the Content filter with the Dashboard rule in s26 (Content list) and count clip-copy jobs as Writing.
+  status: FIXED by batch 9 (s25, s26, 2026-12-11): the needs_review display key uses the Dashboard rule and open clip-copy jobs count as Writing.
 - source_spec: `ux-rollout/stories/b05-dashboard.md`
   summary: `routers/clients.py` imports `build_campaign_responses` and `_scheduled_platforms` from `routers/campaigns.py`, a router depending on another router's private helper.
   evidence: Kept on purpose in batch 5 because existing tests patch those names on `app.routers.campaigns`; move them to a service module together with those test patches.
@@ -1986,3 +1988,15 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b08-save-and-publish.md`
   summary: An Approved Campaign without a schedule that an edit sent back to Needs review shows no reason after a reload; only a held (scheduled) Campaign can be detected from stored data.
   evidence: Found in the batch 8 review; showing it needs a stored flag or reason on the Campaign (a migration, Ask First in the spec).
+
+- source_spec: `ux-rollout/stories/b09-lists.md`
+  summary: Webflow blog articles show no "View live" link; the Webflow publish call returns an item id, not a URL.
+  evidence: Building the URL needs the Webflow site domain and collection slug path; `_remember_blog_link` skips Webflow (services/publishing.py).
+
+- source_spec: `ux-rollout/stories/b09-lists.md`
+  summary: Articles published before batch 9 have no "View live" link; blog permalinks were only stored from this batch on.
+  evidence: Needs a backfill (for example reading the WordPress post link by slug) into the publish job's `result["permalinks"]`.
+
+- source_spec: `ux-rollout/stories/b09-lists.md`
+  summary: The 6 real-Postgres Campaign list filter tests have not run; they skip without TEST_POSTGRES_URL.
+  evidence: backend/tests/db/test_campaign_list_postgres.py (jsonpath, guarded jsonb cast, string-value search, active-row rule).

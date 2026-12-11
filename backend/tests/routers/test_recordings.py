@@ -724,9 +724,12 @@ async def test_list_carries_clip_counts_with_zeros_for_recordings_without_clips(
     count_fn = AsyncMock(return_value=counts)
     with patch(f"{R}.get_client", AsyncMock(return_value=client)), patch(
         f"{R}.list_recordings", AsyncMock(return_value=[with_clips, without])
-    ), patch(f"{R}.clip_counts_by_recording", count_fn):
+    ), patch(f"{R}.clip_counts_by_recording", count_fn), patch(
+        f"{R}.campaigns_by_recording", AsyncMock(return_value={})
+    ):
         res = await list_client_recordings(client.id, _user(user_id), db)
     assert res.items[0].clip_counts == counts[with_clips.id]
+    assert res.items[0].campaigns == [] and res.items[0].campaign_count == 0
     assert res.items[1].clip_counts == {"suggested": 0, "accepted": 0, "exported": 0, "in_campaign": 0}
     # One grouped query for the page, scoped to the Client.
     count_fn.assert_awaited_once()

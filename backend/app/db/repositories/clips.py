@@ -195,3 +195,56 @@ def create_manual_clip(
     )
     session.add(clip)
     return clip
+
+
+#: The Clips library lists at most this many Campaigns per recording (Story 34-25).
+RECORDING_CAMPAIGN_LIMIT = 3
+
+
+async def campaigns_by_recording(
+    session: AsyncSession,
+    client_id: uuid.UUID,
+    recording_ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, list]:
+    """Per recording, the distinct Campaigns its clips are in, newest first (one query).
+
+    Discarded clips count nowhere, as in ``clip_counts_by_recording``. The
+    Campaign must belong to the same Client. Each entry is a row with the
+    Campaign ``id`` and only the columns its title is derived from
+    (``campaign_title``); the caller slices to ``RECORDING_CAMPAIGN_LIMIT``.
+    A recording without one is absent.
+    """
+    from app.db.repositories.models import Campaign
+
+    if not recording_ids:
+        return {}
+    stmt = (
+        select(
+            Clip.recording_id,
+            Campaign.id,
+            Campaign.created_at,
+            Campaign.blog_html,
+            Campaign.origin,
+            Campaign.x_post,
+            Campaign.linkedin_post,
+            Campaign.facebook_post,
+            Campaign.instagram_caption,
+            Campaign.threads_post,
+        )
+        .distinct()
+        .join(Campaign, Campaign.id == Clip.campaign_id)
+        .where(
+            Clip.client_id == client_id,
+            Campaign.client_id == client_id,
+            Clip.recording_id.in_(list(recording_ids)),
+            Clip.status != ClipStatus.discarded.value,
+        )
+        .order_by(Clip.recording_id, Campaign.created_at.desc(), Campaign.id.desc())
+    )
+    rows = (await session.execute(stmt)).all()
+    by_recording: dict[uuid.UUID, list] = {}
+    for row in rows:
+        campaigns = by_recording.setdefault(row.recording_id, [])
+        if all(c.id != row.id for c in campaigns):
+            campaigns.append(row)
+    return by_recording

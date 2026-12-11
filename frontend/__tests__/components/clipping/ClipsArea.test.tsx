@@ -9,6 +9,8 @@ import type { ClippingUsage, ClippingUsageApi } from "@/lib/clipping/usageApi";
 import {
   clipCountsLine,
   formatRecordingDuration,
+  moreCampaignsText,
+  recordingCampaignLinks,
   recordingStage,
   recordingStatusText,
 } from "@/lib/clipping/library";
@@ -193,6 +195,19 @@ describe("library words", () => {
     expect(formatRecordingDuration(249)).toBe("4:09");
   });
 
+  it("lists Campaign links and counts the ones left out", () => {
+    expect(recordingCampaignLinks({ campaigns: null, campaign_count: null })).toEqual({ links: [], more: 0 });
+    expect(
+      recordingCampaignLinks({ campaigns: [{ id: "a", title: " Spring " }, { id: "", title: "x" }], campaign_count: 4 }),
+    ).toEqual({ links: [{ id: "a", title: "Spring" }], more: 3 });
+    expect(recordingCampaignLinks({ campaigns: [{ id: "a", title: "A" }], campaign_count: 0 })).toEqual({
+      links: [{ id: "a", title: "A" }],
+      more: 0,
+    });
+    expect(moreCampaignsText(2)).toBe("and 2 more");
+    expect(moreCampaignsText(0)).toBe("");
+  });
+
   it("keeps files in memory per recording", () => {
     const f = new File(["a"], "a.mp4");
     setSessionFile("r1", f);
@@ -220,6 +235,65 @@ describe("ClipsLibrary", () => {
     expect(within(item).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/clients/c1/clips/r1");
     expect(await screen.findByText("Acme")).toBeTruthy();
     expect(screen.getByText("open recording")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(BANNED);
+  });
+
+  it("draws each row as a kit Card with a video tile, the kit badge and kit Buttons (s28)", async () => {
+    const { container } = wrap(
+      <ClipsLibrary
+        {...props}
+        api={fakeApi({ list: vi.fn(async () => ({ items: [recording(), recording({ id: "r2", file_name: "Talk.mp4", status: "audio_ready" })] })) })}
+      />,
+    );
+    expect(container.querySelectorAll("[data-skeleton='row']").length).toBeGreaterThan(0);
+    const item = await screen.findByRole("listitem", { name: /Episode 12 pricing/ });
+    expect(container.querySelector("[data-skeleton='row']")).toBeNull();
+    expect(item).not.toHaveClass("shadow-[4px_4px_0px_#111111]");
+    const tile = item.querySelector("[data-media-thumb]");
+    expect(tile).not.toBeNull();
+    expect(tile!.className).toMatch(/size-12/);
+    expect(tile!.parentElement).toHaveAttribute("aria-hidden", "true");
+    expect(within(item).queryByRole("img")).toBeNull();
+    expect(tile!.querySelector("svg.lucide-play")).not.toBeNull();
+    expect(within(item).getByText("Transcribed").closest("[data-family]")).toHaveAttribute("data-family", "waiting");
+    const other = screen.getByRole("listitem", { name: /Talk\.mp4/ });
+    expect(within(other).getByText("Ready to transcribe").closest("[data-family]")).toHaveAttribute("data-family", "act");
+    expect(within(item).getByRole("link", { name: "Open" })).toHaveClass("bg-ink");
+    expect(within(item).getByRole("button", { name: /Delete/ }).querySelector("svg.lucide-trash-2")).not.toBeNull();
+  });
+
+  it("links each Campaign its clips are in, with 'and 2 more' past the list (s28)", async () => {
+    const api = fakeApi({
+      list: vi.fn(async () => ({
+        items: [
+          recording({
+            campaigns: [
+              { id: "camp-1", title: "Spring launch" },
+              { id: "camp-2", title: "Pricing week" },
+              { id: "camp-3", title: "" },
+            ],
+            campaign_count: 5,
+          }),
+          recording({ id: "r2", file_name: "Talk.mp4", campaigns: [{ id: "camp-9", title: "Autumn" }], campaign_count: 1 }),
+          recording({ id: "r3", file_name: "Unused.mp4", campaigns: [], campaign_count: 0 }),
+        ],
+      })),
+    });
+    wrap(<ClipsLibrary {...props} api={api} />);
+    const item = await screen.findByRole("listitem", { name: /Episode 12 pricing/ });
+    const spring = within(item).getByRole("link", { name: "In a Campaign: Spring launch" });
+    expect(spring).toHaveAttribute("href", "/campaigns/camp-1");
+    expect(within(item).getByRole("link", { name: "In a Campaign: Pricing week" })).toHaveAttribute("href", "/campaigns/camp-2");
+    expect(within(item).getByRole("link", { name: "In a Campaign: Untitled Campaign" })).toHaveAttribute(
+      "href",
+      "/campaigns/camp-3",
+    );
+    expect(within(item).getByText("and 2 more")).toBeTruthy();
+    const talk = screen.getByRole("listitem", { name: /Talk\.mp4/ });
+    expect(within(talk).getByRole("link", { name: "In a Campaign: Autumn" })).toBeTruthy();
+    expect(within(talk).queryByText(/more/)).toBeNull();
+    const unused = screen.getByRole("listitem", { name: /Unused\.mp4/ });
+    expect(within(unused).queryByRole("link", { name: /In a Campaign/ })).toBeNull();
     expect(document.body.textContent).not.toMatch(BANNED);
   });
 

@@ -13,6 +13,15 @@ from fastapi import HTTPException
 
 
 @pytest.fixture(autouse=True)
+def _no_list_details():
+    """GET /campaigns row details have their own tests (test_campaign_list.py)."""
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+
+    with _patch("app.routers.campaigns.campaign_list.load_list_details", _AsyncMock(return_value={})):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_leg_in_flight():
     """Epic 29 retro FN-3: routes now read the legs for a publish in flight; none here by default."""
     from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
@@ -70,6 +79,7 @@ def _make_db(campaigns, total):
     gen_jobs_result = MagicMock()
     gen_jobs_result.all.return_value = []
 
+    # The list details (Story 34-25) are patched by ``_no_list_details``.
     db.execute = AsyncMock(
         side_effect=[count_result, data_result, names_result, pub_jobs_result, gen_jobs_result]
     )

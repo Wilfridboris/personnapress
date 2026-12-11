@@ -58,6 +58,13 @@ class AudioPartResponse(BaseModel):
     confirmed: bool
 
 
+class RecordingCampaignLink(BaseModel):
+    """A Campaign a recording's clips are in: its id and derived title."""
+
+    id: uuid.UUID
+    title: str
+
+
 class RecordingResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -90,6 +97,10 @@ class RecordingResponse(BaseModel):
     #: Story 31.12: on the list only, clip counts ``{suggested, accepted, exported, in_campaign}``
     #: (discarded clips not counted). Null on every other response.
     clip_counts: Optional[dict[str, int]] = None
+    #: Story 34-25: on the list only, the Campaigns this recording's clips are
+    #: in (newest first, at most 3) and how many there are in all.
+    campaigns: Optional[list["RecordingCampaignLink"]] = None
+    campaign_count: Optional[int] = None
 
     @field_validator("audio_parts", mode="before")
     @classmethod

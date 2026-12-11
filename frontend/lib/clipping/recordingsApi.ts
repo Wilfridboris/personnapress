@@ -28,6 +28,12 @@ export interface RecordingClipCounts {
   in_campaign: number;
 }
 
+/** s28: a Campaign a recording's clips are in, with its server-derived title. */
+export interface RecordingCampaignLink {
+  id: string;
+  title: string;
+}
+
 export interface SourceRecordingPart {
   index: number;
   start_seconds: number;
@@ -64,6 +70,10 @@ export interface SourceRecording {
   usage_notice?: string | null;
   /** Story 31.12: on the list response only. */
   clip_counts?: RecordingClipCounts | null;
+  /** s28: on the list response only, the Campaigns this recording's clips are in (newest first, at most 3). */
+  campaigns?: RecordingCampaignLink[] | null;
+  /** s28: on the list response only, how many Campaigns in all ("and 2 more" when above `campaigns.length`). */
+  campaign_count?: number | null;
 }
 
 export interface RecordingLimitsResponse {

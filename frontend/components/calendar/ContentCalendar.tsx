@@ -1,18 +1,36 @@
 "use client";
 
-import { useState, useMemo, useEffect, useId, useRef } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, Clock } from "lucide-react";
-import clsx from "clsx";
-import { useCalendarCampaigns } from "@/hooks/useCalendarCampaigns";
-import { useClientStore } from "@/lib/stores/useClientStore";
+import { useEffect, useId, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { BookOpen, ChevronLeft, ChevronRight, CircleCheck, Clock } from "lucide-react";
+import { useCalendarCampaigns, useReviewCampaigns } from "@/hooks/useCalendarCampaigns";
+import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { PlatformIcon } from "@/components/ui/PlatformIcon";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { useClientStore } from "@/lib/stores/useClientStore";
+import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { asUtcDate } from "@/lib/utcDate";
-import type { Campaign } from "@/lib/types";
-import { campaignListTitle } from "@/lib/campaignTitle";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { PlatformIcon } from "@/components/ui/PlatformIcon";
+import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { ReviewList } from "@/components/calendar/ReviewList";
+import {
+  CALENDAR_PLATFORMS,
+  buildCalendarEntries,
+  dayCellLabel,
+  dayStripLabel,
+  entryAccessibleName,
+  formatEntryTime,
+  groupEntriesByDay,
+  monthParam,
+  parseMonthParam,
+  parsePlatformParam,
+  toDateKey,
+  type CalendarEntry,
+} from "@/lib/calendarEntries";
+import { platformName } from "@/lib/publishReadiness";
+import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -20,28 +38,12 @@ import { campaignListTitle } from "@/lib/campaignTitle";
 
 function buildMonthGrid(year: number, month: number): Array<Date | null> {
   const firstDay = new Date(year, month, 1);
-  const lastDay = new Date(year, month + 1, 0);
-  const startDow = firstDay.getDay();
-  const daysInMonth = lastDay.getDate();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
   const cells: Array<Date | null> = [];
-  for (let i = 0; i < startDow; i++) cells.push(null);
+  for (let i = 0; i < firstDay.getDay(); i++) cells.push(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(year, month, d));
   while (cells.length % 7 !== 0) cells.push(null);
   return cells;
-}
-
-function toDateKey(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function campaignCalendarDateKey(campaign: Campaign): string | null {
-  if (campaign.status === "published") {
-    return toDateKey(asUtcDate(campaign.updated_at));
-  }
-  if (campaign.status === "approved" && campaign.scheduled_at) {
-    return toDateKey(asUtcDate(campaign.scheduled_at));
-  }
-  return null;
 }
 
 function chunkArray<T>(arr: T[], size: number): T[][] {
@@ -50,201 +52,203 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   return result;
 }
 
+const DAYS_OF_WEEK = [
+  { short: "Sun", long: "Sunday" },
+  { short: "Mon", long: "Monday" },
+  { short: "Tue", long: "Tuesday" },
+  { short: "Wed", long: "Wednesday" },
+  { short: "Thu", long: "Thursday" },
+  { short: "Fri", long: "Friday" },
+  { short: "Sat", long: "Saturday" },
+];
+
+const ALL = "all";
+/** Entries a desktop day cell shows before "{n} more". */
+const MAX_PER_CELL = 3;
+
 // ---------------------------------------------------------------------------
-// CalendarEntry sub-component
+// Entries
 // ---------------------------------------------------------------------------
 
-const DOW_LABELS: Record<string, string> = {
-  Sun: "Sunday",
-  Mon: "Monday",
-  Tue: "Tuesday",
-  Wed: "Wednesday",
-  Thu: "Thursday",
-  Fri: "Friday",
-  Sat: "Saturday",
-};
-
-function CalendarEntry({
-  campaign,
-  onNavigate,
-}: {
-  campaign: Campaign;
-  onNavigate: (id: string) => void;
-}) {
-  const publishedPlatforms = campaign.published_platforms ?? [];
-  const title = entryTitle(campaign);
-  const shortTitle = title.length > 24 ? title.slice(0, 24) + "…" : title;
-
-  const timeLabel =
-    campaign.status === "approved" && campaign.scheduled_at
-      ? new Intl.DateTimeFormat("en-US", {
-          hour: "numeric",
-          minute: "2-digit",
-        }).format(asUtcDate(campaign.scheduled_at))
-      : null;
-
-  const ariaLabel = `${shortTitle}: ${
-    campaign.status === "published" ? "Published" : `Scheduled ${timeLabel}`
-  }`;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onNavigate(campaign.id)}
-      draggable={false}
-      onDragStart={(e) => e.preventDefault()}
-      aria-label={ariaLabel}
-      className={clsx(
-        "w-full text-left px-1.5 py-0.5 text-[10px] font-body leading-tight",
-        "border transition-colors cursor-pointer",
-        "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink focus-visible:ring-offset-1",
-        campaign.status === "published"
-          ? "bg-success/10 border-success/30 text-success hover:bg-success/20"
-          : "bg-border border-border text-graphite hover:border-ink hover:text-ink"
-      )}
-    >
-      <span className="block truncate">{shortTitle}</span>
-      <div className="flex items-center gap-0.5 mt-0.5">
-        {campaign.status === "published" &&
-          publishedPlatforms.map((p) => (
-            <PlatformIcon key={p} platform={p} className="size-2.5 shrink-0" />
-          ))}
-        {timeLabel && (
-          <>
-            <Clock className="size-2.5 shrink-0 text-graphite" aria-hidden="true" />
-            <span className="text-graphite">{timeLabel}</span>
-          </>
-        )}
-      </div>
-    </button>
+function EntryMark({ entry, className }: { entry: CalendarEntry; className?: string }) {
+  return entry.platform ? (
+    <PlatformIcon platform={entry.platform} className={cn("shrink-0", className)} />
+  ) : (
+    <BookOpen className={cn("shrink-0", className)} aria-hidden="true" />
   );
 }
 
-/** Article H1, clip title or post text (Kit section 1); post text is capped by shortLabel. */
-function entryTitle(campaign: Campaign): string {
-  return campaignListTitle(campaign, { postTextMax: Number.MAX_SAFE_INTEGER });
+function KindMark({ entry, className }: { entry: CalendarEntry; className?: string }) {
+  const Icon = entry.kind === "published" ? CircleCheck : Clock;
+  return (
+    <Icon
+      className={cn("shrink-0", entry.kind === "published" && !entry.held ? "text-success" : "text-graphite", className)}
+      aria-hidden="true"
+    />
+  );
 }
 
-/** Caps social post text used as a title so screen readers do not read a whole post. */
-function shortLabel(title: string): string {
-  return title.length > 80 ? `${title.slice(0, 80)}…` : title;
+/**
+ * One post in a desktop day cell: a small proof slip with the title, the
+ * platform and format, and the time. Published slips carry a success edge,
+ * scheduled ones an ink edge; a held one (Needs review with a time) is faint.
+ */
+function CalendarEntryLink({ entry }: { entry: CalendarEntry }) {
+  return (
+    <Link
+      href={`/campaigns/${entry.campaign.id}`}
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
+      aria-label={entryAccessibleName(entry)}
+      data-entry-kind={entry.kind}
+      data-held={entry.held || undefined}
+      className={cn(
+        "block w-full min-w-0 border border-l-2 px-1.5 py-1 text-left font-body text-xs leading-snug",
+        "motion-safe:transition-colors hover:border-ink",
+        entry.held
+          ? "border-border border-l-graphite bg-paper text-graphite"
+          : entry.kind === "published"
+            ? "border-border border-l-success bg-white text-ink"
+            : "border-border border-l-ink bg-white text-ink"
+      )}
+    >
+      <span className="block truncate font-medium">{entry.title}</span>
+      <span className="mt-0.5 flex min-w-0 items-center gap-1 text-graphite">
+        <EntryMark entry={entry} className="size-3" />
+        <span className="truncate">{entry.label}</span>
+      </span>
+      <span className="mt-0.5 flex items-center gap-1 tabular-nums text-graphite">
+        <KindMark entry={entry} className="size-3" />
+        {formatEntryTime(entry.at)}
+      </span>
+      {entry.held && <StatusBadge domain="campaign" status="needs_review" className="mt-1" />}
+    </Link>
+  );
 }
 
-/** Mobile day panel row: full-width 44px target, same data as CalendarEntry. */
-function MobileDayEntry({
-  campaign,
-  onNavigate,
-}: {
-  campaign: Campaign;
-  onNavigate: (id: string) => void;
-}) {
-  const publishedPlatforms = campaign.published_platforms ?? [];
-  const title = entryTitle(campaign);
-  const isPublished = campaign.status === "published";
-  const timeLabel =
-    campaign.status === "approved" && campaign.scheduled_at
-      ? new Intl.DateTimeFormat("en-US", {
-          hour: "numeric",
-          minute: "2-digit",
-        }).format(asUtcDate(campaign.scheduled_at))
-      : null;
-
+/** Mobile day panel row: full-width 44px target, same data as the desktop slip. */
+function MobileDayEntry({ entry }: { entry: CalendarEntry }) {
   return (
     <li>
-      <button
-        type="button"
-        onClick={() => onNavigate(campaign.id)}
-        aria-label={`${shortLabel(title)}: ${isPublished ? "Published" : `Scheduled ${timeLabel ?? ""}`.trim()}`}
-        className={clsx(
-          "w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 text-left",
-          "border-b border-border font-body text-sm text-ink",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset"
+      <Link
+        href={`/campaigns/${entry.campaign.id}`}
+        draggable={false}
+        aria-label={entryAccessibleName(entry)}
+        className={cn(
+          "flex min-h-11 w-full items-center gap-3 border-b border-border px-3 py-2 text-left font-body",
+          entry.held ? "bg-paper text-graphite" : "text-ink"
         )}
       >
-        <span className="min-w-0 truncate">{title}</span>
-        <span className="shrink-0 flex items-center gap-1.5 text-xs font-mono text-graphite">
-          {isPublished ? (
-            <>
-              {publishedPlatforms.map((p) => (
-                <PlatformIcon key={p} platform={p} className="size-3.5 shrink-0" />
-              ))}
-              <span className="uppercase tracking-wider text-success">Published</span>
-            </>
-          ) : (
-            timeLabel && (
-              <>
-                <Clock className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{timeLabel}</span>
-              </>
-            )
-          )}
+        <EntryMark entry={entry} className="size-4" />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-sm font-medium">{entry.title}</span>
+          <span className="flex items-center gap-1 text-xs text-graphite">
+            <KindMark entry={entry} className="size-3" />
+            {entry.label}, {entry.kind} {formatEntryTime(entry.at)}
+          </span>
         </span>
-      </button>
+        {entry.held && <StatusBadge domain="campaign" status="needs_review" className="shrink-0" />}
+      </Link>
     </li>
   );
 }
 
 // ---------------------------------------------------------------------------
-// ContentCalendar main component
+// ContentCalendar
 // ---------------------------------------------------------------------------
 
 export function ContentCalendar() {
   const router = useRouter();
-  const activeClientId = useClientStore((s) => s.activeClientId);
+  const pathname = usePathname();
   const searchParams = useSearchParams();
-  const monthParam = searchParams.get("month"); // "YYYY-MM" or null
+  const activeClientId = useClientStore((s) => s.activeClientId);
+  const isMobile = useIsMobile();
 
   const now = new Date();
-  const parsedYear  = monthParam ? parseInt(monthParam.slice(0, 4), 10) : NaN;
-  const parsedMonth = monthParam ? parseInt(monthParam.slice(5, 7), 10) - 1 : NaN;
-  const initialYear  = !isNaN(parsedYear)  ? parsedYear  : now.getFullYear();
-  const initialMonth = !isNaN(parsedMonth) ? parsedMonth : now.getMonth();
+  const { year: viewYear, month: viewMonth } = parseMonthParam(searchParams.get("month"), now);
+  const platform = parsePlatformParam(searchParams.get("platform"));
 
-  const [viewYear, setViewYear] = useState(initialYear);
-  const [viewMonth, setViewMonth] = useState(initialMonth);
+  const {
+    data: monthData,
+    isLoading,
+    isError,
+    refetch,
+  } = useCalendarCampaigns(activeClientId, viewYear, viewMonth);
+  const review = useReviewCampaigns(activeClientId);
+  const { data: connections } = usePlatformConnections(activeClientId);
 
-  const { data: campaigns, isLoading, isError } = useCalendarCampaigns(activeClientId);
-  const isMobile = useIsMobile();
   const baseId = useId();
   const dayPanelId = `${baseId}-day-panel`;
   const dayPanelTitleId = `${baseId}-day-title`;
   const stripRef = useRef<HTMLDivElement>(null);
 
-  function prevMonth() {
-    if (viewMonth === 0) {
-      setViewMonth(11);
-      setViewYear((y) => y - 1);
-    } else {
-      setViewMonth((m) => m - 1);
+  /** Month and platform live in the URL; anything else there is kept. */
+  function updateUrl(next: { month?: string; platform?: string | null }) {
+    const params = new URLSearchParams(searchParams.toString());
+    if (next.month) params.set("month", next.month);
+    if (next.platform !== undefined) {
+      if (next.platform) params.set("platform", next.platform);
+      else params.delete("platform");
     }
+    const qs = params.toString();
+    router.replace(`${pathname ?? "/calendar"}${qs ? `?${qs}` : ""}`, { scroll: false });
   }
 
-  function nextMonth() {
-    if (viewMonth === 11) {
-      setViewMonth(0);
-      setViewYear((y) => y + 1);
-    } else {
-      setViewMonth((m) => m + 1);
-    }
+  function goToMonth(offset: number) {
+    const target = new Date(viewYear, viewMonth + offset, 1);
+    updateUrl({ month: monthParam(target.getFullYear(), target.getMonth()) });
   }
 
-  const monthLabel = new Intl.DateTimeFormat("en-US", {
-    month: "long",
-    year: "numeric",
-  }).format(new Date(viewYear, viewMonth, 1));
+  const monthLabel = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" }).format(
+    new Date(viewYear, viewMonth, 1)
+  );
 
   const grid = buildMonthGrid(viewYear, viewMonth);
-  const todayKey = toDateKey(now);
   const weeks = chunkArray(grid, 7);
+  const todayKey = toDateKey(now);
+  const monthPrefix = `${monthParam(viewYear, viewMonth)}-`;
+
+  // Entries outside the viewed month (a Campaign with posts in two months) are dropped.
+  const inMonth = (e: CalendarEntry) => toDateKey(e.at).startsWith(monthPrefix);
+  const campaigns = monthData?.items ?? [];
+  const entries = buildCalendarEntries(campaigns, platform, now).filter(inMonth);
+  const entriesByDay = groupEntriesByDay(entries);
+  const hasEntries = entries.length > 0;
+  // Empty only because of the platform filter: say so and offer to clear it.
+  const emptyByFilter =
+    !hasEntries && !!platform && buildCalendarEntries(campaigns, null, now).some(inMonth);
+  const truncated = !!monthData?.truncated || !!review.data?.truncated;
+
+  // Desktop day cells show MAX_PER_CELL entries; "{n} more" expands that day in place.
+  const [expandedDays, setExpandedDays] = useState<ReadonlySet<string>>(() => new Set());
+  function toggleDay(key: string) {
+    setExpandedDays((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  // Platform filter: All plus every connected platform a post can go to. A
+  // platform from the URL stays listed while connections load.
+  const connected = new Set(
+    (connections?.items ?? []).filter((c) => c.connected).map((c) => c.platform as string)
+  );
+  if (platform) connected.add(platform);
+  const platformOptions: ChoiceOption<string>[] = [
+    { value: ALL, label: "All" },
+    ...CALENDAR_PLATFORMS.filter((p) => connected.has(p)).map((p) => ({
+      value: p,
+      label: platformName(p),
+      icon: <PlatformIcon platform={p} className="size-3.5" />,
+    })),
+  ];
 
   // Mobile day strip selection. Defaults to today when it is in the viewed
   // month, else day 1; a month change resets it during render.
-  const viewKey = `${viewYear}-${viewMonth}`;
-  const defaultSelectedKey = todayKey.startsWith(
-    `${viewYear}-${String(viewMonth + 1).padStart(2, "0")}-`
-  )
-    ? todayKey
-    : toDateKey(new Date(viewYear, viewMonth, 1));
+  const viewKey = monthPrefix;
+  const defaultSelectedKey = todayKey.startsWith(monthPrefix) ? todayKey : `${monthPrefix}01`;
   const [selection, setSelection] = useState({ viewKey, key: defaultSelectedKey });
   if (selection.viewKey !== viewKey) {
     setSelection({ viewKey, key: defaultSelectedKey });
@@ -256,6 +260,7 @@ export function ContentCalendar() {
     month: "long",
     day: "numeric",
   });
+  const selectedEntries = entriesByDay.get(selectedKey) ?? [];
 
   const showStrip = isMobile && !isLoading && !isError;
 
@@ -269,245 +274,240 @@ export function ContentCalendar() {
     strip.scrollLeft += btn.getBoundingClientRect().left - strip.getBoundingClientRect().left;
   }, [showStrip, selectedKey]);
 
-  const campaignsByDate = useMemo(() => {
-    const map = new Map<string, Campaign[]>();
-    for (const c of campaigns ?? []) {
-      const key = campaignCalendarDateKey(c);
-      if (!key) continue;
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(c);
-    }
-    return map;
-  }, [campaigns]);
-
-  // True only when campaigns are loaded and at least one falls in the viewed month.
-  const hasVisibleCampaigns = useMemo(() => {
-    for (const date of grid) {
-      if (!date) continue;
-      if (campaignsByDate.has(toDateKey(date))) return true;
-    }
-    return false;
-  }, [grid, campaignsByDate]);
-
-  function navigate(id: string) {
-    router.push(`/campaigns/${id}`);
-  }
-
-  const selectedCampaigns = campaignsByDate.get(selectedKey) ?? [];
+  const navButton =
+    "inline-flex items-center justify-center border border-border p-2 text-ink hover:border-ink motion-safe:transition-colors max-md:min-h-11 max-md:min-w-11";
 
   return (
-    <div className="select-none">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <h2 className="font-display text-2xl font-bold text-ink tracking-tight">
-          {monthLabel}
-        </h2>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={prevMonth}
-            aria-label="Previous month"
-            className="p-2 border border-border hover:border-ink hover:bg-ink hover:text-paper transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px] max-md:min-w-[44px]"
-          >
-            <ChevronLeft className="size-4" aria-hidden="true" />
-          </button>
-          <button
-            onClick={nextMonth}
-            aria-label="Next month"
-            className="p-2 border border-border hover:border-ink hover:bg-ink hover:text-paper transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px] max-md:min-w-[44px]"
-          >
-            <ChevronRight className="size-4" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      {/* Calendar grid, skeleton, or error */}
-      {isLoading ? (
-        <div className="space-y-2 mt-4">
-          <Skeleton className="h-[400px] w-full" />
-        </div>
-      ) : isError ? (
-        <p className="mt-6 text-sm text-graphite font-body text-center">
-          Failed to load campaigns. Please refresh to try again.
-        </p>
-      ) : isMobile ? (
-        <div>
-          <div
-            ref={stripRef}
-            role="group"
-            aria-label={`Days in ${monthLabel}`}
-            className="flex overflow-x-auto snap-x snap-mandatory overscroll-x-contain border-t border-l border-border"
-          >
-            {grid.map((date) => {
-              if (!date) return null;
-              const key = toDateKey(date);
-              const count = campaignsByDate.get(key)?.length ?? 0;
-              const isSelected = key === selectedKey;
-              const isToday = key === todayKey;
-              const fullDate = date.toLocaleDateString("en-US", {
-                weekday: "long",
-                month: "long",
-                day: "numeric",
-                year: "numeric",
-              });
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  data-day-key={key}
-                  onClick={() => setSelection({ viewKey, key })}
-                  aria-pressed={isSelected}
-                  aria-controls={dayPanelId}
-                  aria-label={`${fullDate}, ${count === 0 ? "no campaigns" : `${count} campaign${count > 1 ? "s" : ""}`}`}
-                  className={clsx(
-                    "shrink-0 min-w-[56px] min-h-[64px] snap-start flex flex-col items-center justify-center gap-0.5 px-1 py-2",
-                    "border-b border-r border-border transition-colors motion-reduce:transition-none",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset",
-                    isSelected
-                      ? "bg-ink text-paper"
-                      : isToday
-                        ? "bg-highlighter/30 text-ink"
-                        : "bg-paper text-ink"
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={clsx(
-                      "text-[10px] font-mono uppercase tracking-wider",
-                      isSelected ? "text-paper" : "text-graphite"
-                    )}
-                  >
-                    {date.toLocaleDateString("en-US", { weekday: "short" })}
-                  </span>
-                  <span aria-hidden="true" className="text-base font-mono font-bold leading-none">
-                    {date.getDate()}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className={clsx(
-                      "text-[10px] font-mono",
-                      isSelected ? "text-paper" : count > 0 ? "text-ink" : "text-graphite"
-                    )}
-                  >
-                    {count > 0 ? count : ""}
-                  </span>
-                </button>
-              );
-            })}
+    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start lg:gap-8">
+      <div className="min-w-0">
+        {/* Month and navigation */}
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <h2 className="font-display text-2xl font-bold tracking-tight text-ink">{monthLabel}</h2>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => goToMonth(-1)} aria-label="Previous month" className={navButton}>
+              <ChevronLeft className="size-4" aria-hidden="true" />
+            </button>
+            <button type="button" onClick={() => goToMonth(1)} aria-label="Next month" className={navButton}>
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </button>
           </div>
+        </div>
 
-          <section
-            id={dayPanelId}
-            aria-labelledby={dayPanelTitleId}
-            className="mt-4 border-t border-ink"
-          >
-            <h3
-              id={dayPanelTitleId}
-              aria-live="polite"
-              className="font-mono text-xs uppercase tracking-wider text-graphite py-3"
+        {platformOptions.length > 1 && (
+          <ChoiceGroup
+            label="Platform"
+            layout="segmented"
+            options={platformOptions}
+            value={platform ?? ALL}
+            onChange={(value) => updateUrl({ platform: value === ALL ? null : value })}
+            className="mb-4"
+          />
+        )}
+
+        {truncated && (
+          <InlineAlert tone="info" className="mb-4">
+            Some posts could not be shown. Narrow the month or filter.
+          </InlineAlert>
+        )}
+
+        {isLoading ? (
+          <SkeletonGroup label="Calendar">
+            <Skeleton className="h-[400px] w-full" />
+          </SkeletonGroup>
+        ) : isError ? (
+          <InlineAlert tone="danger" action={{ children: "Try again", onClick: () => void refetch() }}>
+            The calendar did not load.
+          </InlineAlert>
+        ) : isMobile ? (
+          <div>
+            <div
+              ref={stripRef}
+              role="group"
+              aria-label={`Days in ${monthLabel}`}
+              className="flex overflow-x-auto snap-x snap-mandatory overscroll-x-contain border-t border-l border-border"
             >
-              {selectedLabel}
-            </h3>
-            {selectedCampaigns.length === 0 ? (
-              <EmptyState variant="inline" title="Nothing scheduled on this day." className="pb-2" />
-            ) : (
-              <ul className="border-t border-border">
-                {selectedCampaigns.map((c) => (
-                  <MobileDayEntry key={c.id} campaign={c} onNavigate={navigate} />
-                ))}
-              </ul>
-            )}
-          </section>
-        </div>
-      ) : (
-        /*
-         * Single role="grid" container owns both the header row and all week
-         * rows, satisfying the ARIA grid ownership requirement (row must be
-         * a descendant of grid).
-         */
-        <div
-          role="grid"
-          aria-label={`Content calendar for ${monthLabel}`}
-          className="border-t border-l border-border"
-        >
-          {/* Day-of-week header — inside the grid for correct ARIA ownership */}
-          <div role="row" className="grid grid-cols-7">
-            {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
-              <div
-                key={d}
-                role="columnheader"
-                className="border-b border-r border-border px-2 py-1.5 text-[10px] font-mono uppercase tracking-wider text-graphite text-center"
-              >
-                <abbr title={DOW_LABELS[d]}>{d}</abbr>
-              </div>
-            ))}
-          </div>
-
-          {/* One role="row" per week — required by ARIA grid pattern */}
-          {weeks.map((week, wi) => (
-            <div key={wi} role="row" className="grid grid-cols-7">
-              {week.map((date, di) => {
-                if (!date) {
-                  return (
-                    <div
-                      key={`empty-${wi}-${di}`}
-                      role="gridcell"
-                      className="border-b border-r border-border min-h-[80px] bg-border/20"
-                    />
-                  );
-                }
+              {grid.map((date) => {
+                if (!date) return null;
                 const key = toDateKey(date);
-                const dayCampaigns = campaignsByDate.get(key) ?? [];
-                const count = dayCampaigns.length;
+                const count = entriesByDay.get(key)?.length ?? 0;
+                const isSelected = key === selectedKey;
                 const isToday = key === todayKey;
-                const ariaLabel = `${date.toLocaleDateString("en-US", {
-                  month: "long",
-                  day: "numeric",
-                  year: "numeric",
-                })}, ${count === 0 ? "no campaigns" : `${count} campaign${count > 1 ? "s" : ""}`}`;
-
                 return (
-                  <div
+                  <button
                     key={key}
-                    role="gridcell"
-                    aria-label={ariaLabel}
-                    className={clsx(
-                      "border-b border-r border-border min-h-[80px] p-1.5 flex flex-col gap-1",
-                      isToday && "bg-highlighter/30"
+                    type="button"
+                    data-day-key={key}
+                    onClick={() => setSelection({ viewKey, key })}
+                    aria-pressed={isSelected}
+                    aria-controls={dayPanelId}
+                    aria-label={dayStripLabel(date, count)}
+                    className={cn(
+                      "shrink-0 min-w-[56px] min-h-[64px] snap-start flex flex-col items-center justify-center gap-0.5 px-1 py-2",
+                      "border-b border-r border-border font-body motion-safe:transition-colors",
+                      isSelected ? "bg-ink text-paper" : isToday ? "bg-highlighter/30 text-ink" : "bg-paper text-ink"
                     )}
                   >
-                    <span
-                      className={clsx(
-                        "text-xs font-mono self-start px-1",
-                        isToday ? "bg-ink text-paper font-bold" : "text-graphite"
-                      )}
-                    >
+                    <span aria-hidden="true" className={cn("text-xs", isSelected ? "text-paper" : "text-graphite")}>
+                      {date.toLocaleDateString("en-US", { weekday: "short" })}
+                    </span>
+                    <span aria-hidden="true" className="text-base font-bold leading-none tabular-nums">
                       {date.getDate()}
                     </span>
-                    {dayCampaigns.map((c) => (
-                      <CalendarEntry
-                        key={c.id}
-                        campaign={c}
-                        onNavigate={navigate}
-                      />
-                    ))}
-                  </div>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "text-xs tabular-nums",
+                        isSelected ? "text-paper" : count > 0 ? "text-ink" : "text-graphite"
+                      )}
+                    >
+                      {count > 0 ? count : ""}
+                    </span>
+                  </button>
                 );
               })}
             </div>
-          ))}
-        </div>
-      )}
 
-      {/* Empty state: only when loaded and no campaigns fall in this month */}
-      {!isLoading && !isError && !hasVisibleCampaigns && (
-        <EmptyState
-          className="mt-6"
-          headingLevel={3}
-          title="Nothing scheduled this month."
-          body="Approve and schedule a Campaign to see it here."
-          action={{ href: "/campaigns", children: "Go to Content" }}
+            <section id={dayPanelId} aria-labelledby={dayPanelTitleId} className="mt-4 border-t border-ink">
+              <h3 id={dayPanelTitleId} aria-live="polite" className="py-3 font-body text-sm font-semibold text-ink">
+                {selectedLabel}
+              </h3>
+              {selectedEntries.length === 0 ? (
+                <EmptyState variant="inline" title="Nothing scheduled on this day." className="pb-2" />
+              ) : (
+                <ul className="border-t border-border">
+                  {selectedEntries.map((entry) => (
+                    <MobileDayEntry key={entry.id} entry={entry} />
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        ) : (
+          /*
+           * Single role="grid" container owns both the header row and all week
+           * rows, satisfying the ARIA grid ownership requirement.
+           */
+          <div role="grid" aria-label={`Content calendar for ${monthLabel}`} className="border-t border-l border-border">
+            <div role="row" className="grid grid-cols-7">
+              {DAYS_OF_WEEK.map((d) => (
+                <div
+                  key={d.short}
+                  role="columnheader"
+                  className="border-b border-r border-border px-2 py-1.5 text-center font-body text-label text-graphite"
+                >
+                  <abbr title={d.long} className="no-underline">
+                    {d.short}
+                  </abbr>
+                </div>
+              ))}
+            </div>
+
+            {weeks.map((week, wi) => (
+              <div key={wi} role="row" className="grid grid-cols-7">
+                {week.map((date, di) => {
+                  if (!date) {
+                    return (
+                      <div
+                        key={`empty-${wi}-${di}`}
+                        role="gridcell"
+                        className="min-h-[88px] border-b border-r border-border bg-paper-deep"
+                      />
+                    );
+                  }
+                  const key = toDateKey(date);
+                  const dayEntries = entriesByDay.get(key) ?? [];
+                  const isToday = key === todayKey;
+                  const expanded = expandedDays.has(key);
+                  const hiddenCount = dayEntries.length - MAX_PER_CELL;
+                  const shown = expanded || hiddenCount <= 0 ? dayEntries : dayEntries.slice(0, MAX_PER_CELL);
+                  const dateText = dayCellLabel(date, dayEntries.length).replace(/, (no posts|\d+ posts?)$/, "");
+                  return (
+                    <div
+                      key={key}
+                      role="gridcell"
+                      aria-label={dayCellLabel(date, dayEntries.length)}
+                      className={cn(
+                        "flex min-h-[88px] min-w-0 flex-col gap-1 border-b border-r border-border p-1.5",
+                        isToday ? "bg-highlighter/30" : "bg-white"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "self-start px-1 font-body text-xs tabular-nums",
+                          isToday ? "bg-ink font-bold text-paper" : "text-graphite"
+                        )}
+                      >
+                        {date.getDate()}
+                      </span>
+                      {shown.map((entry) => (
+                        <CalendarEntryLink key={entry.id} entry={entry} />
+                      ))}
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleDay(key)}
+                          aria-expanded={expanded}
+                          aria-label={
+                            expanded
+                              ? `Show fewer posts on ${dateText}`
+                              : `${hiddenCount} more ${hiddenCount === 1 ? "post" : "posts"} on ${dateText}`
+                          }
+                          className="self-start px-1 py-0.5 font-body text-xs font-medium text-ink underline underline-offset-2 hover:text-graphite"
+                        >
+                          {expanded ? "Show fewer" : `${hiddenCount} more`}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!isLoading && !isError && hasEntries && (
+          <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 font-body text-xs text-graphite">
+            <span className="inline-flex items-center gap-1">
+              <CircleCheck className="size-3 text-success" aria-hidden="true" />
+              Published
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Clock className="size-3" aria-hidden="true" />
+              Scheduled
+            </span>
+          </p>
+        )}
+
+        {/* Empty month: only when loaded and no post falls in this month */}
+        {!isLoading && !isError && emptyByFilter && platform && (
+          <EmptyState
+            className="mt-6"
+            headingLevel={3}
+            title={`No ${platformName(platform)} posts this month.`}
+            action={{ children: "Show all platforms", onClick: () => updateUrl({ platform: null }) }}
+          />
+        )}
+        {!isLoading && !isError && !hasEntries && !emptyByFilter && (
+          <EmptyState
+            className="mt-6"
+            headingLevel={3}
+            title="Nothing scheduled this month."
+            body="Approve and schedule a Campaign to see it here."
+            action={{ href: "/campaigns", children: "Go to Content" }}
+          />
+        )}
+      </div>
+
+      <div className="mt-10 lg:mt-0">
+        <ReviewList
+          campaigns={review.data?.items}
+          isLoading={review.isLoading}
+          isError={review.isError}
+          platform={platform}
+          onRetry={() => void review.refetch()}
+          now={now}
         />
-      )}
+      </div>
     </div>
   );
 }

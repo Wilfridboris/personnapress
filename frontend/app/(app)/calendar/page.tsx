@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export default function CalendarPage() {
   return (
     <>
-      <PageHeader title="Calendar" subtitle="Your publishing cadence at a glance." />
+      <PageHeader title="Calendar" subtitle="Every post on the day it went out or is set to go out." />
       <Suspense
         fallback={
           <SkeletonGroup label="Calendar">

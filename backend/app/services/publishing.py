@@ -6129,6 +6129,53 @@ async def _publish_github(campaign, cred: dict, db: AsyncSession) -> dict:
     return {"status": "success", "commit_sha": commit_sha}
 
 
+#: Blog platforms whose live post URL is kept on the publish job (Story 34-25).
+#: Webflow returns an item id, not a URL, so it has no link to keep.
+BLOG_LINK_PLATFORMS = ("wordpress", "wordpress-com")
+
+#: The key under ``jobs.result`` that holds ``{platform: live URL}``.
+BLOG_LINKS_RESULT_KEY = "permalinks"
+
+
+async def _remember_blog_link(db: AsyncSession, platform: str, link) -> None:
+    """Keep a blog post's live URL on the running publish job. Never raises.
+
+    WordPress and WordPress.com return the post URL. The Blog list reads the
+    newest link of the article's Campaign as ``live_url``. The job is the one
+    the worker registered with ``publish_job_context``; outside a run nothing
+    is stored. The post is already live, so the link is committed at once: a
+    later rollback in the same run (another platform failing) cannot lose it.
+    """
+    if platform not in BLOG_LINK_PLATFORMS or not isinstance(link, str):
+        return
+    if not link.startswith(("https://", "http://")):
+        return
+    job_id = vp.current_publish_job_id()
+    if not job_id:
+        return
+    try:
+        from app.db.repositories.jobs import get_job
+        from app.db.repositories.models import Job
+
+        job = await get_job(db, UUID(str(job_id)))
+        if not isinstance(job, Job):
+            return
+        result = dict(job.result or {})
+        links = result.get(BLOG_LINKS_RESULT_KEY)
+        links = dict(links) if isinstance(links, dict) else {}
+        links[platform] = link
+        result[BLOG_LINKS_RESULT_KEY] = links
+        job.result = result
+        db.add(job)
+        await db.commit()
+    except Exception:
+        logger.warning("could not keep the blog link platform=%s job=%s", platform, job_id, exc_info=True)
+        try:
+            await db.rollback()
+        except Exception:  # pragma: no cover - best effort
+            logger.warning("rollback after the blog link failed job=%s", job_id, exc_info=True)
+
+
 async def dispatch_publish_for_platform(
     db: AsyncSession,
     campaign_id: UUID,
@@ -6158,9 +6205,9 @@ async def dispatch_publish_for_platform(
         creds_json = decrypt_credential(connection.encrypted_credentials)
         creds = json.loads(creds_json)
         if platform == "wordpress":
-            await wordpress_integration.publish_post(creds, campaign)
+            await _remember_blog_link(db, platform, await wordpress_integration.publish_post(creds, campaign))
         elif platform == "wordpress-com":
-            await wordpress_com_integration.publish_post(creds, campaign)
+            await _remember_blog_link(db, platform, await wordpress_com_integration.publish_post(creds, campaign))
         elif platform == "webflow":
             await webflow_integration.publish_post(creds, campaign)
         elif platform == "x":
@@ -6531,10 +6578,10 @@ async def dispatch_publish(
             creds = json.loads(creds_json)
 
             if platform == "wordpress":
-                await wordpress_integration.publish_post(creds, campaign)
+                await _remember_blog_link(db, platform, await wordpress_integration.publish_post(creds, campaign))
 
             elif platform == "wordpress-com":
-                await wordpress_com_integration.publish_post(creds, campaign)
+                await _remember_blog_link(db, platform, await wordpress_com_integration.publish_post(creds, campaign))
 
             elif platform == "webflow":
                 await webflow_integration.publish_post(creds, campaign)

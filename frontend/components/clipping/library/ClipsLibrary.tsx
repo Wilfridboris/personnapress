@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clapperboard, FileVideo, Trash2 } from "lucide-react";
+import { Clapperboard, Trash2 } from "lucide-react";
 import { APIError, clientsApi } from "@/lib/api";
 import { recordingsApi as defaultRecordingsApi, type RecordingsApi, type SourceRecording } from "@/lib/clipping/recordingsApi";
 import type { ClippingUsageApi } from "@/lib/clipping/usageApi";
@@ -13,27 +13,27 @@ import {
   clipCountsLine,
   formatCreatedDate,
   formatRecordingDuration,
+  moreCampaignsText,
+  recordingCampaignLinks,
   recordingStatusText,
 } from "@/lib/clipping/library";
+import { recordingDisplayStatus } from "@/lib/status";
 import { clearSessionFile, setSessionFile } from "@/lib/clipping/sessionFiles";
-import { clipsRecordingHref } from "@/lib/routes";
+import { campaignHref, clipsRecordingHref } from "@/lib/routes";
 import { subscribeNavigation, takeNavigationFocus } from "@/lib/navigation-focus";
 import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
 import { ClippingUsage } from "../ClippingUsage";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { MediaThumb } from "@/components/ui/MediaThumb";
+import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import { OpenRecording, type CreateMediaRunner } from "../OpenRecording";
 
 export const recordingsQueryKey = (clientId: string) => ["clip-recordings", clientId] as const;
-
-const BUTTON =
-  "inline-flex min-h-11 items-center justify-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
-const TONE: Record<string, string> = {
-  neutral: "border-ink text-ink",
-  working: "border-ink bg-highlighter text-ink",
-  done: "border-ink bg-ink text-white",
-  problem: "border-danger text-danger",
-};
 
 export interface ClipsLibraryProps {
   clientId: string;
@@ -274,16 +274,18 @@ export function ClipsLibrary({
         </p>
         <div className="mt-4">
           {query.isPending ? (
-            <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
-              Loading recordings.
-            </p>
+            <SkeletonGroup label="Clips" message="Loading recordings." className="border-t border-border">
+              <SkeletonRow className="px-0" />
+              <SkeletonRow className="px-0" />
+              <SkeletonRow className="px-0" />
+            </SkeletonGroup>
           ) : query.isError && !query.data ? (
-            <div role="alert" className="border-[1.5px] border-ink bg-white p-4">
-              <p className="text-sm text-ink">The recordings could not be loaded. Check your connection and try again.</p>
-              <button type="button" className={`${BUTTON} mt-3 bg-white hover:bg-highlighter`} onClick={() => void query.refetch()}>
-                Try again
-              </button>
-            </div>
+            <InlineAlert
+              tone="danger"
+              action={{ type: "button", onClick: () => void query.refetch(), children: "Try again" }}
+            >
+              The recordings could not be loaded. Check your connection and try again.
+            </InlineAlert>
           ) : recordings.length === 0 ? (
             <EmptyState
               icon={Clapperboard}
@@ -295,11 +297,11 @@ export function ClipsLibrary({
           ) : (
             <>
             {query.isError && (
-              <p role="status" className="mb-4 border-[1.5px] border-ink bg-highlighter px-3 py-2 text-sm text-ink">
+              <InlineAlert tone="act" live className="mb-4">
                 The list could not be refreshed. It may be out of date.
-              </p>
+              </InlineAlert>
             )}
-            <ul className="grid min-w-0 gap-4" aria-busy={query.isFetching || undefined}>
+            <ul className="grid min-w-0 gap-3" aria-busy={query.isFetching || undefined}>
               {recordings.map((recording) => (
                 <RecordingRow
                   key={recording.id}
@@ -343,9 +345,11 @@ function RecordingRow({
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const deleteButtonRef = useRef<HTMLButtonElement>(null);
-  const keepButtonRef = useRef<HTMLButtonElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const keepButtonRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
   const status = recordingStatusText(recording);
+  const badge = recordingDisplayStatus(recording.status);
+  const { links: campaignLinks, more: moreCampaigns } = recordingCampaignLinks(recording);
   const href = clipsRecordingHref(clientId, recording.id);
   const created = formatCreatedDate(recording.created_at);
 
@@ -377,56 +381,75 @@ function RecordingRow({
   };
 
   return (
-    <li
-      aria-labelledby={titleId}
-      className="min-w-0 border-[1.5px] border-ink bg-white p-4 shadow-[4px_4px_0px_#111111] sm:p-5"
-    >
+    <Card as="li" padding="md" aria-labelledby={titleId} className="min-w-0 sm:p-5">
       <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-start gap-3">
-            <FileVideo className="mt-0.5 size-5 shrink-0 text-ink" aria-hidden="true" />
+        <div className="flex min-w-0 flex-1 items-start gap-4">
+          {/* Hidden: the title names the recording and the meta line gives its length. */}
+          <div aria-hidden="true" className="shrink-0">
+            <MediaThumb
+              kind="video"
+              size="sm"
+              index={1}
+              total={1}
+              durationSeconds={recording.duration_seconds}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
             <h3 id={titleId} className="min-w-0 break-words text-base font-semibold text-ink [overflow-wrap:anywhere]">
               {href ? (
-                <Link
-                  href={href}
-                  className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
-                >
+                <Link href={href} className="underline-offset-4 hover:underline">
                   {recording.file_name}
                 </Link>
               ) : (
                 recording.file_name
               )}
             </h3>
+            <p className="mt-1 text-xs text-graphite">
+              {formatRecordingDuration(recording.duration_seconds)}
+              {created ? ` · Added ${created}` : ""}
+            </p>
+            <p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+              <StatusBadge domain="recording" status={badge.key} />
+              <span className="text-graphite">{clipCountsLine(recording.clip_counts)}</span>
+            </p>
+            {status.detail && <p className="mt-2 text-sm text-graphite text-pretty">{status.detail}</p>}
+            {campaignLinks.length > 0 && (
+              <ul className="mt-2 flex flex-col gap-1 text-sm" aria-label="Campaigns using its clips">
+                {campaignLinks.map((campaign, i) => (
+                  <li key={campaign.id} className="min-w-0 break-words [overflow-wrap:anywhere]">
+                    <Link
+                      href={campaignHref(campaign.id)}
+                      className="inline-flex min-h-11 items-center font-medium text-ink underline underline-offset-4 hover:text-graphite md:min-h-0"
+                    >
+                      In a Campaign: {campaign.title}
+                    </Link>
+                    {moreCampaigns > 0 && i === campaignLinks.length - 1 && (
+                      <span className="text-graphite"> {moreCampaignsText(moreCampaigns)}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          <p className="mt-1 font-mono text-xs text-graphite">
-            {formatRecordingDuration(recording.duration_seconds)}
-            {created ? ` · Added ${created}` : ""}
-          </p>
-          <p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-            <span className={`inline-flex items-center border-[1.5px] px-2 py-0.5 font-mono text-xs ${TONE[status.tone]}`}>
-              {status.label}
-            </span>
-            <span className="text-graphite">{clipCountsLine(recording.clip_counts)}</span>
-          </p>
-          {status.detail && <p className="mt-2 text-sm text-graphite text-pretty">{status.detail}</p>}
         </div>
         {!confirming && (
           <div className="flex shrink-0 flex-wrap gap-2">
             {href && (
-              <Link href={href} className={`${BUTTON} bg-ink text-white hover:bg-graphite`} aria-describedby={titleId}>
+              <Button href={href} size="sm" aria-describedby={titleId}>
                 Open
-              </Link>
+              </Button>
             )}
-            <button
+            <Button
               ref={deleteButtonRef}
               type="button"
-              className={`${BUTTON} bg-white hover:bg-highlighter`}
+              variant="secondary"
+              size="sm"
+              iconStart={Trash2}
               onClick={startConfirm}
               aria-describedby={titleId}
             >
-              <Trash2 className="size-4" aria-hidden="true" />
               Delete
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -434,7 +457,7 @@ function RecordingRow({
         <div
           role="group"
           aria-labelledby={confirmId}
-          className="mt-4 border-t-[1.5px] border-ink pt-4"
+          className="mt-4 border-t border-border pt-4"
           onKeyDown={(e) => {
             if (e.key === "Escape" && !deleting) {
               e.stopPropagation();
@@ -447,23 +470,26 @@ function RecordingRow({
             clips keep their video. This cannot be undone.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <button
+            <Button
               type="button"
-              className={`${BUTTON} border-danger bg-danger text-white hover:opacity-85`}
+              variant="danger"
+              size="sm"
               onClick={() => void confirmDelete()}
-              disabled={deleting}
+              loading={deleting}
+              loadingLabel="Deleting"
             >
-              {deleting ? "Deleting" : "Delete recording"}
-            </button>
-            <button
+              Delete recording
+            </Button>
+            <Button
               ref={keepButtonRef}
               type="button"
-              className={`${BUTTON} bg-white hover:bg-highlighter`}
+              variant="secondary"
+              size="sm"
               onClick={cancel}
               disabled={deleting}
             >
               Keep it
-            </button>
+            </Button>
           </div>
           {error && (
             <p role="alert" className="mt-2 text-sm text-danger">
@@ -472,6 +498,6 @@ function RecordingRow({
           )}
         </div>
       )}
-    </li>
+    </Card>
   );
 }

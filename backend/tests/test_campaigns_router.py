@@ -12,6 +12,15 @@ from app.schemas.campaign import CampaignCreate, CampaignPatch
 
 
 @pytest.fixture(autouse=True)
+def _no_list_details():
+    """GET /campaigns row details have their own tests (test_campaign_list.py)."""
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+
+    with _patch("app.routers.campaigns.campaign_list.load_list_details", _AsyncMock(return_value={})):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _trial_gate_open():
     """The routes now call check_trial_not_expired before the code under test.
 
@@ -1803,7 +1812,8 @@ def _list_campaigns_db(campaigns, client_rows, gen_rows, total=None):
     """Build a db mock replaying list_campaigns' execute() call sequence.
 
     Order: count → campaigns list → client-name rows → generation-job rows.
-    (get_published_platforms_for_campaigns is patched separately, not via execute.)
+    (get_published_platforms_for_campaigns and the list details are patched
+    separately, not via execute.)
     """
     count_res = MagicMock()
     count_res.scalar_one.return_value = total if total is not None else len(campaigns)

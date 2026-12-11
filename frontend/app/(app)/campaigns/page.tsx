@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
 import { CampaignList } from "@/components/campaigns/CampaignList";
 
 export const metadata: Metadata = {
@@ -13,8 +14,17 @@ export const metadata: Metadata = {
 export default function CampaignsPage() {
   return (
     <>
-      <PageHeader title="Content" subtitle="Every Campaign in one place." />
-      <Suspense fallback={null}>
+      <PageHeader title="Content" subtitle="Every Campaign for this client, where it went and when." />
+      {/* The list reads its filters from the URL; until then, the same rows as loading.tsx. */}
+      <Suspense
+        fallback={
+          <SkeletonGroup label="Content" className="border-t border-border">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <SkeletonRow key={i} />
+            ))}
+          </SkeletonGroup>
+        }
+      >
         <CampaignList basePath="/campaigns" />
       </Suspense>
     </>

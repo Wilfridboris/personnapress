@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, fireEvent, within, act } from "@testing-library/react";
+import type { CampaignListItem, CampaignListPost } from "@/lib/types";
 
 // Pin system time to July 2026 so the calendar always initialises to that month.
 beforeAll(() => {
@@ -11,308 +11,530 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
-// Mock next/navigation
-const mockPush = vi.fn();
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mockPush }),
-  useSearchParams: () => new URLSearchParams(),
-}));
+// next/navigation: the search params live in a tiny store so router.replace
+// re-renders the calendar like a real URL change.
+const nav = vi.hoisted(() => {
+  let query = "";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => query,
+    set(next: string) {
+      query = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe(l: () => void) {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+});
+const mockReplace = vi.fn((url: string) => {
+  const i = url.indexOf("?");
+  nav.set(i >= 0 ? url.slice(i + 1) : "");
+});
+vi.mock("next/navigation", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useRouter: () => ({ push: vi.fn(), replace: mockReplace }),
+    usePathname: () => "/calendar",
+    useSearchParams: () => new URLSearchParams(useSyncExternalStore(nav.subscribe, nav.get, nav.get)),
+  };
+});
 
-// Mock zustand store
 vi.mock("@/lib/stores/useClientStore", () => ({
   useClientStore: (selector: (s: { activeClientId: string | null }) => unknown) =>
     selector({ activeClientId: "client-abc" }),
 }));
 
-// Mock hooks
 vi.mock("@/hooks/useCalendarCampaigns", () => ({
   useCalendarCampaigns: vi.fn(),
+  useReviewCampaigns: vi.fn(),
+}));
+vi.mock("@/hooks/usePlatformConnections", () => ({
+  usePlatformConnections: vi.fn(),
 }));
 
-// Mock PlatformIcon so rendered platform icons are queryable in assertions.
+// PlatformIcon as a queryable marker.
 vi.mock("@/components/ui/PlatformIcon", () => ({
   PlatformIcon: ({ platform }: { platform: string }) => (
     <span data-testid="platform-icon" data-platform={platform} />
   ),
 }));
 
-const { useCalendarCampaigns } = await import("@/hooks/useCalendarCampaigns");
+const { useCalendarCampaigns, useReviewCampaigns } = await import("@/hooks/useCalendarCampaigns");
+const { usePlatformConnections } = await import("@/hooks/usePlatformConnections");
 
 import { ContentCalendar } from "@/components/calendar/ContentCalendar";
 
-function makeCampaign(overrides: Record<string, unknown> = {}) {
+function post(overrides: Partial<CampaignListPost> = {}): CampaignListPost {
+  return {
+    platform: "instagram",
+    post_format: "reel",
+    status: "published",
+    permalink: null,
+    published_at: "2026-07-14T09:02:00",
+    scheduled_at: null,
+    ...overrides,
+  };
+}
+
+function makeCampaign(overrides: Partial<CampaignListItem> = {}): CampaignListItem {
   return {
     id: "camp-1",
     client_id: "client-abc",
+    generation_job_status: null,
     brain_dump: "test",
-    blog_html: "<h1>July Campaign</h1><p>Body</p>",
+    blog_html: "<h1>Spring launch</h1><p>Body</p>",
     x_post: null,
     linkedin_post: null,
+    instagram_caption: null,
+    facebook_post: null,
+    threads_post: null,
     image_url: null,
+    image_alt: null,
     status: "published",
     voice_score: null,
     rejection_reason: null,
     scheduled_at: null,
     image_regen_count: 0,
+    campaign_type: "blog_full",
+    skip_image: false,
+    github_pr_url: null,
+    roadmap_id: null,
     created_at: "2026-07-01T10:00:00Z",
+    // Edited Friday: the Calendar must not use this.
     updated_at: "2026-07-17T10:00:00Z",
+    title: "Spring launch",
+    source: "notes",
+    published_at: "2026-07-14T09:02:00",
+    posts: [post()],
+    thumbnail: null,
     ...overrides,
   };
 }
 
-function wrapper({ children }: { children: React.ReactNode }) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
-}
+type MockOpts = { isLoading?: boolean; isError?: boolean; truncated?: boolean };
+const calendarRefetch = vi.fn();
+const reviewRefetch = vi.fn();
 
-function mockCalendarData(data: ReturnType<typeof makeCampaign>[] | undefined, opts: { isLoading?: boolean; isError?: boolean } = {}) {
-  vi.mocked(useCalendarCampaigns).mockReturnValue({
-    data,
+function result(data: CampaignListItem[] | undefined, opts: MockOpts, refetch: () => void) {
+  return {
+    data: data ? { items: data, truncated: opts.truncated ?? false } : undefined,
     isLoading: opts.isLoading ?? false,
     isError: opts.isError ?? false,
-  } as ReturnType<typeof useCalendarCampaigns>);
+    refetch,
+  };
 }
 
+function mockCalendarData(data: CampaignListItem[] | undefined, opts: MockOpts = {}) {
+  vi.mocked(useCalendarCampaigns).mockReturnValue(
+    result(data, opts, calendarRefetch) as unknown as ReturnType<typeof useCalendarCampaigns>,
+  );
+}
+
+function mockReviewData(data: CampaignListItem[] | undefined, opts: MockOpts = {}) {
+  vi.mocked(useReviewCampaigns).mockReturnValue(
+    result(data, opts, reviewRefetch) as unknown as ReturnType<typeof useReviewCampaigns>,
+  );
+}
+
+function mockConnections(platforms: string[]) {
+  vi.mocked(usePlatformConnections).mockReturnValue({
+    data: { items: platforms.map((platform) => ({ platform, connected: true })) },
+  } as unknown as ReturnType<typeof usePlatformConnections>);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  nav.set("");
+  mockReviewData([]);
+  mockConnections([]);
+});
+
 describe("ContentCalendar", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("renders current month header in H2", () => {
+  it("renders the current month header in an H2", () => {
     mockCalendarData([]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const expectedLabel = new Intl.DateTimeFormat("en-US", {
-      month: "long",
-      year: "numeric",
-    }).format(new Date("2026-07-01T12:00:00Z"));
-
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(expectedLabel);
+    render(<ContentCalendar />);
+    expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("July 2026");
   });
 
-  it("renders published campaign on correct date cell", () => {
-    const campaign = makeCampaign({
-      status: "published",
-      updated_at: "2026-07-17T10:00:00Z",
-    });
-    mockCalendarData([campaign]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const cell = screen.getByRole("gridcell", {
-      name: /July 17, 2026, 1 campaign/i,
-    });
-    expect(cell).toBeInTheDocument();
-    expect(cell.querySelector("button")).toBeInTheDocument();
-  });
-
-  it("renders scheduled campaign on scheduled_at date with time", () => {
-    const campaign = makeCampaign({
-      status: "approved",
-      scheduled_at: "2026-07-20T08:00:00Z",
-      updated_at: "2026-07-01T10:00:00Z",
-    });
-    mockCalendarData([campaign]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const cell = screen.getByRole("gridcell", {
-      name: /July 20, 2026, 1 campaign/i,
-    });
-    expect(cell).toBeInTheDocument();
-    const btn = cell.querySelector("button");
-    expect(btn).toBeInTheDocument();
-  });
-
-  it("shows empty state message when no campaigns in viewed month", () => {
+  it("fetches the viewed month for the active Client", () => {
     mockCalendarData([]);
+    render(<ContentCalendar />);
+    expect(vi.mocked(useCalendarCampaigns)).toHaveBeenCalledWith("client-abc", 2026, 6);
+    expect(vi.mocked(useReviewCampaigns)).toHaveBeenCalledWith("client-abc");
+  });
 
-    render(<ContentCalendar />, { wrapper });
+  it("places a published post at its published_at, not updated_at", () => {
+    mockCalendarData([makeCampaign()]);
+    render(<ContentCalendar />);
+
+    const cell = screen.getByRole("gridcell", { name: "July 14, 2026, 1 post" });
+    const entry = within(cell).getByRole("link", {
+      name: /^Spring launch, Instagram Reel, published \d{1,2}:\d{2} (AM|PM)$/,
+    });
+    expect(entry).toHaveAttribute("href", "/campaigns/camp-1");
+    expect(entry).toHaveTextContent("Instagram Reel");
+    expect(within(entry).getByTestId("platform-icon")).toHaveAttribute("data-platform", "instagram");
+    expect(screen.getByRole("gridcell", { name: "July 17, 2026, no posts" })).toBeInTheDocument();
+  });
+
+  it("shows one entry per post, scheduled posts at their scheduled_at", () => {
+    mockCalendarData([
+      makeCampaign({
+        status: "partially_published",
+        posts: [
+          post({ platform: "instagram", post_format: "reel", published_at: "2026-07-14T09:02:00" }),
+          post({ platform: "x", post_format: "feed", status: "failed", published_at: null }),
+          post({
+            platform: "linkedin",
+            post_format: "feed",
+            status: "pending",
+            published_at: null,
+            scheduled_at: "2026-07-20T09:00:00",
+          }),
+        ],
+      }),
+    ]);
+    render(<ContentCalendar />);
+
+    expect(screen.getByRole("gridcell", { name: "July 14, 2026, 1 post" })).toBeInTheDocument();
+    const cell = screen.getByRole("gridcell", { name: "July 20, 2026, 1 post" });
+    expect(
+      within(cell).getByRole("link", { name: /^Spring launch, LinkedIn Post, scheduled \d{1,2}:\d{2} (AM|PM)$/ }),
+    ).toBeInTheDocument();
+    // The failed X post has no time and is not placed.
+    expect(screen.queryByRole("link", { name: /X Post/ })).not.toBeInTheDocument();
+  });
+
+  it("counts every post on a day in the cell label", () => {
+    mockCalendarData([
+      makeCampaign({
+        posts: [
+          post({ platform: "instagram", published_at: "2026-07-17T09:00:00" }),
+          post({ platform: "x", post_format: "feed", published_at: "2026-07-17T10:00:00" }),
+        ],
+      }),
+    ]);
+    render(<ContentCalendar />);
+    expect(screen.getByRole("gridcell", { name: "July 17, 2026, 2 posts" })).toBeInTheDocument();
+  });
+
+  it("gives a blog-only Campaign one Blog entry", () => {
+    mockCalendarData([makeCampaign({ posts: [], published_at: "2026-07-09T15:00:00" })]);
+    render(<ContentCalendar />);
+    const cell = screen.getByRole("gridcell", { name: "July 9, 2026, 1 post" });
+    expect(within(cell).getByRole("link", { name: /^Spring launch, Blog, published/ })).toHaveTextContent("Blog");
+  });
+
+  it("renders every post of a big month (no 100 cap)", () => {
+    const campaigns = Array.from({ length: 130 }, (_, i) =>
+      makeCampaign({
+        id: `c${i}`,
+        title: `Campaign ${i}`,
+        posts: [post({ published_at: `2026-07-${String((i % 28) + 1).padStart(2, "0")}T12:00:00` })],
+      }),
+    );
+    mockCalendarData(campaigns);
+    render(<ContentCalendar />);
+    // Every post counts in its day; cells show 3 and "{n} more" holds the rest.
+    const total = screen
+      .getAllByRole("gridcell")
+      .map((c) => Number(/, (\d+) posts?$/.exec(c.getAttribute("aria-label") ?? "")?.[1] ?? 0))
+      .reduce((sum, n) => sum + n, 0);
+    expect(total).toBe(130);
+    for (const more of screen.getAllByRole("button", { name: /more posts? on July/ })) fireEvent.click(more);
+    expect(screen.getAllByRole("link", { name: /Instagram Reel, published/ })).toHaveLength(130);
+  }, 20_000);
+
+  it("shows a held Campaign faint on its day with a Needs review badge", () => {
+    mockCalendarData([
+      makeCampaign({
+        status: "pending_approval",
+        scheduled_at: "2026-07-22T09:00:00",
+        published_at: null,
+        posts: [post({ status: "pending", published_at: null, scheduled_at: "2026-07-22T09:00:00" })],
+      }),
+    ]);
+    render(<ContentCalendar />);
+    const cell = screen.getByRole("gridcell", { name: "July 22, 2026, 1 post" });
+    const entry = within(cell).getByRole("link", { name: /scheduled .*, needs review$/ });
+    expect(entry).toHaveAttribute("data-held", "true");
+    expect(entry.className).toContain("bg-paper");
+    expect(within(entry).getByText("Needs review")).toBeInTheDocument();
+  });
+
+  it("does not let an entry be dragged", () => {
+    mockCalendarData([makeCampaign()]);
+    render(<ContentCalendar />);
+    const entry = screen.getByRole("link", { name: /Spring launch, Instagram Reel/ });
+    expect(entry).toHaveAttribute("draggable", "false");
+    const event = new Event("dragstart", { bubbles: true, cancelable: true });
+    const spy = vi.spyOn(event, "preventDefault");
+    entry.dispatchEvent(event);
+    expect(spy).toHaveBeenCalled();
+  });
+
+  it("shows the kit empty state when nothing falls in the month", () => {
+    mockCalendarData([makeCampaign({ posts: [post({ published_at: "2026-06-15T10:00:00" })] })]);
+    render(<ContentCalendar />);
 
     const empty = screen.getByRole("heading", { level: 3, name: "Nothing scheduled this month." });
-    // An h3 only fits the outline because the month name (h2) comes before it.
-    const month = screen.getByRole("heading", { level: 2 });
+    const month = screen.getAllByRole("heading", { level: 2 })[0];
     expect(month.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Approve and schedule a Campaign to see it here.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to Content" })).toHaveAttribute("href", "/campaigns");
   });
 
-  it("does not show empty state when campaigns exist in other months but not current", () => {
-    // Campaign in June — not visible in July view
-    const campaign = makeCampaign({
-      status: "published",
-      updated_at: "2026-06-15T10:00:00Z",
-    });
-    mockCalendarData([campaign]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    // Navigate to August (no campaigns there)
-    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
-
-    expect(screen.getByText("Nothing scheduled this month.")).toBeInTheDocument();
+  it("reads the month from the URL", () => {
+    nav.set("month=2026-03");
+    mockCalendarData([]);
+    render(<ContentCalendar />);
+    expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("March 2026");
+    expect(vi.mocked(useCalendarCampaigns)).toHaveBeenCalledWith("client-abc", 2026, 2);
   });
 
-  it("navigates to campaign page on entry click", () => {
-    const campaign = makeCampaign({
-      id: "camp-xyz",
-      status: "published",
-      updated_at: "2026-07-17T10:00:00Z",
+  it("previous and next month update the URL and keep the platform", () => {
+    nav.set("platform=x");
+    mockCalendarData([]);
+    render(<ContentCalendar />);
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
     });
-    mockCalendarData([campaign]);
+    expect(mockReplace).toHaveBeenLastCalledWith("/calendar?platform=x&month=2026-06", { scroll: false });
+    expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("June 2026");
 
-    render(<ContentCalendar />, { wrapper });
-
-    const entryBtn = screen.getByRole("button", { name: /July Campaign/i });
-    fireEvent.click(entryBtn);
-    expect(mockPush).toHaveBeenCalledWith("/campaigns/camp-xyz");
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/calendar?platform=x&month=2026-08", { scroll: false });
+    expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("August 2026");
   });
 
-  it("prevents drag on calendar entry (draggable=false, onDragStart preventDefault)", () => {
-    const campaign = makeCampaign({
-      status: "published",
-      updated_at: "2026-07-17T10:00:00Z",
+  it("wraps the year between December and January", () => {
+    nav.set("month=2026-12");
+    mockCalendarData([]);
+    render(<ContentCalendar />);
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Next month" }));
     });
-    mockCalendarData([campaign]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const entryBtn = screen.getByRole("button", { name: /July Campaign/i });
-    expect(entryBtn).toHaveAttribute("draggable", "false");
-
-    const mockEvent = new Event("dragstart", { bubbles: true, cancelable: true });
-    const preventDefaultSpy = vi.spyOn(mockEvent, "preventDefault");
-    entryBtn.dispatchEvent(mockEvent);
-    expect(preventDefaultSpy).toHaveBeenCalled();
+    expect(mockReplace).toHaveBeenLastCalledWith("/calendar?month=2027-01", { scroll: false });
   });
 
-  it("day cell aria-label includes date and campaign count", () => {
-    const campaigns = [
-      makeCampaign({ id: "c1", status: "published", updated_at: "2026-07-17T10:00:00Z" }),
-      makeCampaign({ id: "c2", status: "published", updated_at: "2026-07-17T12:00:00Z" }),
-    ];
-    mockCalendarData(campaigns);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const cell = screen.getByRole("gridcell", {
-      name: /July 17, 2026, 2 campaigns/i,
-    });
-    expect(cell).toBeInTheDocument();
-  });
-
-  it("renders exactly the published_platforms icons on a published entry", () => {
-    const campaign = makeCampaign({
-      id: "camp-pub",
-      status: "published",
-      updated_at: "2026-07-17T10:00:00Z",
-      published_platforms: ["threads", "x"],
-    });
-    mockCalendarData([campaign]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const icons = screen.getAllByTestId("platform-icon");
-    expect(icons).toHaveLength(2);
-    expect(icons.map((el) => el.getAttribute("data-platform")).sort()).toEqual([
-      "threads",
-      "x",
+  it("filters entries and the review list by platform, kept in the URL", () => {
+    mockConnections(["instagram", "x", "wordpress"]);
+    mockCalendarData([
+      makeCampaign({
+        posts: [
+          post({ platform: "instagram", published_at: "2026-07-14T09:00:00" }),
+          post({ platform: "x", post_format: "feed", published_at: "2026-07-15T09:00:00" }),
+        ],
+      }),
     ]);
-  });
+    mockReviewData([
+      makeCampaign({ id: "r1", title: "Insta only", status: "pending_approval", posts: [post({ status: "pending" })] }),
+      makeCampaign({
+        id: "r2",
+        title: "X only",
+        status: "pending_approval",
+        posts: [post({ platform: "x", post_format: "feed", status: "pending" })],
+      }),
+    ]);
+    render(<ContentCalendar />);
 
-  it("renders no platform icons and shows the time for a scheduled entry", () => {
-    const campaign = makeCampaign({
-      id: "camp-sched",
-      status: "approved",
-      scheduled_at: "2026-07-20T08:00:00Z",
-      updated_at: "2026-07-01T10:00:00Z",
-      // published_platforms would be [] from the API for a not-yet-published campaign
-      published_platforms: [],
+    const group = screen.getByRole("radiogroup", { name: "Platform" });
+    const options = within(group).getAllByRole("radio").map((r) => r.textContent);
+    // All plus connected platforms a post can go to (no WordPress).
+    expect(options).toEqual(["All", "X", "Instagram"]);
+
+    act(() => {
+      fireEvent.click(within(group).getByRole("radio", { name: "X" }));
     });
-    mockCalendarData([campaign]);
+    expect(mockReplace).toHaveBeenLastCalledWith("/calendar?platform=x", { scroll: false });
+    expect(screen.queryByRole("link", { name: /Instagram Reel/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /X Post, published/ })).toBeInTheDocument();
+    const review = screen.getByRole("region", { name: "Waiting for review" });
+    expect(within(review).queryByRole("link", { name: "Insta only" })).not.toBeInTheDocument();
+    expect(within(review).getByRole("link", { name: "X only" })).toBeInTheDocument();
 
-    render(<ContentCalendar />, { wrapper });
-
-    expect(screen.queryByTestId("platform-icon")).not.toBeInTheDocument();
-    // Scheduled time (8:00 AM UTC) is shown
-    const entryBtn = screen.getByRole("button", { name: /Scheduled/i });
-    expect(entryBtn).toHaveTextContent(/AM|PM/);
-  });
-
-  it("renders no icons for a published entry whose published_platforms is empty/absent", () => {
-    const campaign = makeCampaign({
-      id: "camp-nojob",
-      status: "published",
-      updated_at: "2026-07-17T10:00:00Z",
-      // no published_platforms field (undefined) → renders nothing
+    act(() => {
+      fireEvent.click(within(screen.getByRole("radiogroup", { name: "Platform" })).getByRole("radio", { name: "All" }));
     });
-    mockCalendarData([campaign]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    expect(screen.queryByTestId("platform-icon")).not.toBeInTheDocument();
+    expect(mockReplace).toHaveBeenLastCalledWith("/calendar", { scroll: false });
+    expect(screen.getByRole("link", { name: /Instagram Reel/ })).toBeInTheDocument();
   });
 
-  it("navigates to previous month on ChevronLeft click", () => {
+  it("hides the platform filter when nothing is connected", () => {
     mockCalendarData([]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const prevDate = new Date(2026, 5, 1); // June 2026
-    const expectedLabel = new Intl.DateTimeFormat("en-US", {
-      month: "long",
-      year: "numeric",
-    }).format(prevDate);
-
-    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
-
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(expectedLabel);
+    render(<ContentCalendar />);
+    expect(screen.queryByRole("radiogroup", { name: "Platform" })).not.toBeInTheDocument();
   });
 
-  it("navigates to next month on ChevronRight click", () => {
-    mockCalendarData([]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    const nextDate = new Date(2026, 7, 1); // August 2026
-    const expectedLabel = new Intl.DateTimeFormat("en-US", {
-      month: "long",
-      year: "numeric",
-    }).format(nextDate);
-
-    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
-
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(expectedLabel);
-  });
-
-  it("reacts to activeClientId change via query key", () => {
-    mockCalendarData([]);
-
-    render(<ContentCalendar />, { wrapper });
-
-    expect(vi.mocked(useCalendarCampaigns)).toHaveBeenCalledWith("client-abc");
-  });
-
-  it("shows skeleton while loading", () => {
+  it("shows a skeleton while loading", () => {
     mockCalendarData(undefined, { isLoading: true });
-
-    render(<ContentCalendar />, { wrapper });
-
-    // Grid should not be rendered during load
+    render(<ContentCalendar />);
     expect(screen.queryByRole("grid")).not.toBeInTheDocument();
-    // Month header and nav remain visible
-    expect(screen.getByRole("heading", { level: 2 })).toBeInTheDocument();
+    expect(screen.getByText("Loading Calendar")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing scheduled this month.")).not.toBeInTheDocument();
   });
 
-  it("shows error message on API failure", () => {
+  it("shows an error alert with Try again on API failure", () => {
     mockCalendarData(undefined, { isError: true });
+    render(<ContentCalendar />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("The calendar did not load.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(calendarRefetch).toHaveBeenCalled();
+  });
 
-    render(<ContentCalendar />, { wrapper });
+  it("says when some posts could not be shown", () => {
+    mockCalendarData([makeCampaign()], { truncated: true });
+    render(<ContentCalendar />);
+    expect(screen.getByText("Some posts could not be shown. Narrow the month or filter.")).toBeInTheDocument();
+  });
 
-    expect(
-      screen.getByText(/Failed to load campaigns/i)
-    ).toBeInTheDocument();
+  it("does not warn when everything loaded", () => {
+    mockCalendarData([makeCampaign()]);
+    render(<ContentCalendar />);
+    expect(screen.queryByText(/Some posts could not be shown/)).not.toBeInTheDocument();
+  });
+
+  it("falls back to the current month for a year before 1970", () => {
+    nav.set("month=1969-05");
+    mockCalendarData([]);
+    render(<ContentCalendar />);
+    expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("July 2026");
+  });
+
+  it("explains a month emptied by the platform filter and clears it", () => {
+    nav.set("platform=x");
+    mockConnections(["x", "instagram"]);
+    mockCalendarData([makeCampaign()]);
+    render(<ContentCalendar />);
+
+    expect(screen.queryByText("Nothing scheduled this month.")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "No X posts this month." })).toBeInTheDocument();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Show all platforms" }));
+    });
+    expect(mockReplace).toHaveBeenLastCalledWith("/calendar", { scroll: false });
+    expect(screen.getByRole("link", { name: /Instagram Reel/ })).toBeInTheDocument();
+  });
+
+  it("keeps the kit copy for a truly empty month under a filter", () => {
+    nav.set("platform=x");
+    mockCalendarData([]);
+    render(<ContentCalendar />);
+    expect(screen.getByText("Nothing scheduled this month.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show all platforms" })).not.toBeInTheDocument();
+  });
+
+  it("shows at most 3 entries in a day cell and expands the rest in place", () => {
+    mockCalendarData([
+      makeCampaign({
+        posts: ["instagram", "x", "linkedin", "threads", "facebook_page"].map((platform, i) =>
+          post({ platform, post_format: "feed", published_at: `2026-07-14T1${i + 1}:00:00` }),
+        ),
+      }),
+    ]);
+    render(<ContentCalendar />);
+
+    const cell = screen.getByRole("gridcell", { name: "July 14, 2026, 5 posts" });
+    expect(within(cell).getAllByRole("link")).toHaveLength(3);
+    const more = within(cell).getByRole("button", { name: "2 more posts on July 14, 2026" });
+    expect(more).toHaveTextContent("2 more");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(more);
+    expect(within(cell).getAllByRole("link")).toHaveLength(5);
+    const fewer = within(cell).getByRole("button", { name: "Show fewer posts on July 14, 2026" });
+    expect(fewer).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(fewer);
+    expect(within(cell).getAllByRole("link")).toHaveLength(3);
+  });
+});
+
+describe("Waiting for review", () => {
+  it("lists every Campaign in Needs review or Partly published with its badge and link", () => {
+    mockCalendarData([]);
+    mockReviewData([
+      makeCampaign({ id: "a", title: "First", status: "pending_approval", posts: [post({ status: "pending" })] }),
+      makeCampaign({ id: "b", title: "Second", status: "pending_approval", posts: [] }),
+      makeCampaign({ id: "c", title: "Third", status: "partially_published" }),
+    ]);
+    render(<ContentCalendar />);
+
+    const review = screen.getByRole("region", { name: "Waiting for review" });
+    const items = within(review).getAllByRole("listitem");
+    expect(items).toHaveLength(3);
+    expect(within(review).getByRole("link", { name: "First" })).toHaveAttribute("href", "/campaigns/a");
+    expect(within(review).getByRole("link", { name: "Second" })).toHaveAttribute("href", "/campaigns/b");
+    expect(within(items[0]).getByText("Needs review")).toBeInTheDocument();
+    expect(within(items[2]).getByText("Partly published")).toBeInTheDocument();
+  });
+
+  it("shows the time of a held Campaign", () => {
+    mockCalendarData([]);
+    mockReviewData([
+      makeCampaign({
+        title: "Held",
+        status: "pending_approval",
+        scheduled_at: "2026-07-23T09:00:00",
+        posts: [post({ status: "pending", published_at: null, scheduled_at: "2026-07-23T09:00:00" })],
+      }),
+    ]);
+    render(<ContentCalendar />);
+    const review = screen.getByRole("region", { name: "Waiting for review" });
+    expect(within(review).getByText(/^Scheduled/)).toHaveTextContent(
+      /^Scheduled Thu 23 Jul, \d{1,2}:\d{2} (AM|PM)\. Held until approved\.$/,
+    );
+  });
+
+  it("shows a Partly published item's time only when it is still ahead", () => {
+    mockCalendarData([]);
+    mockReviewData([
+      makeCampaign({
+        id: "past",
+        title: "Past",
+        status: "partially_published",
+        posts: [post({ status: "pending", published_at: null, scheduled_at: "2026-06-20T09:00:00" })],
+      }),
+      makeCampaign({
+        id: "future",
+        title: "Future",
+        status: "partially_published",
+        posts: [post({ status: "pending", published_at: null, scheduled_at: "2026-07-25T09:00:00" })],
+      }),
+    ]);
+    render(<ContentCalendar />);
+    const [past, future] = within(screen.getByRole("region", { name: "Waiting for review" })).getAllByRole("listitem");
+    expect(within(past).getByText("Partly published")).toBeInTheDocument();
+    expect(within(past).queryByText(/^Scheduled/)).not.toBeInTheDocument();
+    expect(within(future).getByText(/^Scheduled/)).not.toHaveTextContent("Held until approved");
+  });
+
+  it("has an empty, loading and error state", () => {
+    mockCalendarData([]);
+    mockReviewData([]);
+    const { unmount } = render(<ContentCalendar />);
+    expect(screen.getByText("Nothing is waiting for review.")).toBeInTheDocument();
+    unmount();
+
+    mockReviewData(undefined, { isLoading: true });
+    const second = render(<ContentCalendar />);
+    expect(screen.getByText("Loading Waiting for review")).toBeInTheDocument();
+    second.unmount();
+
+    mockReviewData(undefined, { isError: true });
+    render(<ContentCalendar />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Waiting for review did not load.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(reviewRefetch).toHaveBeenCalled();
   });
 });
 
@@ -320,7 +542,6 @@ describe("ContentCalendar mobile day strip", () => {
   const originalMatchMedia = window.matchMedia;
 
   beforeEach(() => {
-    vi.clearAllMocks();
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query.includes("max-width"),
       media: query,
@@ -338,19 +559,16 @@ describe("ContentCalendar mobile day strip", () => {
   });
 
   function dayButtons() {
-    return screen
-      .getAllByRole("button")
-      .filter((b) => b.hasAttribute("data-day-key"));
+    return screen.getAllByRole("button").filter((b) => b.hasAttribute("data-day-key"));
   }
 
   it("renders a snap strip with one 56px button per day instead of the grid", () => {
     mockCalendarData([]);
-    render(<ContentCalendar />, { wrapper });
+    render(<ContentCalendar />);
 
     expect(screen.queryByRole("grid")).not.toBeInTheDocument();
     const strip = screen.getByRole("group", { name: /Days in July 2026/i });
     expect(strip.className).toContain("overflow-x-auto");
-    expect(strip.className).toContain("snap-x");
     expect(strip.className).toContain("snap-mandatory");
 
     const days = dayButtons();
@@ -359,19 +577,16 @@ describe("ContentCalendar mobile day strip", () => {
       expect(d.className).toContain("min-w-[56px]");
       expect(d.className).toContain("snap-start");
     }
-    // Header and chevrons stay above the strip.
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("July 2026");
-    expect(screen.getByRole("button", { name: "Next month" })).toBeInTheDocument();
   });
 
-  it("selects today when it is in the viewed month", () => {
-    mockCalendarData([]);
-    render(<ContentCalendar />, { wrapper });
-
-    const today = screen.getByRole("button", { name: /Wednesday, July 1, 2026/i });
-    expect(today).toHaveAttribute("aria-pressed", "true");
-    expect(today.className).toContain("bg-ink");
-    expect(dayButtons().filter((b) => b.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+  it("labels each day with its weekday and post count", () => {
+    mockCalendarData([makeCampaign()]);
+    render(<ContentCalendar />);
+    expect(screen.getByRole("button", { name: "Tuesday, July 14, 2026, 1 post" })).toHaveTextContent("1");
+    expect(screen.getByRole("button", { name: "Wednesday, July 1, 2026, no posts" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(screen.getByText("Nothing scheduled on this day.")).toBeInTheDocument();
   });
 
@@ -379,94 +594,47 @@ describe("ContentCalendar mobile day strip", () => {
     vi.setSystemTime(new Date("2026-07-17T12:00:00"));
     try {
       mockCalendarData([]);
-      render(<ContentCalendar />, { wrapper });
-      expect(
-        screen.getByRole("button", { name: /Friday, July 17, 2026/i })
-      ).toHaveAttribute("aria-pressed", "true");
-      expect(
-        screen.getByRole("button", { name: /Wednesday, July 1, 2026/i })
-      ).toHaveAttribute("aria-pressed", "false");
+      render(<ContentCalendar />);
+      expect(screen.getByRole("button", { name: /Friday, July 17, 2026/i })).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByRole("region", { name: /Friday, July 17/i })).toBeInTheDocument();
     } finally {
       vi.setSystemTime(new Date("2026-07-01T12:00:00Z"));
     }
   });
 
-  it("titles a Meta-only campaign from its post text instead of Untitled Campaign", () => {
-    const campaign = makeCampaign({
-      id: "camp-fb",
-      status: "published",
-      blog_html: null,
-      facebook_post: "Summer menu is live",
-      updated_at: "2026-07-01T10:00:00Z",
-    });
-    mockCalendarData([campaign]);
-    render(<ContentCalendar />, { wrapper });
-    const panel = screen.getByRole("region", { name: /July 1/i });
-    expect(
-      within(panel).getByRole("button", { name: /Summer menu is live: Published/i })
-    ).toBeInTheDocument();
-  });
+  it("shows the tapped day's posts in the panel as links", () => {
+    mockCalendarData([makeCampaign({ id: "camp-14" })]);
+    render(<ContentCalendar />);
 
-  it("titles a Threads-only Campaign from its post text", () => {
-    const campaign = makeCampaign({
-      id: "camp-th",
-      status: "published",
-      blog_html: null,
-      threads_post: "Threads words",
-      updated_at: "2026-07-01T10:00:00Z",
-    });
-    mockCalendarData([campaign]);
-    render(<ContentCalendar />, { wrapper });
-    const entries = screen.getAllByRole("button", { name: /^Threads words: Published/ });
-    expect(entries.length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: /Untitled Campaign/ })).toBeNull();
-  });
-
-  it("shows the tapped day's posts in the panel and navigates on tap", () => {
-    const campaign = makeCampaign({
-      id: "camp-17",
-      status: "published",
-      updated_at: "2026-07-17T10:00:00Z",
-      published_platforms: ["x"],
-    });
-    mockCalendarData([campaign]);
-    render(<ContentCalendar />, { wrapper });
-
-    const day = screen.getByRole("button", { name: /July 17, 2026, 1 campaign/i });
-    expect(day).toHaveTextContent("1");
+    const day = screen.getByRole("button", { name: /July 14, 2026, 1 post/i });
     fireEvent.click(day);
     expect(day).toHaveAttribute("aria-pressed", "true");
 
-    const panel = screen.getByRole("region", { name: /Friday, July 17/i });
-    const row = within(panel).getByRole("button", { name: /July Campaign: Published/i });
-    expect(row.className).toContain("min-h-[44px]");
-    fireEvent.click(row);
-    expect(mockPush).toHaveBeenCalledWith("/campaigns/camp-17");
+    const panel = screen.getByRole("region", { name: /Tuesday, July 14/i });
+    const row = within(panel).getByRole("link", { name: /^Spring launch, Instagram Reel, published/ });
+    expect(row).toHaveAttribute("href", "/campaigns/camp-14");
+    expect(row.className).toContain("min-h-11");
+    expect(row).toHaveTextContent(/Instagram Reel, published \d{1,2}:\d{2} (AM|PM)/);
   });
 
   it("resets the selection to day 1 when changing month", () => {
     mockCalendarData([]);
-    render(<ContentCalendar />, { wrapper });
+    render(<ContentCalendar />);
 
     fireEvent.click(screen.getByRole("button", { name: /July 20, 2026/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    });
 
     expect(dayButtons()).toHaveLength(31);
-    expect(
-      screen.getByRole("button", { name: /Saturday, August 1, 2026/i })
-    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Saturday, August 1, 2026/i })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("keeps the loading skeleton and error copy", () => {
-    mockCalendarData(undefined, { isLoading: true });
-    const { unmount } = render(<ContentCalendar />, { wrapper });
-    expect(screen.queryByRole("group")).not.toBeInTheDocument();
-    unmount();
-
-    mockCalendarData(undefined, { isError: true });
-    render(<ContentCalendar />, { wrapper });
-    expect(screen.getByText(/Failed to load campaigns/i)).toBeInTheDocument();
-    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+  it("puts the review list under the month", () => {
+    mockCalendarData([]);
+    render(<ContentCalendar />);
+    const strip = screen.getByRole("group", { name: /Days in July 2026/i });
+    const review = screen.getByRole("region", { name: "Waiting for review" });
+    expect(strip.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

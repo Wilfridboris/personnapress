@@ -57,8 +57,14 @@ async def list_articles(
     category: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
+    q: Optional[str] = None,
 ) -> tuple[list[Article], int]:
     query = select(Article).where(Article.client_id == client_id)
+    search = (q or "").strip()
+    if search:
+        # Title search (Story 34-25); %, _ and \ match literally.
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(Article.title.ilike(f"%{escaped}%", escape="\\"))
     if status is not None:
         query = query.where(Article.status == status)
     if tag is not None:
@@ -71,7 +77,7 @@ async def list_articles(
     total = total_result.scalar_one()
 
     items_query = (
-        query.order_by(Article.published_at.desc())
+        query.order_by(Article.published_at.desc(), Article.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
@@ -197,3 +203,42 @@ async def get_revision(
         )
     )
     return result.scalar_one_or_none()
+
+
+#: Blog platforms whose live URL the publish job keeps, in the order the Blog
+#: list prefers them (``publishing.BLOG_LINK_PLATFORMS``). Webflow returns no
+#: URL, so it has none.
+LIVE_URL_PLATFORMS = ("wordpress", "wordpress-com")
+
+
+async def live_urls_for_campaigns(
+    session: AsyncSession, campaign_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """The live blog post URL per Campaign (Story 34-25), in one query.
+
+    Read from ``jobs.result["permalinks"]`` of the Campaign's publish jobs
+    (written by ``publishing._remember_blog_link``); the newest job wins, and
+    within a job WordPress, then WordPress.com. Only http(s)
+    links are returned. Campaigns without one are absent.
+    """
+    from app.db.repositories.models import Job
+
+    ids = [cid for cid in campaign_ids if cid is not None]
+    if not ids:
+        return {}
+    result = await session.execute(
+        select(Job.campaign_id, Job.result)
+        .where(Job.campaign_id.in_(ids), Job.result.has_key("permalinks"))
+        .order_by(Job.created_at.asc(), Job.id.asc())
+    )
+    links: dict[uuid.UUID, str] = {}
+    for row in result.all():
+        stored = row.result.get("permalinks") if isinstance(row.result, dict) else None
+        if not isinstance(stored, dict):
+            continue
+        for platform in LIVE_URL_PLATFORMS:
+            link = stored.get(platform)
+            if isinstance(link, str) and link.startswith(("https://", "http://")):
+                links[row.campaign_id] = link
+                break
+    return links

@@ -73,6 +73,19 @@ class ArticleListItem(BaseModel):
     status: str
     published_at: datetime
     updated_at: datetime
+    # Story 34-25: the Blog list thumbnail.
+    featured_image_url: Optional[str] = None
+    featured_image_alt: Optional[str] = None
+
+
+class ArticleListRow(ArticleListItem):
+    """A Blog list row: the article plus its "View live" link (Story 34-25).
+
+    ``live_url`` is the WordPress or WordPress.com URL recorded for the
+    article's Campaign while the article is published, else None.
+    """
+
+    live_url: Optional[str] = None
 
 
 class ArticleListResponse(BaseModel):

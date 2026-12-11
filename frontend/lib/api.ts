@@ -134,17 +134,36 @@ export const filesApi = {
 };
 
 export const campaignsApi = {
+  /**
+   * GET /campaigns (s25). Filters combine with AND; a comma list ORs within itself.
+   * `status`: display keys needs_review, approved, scheduled, published,
+   * partially_published, failed, rejected, writing (stored statuses still work).
+   * `from` (inclusive) and `to` (exclusive) are ISO times: Campaigns with a post
+   * published or scheduled in that range. `per_page` is capped at 100.
+   */
   listPaginated: (params: {
     client_id?: string;
     status?: string;
     page?: number;
     per_page?: number;
+    platform?: string;
+    post_format?: string;
+    source?: string;
+    q?: string;
+    from?: string;
+    to?: string;
   }) => {
     const query = new URLSearchParams();
     if (params.client_id) query.set("client_id", params.client_id);
     if (params.status) query.set("status", params.status);
     if (params.page != null) query.set("page", String(params.page));
     if (params.per_page != null) query.set("per_page", String(params.per_page));
+    if (params.platform) query.set("platform", params.platform);
+    if (params.post_format) query.set("post_format", params.post_format);
+    if (params.source) query.set("source", params.source);
+    if (params.q && params.q.trim()) query.set("q", params.q.trim());
+    if (params.from) query.set("from", params.from);
+    if (params.to) query.set("to", params.to);
     const qs = query.toString();
     return apiFetch<CampaignListResponse>(`/campaigns${qs ? `?${qs}` : ""}`);
   },
@@ -550,9 +569,11 @@ export const roadmapsApi = {
 };
 
 export const articlesApi = {
-  list: (clientId: string, status?: string, page = 1, pageSize = 50) => {
+  /** GET /articles. `search` matches the title (s28); `pageSize` is capped at 100. */
+  list: (clientId: string, status?: string, page = 1, pageSize = 50, search?: string) => {
     const q = new URLSearchParams({ client_id: clientId, page: String(page), page_size: String(pageSize) });
     if (status) q.set("status", status);
+    if (search && search.trim()) q.set("q", search.trim());
     return apiFetch<ArticleListResponse>(`/articles?${q.toString()}`);
   },
   get: (articleId: string) => apiFetch<Article>(`/articles/${articleId}`),

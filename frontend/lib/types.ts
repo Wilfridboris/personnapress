@@ -802,8 +802,47 @@ export interface ConnectionCreatePayload {
   collection_id?: string;
 }
 
+/** Where a Campaign came from (s25). "media" is reserved for s29. */
+export type CampaignSource = "clip" | "plan" | "media" | "notes";
+
+/**
+ * One post on a Content list row (s25). `status` is the stored post status;
+ * `scheduled_at` is the Campaign's time when this post is in the scheduled run;
+ * `permalink` and `published_at` are set once it is published (naive UTC, parse with asUtcDate).
+ */
+export interface CampaignListPost {
+  platform: string;
+  post_format: PostFormat;
+  status: "pending" | "published" | "failed";
+  permalink: string | null;
+  published_at: string | null;
+  scheduled_at: string | null;
+}
+
+/** The row thumbnail: an image with its URL, or a video tile (no poster, with its duration). */
+export interface CampaignThumbnail {
+  kind: "image" | "video";
+  url: string | null;
+  alt: string | null;
+  duration_seconds: number | null;
+}
+
+/**
+ * A GET /campaigns row (s25). `title` is the server-derived campaignListTitle.
+ * `published_at` is the first publish time (never updated_at), null when never published.
+ * `posts` lists only where a published Campaign actually went.
+ * GET /campaigns only; Dashboard rows stay plain `Campaign`.
+ */
+export interface CampaignListItem extends Campaign {
+  title: string;
+  source: CampaignSource;
+  published_at: string | null;
+  posts: CampaignListPost[];
+  thumbnail: CampaignThumbnail | null;
+}
+
 export interface CampaignListResponse {
-  items: Campaign[];
+  items: CampaignListItem[];
   total: number;
 }
 
@@ -872,6 +911,11 @@ export interface ArticleListItem {
   status: ArticleStatus;
   published_at: string;
   updated_at: string;
+  /** s28 thumbnail; null when the article has no featured image. */
+  featured_image_url: string | null;
+  featured_image_alt: string | null;
+  /** The WordPress, WordPress.com or Webflow URL recorded for the article's Campaign, else null. */
+  live_url: string | null;
 }
 
 export interface ArticleListResponse {
