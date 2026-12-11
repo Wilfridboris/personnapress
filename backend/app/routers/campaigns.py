@@ -43,7 +43,9 @@ from app.schemas.campaign import (
     CampaignPostFormatState,
     CampaignResponse,
     DocumentRenderInfo,
+    FormatLimits,
     MediaLimits,
+    PollLimitsInfo,
     PostValidation,
     RegenerateDocumentRequest,
     SetPostFormatRequest,
@@ -73,7 +75,9 @@ from app.services.document_render import (
     with_render_state,
 )
 from app.services.platform_limits import (
+    DOCUMENT_SLIDE_RANGE,
     media_count_range,
+    poll_limits,
     media_text_note,
     media_text_supported,
     slide_caption_hint,
@@ -81,6 +85,8 @@ from app.services.platform_limits import (
 )
 from app.services.post_formats import (
     available_formats,
+    excluded_platforms,
+    is_platform_included,
     format_display_name,
     is_format_publishable,
     is_format_valid,
@@ -90,6 +96,7 @@ from app.services.post_formats import (
     platform_display_name,
 )
 from app.services.pre_publish_validation import (
+    THREAD_MAX_POSTS,
     leg_video_title,
     media_file_violations,
     media_file_warnings,
@@ -430,6 +437,21 @@ async def _scheduled_platforms(db: AsyncSession, campaign: Campaign) -> Optional
     return None
 
 
+def _without_excluded(platforms: Optional[list[str]], campaign) -> Optional[list[str]]:
+    """A stored platform list without the platforms removed from the Campaign (Story 34-20).
+
+    ``[]`` means "every connected platform", so a named list is never turned
+    into ``[]``: when every platform it names was removed the answer is None,
+    which the page reads as "show the date only". The inclusion route refuses
+    a removal that would empty a pending schedule, so this is a safety net.
+    """
+    if not platforms:
+        return platforms
+    excluded = excluded_platforms(campaign)
+    kept = [p for p in platforms if p not in excluded]
+    return kept or None
+
+
 @router.get("/{campaign_id}", response_model=CampaignDetailResponse)
 async def get_campaign_by_id(
     campaign_id: uuid.UUID,
@@ -465,7 +487,7 @@ async def get_campaign_by_id(
             "article_id": article_row[0] if article_row else None,
             "article_slug": article_row[1] if article_row else None,
             "published_platforms": sorted(pub_map.get(campaign_id, set())),
-            "scheduled_platforms": await _scheduled_platforms(db, campaign),
+            "scheduled_platforms": _without_excluded(await _scheduled_platforms(db, campaign), campaign),
         }
     )
 
@@ -917,6 +939,46 @@ def _video_limits_for(platform: str, post_format: str) -> Optional[VideoLimits]:
     return VideoLimits(**payload) if payload is not None else None
 
 
+def format_limits_for(platform: str, options: list) -> list[FormatLimits]:
+    """The limits of each publishable format of ``platform`` (Story 34-20).
+
+    Built from the same helpers as the active format's ``media_limits`` and
+    ``video_limits``, plus the poll rules for a poll, so the destination card
+    words every format's hint from backend values only.
+    """
+    limits: list[FormatLimits] = []
+    for option in options:
+        fmt = option.value if hasattr(option, "value") else str(option)
+        if not is_format_publishable(platform, fmt):
+            continue
+        poll = None
+        if fmt == PostFormat.poll.value:
+            rules = poll_limits(platform)
+            poll = PollLimitsInfo(
+                min_options=rules.min_options,
+                max_options=rules.max_options,
+                max_question_chars=rules.max_question_chars,
+                max_option_chars=rules.max_option_chars,
+                default_duration_minutes=rules.default_duration,
+            )
+        media = _media_limits_for(platform, fmt)
+        if media is None and fmt == PostFormat.document.value:
+            # A Document's slides are its items: the drafted slide range.
+            media = MediaLimits(
+                min_items=DOCUMENT_SLIDE_RANGE.min_items, max_items=DOCUMENT_SLIDE_RANGE.max_items
+            )
+        limits.append(
+            FormatLimits(
+                post_format=fmt,
+                media_limits=media,
+                video_limits=_video_limits_for(platform, fmt),
+                poll=poll,
+                max_parts=THREAD_MAX_POSTS if fmt == PostFormat.thread.value else None,
+            )
+        )
+    return limits
+
+
 async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, platform: str, row) -> list[str]:
     """Inline file-type messages for a media leg (Story 28.5), best effort.
 
@@ -1064,6 +1126,7 @@ def build_post_format_state(
     extra_warnings: Optional[list[str]] = None,
     selected_is_video: bool = False,
     video_title: Optional[str] = None,
+    included: bool = True,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
 
@@ -1118,6 +1181,8 @@ def build_post_format_state(
         document=document,
         publish_activity=publish_activity(row, selected_is_video=selected_is_video),
         video_title=video_title,
+        included=included,
+        format_limits=format_limits_for(platform, options),
     )
 
 
@@ -1180,6 +1245,7 @@ async def get_campaign_post_formats(
                 extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
                 selected_is_video=await selected_item_is_video(db, campaign_id, row),
                 video_title=await leg_video_title(db, campaign_id, row),
+                included=is_platform_included(campaign, platform),
             )
         )
 
@@ -1375,6 +1441,7 @@ async def set_campaign_post_format(
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
         video_title=await leg_video_title(db, campaign_id, row),
+        included=is_platform_included(campaign, platform),
     )
 
 
@@ -1547,4 +1614,5 @@ async def regenerate_campaign_document(
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, row),
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
         video_title=await leg_video_title(db, campaign_id, row),
+        included=is_platform_included(campaign, platform),
     )

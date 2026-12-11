@@ -66,6 +66,7 @@ from app.schemas.campaign import (
 from app.schemas.content_schemas import CarouselContent, ReelContent, parse_content, validate_content
 from app.services.post_formats import (
     available_formats,
+    is_platform_included,
     is_media_selection_format,
     is_single_video_format,
     media_post_subject,
@@ -512,4 +513,5 @@ async def set_post_media_selection(
         extra_warnings=await post_format_file_warnings(db, campaign_id, platform, leg),
         selected_is_video=await selected_item_is_video(db, campaign_id, leg),
         video_title=await leg_video_title(db, campaign_id, leg),
+        included=is_platform_included(campaign, platform),
     )

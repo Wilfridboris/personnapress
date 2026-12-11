@@ -49,21 +49,6 @@
       "count": 25
     }
   },
-  "components/campaigns/LegVideoPicker.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "components/campaigns/MediaItemsManager.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "components/campaigns/SocialPostEditors.tsx": {
-    "no-restricted-syntax": {
-      "count": 5
-    }
-  },
   "components/clients/ClientDetail.tsx": {
     "no-restricted-syntax": {
       "count": 1

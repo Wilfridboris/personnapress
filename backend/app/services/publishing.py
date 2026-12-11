@@ -94,8 +94,10 @@ from app.services.pre_publish_validation import (
 )
 from app.services.post_formats import (
     available_formats,
+    excluded_platforms,
     format_not_publishable_message,
     is_format_publishable,
+    is_platform_included,
     unpublishable_formats,
 )
 from bs4 import BeautifulSoup
@@ -6140,6 +6142,10 @@ async def dispatch_publish_for_platform(
     campaign = await get_campaign(db, campaign_id)
     if campaign is None:
         return {platform: f"campaign {campaign_id} not found"}
+    if not is_platform_included(campaign, platform):
+        # Story 34-20: a platform removed from the Campaign is never a destination.
+        logger.info("dispatch_publish_for_platform: %s is not in campaign=%s, skipping", platform, campaign_id)
+        return {platform: "skipped"}
     connection = await get_connection_for_platform(db, campaign.client_id, platform)
     if not connection:
         return {platform: "no platform connection found"}
@@ -6382,13 +6388,19 @@ async def dispatch_publish_for_platform(
         return {platform: f"Unexpected error: {str(exc)[:100]}"}
 
 
-def connected_publish_targets(names: list[str], platforms: list[str] | None = None) -> list[str]:
+def connected_publish_targets(
+    names: list[str], platforms: list[str] | None = None, excluded=None,
+) -> list[str]:
     """The connected platforms a publish posts to, from the connection names.
 
     Requested platforms, or with none requested every connection except GitHub
     Pages (it has its own worker); WordPress preferred over WordPress.com.
+    ``excluded`` (Story 34-20, the Campaign's removed platforms) always drops
+    out, even when a requested list names it.
     """
     names = [n for n in names if n in platforms] if platforms else [n for n in names if n != "github_pages"]
+    if excluded:
+        names = [n for n in names if n not in excluded]
     if "wordpress" in names and "wordpress-com" in names:
         names = [n for n in names if n != "wordpress-com"]
     return names
@@ -6407,12 +6419,32 @@ async def resolve_publish_targets(db: AsyncSession, campaign, platforms: list[st
             for c in await get_connections_for_client(db, campaign.client_id)
         ],
         platforms,
+        excluded_platforms(campaign),
     )
     status = campaign.status if isinstance(campaign.status, str) else campaign.status.value
     if status == "published":
         reached = await get_published_platforms_for_campaign(db, campaign.id)
         names = [n for n in names if n not in reached]
     return sorted(set(names))
+
+
+async def nothing_left_to_publish(db: AsyncSession, campaign, platforms: list[str] | None) -> bool:
+    """True when the user's removals leave this publish with no destination (Story 34-20).
+
+    Only removals count: a request that reaches nothing for another reason
+    (no connection, say) keeps its own message. Publish now, schedule and
+    reschedule refuse such a request with ``NOTHING_INCLUDED_MESSAGE``.
+    """
+    excluded = excluded_platforms(campaign)
+    if not excluded:
+        return False
+    names = [
+        c.platform if isinstance(c.platform, str) else c.platform.value
+        for c in await get_connections_for_client(db, campaign.client_id)
+    ]
+    return bool(connected_publish_targets(names, platforms)) and not connected_publish_targets(
+        names, platforms, excluded
+    )
 
 
 async def dispatch_publish(
@@ -6432,15 +6464,20 @@ async def dispatch_publish(
     if platforms is None:
         platforms = []
     connections = await get_connections_for_client(db, campaign.client_id)
-    if platforms:
-        connections = [c for c in connections if (c.platform if isinstance(c.platform, str) else c.platform.value) in platforms]
-    else:
-        # github_pages has its own dedicated publish_github_job worker; never auto-include here
-        connections = [c for c in connections if (c.platform if isinstance(c.platform, str) else c.platform.value) != "github_pages"]
-    # If both self-hosted and WordPress.com connections exist, prefer self-hosted (mirrors UI precedence)
-    platform_names = {(c.platform if isinstance(c.platform, str) else c.platform.value) for c in connections}
-    if "wordpress" in platform_names and "wordpress-com" in platform_names:
-        connections = [c for c in connections if (c.platform if isinstance(c.platform, str) else c.platform.value) != "wordpress-com"]
+    # One rule for every publish path (connected_publish_targets): requested
+    # platforms or every connection but GitHub Pages (it has its own worker),
+    # WordPress preferred over WordPress.com, and never a platform the user
+    # removed from this Campaign (Story 34-20), even when requested.
+    targets = set(
+        connected_publish_targets(
+            [c.platform if isinstance(c.platform, str) else c.platform.value for c in connections],
+            platforms,
+            excluded_platforms(campaign),
+        )
+    )
+    connections = [
+        c for c in connections if (c.platform if isinstance(c.platform, str) else c.platform.value) in targets
+    ]
     # On re-publish (campaign already published), skip platforms already reached.
     # On first publish (approved), publish to everything.
     campaign_status = campaign.status if isinstance(campaign.status, str) else campaign.status.value
@@ -6459,7 +6496,8 @@ async def dispatch_publish(
         from app.services.pre_publish_validation import validate_campaign_for_publish
 
         for violation in await validate_campaign_for_publish(
-            db, campaign_id, platforms=platforms or None, fire_time=True
+            db, campaign_id, platforms=platforms or None, fire_time=True,
+            excluded=excluded_platforms(campaign),
         ):
             gate_blocked[violation["platform"]] = (
                 violation["post_format"], " ".join(violation["messages"]),

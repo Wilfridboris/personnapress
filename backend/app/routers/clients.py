@@ -71,6 +71,7 @@ from app.schemas.dashboard import (
 # patch that module see the same function here.
 from app.routers.campaigns import build_campaign_responses
 from app.services.publishing import connected_publish_targets
+from app.services.post_formats import excluded_platforms
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.integrations.generation_prompts import _build_voice_injection, _DEFAULT_VOICE
@@ -292,14 +293,16 @@ async def get_client_dashboard(
             stored = stored_job_platforms(job)
             # Every stored list goes through the publish rule against today's
             # connections: [] is all connected, a disconnected platform drops
-            # out, WordPress wins over WordPress.com.
+            # out, WordPress wins over WordPress.com, a removed platform (34-20) drops out.
             platforms = (
                 []
                 if stored is None
                 else sorted(
                     set(
                         n
-                        for n in connected_publish_targets(connection_names, stored)
+                        for n in connected_publish_targets(
+                            connection_names, stored, excluded_platforms(campaign)
+                        )
                         if n != "meta_pending"
                     )
                 )

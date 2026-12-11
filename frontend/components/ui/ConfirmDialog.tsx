@@ -19,6 +19,8 @@ export interface ConfirmDialogProps {
   irreversible?: boolean;
   /** Verb plus object: "Revoke token", never "Yes" or "OK". */
   confirmLabel: string;
+  /** The button that closes without acting, such as "Keep editing". Defaults to "Cancel". */
+  cancelLabel?: string;
   /** `danger` uses the danger button and focuses Cancel first. */
   tone?: ConfirmDialogTone;
   /** Legacy: `primary` maps to `default`, `danger` to `danger`. `tone` wins. */
@@ -48,6 +50,7 @@ export function ConfirmDialog({
   consequences,
   irreversible = false,
   confirmLabel,
+  cancelLabel = "Cancel",
   tone,
   confirmVariant,
   typeToConfirm,
@@ -150,7 +153,7 @@ export function ConfirmDialog({
           {confirmLabel}
         </Button>
         <Button ref={cancelBtnRef} variant="secondary" onClick={onClose} disabled={isLoading}>
-          Cancel
+          {cancelLabel}
         </Button>
       </div>
     </Dialog>

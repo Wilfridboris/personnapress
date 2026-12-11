@@ -3,15 +3,44 @@ import { createRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { SocialPostEditors, type SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
-import { campaignsApi } from "@/lib/api";
+import { APIError, campaignMediaApi, campaignsApi } from "@/lib/api";
+
+/** The "Post text" field inside the platform's destination card. */
+const getPostText = (name: string) => within(screen.getByRole("region", { name })).getByLabelText("Post text");
+const queryPostText = (name: string) => {
+  const card = screen.queryByRole("region", { name });
+  return card ? within(card).queryByLabelText("Post text") : null;
+};
+const findPostText = async (name: string) =>
+  within(await screen.findByRole("region", { name })).findByLabelText("Post text");
+
+const mockRefresh = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: mockRefresh, push: vi.fn(), replace: vi.fn() }),
+}));
 
 vi.mock("@/lib/api", () => ({
   campaignsApi: {
     patch: vi.fn(),
     getPostFormats: vi.fn().mockResolvedValue({ posts: [] }),
     setPostFormat: vi.fn(),
+    setPostInclusion: vi.fn(),
+    setPostContent: vi.fn(),
   },
-  APIError: class APIError extends Error {},
+  campaignMediaApi: { list: vi.fn().mockResolvedValue({ items: [] }), setSelection: vi.fn() },
+  campaignVideosApi: { list: vi.fn().mockResolvedValue({ items: [], upload_limits: {}, formats: [] }) },
+  publishingApi: { listConnections: vi.fn().mockResolvedValue({ items: [] }) },
+  APIError: class APIError extends Error {
+    code: string;
+    status: number;
+    detail?: Record<string, unknown>;
+    constructor(message: string, code = "ERR", status = 0, detail?: Record<string, unknown>) {
+      super(message);
+      this.code = code;
+      this.status = status;
+      this.detail = detail;
+    }
+  },
 }));
 
 const mockAddToast = vi.fn();
@@ -39,29 +68,9 @@ vi.mock("@/components/campaigns/FormatDraftingIndicator", () => ({
     </div>
   ),
 }));
-vi.mock("@/components/campaigns/MediaItemsManager", () => ({
-  MediaItemsManager: ({ platform, readOnly }: { platform: string; readOnly?: boolean }) => (
-    <div data-testid={`media-manager-${platform}`}>
-      media manager {platform} {readOnly ? "read-only" : "editable"}
-    </div>
-  ),
-}));
-vi.mock("@/components/campaigns/LegVideoPicker", () => ({
-  LegVideoPicker: ({
-    platform,
-    readOnly,
-    withFeedChoice = true,
-    captionLabel = "Caption",
-  }: {
-    platform: string;
-    readOnly?: boolean;
-    withFeedChoice?: boolean;
-    captionLabel?: string;
-  }) => (
-    <div data-testid={`leg-video-${platform}`}>
-      video picker {platform} {readOnly ? "read-only" : "editable"} {withFeedChoice ? "feed-choice" : "no-feed-choice"}{" "}
-      label:{captionLabel}
-    </div>
+vi.mock("@/components/campaigns/DestinationCardMedia", () => ({
+  DestinationCardMedia: ({ state }: { state: { platform: string; post_format: string } }) => (
+    <div data-testid={`card-media-${state.platform}`}>card media {state.post_format}</div>
   ),
 }));
 vi.mock("@/components/campaigns/VideoFormatPreview", () => ({
@@ -141,14 +150,14 @@ describe("SocialPostEditors", () => {
 
   it("updates X counter as user types", () => {
     renderEditors({ initialXPost: "" });
-    const textarea = screen.getByLabelText("X post content");
+    const textarea = getPostText("X");
     fireEvent.change(textarea, { target: { value: "hello" } });
     expect(screen.getByText("5 / 280")).toBeInTheDocument();
   });
 
   it("X counter turns danger color when length >= 267", () => {
     renderEditors({ initialXPost: "" });
-    const textarea = screen.getByLabelText("X post content");
+    const textarea = getPostText("X");
     const longText = "a".repeat(267);
     fireEvent.change(textarea, { target: { value: longText } });
     const counter = screen.getByText("267 / 280");
@@ -159,7 +168,7 @@ describe("SocialPostEditors", () => {
     // Danger begins at 95% capacity (266 chars). 265 is below, so graphite;
     // 266 is exactly at the threshold, so danger.
     renderEditors({ initialXPost: "" });
-    const textarea = screen.getByLabelText("X post content");
+    const textarea = getPostText("X");
     fireEvent.change(textarea, { target: { value: "a".repeat(266) } });
     const atThreshold = screen.getByText("266 / 280");
     expect(atThreshold.className).toContain("text-danger");
@@ -172,10 +181,10 @@ describe("SocialPostEditors", () => {
 
   it("LinkedIn counter turns danger at >= 2850 (95% of 3000)", () => {
     renderEditors({ initialLinkedInPost: "" });
-    const textarea = screen.getByLabelText("LinkedIn post content");
+    const textarea = getPostText("LinkedIn");
     const longText = "a".repeat(2850);
     fireEvent.change(textarea, { target: { value: longText } });
-    const counter = screen.getByText("2850 / 3000");
+    const counter = screen.getByText("2,850 / 3,000");
     expect(counter.className).toContain("text-danger");
   });
 
@@ -188,28 +197,22 @@ describe("SocialPostEditors", () => {
 
   it("Save button becomes enabled after typing", () => {
     renderEditors();
-    const textarea = screen.getByLabelText("X post content");
+    const textarea = getPostText("X");
     fireEvent.change(textarea, { target: { value: "new content" } });
     expect(screen.getByRole("button", { name: /save posts/i })).toBeEnabled();
   });
 
-  it("Save calls campaignsApi.patch with all five fields", async () => {
+  it("Save patches only the fields whose text changed", async () => {
     vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
     renderEditors({ initialXPost: "original", initialLinkedInPost: "orig-li" });
-    const xTextarea = screen.getByLabelText("X post content");
+    const xTextarea = getPostText("X");
     fireEvent.change(xTextarea, { target: { value: "updated x" } });
 
     fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
-      expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", {
-        x_post: "updated x",
-        linkedin_post: "orig-li",
-        instagram_caption: "",
-        facebook_post: "",
-        threads_post: "",
-      });
+      expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { x_post: "updated x" });
     });
   });
 
@@ -217,7 +220,7 @@ describe("SocialPostEditors", () => {
     vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
     renderEditors();
-    fireEvent.change(screen.getByLabelText("X post content"), { target: { value: "x" } });
+    fireEvent.change(getPostText("X"), { target: { value: "x" } });
     fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
@@ -229,7 +232,7 @@ describe("SocialPostEditors", () => {
     vi.mocked(campaignsApi.patch).mockRejectedValue(new Error("Network error"));
 
     renderEditors();
-    fireEvent.change(screen.getByLabelText("X post content"), { target: { value: "x" } });
+    fireEvent.change(getPostText("X"), { target: { value: "x" } });
     fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
@@ -239,8 +242,8 @@ describe("SocialPostEditors", () => {
 
   it("readOnly=true disables textareas and hides counters and save button", () => {
     renderEditors({ readOnly: true, initialXPost: "hello", initialLinkedInPost: "world" });
-    const xTextarea = screen.getByLabelText("X post content");
-    const liTextarea = screen.getByLabelText("LinkedIn post content");
+    const xTextarea = getPostText("X");
+    const liTextarea = getPostText("LinkedIn");
     expect(xTextarea).toBeDisabled();
     expect(liTextarea).toBeDisabled();
     expect(screen.queryByText(/\/ 280/)).not.toBeInTheDocument();
@@ -268,7 +271,7 @@ describe("SocialPostEditors", () => {
         />
       )
     );
-    const xTextarea = screen.getByLabelText("X post content");
+    const xTextarea = getPostText("X");
     fireEvent.change(xTextarea, { target: { value: "new-x" } });
     expect(ref.current?.getCurrentValues()).toEqual({
       x_post: "new-x",
@@ -283,17 +286,17 @@ describe("SocialPostEditors", () => {
 
   it("shows Instagram section when instagram connected", () => {
     renderEditors({ metaContext: { instagram: true } });
-    expect(screen.getByLabelText("Instagram post content")).toBeInTheDocument();
+    expect(getPostText("Instagram")).toBeInTheDocument();
   });
 
   it("hides Instagram section when instagram not connected", () => {
     renderEditors({ metaContext: { instagram: false } });
-    expect(screen.queryByLabelText("Instagram post content")).not.toBeInTheDocument();
+    expect(queryPostText("Instagram")).not.toBeInTheDocument();
   });
 
   it("hides Instagram section when metaContext is undefined", () => {
     renderEditors({ metaContext: undefined });
-    expect(screen.queryByLabelText("Instagram post content")).not.toBeInTheDocument();
+    expect(queryPostText("Instagram")).not.toBeInTheDocument();
   });
 
   it("shows Instagram section with empty textarea when the post text is null but instagram connected", () => {
@@ -302,7 +305,7 @@ describe("SocialPostEditors", () => {
       initialInstagramCaption: null,
       hasFeaturedImage: true,
     });
-    const textarea = screen.getByLabelText("Instagram post content");
+    const textarea = getPostText("Instagram");
     expect(textarea).toBeInTheDocument();
     expect(textarea).toHaveValue("");
   });
@@ -332,7 +335,7 @@ describe("SocialPostEditors", () => {
       ],
     } as never);
     renderEditors({ hasFeaturedImage: true, metaContext: { instagram: true } });
-    await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+    await screen.findByRole("radiogroup", { name: "Format for Instagram" });
     expect(screen.queryByText(/needs a featured image/i)).not.toBeInTheDocument();
   });
 
@@ -352,27 +355,27 @@ describe("SocialPostEditors", () => {
 
   it("shows Facebook section when facebook_page connected", () => {
     renderEditors({ metaContext: { facebook_page: true } });
-    expect(screen.getByLabelText("Facebook post content")).toBeInTheDocument();
+    expect(getPostText("Facebook")).toBeInTheDocument();
   });
 
   it("hides Facebook section when facebook_page not connected", () => {
     renderEditors({ metaContext: { facebook_page: false } });
-    expect(screen.queryByLabelText("Facebook post content")).not.toBeInTheDocument();
+    expect(queryPostText("Facebook")).not.toBeInTheDocument();
   });
 
   it("shows Threads section when threads connected", () => {
     renderEditors({ metaContext: { threads: true } });
-    expect(screen.getByLabelText("Threads post content")).toBeInTheDocument();
+    expect(getPostText("Threads")).toBeInTheDocument();
   });
 
   it("hides Threads section when threads not connected", () => {
     renderEditors({ metaContext: { threads: false } });
-    expect(screen.queryByLabelText("Threads post content")).not.toBeInTheDocument();
+    expect(queryPostText("Threads")).not.toBeInTheDocument();
   });
 
   it("Threads counter turns danger at >= 475 (95% of 500)", () => {
     renderEditors({ metaContext: { threads: true } });
-    const textarea = screen.getByLabelText("Threads post content");
+    const textarea = getPostText("Threads");
     fireEvent.change(textarea, { target: { value: "a".repeat(475) } });
     const counter = screen.getByText("475 / 500");
     expect(counter.className).toContain("text-danger");
@@ -390,7 +393,7 @@ describe("SocialPostEditors", () => {
     expect(screen.queryByLabelText("Also posts to Threads")).not.toBeInTheDocument();
   });
 
-  it("save includes all five fields after editing the Instagram post text", async () => {
+  it("save sends the edited Instagram post text", async () => {
     vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
     renderEditors({
@@ -399,18 +402,12 @@ describe("SocialPostEditors", () => {
       metaContext: { instagram: true },
     });
 
-    const igTextarea = screen.getByLabelText("Instagram post content");
+    const igTextarea = getPostText("Instagram");
     fireEvent.change(igTextarea, { target: { value: "ig caption updated" } });
     fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
 
     await waitFor(() => {
-      expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", {
-        x_post: "x-post",
-        linkedin_post: "li-post",
-        instagram_caption: "ig caption updated",
-        facebook_post: "",
-        threads_post: "",
-      });
+      expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { instagram_caption: "ig caption updated" });
     });
   });
 
@@ -424,24 +421,23 @@ describe("SocialPostEditors", () => {
     };
   }
 
-  it("hides the X textarea and shows the thread note when X format is thread with no draft yet", async () => {
+  it("replaces the X post text with one empty Thread part when the thread has no draft yet", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("thread") as never);
     renderEditors({ initialXPost: "old feed draft" });
 
-    expect(
-      await screen.findByText("Thread content is drafted automatically.")
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    expect(await screen.findByLabelText("Part 1")).toHaveValue("");
+    expect(queryPostText("X")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add part" })).toBeInTheDocument();
   });
 
-  it("shows the poll note when X format is poll with no draft yet", async () => {
+  it("shows an empty question and two choices when the X poll has no draft yet", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("poll") as never);
     renderEditors();
 
-    expect(
-      await screen.findByText("Poll content is drafted automatically.")
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    expect(await screen.findByLabelText("Question")).toHaveValue("");
+    expect(screen.getByLabelText("Choice 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("Choice 2")).toBeInTheDocument();
+    expect(queryPostText("X")).not.toBeInTheDocument();
   });
 
   it("shows the drafting indicator when an X thread leg has an in-flight job and no content", async () => {
@@ -462,10 +458,10 @@ describe("SocialPostEditors", () => {
 
     expect(await screen.findByTestId("drafting-indicator")).toHaveTextContent("thread");
     expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
-    expect(screen.queryByText("Thread content is drafted automatically.")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Part 1")).not.toBeInTheDocument();
   });
 
-  it("shows the read-only preview when an X poll leg has drafted content", async () => {
+  it("shows the drafted X poll in editable fields", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
       posts: [
         {
@@ -481,7 +477,9 @@ describe("SocialPostEditors", () => {
     } as never);
     renderEditors();
 
-    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("poll");
+    expect(await screen.findByLabelText("Question")).toHaveValue("Q?");
+    expect(screen.getByLabelText("Choice 2")).toHaveValue("b");
+    expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
     expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
   });
 
@@ -490,7 +488,7 @@ describe("SocialPostEditors", () => {
     renderEditors();
 
     expect(await screen.findByRole("radio", { name: "Thread" })).toBeInTheDocument();
-    expect(screen.getByLabelText("X post content")).toBeInTheDocument();
+    expect(getPostText("X")).toBeInTheDocument();
   });
 
   it("shows an error toast when changing the X format fails", async () => {
@@ -512,10 +510,10 @@ describe("SocialPostEditors", () => {
     renderEditors({ initialXPost: "" });
 
     expect(
-      await screen.findByText(/Post format options could not load/i)
+      await screen.findByText(/Post formats did not load/i)
     ).toBeInTheDocument();
     // The feed textarea remains available so the user is never blocked.
-    expect(screen.getByLabelText("X post content")).toBeInTheDocument();
+    expect(getPostText("X")).toBeInTheDocument();
   });
 
   // F23: switching the X format away from feed clears the stale local feed draft
@@ -540,7 +538,7 @@ describe("SocialPostEditors", () => {
     );
 
     // Edit the feed draft so local state diverges from the server value.
-    const textarea = await screen.findByLabelText("X post content");
+    const textarea = await findPostText("X");
     fireEvent.change(textarea, { target: { value: "edited feed text" } });
     expect(ref.current?.getCurrentValues().x_post).toBe("edited feed text");
 
@@ -548,10 +546,57 @@ describe("SocialPostEditors", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "Thread" }));
 
     await waitFor(() =>
-      expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument()
+      expect(queryPostText("X")).not.toBeInTheDocument()
     );
     // The stale feed draft is cleared so approve cannot re-patch it.
     expect(ref.current?.getCurrentValues().x_post).toBe("");
+  });
+
+  it("keeps another platform's unsaved text when X switches to a Thread", async () => {
+    const linkedin = { platform: "linkedin", post_format: "feed", available_formats: ["feed"], locked: false };
+    const withLinkedIn = (format: "feed" | "thread") => ({ posts: [...xFormatState(format).posts, linkedin] });
+    vi.mocked(campaignsApi.getPostFormats)
+      .mockResolvedValueOnce(withLinkedIn("feed") as never)
+      .mockResolvedValue(withLinkedIn("thread") as never);
+    vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: "job-x" } as never);
+    vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
+    const ref = createRef<SocialPostEditorsHandle>();
+    renderEditors({ initialXPost: "x text", initialLinkedInPost: "li text", ref });
+
+    await screen.findByRole("radio", { name: "Thread" });
+    fireEvent.change(getPostText("LinkedIn"), { target: { value: "li edited" } });
+    expect(ref.current?.isDirty).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Thread" }));
+    await waitFor(() => expect(queryPostText("X")).not.toBeInTheDocument());
+
+    expect(ref.current?.isDirty).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await waitFor(() => expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { linkedin_post: "li edited" }));
+  });
+
+  it("asks before the page is left with unsaved post text", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(xFormatState("feed") as never);
+    renderEditors({ initialXPost: "saved" });
+    await screen.findByRole("radio", { name: "Thread" });
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+
+    fireEvent.change(getPostText("X"), { target: { value: "changed" } });
+    const second = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(second);
+    expect(second.defaultPrevented).toBe(true);
+  });
+
+  it("leaves a removed platform out of the video publishing status", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [
+        { ...xFormatState("feed").posts[0], included: false, publish_activity: { phase: "uploading", in_flight: true } },
+      ],
+    } as never);
+    renderEditors();
+    await screen.findByText("Not in this Campaign.");
+    expect(screen.queryByText(/sending the video/)).toBeNull();
   });
 
   // Story 27.11: format-aware Approval Gate preview in read-only gate states.
@@ -576,7 +621,7 @@ describe("SocialPostEditors", () => {
     // No format selector in read-only.
     expect(screen.queryByRole("radio", { name: "Thread" })).not.toBeInTheDocument();
     // No feed textarea for a non-feed leg.
-    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    expect(queryPostText("X")).not.toBeInTheDocument();
     // No drafting indicator (no job polling) in read-only.
     expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
   });
@@ -598,7 +643,7 @@ describe("SocialPostEditors", () => {
     renderEditors({ readOnly: true });
 
     expect(await screen.findByTestId("draft-preview")).toHaveTextContent("poll");
-    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    expect(queryPostText("X")).not.toBeInTheDocument();
     expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
   });
 
@@ -619,11 +664,9 @@ describe("SocialPostEditors", () => {
     renderEditors({ readOnly: true });
 
     // Neutral note, never the drafting indicator or a feed textarea.
-    expect(
-      await screen.findByText("Thread content is drafted automatically.")
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No Thread is written yet.")).toBeInTheDocument();
     expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+    expect(queryPostText("X")).not.toBeInTheDocument();
   });
 
   it("shows the X section in read-only when showXSection is false but a thread leg has content", async () => {
@@ -644,7 +687,7 @@ describe("SocialPostEditors", () => {
     renderEditors({ readOnly: true, showXSection: false, initialXPost: "" });
 
     expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
-    expect(within(xSection()!).getByText("X", { selector: "label" })).toBeInTheDocument();
+    expect(within(xSection()!).getByRole("heading", { name: "X" })).toBeInTheDocument();
   });
 
   it("shows an empty X post section while editable so its format can change (review item 8)", async () => {
@@ -652,8 +695,8 @@ describe("SocialPostEditors", () => {
     renderEditors({ readOnly: false, showXSection: false, initialXPost: "" });
 
     await waitFor(() => expect(xSection()).not.toBeNull());
-    expect(within(xSection()!).getByText("X", { selector: "label" })).toBeInTheDocument();
-    expect(screen.getByLabelText("X post content")).toHaveValue("");
+    expect(within(xSection()!).getByRole("heading", { name: "X" })).toBeInTheDocument();
+    expect(getPostText("X")).toHaveValue("");
   });
 
   it("shows an empty LinkedIn section while editable when its leg exists", async () => {
@@ -662,21 +705,20 @@ describe("SocialPostEditors", () => {
     } as never);
     renderEditors({ readOnly: false, showLinkedInSection: false, initialLinkedInPost: "" });
 
-    expect(await screen.findByLabelText("LinkedIn post content")).toHaveValue("");
+    expect(await findPostText("LinkedIn")).toHaveValue("");
   });
 
-  it("keeps the X section hidden in read-only when showXSection is false and the leg is a post", async () => {
+  it("shows the X card in read-only once its leg loads, even when showXSection is false (s20)", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(xFormatState("feed") as never);
     renderEditors({ readOnly: true, showXSection: false, initialXPost: "" });
 
-    // Allow the query to resolve, then confirm the section stays hidden.
-    await waitFor(() => {
-      expect(xSection()).toBeNull();
-    });
+    // One card per connected platform, always: the loaded leg puts the X card on the page.
+    await waitFor(() => expect(xSection()).not.toBeNull());
+    expect(within(xSection()!).getByText("Format:")).toBeInTheDocument();
     expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
   });
 
-  it("renders the thread preview in editable mode alongside the selector (unchanged behavior)", async () => {
+  it("renders the drafted thread as editable parts alongside the selector (s21)", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce({
       posts: [
         {
@@ -692,7 +734,8 @@ describe("SocialPostEditors", () => {
     } as never);
     renderEditors({ readOnly: false });
 
-    expect(await screen.findByTestId("draft-preview")).toHaveTextContent("thread");
+    expect(await screen.findByLabelText("Part 1")).toHaveValue("first");
+    expect(screen.queryByTestId("draft-preview")).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Thread" })).toBeInTheDocument();
   });
 
@@ -737,47 +780,45 @@ describe("SocialPostEditors", () => {
     it("offers Carousel and Video for Threads (Story 29.10)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(mediaStates() as never);
       renderEditors({ metaContext: { threads: true } });
-      const th = await screen.findByRole("radiogroup", { name: "Post format for Threads" });
+      const th = await screen.findByRole("radiogroup", { name: "Format for Threads" });
       expect(within(th).getByRole("radio", { name: "Carousel" })).toBeInTheDocument();
       expect(within(th).getByRole("radio", { name: "Video" })).toBeInTheDocument();
-      expect(screen.getByLabelText("Threads post content")).toBeInTheDocument();
+      expect(getPostText("Threads")).toBeInTheDocument();
     });
 
-    it("renders the leg video picker for a Threads Video post with post text and no Feed choice (Story 29.10)", async () => {
+    it("renders the card media and post text for a Threads Video post (s21)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ threads: "video" }) as never);
       const { unmount } = renderEditors({ metaContext: { threads: true } });
-      const picker = await screen.findByTestId("leg-video-threads");
-      expect(picker).toHaveTextContent("editable");
-      expect(picker).toHaveTextContent("no-feed-choice");
-      expect(picker).toHaveTextContent("label:Post text");
-      expect(picker.closest("[data-social-section='threads']")).not.toBeNull();
-      expect(screen.queryByLabelText("Threads post content")).toBeNull();
+      const media = await screen.findByTestId("card-media-threads");
+      expect(media.closest("[data-social-section='threads']")).not.toBeNull();
+      expect(document.getElementById("threads-post")).toBeNull();
+      expect(document.getElementById("threads-video-caption")).not.toBeNull();
       unmount();
 
       renderEditors({ readOnly: true, metaContext: { threads: true } });
       // Story 29.11: read-only, the playable preview stands alone with every check.
       expect(await screen.findByTestId("video-preview-threads")).toHaveTextContent("full");
-      expect(screen.queryByTestId("leg-video-threads")).toBeNull();
+      expect(screen.queryByTestId("card-media-threads")).toBeNull();
     });
 
-    it("renders the media section for a Threads Carousel (Story 29.10)", async () => {
+    it("renders the card media for a Threads Carousel (Story 29.10, s21)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ threads: "carousel" }) as never);
       renderEditors({ metaContext: { threads: true } });
-      const manager = await screen.findByTestId("media-manager-threads");
-      expect(manager.closest("[data-social-section='threads']")).not.toBeNull();
-      expect(screen.getByTestId("media-preview-threads")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Threads post content")).toBeNull();
+      const media = await screen.findByTestId("card-media-threads");
+      expect(media.closest("[data-social-section='threads']")).not.toBeNull();
+      expect(screen.queryByTestId("media-preview-threads")).toBeNull();
+      expect(document.getElementById("threads-post")).toBeNull();
     });
 
     it("offers Carousel for Instagram and Multi-image for LinkedIn and X", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(mediaStates() as never);
       renderEditors({ metaContext: { instagram: true } });
 
-      const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+      const ig = await screen.findByRole("radiogroup", { name: "Format for Instagram" });
       expect(within(ig).getByRole("radio", { name: "Carousel" })).toBeInTheDocument();
-      const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
+      const li = screen.getByRole("radiogroup", { name: "Format for LinkedIn" });
       expect(within(li).getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
-      const x = screen.getByRole("radiogroup", { name: "Post format for x" });
+      const x = screen.getByRole("radiogroup", { name: "Format for X" });
       expect(within(x).getByRole("radio", { name: "Multi-image" })).toBeInTheDocument();
     });
 
@@ -791,21 +832,21 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts } as never);
       renderEditors({ metaContext: { instagram: true } });
 
-      const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+      const ig = await screen.findByRole("radiogroup", { name: "Format for Instagram" });
       const carousel = within(ig).getByRole("radio", { name: "Carousel" });
       expect(carousel).toHaveAttribute("aria-disabled", "true");
       fireEvent.click(carousel);
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
-      expect(screen.getByText("Format cannot change while this post is publishing.")).toBeInTheDocument();
+      expect(screen.getByText("Format is locked while the post is publishing.")).toBeInTheDocument();
       // Other legs stay choosable.
-      const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
+      const li = screen.getByRole("radiogroup", { name: "Format for LinkedIn" });
       expect(within(li).getByRole("radio", { name: "Multi-image" })).not.toHaveAttribute("aria-disabled");
     });
 
     it("hides the Instagram post image notice until the format is known", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockReturnValueOnce(new Promise(() => {}) as never);
       renderEditors({ metaContext: { instagram: true }, hasFeaturedImage: false });
-      expect(screen.getByLabelText("Instagram post content")).toBeInTheDocument();
+      expect(getPostText("Instagram")).toBeInTheDocument();
       expect(screen.queryByText("An Instagram post needs a featured image. Add one, or pick another format.")).toBeNull();
     });
 
@@ -822,29 +863,29 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
       renderEditors({ metaContext: { instagram: true } });
 
-      const ig = await screen.findByRole("radiogroup", { name: "Post format for instagram" });
+      const ig = await screen.findByRole("radiogroup", { name: "Format for Instagram" });
       fireEvent.click(within(ig).getByRole("radio", { name: "Carousel" }));
       await waitFor(() =>
         expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "carousel")
       );
     });
 
-    it("replaces the post text textareas with the manager for media formats", async () => {
+    it("replaces the feed post text with the card media for media formats", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(
         mediaStates({ instagram: "carousel", linkedin: "multi_image", x: "multi_image" }) as never
       );
       renderEditors({ metaContext: { instagram: true } });
 
-      expect(await screen.findByTestId("media-manager-instagram")).toBeInTheDocument();
-      expect(screen.getByTestId("media-manager-linkedin")).toBeInTheDocument();
-      expect(screen.getByTestId("media-manager-x")).toBeInTheDocument();
-      // Story 28.11: the preview sits above the editable manager, with a summary verdict.
-      expect(screen.getByTestId("media-preview-instagram")).toHaveTextContent("summary");
-      expect(screen.getByTestId("media-preview-linkedin")).toBeInTheDocument();
-      expect(screen.getByTestId("media-preview-x")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Instagram post content")).not.toBeInTheDocument();
-      expect(screen.queryByLabelText("LinkedIn post content")).not.toBeInTheDocument();
-      expect(screen.queryByLabelText("X post content")).not.toBeInTheDocument();
+      expect(await screen.findByTestId("card-media-instagram")).toBeInTheDocument();
+      expect(screen.getByTestId("card-media-linkedin")).toBeInTheDocument();
+      expect(screen.getByTestId("card-media-x")).toBeInTheDocument();
+      // s21: the editable card has no preview; the preview is for a post that cannot change.
+      expect(screen.queryByTestId("media-preview-instagram")).toBeNull();
+      expect(document.getElementById("instagram-caption")).toBeNull();
+      expect(document.getElementById("linkedin-post")).toBeNull();
+      expect(document.getElementById("x-post")).toBeNull();
+      // The format's own post text field takes their place.
+      expect(document.getElementById("instagram-carousel-caption")).not.toBeNull();
       // A media format is never drafted by the thread/poll job.
       expect(screen.queryByTestId("drafting-indicator")).not.toBeInTheDocument();
     });
@@ -859,13 +900,13 @@ describe("SocialPostEditors", () => {
       expect(await screen.findByTestId("media-preview-instagram")).toHaveTextContent("full");
       expect(screen.getByTestId("media-preview-x")).toBeInTheDocument();
       expect(screen.getByTestId("media-preview-linkedin")).toBeInTheDocument();
-      expect(screen.queryByTestId("media-manager-instagram")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("media-manager-x")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("card-media-instagram")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("card-media-x")).not.toBeInTheDocument();
       // Inside the Epic 22 mobile tab sections.
       expect(
         document.querySelector('[data-social-section="instagram"] [data-testid="media-preview-instagram"]')
       ).not.toBeNull();
-      expect(screen.queryByRole("radiogroup", { name: "Post format for instagram" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("radiogroup", { name: "Format for Instagram" })).not.toBeInTheDocument();
     });
 
     it("shows the X section for a media leg with no images even when showXSection is false", async () => {
@@ -874,7 +915,7 @@ describe("SocialPostEditors", () => {
       );
       renderEditors({ showXSection: false });
 
-      expect(await screen.findByTestId("media-manager-x")).toBeInTheDocument();
+      expect(await screen.findByTestId("card-media-x")).toBeInTheDocument();
     });
 
     it("saves dirty post edits before switching a platform into a media format", async () => {
@@ -883,10 +924,10 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
       renderEditors({ initialLinkedInPost: "old" });
 
-      fireEvent.change(await screen.findByLabelText("LinkedIn post content"), {
+      fireEvent.change(await findPostText("LinkedIn"), {
         target: { value: "latest LinkedIn text" },
       });
-      const li = screen.getByRole("radiogroup", { name: "Post format for linkedin" });
+      const li = screen.getByRole("radiogroup", { name: "Format for LinkedIn" });
       fireEvent.click(within(li).getByRole("radio", { name: "Multi-image" }));
 
       await waitFor(() =>
@@ -901,72 +942,60 @@ describe("SocialPostEditors", () => {
       expect(patchOrder).toBeLessThan(switchOrder);
     });
 
-    it("renders the leg video picker for an Instagram Reel, editable and read-only (Story 29.4)", async () => {
+    it("renders the card media for an Instagram Reel, and the preview read-only (Story 29.4, s21)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "reel" }) as never);
       const { unmount } = renderEditors({ metaContext: { instagram: true } });
-      expect(await screen.findByTestId("leg-video-instagram")).toHaveTextContent("editable");
-      // Story 29.11: the preview gives a short verdict above the editable picker.
-      const preview = screen.getByTestId("video-preview-instagram");
-      expect(preview).toHaveTextContent("summary");
-      expect(preview.compareDocumentPosition(screen.getByTestId("leg-video-instagram")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(preview.closest("[data-social-section='instagram']")).not.toBeNull();
-      expect(screen.queryByLabelText("Instagram post content")).toBeNull();
-      expect(screen.queryByTestId("media-manager-instagram")).toBeNull();
+      const media = await screen.findByTestId("card-media-instagram");
+      expect(media.closest("[data-social-section='instagram']")).not.toBeNull();
+      expect(screen.queryByTestId("video-preview-instagram")).toBeNull();
+      expect(document.getElementById("instagram-caption")).toBeNull();
+      expect(document.getElementById("instagram-reel-caption")).not.toBeNull();
       unmount();
 
       renderEditors({ metaContext: { instagram: true }, readOnly: true });
       // Story 29.11: read-only, the playable preview stands alone with every check.
       expect(await screen.findByTestId("video-preview-instagram")).toHaveTextContent("full");
-      expect(screen.queryByTestId("leg-video-instagram")).toBeNull();
-      expect(screen.queryByLabelText("Instagram post content")).toBeNull();
+      expect(screen.queryByTestId("card-media-instagram")).toBeNull();
+      expect(queryPostText("Instagram")).toBeNull();
     });
 
-    it("renders the leg video picker for an X Video post with post text and no Feed choice (Story 29.8)", async () => {
+    it("renders the card media and post text for an X Video post (Story 29.8, s21)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ x: "video" }) as never);
       const { unmount } = renderEditors({ showXSection: false });
-      const picker = await screen.findByTestId("leg-video-x");
-      expect(picker).toHaveTextContent("editable");
-      expect(picker).toHaveTextContent("no-feed-choice");
-      expect(picker).toHaveTextContent("label:Post text");
-      expect(picker.closest("[data-social-section='x']")).not.toBeNull();
-      expect(screen.queryByLabelText("X post content")).toBeNull();
-      expect(screen.queryByTestId("media-manager-x")).toBeNull();
+      const media = await screen.findByTestId("card-media-x");
+      expect(media.closest("[data-social-section='x']")).not.toBeNull();
+      expect(document.getElementById("x-post")).toBeNull();
+      expect(document.getElementById("x-video-caption")).not.toBeNull();
       unmount();
 
       renderEditors({ readOnly: true });
       // Story 29.11: read-only, the playable preview stands alone with every check.
       expect(await screen.findByTestId("video-preview-x")).toHaveTextContent("full");
-      expect(screen.queryByTestId("leg-video-x")).toBeNull();
+      expect(screen.queryByTestId("card-media-x")).toBeNull();
     });
 
-    it("renders the leg video picker for a LinkedIn Video post with post text and no Feed choice (Story 29.9)", async () => {
+    it("renders the card media and post text for a LinkedIn Video post (Story 29.9, s21)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ linkedin: "video" }) as never);
       const { unmount } = renderEditors({ showLinkedInSection: false });
-      const picker = await screen.findByTestId("leg-video-linkedin");
-      expect(picker).toHaveTextContent("editable");
-      expect(picker).toHaveTextContent("no-feed-choice");
-      expect(picker).toHaveTextContent("label:Post text");
-      expect(picker.closest("[data-social-section='linkedin']")).not.toBeNull();
-      expect(screen.queryByLabelText("LinkedIn post content")).toBeNull();
-      expect(screen.queryByTestId("media-manager-linkedin")).toBeNull();
-      // Story 29.11: the preview shows the real title, so the old note is gone.
-      expect(screen.queryByText("LinkedIn shows the campaign title as the video title.")).toBeNull();
+      const media = await screen.findByTestId("card-media-linkedin");
+      expect(media.closest("[data-social-section='linkedin']")).not.toBeNull();
+      expect(document.getElementById("linkedin-post")).toBeNull();
+      expect(document.getElementById("linkedin-video-caption")).not.toBeNull();
       unmount();
 
       renderEditors({ readOnly: true });
       // Story 29.11: read-only, the playable preview stands alone with every check.
       expect(await screen.findByTestId("video-preview-linkedin")).toHaveTextContent("full");
-      expect(screen.queryByTestId("leg-video-linkedin")).toBeNull();
+      expect(screen.queryByTestId("card-media-linkedin")).toBeNull();
     });
 
-    it("renders the Story image-or-video chooser for an Instagram Story (Story 29.5)", async () => {
+    it("renders the card media and no post text for an Instagram Story (Story 29.5, s21)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates({ instagram: "story" }) as never);
       renderEditors({ metaContext: { instagram: true } });
-      const section = await screen.findByRole("group", { name: "Media for this Instagram Story" });
-      expect(section.closest("[data-social-section='instagram']")).not.toBeNull();
-      expect(screen.getByRole("radio", { name: "Image" })).toBeChecked();
-      expect(screen.getByTestId("media-manager-instagram")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Instagram post content")).toBeNull();
+      const media = await screen.findByTestId("card-media-instagram");
+      expect(media.closest("[data-social-section='instagram']")).not.toBeNull();
+      // A Story shows no text.
+      expect(queryPostText("Instagram")).toBeNull();
     });
 
     it("saves dirty post edits before switching Instagram into a Reel", async () => {
@@ -977,10 +1006,10 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
       renderEditors({ metaContext: { instagram: true }, initialInstagramCaption: "old" });
 
-      fireEvent.change(await screen.findByLabelText("Instagram post content"), {
+      fireEvent.change(await findPostText("Instagram"), {
         target: { value: "latest caption" },
       });
-      const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
+      const ig = screen.getByRole("radiogroup", { name: "Format for Instagram" });
       fireEvent.click(within(ig).getByRole("radio", { name: "Reel" }));
 
       await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "reel"));
@@ -998,10 +1027,10 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.patch).mockRejectedValueOnce(new Error("nope"));
       renderEditors({ metaContext: { instagram: true } });
 
-      fireEvent.change(await screen.findByLabelText("Instagram post content"), {
+      fireEvent.change(await findPostText("Instagram"), {
         target: { value: "edited" },
       });
-      const ig = screen.getByRole("radiogroup", { name: "Post format for instagram" });
+      const ig = screen.getByRole("radiogroup", { name: "Format for Instagram" });
       fireEvent.click(within(ig).getByRole("radio", { name: "Carousel" }));
 
       await waitFor(() =>
@@ -1017,7 +1046,7 @@ describe("SocialPostEditors", () => {
       renderEditors({});
 
       expect(await screen.findByTestId("media-preview-x")).toHaveTextContent("full");
-      expect(screen.queryByTestId("media-manager-x")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("card-media-x")).not.toBeInTheDocument();
     });
 
     // Story 28.7: the Facebook Page image Story.
@@ -1041,25 +1070,21 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
       renderEditors({ metaContext: { facebook_page: true } });
 
-      const fb = await screen.findByRole("radiogroup", { name: "Post format for Facebook" });
+      const fb = await screen.findByRole("radiogroup", { name: "Format for Facebook" });
       fireEvent.click(within(fb).getByRole("radio", { name: "Story" }));
       await waitFor(() =>
         expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "facebook_page", "story")
       );
-      expect(screen.getByLabelText("Facebook post content")).toBeInTheDocument();
+      expect(getPostText("Facebook")).toBeInTheDocument();
     });
 
-    it("replaces the Facebook post textarea with the manager for a Story", async () => {
+    it("replaces the Facebook post text with the card media for a Story", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(facebookStates("story") as never);
       renderEditors({ metaContext: { facebook_page: true } });
 
-      expect(await screen.findByTestId("media-manager-facebook_page")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Facebook post content")).not.toBeInTheDocument();
-      const section = document.querySelector('[data-social-section="facebook"]');
-      expect(section).not.toBeNull();
-      // Story 29.7: the Facebook Story takes one image or one video through the shared chooser.
-      expect(section?.querySelector('[data-story-media="facebook_page"]')).not.toBeNull();
-      expect(screen.getByRole("group", { name: "Media for this Facebook Story" })).toBeInTheDocument();
+      const media = await screen.findByTestId("card-media-facebook_page");
+      expect(media.closest('[data-social-section="facebook"]')).not.toBeNull();
+      expect(queryPostText("Facebook")).not.toBeInTheDocument();
     });
 
     it("renders the Facebook Story preview alone for a reviewer", async () => {
@@ -1067,8 +1092,8 @@ describe("SocialPostEditors", () => {
       renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
 
       expect(await screen.findByTestId("media-preview-facebook_page")).toHaveTextContent("full");
-      expect(screen.queryByTestId("media-manager-facebook_page")).not.toBeInTheDocument();
-      expect(screen.queryByRole("radiogroup", { name: "Post format for Facebook" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("card-media-facebook_page")).not.toBeInTheDocument();
+      expect(screen.queryByRole("radiogroup", { name: "Format for Facebook" })).not.toBeInTheDocument();
     });
 
     // Story 29.6: the Facebook Reel uses the leg video picker, without a Feed choice.
@@ -1081,10 +1106,10 @@ describe("SocialPostEditors", () => {
       vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: null } as never);
       renderEditors({ metaContext: { facebook_page: true }, initialFacebookPost: "old" });
 
-      fireEvent.change(await screen.findByLabelText("Facebook post content"), {
+      fireEvent.change(await findPostText("Facebook"), {
         target: { value: "latest Facebook text" },
       });
-      const fb = screen.getByRole("radiogroup", { name: "Post format for Facebook" });
+      const fb = screen.getByRole("radiogroup", { name: "Format for Facebook" });
       fireEvent.click(within(fb).getByRole("radio", { name: "Reel" }));
 
       await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "facebook_page", "reel"));
@@ -1097,22 +1122,19 @@ describe("SocialPostEditors", () => {
       expect(patchOrder).toBeLessThan(switchOrder);
     });
 
-    it("renders the leg video picker for a Facebook Reel, editable and read-only", async () => {
+    it("renders the card media for a Facebook Reel, and the preview read-only", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(facebookStates("reel") as never);
       const { unmount } = renderEditors({ metaContext: { facebook_page: true } });
-      const picker = await screen.findByTestId("leg-video-facebook_page");
-      expect(picker).toHaveTextContent("editable");
-      expect(picker).toHaveTextContent("no-feed-choice");
-      expect(picker.closest("[data-social-section='facebook']")).not.toBeNull();
-      expect(screen.queryByLabelText("Facebook post content")).toBeNull();
-      expect(screen.queryByTestId("media-manager-facebook_page")).toBeNull();
+      const media = await screen.findByTestId("card-media-facebook_page");
+      expect(media.closest("[data-social-section='facebook']")).not.toBeNull();
+      expect(document.getElementById("facebook-post")).toBeNull();
       unmount();
 
       renderEditors({ metaContext: { facebook_page: true }, readOnly: true });
       // Story 29.11: read-only, the playable preview stands alone with every check.
       expect(await screen.findByTestId("video-preview-facebook_page")).toHaveTextContent("full");
-      expect(screen.queryByTestId("leg-video-facebook_page")).toBeNull();
-      expect(screen.queryByLabelText("Facebook post content")).toBeNull();
+      expect(screen.queryByTestId("card-media-facebook_page")).toBeNull();
+      expect(queryPostText("Facebook")).toBeNull();
     });
   });
 
@@ -1147,10 +1169,10 @@ describe("SocialPostEditors", () => {
         expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "linkedin", "poll")
       );
       expect(await screen.findByTestId("drafting-indicator")).toHaveTextContent("drafting poll");
-      expect(screen.queryByLabelText("LinkedIn post content")).not.toBeInTheDocument();
+      expect(queryPostText("LinkedIn")).not.toBeInTheDocument();
     });
 
-    it("shows the poll note when a LinkedIn poll has no draft and no job", async () => {
+    it("shows empty poll fields when a LinkedIn poll has no draft and no job", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
       renderEditors();
       const section = await waitFor(() => {
@@ -1158,7 +1180,7 @@ describe("SocialPostEditors", () => {
         expect(el).not.toBeNull();
         return el as HTMLElement;
       });
-      expect(await within(section).findByText("Poll content is drafted automatically.")).toBeInTheDocument();
+      expect(await within(section).findByLabelText("Question")).toHaveValue("");
     });
 
     it("renders the LinkedIn poll preview with the LinkedIn platform, read-only too", async () => {
@@ -1174,7 +1196,7 @@ describe("SocialPostEditors", () => {
     });
 
 
-    it("replaces the drafting indicator with the LinkedIn preview when the draft completes", async () => {
+    it("replaces the drafting indicator with the drafted LinkedIn poll fields when the draft completes", async () => {
       const drafted = linkedinStates("poll", {
         content: { question: "Which?", options: ["a", "b"], duration_minutes: 4320 },
       });
@@ -1185,7 +1207,7 @@ describe("SocialPostEditors", () => {
 
       const indicator = await screen.findByTestId("drafting-indicator");
       fireEvent.click(within(indicator).getByRole("button", { name: "finish draft" }));
-      expect(await screen.findByTestId("draft-preview")).toHaveTextContent("preview poll linkedin");
+      expect(await screen.findByLabelText("Question")).toHaveValue("Which?");
       expect(campaignsApi.getPostFormats).toHaveBeenCalledTimes(2);
     });
 
@@ -1198,7 +1220,7 @@ describe("SocialPostEditors", () => {
       const indicator = await screen.findByTestId("drafting-indicator");
       fireEvent.click(within(indicator).getByRole("button", { name: "fail draft" }));
       await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Drafting failed.", "error"));
-      expect(await screen.findByText("Poll content is drafted automatically.")).toBeInTheDocument();
+      expect(await screen.findByLabelText("Question")).toHaveValue("");
     });
 
     it("shows a hidden LinkedIn section once its poll leg loads, while the post can change", async () => {
@@ -1209,15 +1231,12 @@ describe("SocialPostEditors", () => {
       expect(document.querySelector('[data-social-section="linkedin"]')).not.toBeNull();
     });
 
-    it("keeps a hidden LinkedIn section hidden for a poll with no draft when read-only", async () => {
+    it("shows the LinkedIn card read-only for a poll with no draft, and reports nothing editable (s20)", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValueOnce(linkedinStates("poll") as never);
       const onEditableSectionsChange = vi.fn();
       renderEditors({ showLinkedInSection: false, readOnly: true, onEditableSectionsChange });
-      await waitFor(() => expect(campaignsApi.getPostFormats).toHaveBeenCalled());
-      // Let the resolved leg render before checking.
-      await vi.mocked(campaignsApi.getPostFormats).mock.results[0].value;
-      await waitFor(() => expect(onEditableSectionsChange).toHaveBeenCalled());
-      expect(document.querySelector('[data-social-section="linkedin"]')).toBeNull();
+      await waitFor(() => expect(document.querySelector('[data-social-section="linkedin"]')).not.toBeNull());
+      expect(screen.queryByRole("radiogroup", { name: /linkedin/i })).toBeNull();
       expect(onEditableSectionsChange).toHaveBeenLastCalledWith([]);
     });
 
@@ -1226,7 +1245,8 @@ describe("SocialPostEditors", () => {
       const onEditableSectionsChange = vi.fn();
       renderEditors({ showLinkedInSection: false, onEditableSectionsChange });
       await screen.findByRole("radiogroup", { name: /linkedin/i });
-      await waitFor(() => expect(onEditableSectionsChange).toHaveBeenLastCalledWith(["x", "linkedin"]));
+      // Only connected platforms have a card: this Client has LinkedIn only.
+      await waitFor(() => expect(onEditableSectionsChange).toHaveBeenLastCalledWith(["linkedin"]));
     });
   });
 });
@@ -1264,8 +1284,244 @@ describe("SocialPostEditors shown sections (s17)", () => {
   });
   it("no longer holds the Campaign video panel; videos live in the Media tray (s18)", async () => {
     const { container } = renderEditors({ metaContext: { instagram: true } });
-    await screen.findByLabelText("X post content");
+    await findPostText("X");
     expect(container.querySelector("[data-campaign-video]")).toBeNull();
     expect(screen.queryByText("Campaign video")).toBeNull();
+  });
+});
+
+// s21: Thread and Poll editing, format captions, and one "Save posts" press for everything.
+describe("SocialPostEditors post text saving (s21)", () => {
+  const POLL_LIMITS = { min_options: 2, max_options: 4, max_question_chars: 280, max_option_chars: 25, default_duration_minutes: 1440 };
+  function xState(post_format: string, content: unknown, extra: Record<string, unknown> = {}) {
+    return {
+      platform: "x",
+      post_format,
+      available_formats: ["feed", "poll", "thread"],
+      locked: false,
+      job_id: null,
+      content,
+      status: "pending",
+      format_limits: [{ post_format: "poll", poll: POLL_LIMITS }],
+      ...extra,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(globalThis, "CSS", {
+      value: { supports: vi.fn().mockReturnValue(false) },
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  it("saves an added Thread part through the content endpoint with Save posts", async () => {
+    const state = xState("thread", { posts: [{ text: "first" }] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    vi.mocked(campaignsApi.setPostContent).mockResolvedValue({
+      ...state,
+      content: { posts: [{ text: "first" }, { text: "second" }] },
+    } as never);
+    const ref = createRef<SocialPostEditorsHandle>();
+    render(withQueryClient(<SocialPostEditors ref={ref} campaignId="camp-1" initialXPost="" initialLinkedInPost="" />));
+
+    await screen.findByLabelText("Part 1");
+    fireEvent.click(screen.getByRole("button", { name: "Add part" }));
+    fireEvent.change(screen.getByLabelText("Part 2"), { target: { value: "second" } });
+    expect(ref.current?.isDirty).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+
+    await waitFor(() =>
+      expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
+        posts: [{ text: "first" }, { text: "second" }],
+      }),
+    );
+    // Only format text changed: the Campaign texts are not patched.
+    expect(campaignsApi.patch).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Posts saved.", "success"));
+  });
+
+  it("shows the 422 messages at the Thread fields and keeps the edit", async () => {
+    const state = xState("thread", { posts: [{ text: "first" }] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    vi.mocked(campaignsApi.setPostContent).mockRejectedValue(
+      new APIError("Part 2 needs text.", "POST_CONTENT_INVALID", 422, { messages: ["Part 2 needs text."] }),
+    );
+    renderEditors();
+
+    await screen.findByLabelText("Part 1");
+    fireEvent.click(screen.getByRole("button", { name: "Add part" }));
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+
+    expect(await screen.findByText("Part 2 needs text.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Part 2")).toHaveAttribute("aria-invalid", "true");
+    expect(mockAddToast).toHaveBeenCalledWith(
+      "Some posts were not saved. Fix the marked fields, then save again.",
+      "error",
+    );
+  });
+
+  it("saves Poll choices with the saved duration and disables Add choice at the limit", async () => {
+    const state = xState("poll", { question: "Q?", options: ["a", "b", "c"], duration_minutes: 1440 });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    vi.mocked(campaignsApi.setPostContent).mockResolvedValue(state as never);
+    renderEditors();
+
+    await screen.findByLabelText("Choice 3");
+    fireEvent.click(screen.getByRole("button", { name: "Add choice" }));
+    fireEvent.change(screen.getByLabelText("Choice 4"), { target: { value: "d" } });
+    const add = screen.getByRole("button", { name: "Add choice" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("A poll holds up to 4 choices.")).toBeInTheDocument();
+    fireEvent.click(add);
+    expect(screen.queryByLabelText("Choice 5")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await waitFor(() =>
+      expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
+        question: "Q?",
+        options: ["a", "b", "c", "d"],
+        duration_minutes: 1440,
+      }),
+    );
+  });
+
+  it("saves a changed Reel caption through the media endpoint, keeping the video", async () => {
+    const reel = {
+      platform: "instagram",
+      post_format: "reel",
+      available_formats: ["feed", "reel"],
+      locked: false,
+      media_refs: ["vid-1"],
+      content: { caption: "old", share_to_feed: true },
+    };
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel] } as never);
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(reel as never);
+    const ref = createRef<SocialPostEditorsHandle>();
+    render(
+      withQueryClient(
+        <SocialPostEditors ref={ref} campaignId="camp-1" initialXPost="" initialLinkedInPost="" metaContext={{ instagram: true }} />,
+      ),
+    );
+
+    await screen.findByTestId("card-media-instagram");
+    const caption = getPostText("Instagram");
+    expect(caption).toHaveValue("old");
+    fireEvent.change(caption, { target: { value: "new caption" } });
+    // The approval footer saves pending format edits through the ref.
+    await expect(ref.current?.saveFormatEdits()).resolves.toBe(true);
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "vid-1" }],
+      caption: "new caption",
+    });
+  });
+
+  it("announces only a one-line count of the publish checks", async () => {
+    const state = xState("thread", { posts: [{ text: "a" }] }, {
+      validation: { valid: false, messages: ["Part 1 is too short.", "Add a second part."] },
+    });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    renderEditors();
+    const summary = await screen.findByText("2 things to fix before this can publish.");
+    expect(summary).toHaveAttribute("role", "status");
+    const item = screen.getByText("Add a second part.");
+    expect(item.closest("[role=status]")).toBeNull();
+    expect(item.closest("[aria-live]")).toBeNull();
+  });
+
+  it("saves a new Poll with the platform's default duration", async () => {
+    const state = xState("poll", { question: "Q?", options: ["a", "b"] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    vi.mocked(campaignsApi.setPostContent).mockResolvedValue(state as never);
+    renderEditors();
+    fireEvent.change(await screen.findByLabelText("Choice 2"), { target: { value: "bb" } });
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await waitFor(() =>
+      expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
+        question: "Q?",
+        options: ["a", "bb"],
+        duration_minutes: 1440,
+      }),
+    );
+  });
+
+  it("keeps text typed while a save runs", async () => {
+    const state = xState("thread", { posts: [{ text: "first" }] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    let finish: (value: unknown) => void = () => undefined;
+    vi.mocked(campaignsApi.setPostContent).mockReturnValue(new Promise((resolve) => (finish = resolve)) as never);
+    const ref = createRef<SocialPostEditorsHandle>();
+    renderEditors({ ref });
+
+    fireEvent.change(await screen.findByLabelText("Part 1"), { target: { value: "first a" } });
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await waitFor(() => expect(campaignsApi.setPostContent).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("Part 1"), { target: { value: "first ab" } });
+    finish({ ...state, content: { posts: [{ text: "first a" }] } });
+
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Posts saved.", "success"));
+    expect(screen.getByLabelText("Part 1")).toHaveValue("first ab");
+    expect(ref.current?.isDirty).toBe(true);
+  });
+
+  it("saves a caption with the media order from the cache, not the order on screen", async () => {
+    const carousel = {
+      platform: "instagram",
+      post_format: "carousel",
+      available_formats: ["feed", "carousel"],
+      locked: false,
+      media_refs: ["m1", "m2"],
+      content: { caption: "old", slides: [{ caption: "" }, { caption: "" }] },
+    };
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [carousel] } as never);
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(carousel as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const ref = createRef<SocialPostEditorsHandle>();
+    render(
+      <QueryClientProvider client={client}>
+        <SocialPostEditors ref={ref} campaignId="camp-1" initialXPost="" initialLinkedInPost="" metaContext={{ instagram: true }} />
+      </QueryClientProvider>,
+    );
+    fireEvent.change(await findPostText("Instagram"), { target: { value: "new caption" } });
+    // A Move saved elsewhere lands in the cache before the caption is sent.
+    client.setQueryData(["campaign-post-formats", "camp-1"], { posts: [{ ...carousel, media_refs: ["m2", "m1"] }] });
+    await expect(ref.current?.saveFormatEdits()).resolves.toBe(true);
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "m2" }, { media_item_id: "m1" }],
+      caption: "new caption",
+    });
+  });
+
+  it("disables Add part at the Thread part cap, with the reason", async () => {
+    const state = xState("thread", { posts: [{ text: "a" }, { text: "b" }] }, {
+      format_limits: [{ post_format: "thread", max_parts: 2 }],
+    });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    renderEditors();
+    await screen.findByLabelText("Part 2");
+    expect(screen.getByRole("button", { name: "Add part" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("A Thread holds up to 2 parts.")).toBeInTheDocument();
+  });
+
+  it("moves each error with its part, and focus to the next part, when a part is removed", async () => {
+    const state = xState("thread", { posts: [{ text: "a" }, { text: "b" }, { text: "c" }] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    vi.mocked(campaignsApi.setPostContent).mockRejectedValue(
+      new APIError("Part 3 is too long.", "POST_CONTENT_INVALID", 422, { messages: ["Part 3 is too long."] }),
+    );
+    renderEditors();
+    fireEvent.change(await screen.findByLabelText("Part 3"), { target: { value: "c long" } });
+    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    expect(await screen.findByText("Part 3 is too long.")).toBeInTheDocument();
+
+    const third = screen.getByLabelText("Part 3");
+    fireEvent.click(screen.getByRole("button", { name: "Remove part 1" }));
+    // The old part 3 is now part 2 and keeps its message and its field id.
+    const moved = screen.getByLabelText("Part 2");
+    expect(moved).toBe(third);
+    expect(moved).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByLabelText("Part 3")).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("Part 1")).toHaveFocus());
   });
 });

@@ -55,6 +55,12 @@ from app.scheduler.scheduler import scheduler
 from app.scheduler.job_ids import headless_job_id
 from app.schemas.publishing import PublishRequest, PublishHeadlessRequest
 from app.services.pre_publish_validation import validate_campaign_for_publish
+from app.services.post_formats import (
+    NOTHING_INCLUDED_MESSAGE,
+    excluded_platforms,
+    is_platform_included,
+    platform_display_name,
+)
 from app.services.subscription_service import check_trial_not_expired
 from app.workers.publish import publish_github_job, run_publish, run_publish_headless
 from app.workers.publish_retry import run_publish_retry
@@ -1427,6 +1433,17 @@ def _raise_format_validation_failed(violations: list[dict]) -> None:
     )
 
 
+async def _refuse_if_nothing_included(db: AsyncSession, campaign, platforms) -> None:
+    """422 when the Campaign's removed platforms leave this publish nowhere to go (Story 34-20)."""
+    from app.services.publishing import nothing_left_to_publish
+
+    if await nothing_left_to_publish(db, campaign, list(platforms or [])):
+        raise HTTPException(
+            status_code=422,
+            detail={"error": {"code": "NO_PLATFORMS_INCLUDED", "message": NOTHING_INCLUDED_MESSAGE, "detail": {}}},
+        )
+
+
 _PUBLISH_RUNNING = {
     "error": {
         "code": "PUBLISH_IN_PROGRESS",
@@ -1544,13 +1561,14 @@ async def publish_campaign_now(
         )
 
     platforms = (request.platforms or []) if request else []
+    await _refuse_if_nothing_included(db, campaign, platforms)
 
     # Pre-publish format validation (Story 27.8): the hard gate. Scope it to the
     # platforms actually being dispatched so a valid partial publish is not
     # blocked by an unrelated, unselected leg. On any Phase 1 violation raise 422
     # and dispatch nothing (no job created, no task added).
     violations = await validate_campaign_for_publish(
-        db, campaign_id, platforms=platforms or None
+        db, campaign_id, platforms=platforms or None, excluded=excluded_platforms(campaign)
     )
     if violations:
         _raise_format_validation_failed(violations)
@@ -1627,8 +1645,9 @@ async def schedule_campaign_publish(
     # platforms actually being scheduled so a valid partial publish is not blocked
     # by an unrelated, unselected leg. On any Phase 1 violation raise 422 and
     # schedule nothing (no job, no scheduler registration).
+    await _refuse_if_nothing_included(db, campaign, body.platforms)
     violations = await validate_campaign_for_publish(
-        db, campaign_id, platforms=body.platforms or None
+        db, campaign_id, platforms=body.platforms or None, excluded=excluded_platforms(campaign)
     )
     if violations:
         _raise_format_validation_failed(violations)
@@ -1787,8 +1806,9 @@ async def reschedule_campaign_publish(
 
     # Epic 29 retro FN-6: the same hard gate as schedule, for the platforms
     # this publish will run with (a new platform list was never gated).
+    await _refuse_if_nothing_included(db, campaign, platforms_to_use)
     violations = await validate_campaign_for_publish(
-        db, campaign_id, platforms=platforms_to_use or None
+        db, campaign_id, platforms=platforms_to_use or None, excluded=excluded_platforms(campaign)
     )
     if violations:
         _raise_format_validation_failed(violations)
@@ -1857,6 +1877,17 @@ async def retry_platform_publish(
         )
 
     await check_trial_not_expired(user_id, db, "publish")
+
+    if not is_platform_included(campaign, body.platform):
+        # Story 34-20: a platform removed from the Campaign is never published.
+        raise HTTPException(
+            status_code=422,
+            detail={"error": {
+                "code": "PLATFORM_NOT_INCLUDED",
+                "message": f"{platform_display_name(body.platform)} is not in this Campaign. Add it to publish there.",
+                "detail": {},
+            }},
+        )
 
     # A partial publish offers a retry of each failed platform too.
     if campaign.status not in ("failed", "partially_published"):

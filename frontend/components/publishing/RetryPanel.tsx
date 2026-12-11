@@ -21,6 +21,8 @@ interface RetryPanelProps {
    * 29.11), so the caller can refresh the leg states (the video status line).
    */
   onRetryActive?: () => void;
+  /** Platforms removed from the Campaign (s20): no result or Retry is shown for them. */
+  excludedPlatforms?: readonly string[];
 }
 
 const MAX_RETRIES = 3;
@@ -73,17 +75,20 @@ export function RetryPanel({
   onRetrySuccess,
   onRetryActive,
   publishRunning = false,
+  excludedPlatforms = [],
 }: RetryPanelProps) {
   const addToast = useUIStore((s) => s.addToast);
   const [isRetrying, setIsRetrying] = useState<Record<string, boolean>>({});
 
   if (!jobErrorDetails) return null;
 
-  const platforms = Object.entries(jobErrorDetails).map(([platform, result]) => ({
-    platform,
-    error: result,
-    isSuccess: result === "success" || result === "success_text_only" || result === "already_published",
-  }));
+  const platforms = Object.entries(jobErrorDetails)
+    .filter(([platform]) => !excludedPlatforms.includes(platform))
+    .map(([platform, result]) => ({
+      platform,
+      error: result,
+      isSuccess: result === "success" || result === "success_text_only" || result === "already_published",
+    }));
 
   // A partial publish is one where at least one real platform succeeded while
   // another did not; the header reflects that instead of a blanket failure.

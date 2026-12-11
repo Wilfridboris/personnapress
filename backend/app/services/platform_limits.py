@@ -285,6 +285,20 @@ class PollLimits:
     allowed_durations: dict[int, str] | None
     suggested_durations: dict[int, str]
     question_counter: str = "plain"
+    # The duration a poll gets when none is given (Story 34-21). None falls
+    # back to the first allowed duration, then the first suggested one.
+    default_duration_minutes: int | None = None
+
+    @property
+    def default_duration(self) -> int:
+        """The duration a new or incomplete poll gets on this platform."""
+        if self.default_duration_minutes is not None:
+            return self.default_duration_minutes
+        if self.allowed_durations:
+            return min(self.allowed_durations)
+        if self.suggested_durations:
+            return min(self.suggested_durations)
+        return self.min_duration_minutes
 
     def duration_allowed(self, minutes) -> bool:
         if isinstance(minutes, bool) or not isinstance(minutes, int):
@@ -345,6 +359,8 @@ X_POLL_LIMITS = PollLimits(
     allowed_durations=None,
     suggested_durations=X_POLL_SUGGESTED_DURATIONS,
     question_counter="x",
+    # One day, the default X itself offers.
+    default_duration_minutes=1440,
 )
 LINKEDIN_POLL_LIMITS = PollLimits(
     min_options=LINKEDIN_POLL_MIN_OPTIONS,

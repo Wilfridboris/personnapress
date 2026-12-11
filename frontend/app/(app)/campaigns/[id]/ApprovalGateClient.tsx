@@ -11,6 +11,7 @@ import { BlogHtmlRenderer } from "@/components/ui/BlogHtmlRenderer";
 import { MediaTray } from "@/components/campaigns/MediaTray";
 import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
 import type { SocialSectionKey } from "@/components/campaigns/SocialPostEditors";
+import { platformForSection } from "@/lib/destinationCard";
 import { VoiceFidelityBadge } from "@/components/campaigns/VoiceFidelityBadge";
 import { useRouter } from "next/navigation";
 import { ApprovalPanel } from "./approval-panel";
@@ -223,8 +224,8 @@ export function ApprovalGateClient({
   // X and LinkedIn sections follow their leg, not their drafted text: while the
   // post can still change, a leg with empty text stays visible so its format
   // can be switched (UX review item 8). Shares the editors' query cache.
-  // Only read when that rule applies (a social campaign whose posts can change).
-  const { data: postFormatsData } = useCampaignPostFormats(campaign.id, hideBlogSection && !socialReadOnly);
+  // The same query also says which cards are included (s20), so it always runs.
+  const { data: postFormatsData } = useCampaignPostFormats(campaign.id);
   const hasLeg = (platform: string) => (postFormatsData?.posts ?? []).some((p) => p.platform === platform);
   const showXSection = hideBlogSection ? !!campaign.x_post || (!socialReadOnly && hasLeg("x")) : true;
 
@@ -251,13 +252,17 @@ export function ApprovalGateClient({
     setFeaturedFromProps({ url: campaign.image_url, alt: campaign.image_alt });
     setFeatured({ url: campaign.image_url, alt: campaign.image_alt ?? null });
   }
-  const includedPlatforms = visibleSections.map((key) => (key === "facebook" ? "facebook_page" : key));
+  // Every card has a mobile tab, so "Add {Platform}" stays reachable; "Posts
+  // (n)" and the tray count only the platforms in this Campaign (s20).
+  const isIncludedSection = (key: SocialSectionKey) =>
+    postFormatsData?.posts.find((p) => p.platform === platformForSection(key))?.included !== false;
+  const includedPlatforms = visibleSections.filter(isIncludedSection).map(platformForSection);
 
   // Desktop (md and up): "Article" and "Posts (n)" only when there is an article.
   const [desktopTab, setDesktopTab] = useState<DesktopTab>("article");
   const desktopTabs: TabItem<DesktopTab>[] = [
     { value: "article", label: "Article", panelId: ARTICLE_PANE_ID },
-    { value: "posts", label: `Posts (${visibleSections.length})`, panelId: POSTS_PANE_ID },
+    { value: "posts", label: `Posts (${includedPlatforms.length})`, panelId: POSTS_PANE_ID },
   ];
 
   // Mobile (below md): "Article", "Media", then one tab per shown platform.
@@ -508,6 +513,8 @@ export function ApprovalGateClient({
               showLinkedInSection={showLinkedInSection}
               metaContext={(isPending || isEditing || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)) ? metaContext : undefined}
               hasFeaturedImage={!!featured.url}
+              clientId={campaign.client_id}
+              campaignStatus={badgeStatus}
               onEditableSectionsChange={setEditablePostSections}
               onVisibleSectionsChange={setReportedSections}
             />
@@ -522,6 +529,11 @@ export function ApprovalGateClient({
           publishRunning={isPublishJobOpen(campaign.publish_job)}
           jobErrorDetails={parseErrorDetails(campaign.publish_job.error_details)}
           attemptCount={campaign.publish_job.attempt_count}
+          excludedPlatforms={
+            postFormatsData
+              ? postFormatsData.posts.filter((p) => p.included === false).map((p) => p.platform)
+              : (campaign.excluded_platforms ?? [])
+          }
           onRetryActive={() => {
             // Story 29.11 (29.3 deferral): refresh the leg states as the retry
             // starts and while it runs, so the video status line shows at once.

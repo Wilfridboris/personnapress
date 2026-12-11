@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { campaignsApi } from "@/lib/api";
-import type { PostFormat } from "@/lib/types";
+import type { CampaignPostFormatState, PostFormat } from "@/lib/types";
 import { videoPublishRefetchInterval } from "@/lib/videoPublish";
 
 export const postFormatsKey = (campaignId: string) => ["campaign-post-formats", campaignId] as const;
@@ -39,6 +39,26 @@ export function useSetCampaignPostFormat(campaignId: string) {
       campaignsApi.setPostFormat(campaignId, platform, postFormat),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+    },
+  });
+}
+
+/**
+ * Add a connected platform to the Campaign, or remove it (s20). The answer is
+ * the platform's new state, written into the cache at once so the card
+ * expands or collapses without waiting for a refetch.
+ */
+export function useSetPostInclusion(campaignId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ platform, included }: { platform: string; included: boolean }) =>
+      campaignsApi.setPostInclusion(campaignId, platform, included),
+    onSuccess: (state) => {
+      queryClient.setQueryData<{ posts: CampaignPostFormatState[] }>(postFormatsKey(campaignId), (prev) =>
+        prev ? { ...prev, posts: prev.posts.map((p) => (p.platform === state.platform ? state : p)) } : prev,
+      );
+      queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+      queryClient.invalidateQueries({ queryKey: ["campaign", campaignId] });
     },
   });
 }

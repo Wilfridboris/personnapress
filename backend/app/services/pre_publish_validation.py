@@ -97,7 +97,8 @@ logger = logging.getLogger(__name__)
 # blocked before any tweet is posted rather than firing an unbounded number of
 # sequential X writes and failing mid-sequence. Comfortably above a normal
 # thread; the generator drafts 3 to 7 posts.
-_THREAD_MAX_POSTS = 25
+THREAD_MAX_POSTS = 25
+_THREAD_MAX_POSTS = THREAD_MAX_POSTS
 
 # The X per-post character limit, read from the single source of truth so the
 # number is never hardcoded here.
@@ -772,12 +773,25 @@ def _validate_poll(poll: PollContent, platform: str = "x") -> list[str]:
     return messages
 
 
+async def _campaign_excluded_platforms(db: AsyncSession, campaign_id) -> frozenset[str]:
+    """The Campaign's removed platforms, or none when it cannot be read."""
+    from app.db.repositories.campaigns import get_campaign
+    from app.services.post_formats import excluded_platforms
+
+    try:
+        return excluded_platforms(await get_campaign(db, campaign_id))
+    except Exception:
+        logger.warning("could not read the removed platforms of campaign=%s", campaign_id, exc_info=True)
+        return frozenset()
+
+
 async def validate_campaign_for_publish(
     db: AsyncSession,
     campaign_id: uuid.UUID,
     platforms: list[str] | None = None,
     *,
     fire_time: bool = False,
+    excluded=None,
 ) -> list[dict]:
     """Aggregate Phase 1 violations across the legs of a campaign.
 
@@ -792,11 +806,19 @@ async def validate_campaign_for_publish(
     ``fire_time`` (Epic 29 retro FN-6): the same gate inside the publish
     worker, for the content and selection rules only; the video fit check
     (``validate_video``) is skipped there by design.
+
+    ``excluded`` (Story 34-20) is the Campaign's removed platforms: their legs
+    are never published, so they never block. ``None`` reads them from the
+    Campaign.
     """
+    if excluded is None:
+        excluded = await _campaign_excluded_platforms(db, campaign_id)
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
     violations: list[dict] = []
     for post in posts:
         if platforms and post.platform not in platforms:
+            continue
+        if post.platform in excluded:
             continue
         post_format = (
             post.post_format.value

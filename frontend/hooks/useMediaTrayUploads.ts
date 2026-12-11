@@ -66,6 +66,8 @@ export interface TrayUploadOptions {
   onFeaturedChange: (url: string, alt: string | null) => void;
   /** One polite announcement per upload start, completion and failure (one per batch). */
   announce: (message: string) => void;
+  /** Told the server id of each new item once its upload finished (a video once confirmed). */
+  onUploaded?: (id: string, kind: TrayKind) => void;
 }
 
 /** A multi-file drop or pick: one start message and one summary. */
@@ -204,6 +206,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
     // The image is in the Campaign now: a later step that fails is reported,
     // never retried as a second upload. The entry stays until the pool lists it.
     update(upload.key, { doneId: item.id, doneUrl: item.url, progress: null });
+    if (!upload.replaces) latest.current.onUploaded?.(item.id, "image");
     const notes: string[] = [];
     const left: string[] = [];
     let madeFeatured = false;
@@ -363,6 +366,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
       // Keep the processing tile until the refetched list shows the video ready.
       update(upload.key, { doneId: item.id });
       doneId = item.id;
+      if (!replaceId) latest.current.onUploaded?.(item.id, "video");
       const notes = [replaceNote, warning].filter((n): n is string => !!n);
       report(upload, true, [`${upload.file.name} uploaded.`, ...notes].join(" "), notes);
     } catch (err) {

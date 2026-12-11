@@ -86,8 +86,18 @@ class CampaignResponse(BaseModel):
     article_template: Optional[str] = None
     generation_mode: Optional[str] = None
     origin: Optional["CampaignOrigin"] = None
+    # Connected social platforms the user removed from this Campaign (Story
+    # 34-20); every publish path skips them. Empty means all included.
+    excluded_platforms: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("excluded_platforms", mode="before")
+    @classmethod
+    def _excluded_list(cls, value):
+        if isinstance(value, (list, tuple)):
+            return [str(item) for item in value if isinstance(item, str)]
+        return []
 
     @field_validator("origin", mode="before")
     @classmethod
@@ -293,6 +303,49 @@ class CampaignPostFormatState(BaseModel):
     # The media title a LinkedIn Video leg will send (Story 29.11), for the
     # Approval Gate preview; None for every other leg.
     video_title: Optional[str] = None
+    # Story 34-20: False when the user removed this platform from the
+    # Campaign (every publish path skips it).
+    included: bool = True
+    # Story 34-20: the limits of every publishable format of this platform,
+    # so the destination card builds each format's hint from the backend.
+    format_limits: list["FormatLimits"] = Field(default_factory=list)
+
+
+class PollLimitsInfo(BaseModel):
+    """A platform's poll rules (from ``platform_limits.POLL_LIMITS``)."""
+    min_options: int
+    max_options: int
+    max_question_chars: int
+    max_option_chars: int
+    # The duration a poll gets when the user gives none, in minutes.
+    default_duration_minutes: int
+
+
+class FormatLimits(BaseModel):
+    """One publishable format's limits for the destination card hint (Story 34-20)."""
+    post_format: str
+    media_limits: Optional[MediaLimits] = None
+    video_limits: Optional[VideoLimits] = None
+    poll: Optional[PollLimitsInfo] = None
+    # The most parts a Thread may have; None for every other format.
+    max_parts: Optional[int] = None
+
+
+CampaignPostFormatState.model_rebuild()
+
+
+class SetInclusionRequest(BaseModel):
+    """Add a connected platform to, or remove it from, a Campaign (Story 34-20)."""
+    included: bool
+
+
+class SetPostContentRequest(BaseModel):
+    """Thread or Poll content written by the user (Story 34-20).
+
+    The shape is checked by the format's content schema and the platform
+    limits in the route, so the messages name the field plainly.
+    """
+    content: dict
 
 
 class CampaignPostFormatsResponse(BaseModel):

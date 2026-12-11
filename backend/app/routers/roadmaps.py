@@ -35,6 +35,7 @@ from app.services.roadmap import (
     with_zone,
 )
 from app.services.subscription_service import check_roadmap_limit, check_trial_not_expired
+from app.services.post_formats import is_platform_included
 
 router = APIRouter(prefix="/roadmaps", tags=["roadmaps"])
 
@@ -209,12 +210,16 @@ def _is_waiting(campaign: Campaign, live_job_ids: set) -> bool:
 def _targets_for(campaign: Campaign, connected: set[str]) -> list[str]:
     """The platforms a post publishes to: its own platform, or the blog
     destinations, and only connected ones. Never [] meaning every account:
-    an empty list means the post gets no job."""
+    an empty list means the post gets no job. A platform the user removed
+    from the post (Story 34-20) is never a target, so such a post lands in
+    unscheduled instead of getting a schedule with nothing to publish."""
     lane = _campaign_platform(campaign)
     if lane == "blog_full":
-        return [p for p in _BLOG_DESTINATIONS if p in connected]
+        return [p for p in _BLOG_DESTINATIONS if p in connected and is_platform_included(campaign, p)]
     platform = _SOCIAL_PLATFORM.get(lane)
-    return [platform] if platform and platform in connected else []
+    if not platform or platform not in connected or not is_platform_included(campaign, platform):
+        return []
+    return [platform]
 
 
 async def _plan(

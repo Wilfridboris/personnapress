@@ -525,6 +525,14 @@ export function ApprovalPanel({
   const legsLoaded = postFormatsQuery.data !== undefined;
   const legsFailed = !legsLoaded && postFormatsQuery.isError;
   const legFor = (platform: string) => legs.find((l) => l.platform === platform);
+  // Platforms removed from this Campaign (s20) are never offered, counted or
+  // sent. The leg states follow an Add or Remove at once; until they load,
+  // the Campaign's stored list stands in.
+  const excludedPlatforms = new Set(
+    legsLoaded
+      ? legs.filter((l) => l.included === false).map((l) => l.platform)
+      : (campaign.excluded_platforms ?? []),
+  );
   const readinessOf = (platform: string) => platformReadiness(platform, legFor(platform), campaign);
   /** Chip and "needs" label: the account handle when known, else the platform name. */
   const labelOf = (platform: string) =>
@@ -543,10 +551,10 @@ export function ApprovalPanel({
   const retryPlatforms: string[] =
     effectiveStatus === "partially_published"
       ? Object.entries(lastJobResults)
-          .filter(([k, v]) => !NON_PLATFORM_RESULT_KEYS.has(k) && !REACHED_RESULTS.has(v))
+          .filter(([k, v]) => !NON_PLATFORM_RESULT_KEYS.has(k) && !REACHED_RESULTS.has(v) && !excludedPlatforms.has(k))
           .map(([k]) => k)
       : [];
-  const destinations = availablePlatforms.filter((p) => !retryPlatforms.includes(p));
+  const destinations = availablePlatforms.filter((p) => !retryPlatforms.includes(p) && !excludedPlatforms.has(p));
   const blockOf = (platform: string): ChipBlock | undefined => {
     if (reachedPlatforms.includes(platform)) return "reached";
     if (SOCIAL_PLATFORMS.has(platform) && !legsLoaded) return legsFailed ? "unknown" : "checking";
@@ -690,6 +698,15 @@ export function ApprovalPanel({
   }, [queryClient, campaign.id]);
 
   const handleApprove = useCallback(async () => {
+    // Save unsaved format captions, alt text, Thread and Poll edits first (s21),
+    // so what is approved is what is on screen. A refused save keeps its
+    // messages at the fields and stops the approval.
+    const editors = socialEditorsRef?.current;
+    if (editors?.isDirty && editors.saveFormatEdits && !(await editors.saveFormatEdits())) {
+      addToast("Some post edits were not saved. Fix the marked fields, then approve.", "error");
+      return;
+    }
+
     // Block approval if any leg fails pre-publish format validation (Story 27.8).
     // Read the cached post-formats query; the rules are derived by the backend
     // authority and consumed here, never re-derived in TypeScript. Publish is
@@ -698,7 +715,7 @@ export function ApprovalPanel({
       postFormatsKey(campaign.id),
     );
     const formatMessages = (postFormats?.posts ?? [])
-      .filter((leg) => leg.validation?.valid === false)
+      .filter((leg) => leg.included !== false && leg.validation?.valid === false)
       .flatMap((leg) => leg.validation?.messages ?? []);
     if (formatMessages.length > 0) {
       addToast(formatMessages.join(" "), "error");
@@ -719,7 +736,11 @@ export function ApprovalPanel({
 
     const overages: string[] = [];
     if (socialValues) {
+      const removed = new Set(
+        (postFormats?.posts ?? []).filter((leg) => leg.included === false).map((leg) => leg.platform),
+      );
       for (const [field, platform, label] of socialPlatformMap) {
+        if (removed.has(platform)) continue;
         const text = socialValues[field as keyof typeof socialValues] ?? "";
         if (text) {
           const overage = overLimit(platform, text);
@@ -878,6 +899,10 @@ export function ApprovalPanel({
   }, [campaign.id, publishMode, addToast, showUpgradePrompt]);
 
   const nothingSelected = selectedReady.length === 0;
+  // Every platform was removed from the Campaign: nothing is left to publish.
+  const noneIncluded = availablePlatforms.length > 0 && destinations.length === 0 && excludedPlatforms.size > 0;
+  const noneIncludedReason = "Add at least one platform to publish this Campaign.";
+  const noneIncludedId = `none-included-${campaign.id}`;
   // Not-ready (and already published) chips are not counted.
   const someNotReady = notReadyPlatforms.length > 0;
   const selectionCount = legsPending
@@ -1218,6 +1243,11 @@ export function ApprovalPanel({
           </button>
         </p>
       )}
+      {noneIncluded && (
+        <p id={noneIncludedId} className="font-mono text-xs text-danger">
+          {noneIncludedReason}
+        </p>
+      )}
       {noneReady && (
         <p className="font-mono text-xs text-danger" role="alert">
           No destination is ready yet. Fix the items below.
@@ -1273,23 +1303,31 @@ export function ApprovalPanel({
         <button
           type="button"
           onClick={() => {
+            if (noneIncluded) return;
             if (mode === "republish") setScheduledAt("");
             setShowSchedulePicker((v) => !v);
           }}
-          disabled={nothingSelected || legsPending || publishJobOpen}
-          className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={!noneIncluded && (nothingSelected || legsPending || publishJobOpen)}
+          aria-disabled={noneIncluded || undefined}
+          aria-describedby={noneIncluded ? noneIncludedId : undefined}
+          className="inline-flex items-center px-5 py-2.5 border border-ink text-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
         >
           Schedule
         </button>
         <button
           type="button"
-          onClick={handlePublishNow}
-          disabled={isPublishing || isGitHubPublishing || nothingSelected || legsPending}
+          onClick={() => {
+            if (!noneIncluded) void handlePublishNow();
+          }}
+          disabled={!noneIncluded && (isPublishing || isGitHubPublishing || nothingSelected || legsPending)}
+          aria-disabled={noneIncluded || undefined}
+          aria-describedby={noneIncluded ? noneIncludedId : undefined}
           className={cn(
             "inline-flex items-center gap-2 px-5 py-2.5 bg-ink text-paper text-sm font-medium border border-transparent",
             "shadow-[4px_4px_0px_#111111] hover:bg-white hover:text-ink hover:border-ink transition-all",
             "focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2",
             "disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none",
+            "aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:shadow-none",
           )}
         >
           {isPublishing ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
@@ -1322,8 +1360,9 @@ export function ApprovalPanel({
           ? "All connected platforms"
           : scheduledList.map((p) => destinationLabel(p, legFor(p))).join(", ");
       // A stored platform that is no longer ready is skipped at run time.
-      const scheduledTargets =
-        scheduledList == null ? [] : scheduledList.length === 0 ? availablePlatforms : scheduledList;
+      const scheduledTargets = (
+        scheduledList == null ? [] : scheduledList.length === 0 ? availablePlatforms : scheduledList
+      ).filter((p) => !excludedPlatforms.has(p));
       const scheduledNeeds = legsLoaded
         ? scheduledTargets.filter((p) => SOCIAL_PLATFORMS.has(p) && !readinessOf(p).ready)
         : [];

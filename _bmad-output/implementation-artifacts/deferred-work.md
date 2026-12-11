@@ -1970,3 +1970,15 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b06-campaign-layout-and-media.md`
   summary: `ClientSwitcher` still has its own hand-written `role="menu"` code; the new kit `Menu` (`components/ui/Menu.tsx`) copies that pattern but the switcher does not use it.
   evidence: Kept apart in batch 6 to avoid touching the switcher; move it onto the kit Menu when the switcher next changes.
+
+- source_spec: ux-rollout/stories/b07-destination-cards.md
+  summary: A social-only Campaign whose Client has a blog connection (WordPress, Webflow) still counts the blog as a publish target, so removing every social platform does not give "Add at least one platform to publish this Campaign." and dispatch may try a blog publish.
+  evidence: services/publishing.py dispatch_publish and dispatch_publish_for_platform call the blog publish_post regardless of campaign_type; nothing_left_to_publish counts blog targets (test documents it in tests/services/test_destination_inclusion.py).
+
+- source_spec: ux-rollout/stories/b07-destination-cards.md
+  summary: A platform removed from a Campaign stays removed after it is disconnected and reconnected; the card shows "Not included".
+  evidence: campaigns.excluded_platforms is not touched by the disconnect route.
+
+- source_spec: ux-rollout/stories/b07-destination-cards.md
+  summary: Publish now and Schedule in the approval footer are raw buttons soft-disabled with aria-disabled; move them to the kit Button with s22's publish bar.
+  evidence: app/(app)/campaigns/[id]/approval-panel.tsx publish controls.

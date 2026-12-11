@@ -90,6 +90,22 @@ describe("RetryPanel", () => {
     expect(screen.getByText("Published")).toBeInTheDocument();
   });
 
+  it("leaves out a platform removed from the Campaign", () => {
+    render(
+      <RetryPanel
+        campaign={makeCampaign()}
+        jobId="job-1"
+        jobErrorDetails={{ x: "success", instagram: "error" }}
+        attemptCount={1}
+        onRetrySuccess={vi.fn()}
+        excludedPlatforms={["instagram"]}
+      />
+    );
+    expect(screen.queryByText("Instagram")).toBeNull();
+    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+    expect(screen.getByText("X")).toBeInTheDocument();
+  });
+
   it("shows Retry button for failed platform but not for successful one", () => {
     const errorDetails = { wordpress: "error", x: "success" };
     render(

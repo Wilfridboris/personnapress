@@ -3,7 +3,7 @@
  * which items it shows and in what order, and which posts use each item.
  */
 
-import { FORMAT_LABELS } from "@/components/campaigns/FormatSelector";
+import { FORMAT_LABELS } from "@/lib/formatHint";
 import { platformName } from "@/lib/publishReadiness";
 import { expiresInDays, isExpired } from "@/lib/videoAssets";
 import type { CampaignPostFormatState, MediaItem, PostFormat, VideoAsset } from "@/lib/types";

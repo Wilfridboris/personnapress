@@ -246,6 +246,13 @@ class Campaign(SQLModel, table=True):
     # ``{"type": "clip", "clip_id", "recording_id", "title", "copy_job_id"}``
     # for one made from an exported clip.
     origin: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    # Connected social platforms the user removed from this Campaign (Story
+    # 34-20). Empty means every connected platform is included, which is what
+    # publishing did before the column existed. Every publish path skips these.
+    excluded_platforms: list[str] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

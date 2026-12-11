@@ -412,17 +412,33 @@ describe("Campaign page tabs (s17, Kit 6.1)", () => {
     expect(props.showLinkedInSection).toBe(true);
   });
 
-  it("reads the post formats only for a social campaign whose posts can change", () => {
+  it("reads the post formats for every Campaign: they say which cards are included (s20)", () => {
     vi.mocked(campaignsApi.getPostFormats).mockClear();
     render(<ApprovalGateClient campaign={makeCampaign({ campaign_type: "blog_full" })} />, { wrapper });
-    expect(campaignsApi.getPostFormats).not.toHaveBeenCalled();
-    render(
-      <ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only", status: "published" })} />,
-      { wrapper },
-    );
-    expect(campaignsApi.getPostFormats).not.toHaveBeenCalled();
-    render(<ApprovalGateClient campaign={makeCampaign({ campaign_type: "social_only" })} />, { wrapper });
     expect(campaignsApi.getPostFormats).toHaveBeenCalledWith("campaign-123");
+  });
+
+  it("keeps a tab for every card but counts only included cards in Posts (n) (s20)", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), {
+      posts: ["x", "linkedin", "instagram"].map((platform) => ({
+        platform,
+        post_format: "feed",
+        available_formats: ["feed"],
+        locked: false,
+        included: platform !== "instagram",
+      })),
+    });
+    render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+    reportSections(["x", "linkedin", "instagram"]);
+    expect(desktopTabNames()).toEqual(["Article", "Posts (2)"]);
+    expect(mobileTabNames()).toEqual(["Article", "Media", "X", "LinkedIn", "Instagram"]);
+    const props = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    expect(props.clientId).toBe(makeCampaign().client_id);
   });
 
   it("passes the editable post sections to the publish footer", () => {
@@ -610,6 +626,21 @@ describe("Partial-publish retry affordance", () => {
     expect(
       screen.getByRole("button", { name: /retry publishing to linkedin/i }),
     ).toBeInTheDocument();
+  });
+
+  it("offers no Retry for a platform removed from the Campaign", () => {
+    const campaign = makeCampaign({
+      status: "partially_published",
+      excluded_platforms: ["linkedin"],
+      publish_job: {
+        id: "job-1",
+        attempt_count: 1,
+        status: "failed",
+        error_details: JSON.stringify({ x: "success", linkedin: "LinkedIn returned 500: service unavailable" }),
+      },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+    expect(screen.queryByRole("button", { name: /retry publishing to linkedin/i })).toBeNull();
   });
 
   it("does not render the RetryPanel for a fully published campaign", () => {

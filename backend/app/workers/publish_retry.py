@@ -15,6 +15,7 @@ from app.services.publishing import (
     has_publish_continuation,
     has_publish_in_flight,
 )
+from app.services.post_formats import excluded_platforms
 from app.services.video_publish import publish_job_context
 from app.workers.publish import hold_publish_for_continuation
 
@@ -32,6 +33,14 @@ async def run_publish_retry(job_id: UUID, campaign_id: UUID, platform: str) -> N
                 logger.error("run_publish_retry: job %s not found", job_id)
                 return
             existing = json.loads(job.error_details or "{}")
+            # Story 34-20: a platform removed from the Campaign is not a
+            # destination any more, so its old result never counts again.
+            try:
+                removed = excluded_platforms(await get_campaign(db, campaign_id))
+            except Exception:
+                logger.warning("could not read the removed platforms of campaign=%s", campaign_id, exc_info=True)
+                removed = frozenset()
+            existing = {key: value for key, value in existing.items() if key not in removed}
             # Registered until the outcome is written (see run_publish).
             with publish_job_context(job_id):
                 result = await dispatch_publish_for_platform(db, campaign_id, platform)

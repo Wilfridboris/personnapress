@@ -2,7 +2,7 @@
 
 import { CheckCircle2, Clock, Info, Upload, XCircle } from "lucide-react";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
-import { FORMAT_LABELS } from "@/components/campaigns/FormatSelector";
+import { FORMAT_LABELS } from "@/lib/formatHint";
 import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
 import { VideoPreviewPlayer, type VideoFrame } from "@/components/campaigns/VideoPreviewPlayer";
 import { videoPublishStatusText } from "@/components/campaigns/VideoPublishStatus";

@@ -1,4 +1,4 @@
-import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo } from "./types";
+import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo, ThreadContent } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const API_BASE = `${API_URL}/api/v1`;
@@ -226,6 +226,18 @@ export const campaignsApi = {
     apiFetch<CampaignPostFormatState>(
       `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}/document/regenerate`,
       { method: "POST", body: JSON.stringify({ redraft }) }
+    ),
+  /** Add a connected platform to the Campaign, or remove it (s20). */
+  setPostInclusion: (id: string, platform: string, included: boolean) =>
+    apiFetch<CampaignPostFormatState>(
+      `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}/inclusion`,
+      { method: "PUT", body: JSON.stringify({ included }) }
+    ),
+  /** Save Thread or Poll content the user wrote (s20 endpoint, used by s21). */
+  setPostContent: (id: string, platform: string, content: ThreadContent | PollContent) =>
+    apiFetch<CampaignPostFormatState>(
+      `/campaigns/${id}/post-formats/${encodeURIComponent(platform)}/content`,
+      { method: "PUT", body: JSON.stringify({ content }) }
     ),
 };
 

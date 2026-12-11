@@ -339,6 +339,30 @@ export interface CampaignPostFormatState {
   publish_activity?: PublishActivity | null;
   /** The media title a LinkedIn Video leg will send (Story 29.11); null for every other leg. */
   video_title?: string | null;
+  /** False when the user removed this platform from the Campaign (s20); every publish skips it. */
+  included?: boolean;
+  /** The limits of each publishable format of this platform (s20), for the format hint. */
+  format_limits?: FormatLimits[];
+}
+
+/** A platform's poll rules, from the backend `POLL_LIMITS` (s20). */
+export interface PollLimitsInfo {
+  min_options: number;
+  max_options: number;
+  max_question_chars: number;
+  max_option_chars: number;
+  /** The duration a new Poll is saved with when none is saved yet. */
+  default_duration_minutes: number;
+}
+
+/** One publishable format's limits (s20): media count, video rules, poll rules. */
+export interface FormatLimits {
+  post_format: PostFormat;
+  media_limits?: MediaLimits | null;
+  video_limits?: VideoLimits | null;
+  poll?: PollLimitsInfo | null;
+  /** The most parts a Thread of this platform holds; null when there is no cap. */
+  max_parts?: number | null;
 }
 
 /** Where a leg's durable video publish stands (Story 29.3). */
@@ -574,6 +598,8 @@ export interface Campaign {
    * `[]` means all connected platforms; null means not scheduled or not known.
    */
   scheduled_platforms?: string[] | null;
+  /** Connected social platforms removed from this Campaign (s20); publishing skips them. */
+  excluded_platforms?: string[];
 }
 
 export interface VoiceScoreDimensions {

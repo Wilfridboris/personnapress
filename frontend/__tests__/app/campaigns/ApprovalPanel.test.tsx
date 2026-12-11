@@ -286,6 +286,54 @@ describe("ApprovalPanel — pre-publish format validation (Story 27.8)", () => {
   });
 });
 
+describe("ApprovalPanel, unsaved post edits (s21)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function editorsRef(saved: boolean) {
+    const values = { x_post: "x", linkedin_post: "li", instagram_caption: "", facebook_post: "", threads_post: "" };
+    return {
+      current: {
+        isDirty: true,
+        getCurrentValues: () => values,
+        saveFormatEdits: vi.fn().mockResolvedValue(saved),
+      },
+    };
+  }
+
+  it("saves pending Thread, Poll and caption edits before approving", async () => {
+    mockPatch.mockResolvedValueOnce({});
+    mockApprove.mockResolvedValueOnce({ id: "campaign-123", status: "approved", client_id: "client-456" });
+    const ref = editorsRef(true);
+    render(<ApprovalPanel campaign={makeCampaign()} socialEditorsRef={ref} />, { wrapper });
+    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+
+    await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
+    const saveOrder = ref.current.saveFormatEdits.mock.invocationCallOrder[0];
+    expect(saveOrder).toBeLessThan(mockApprove.mock.invocationCallOrder[0]);
+  });
+
+  it("stops the approval when a pending edit is refused", async () => {
+    const onOptimisticStatus = vi.fn();
+    const ref = editorsRef(false);
+    render(<ApprovalPanel campaign={makeCampaign()} socialEditorsRef={ref} onOptimisticStatus={onOptimisticStatus} />, {
+      wrapper,
+    });
+    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith(
+        "Some post edits were not saved. Fix the marked fields, then approve.",
+        "error",
+      ),
+    );
+    expect(mockApprove).not.toHaveBeenCalled();
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(onOptimisticStatus).not.toHaveBeenCalled();
+  });
+});
+
 describe("ApprovalPanel — rejected state", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -937,6 +985,54 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
     expect(chip).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("never offers, counts or sends a platform removed from the Campaign (s20)", async () => {
+    await renderSocialOnly(
+      [
+        { platform: "instagram", connected: true },
+        { platform: "linkedin", connected: true },
+      ],
+      [
+        {
+          platform: "instagram",
+          post_format: "reel",
+          available_formats: ["feed", "reel"],
+          included: false,
+          validation: { valid: false, messages: ["Choose a video for this Reel."] },
+        },
+        {
+          platform: "linkedin",
+          post_format: "feed",
+          available_formats: ["feed"],
+          included: true,
+          validation: { valid: true, messages: [] },
+        },
+      ],
+      { linkedin_post: "LinkedIn text" },
+    );
+    expect(screen.queryByRole("button", { name: /instagram/i })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Not ready to publish" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Publish to LinkedIn" }));
+    await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["linkedin"]));
+  });
+
+  it("says to add a platform when every platform was removed, and holds Publish and Schedule", async () => {
+    await renderSocialOnly(
+      [{ platform: "instagram", connected: true }],
+      [{ platform: "instagram", post_format: "feed", available_formats: ["feed"], included: false }],
+    );
+    const reason = await screen.findByText("Add at least one platform to publish this Campaign.");
+    const publish = screen.getByRole("button", { name: PUBLISH });
+    const schedule = screen.getByRole("button", { name: /^schedule$/i });
+    for (const button of [publish, schedule]) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("aria-describedby", reason.id);
+    }
+    fireEvent.click(publish);
+    fireEvent.click(schedule);
+    expect(mockPublishNow).not.toHaveBeenCalled();
+    expect(screen.queryByText(/timezone/i)).toBeNull();
+  });
+
   it("never sends a platform the backend would skip", async () => {
     await renderSocialOnly(
       [
@@ -1241,6 +1337,43 @@ describe("ApprovalPanel: republish and partly published footers", () => {
     expect(await screen.findByRole("button", { name: "Threads Post" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "X Post, already published" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^linkedin/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("ApprovalPanel: removed platforms after a partial publish (s20)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPostFormats.mockResolvedValue({ posts: [] });
+  });
+
+  it("does not name a removed platform as failed", async () => {
+    const { fetchAPI } = await import("@/lib/api");
+    (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      items: ["x", "linkedin"].map((platform) => ({ platform, connected: true })),
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), {
+      posts: [{ platform: "linkedin", post_format: "feed", available_formats: ["feed"], locked: false, included: false }],
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <ApprovalPanel
+          campaign={makeCampaign({
+            status: "partially_published",
+            campaign_type: "social_only",
+            blog_html: null,
+            publish_job: {
+              id: "job-1",
+              attempt_count: 1,
+              status: "failed",
+              error_details: JSON.stringify({ x: "success", linkedin: "auth failed" }),
+            },
+          })}
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText(/^Published to X/)).toBeInTheDocument();
+    expect(screen.queryByText(/Failed: LinkedIn/)).toBeNull();
   });
 });
 

@@ -11,9 +11,6 @@ const RADIO_ALLOWED = new Set([
   "components/ui/ChoiceGroup.tsx",
   // Campaign page GitHub Pages publish mode (Campaign page stories).
   "app/(app)/campaigns/[id]/approval-panel.tsx",
-  // Destination card media and Story pickers (s20, s21).
-  "components/campaigns/LegVideoPicker.tsx",
-  "components/campaigns/StoryMediaChooser.tsx",
   // Clip studio controls (s41, s42).
   "components/clipping/captions/CaptionControl.tsx",
   "components/clipping/export/ClipExportPanel.tsx",
@@ -26,7 +23,9 @@ const RADIO_ALLOWED = new Set([
 const BATCH_1_FILES = [
   "app/(app)/campaigns/[id]/approval-panel.tsx",
   "app/(app)/campaigns/new/page.tsx",
-  "components/campaigns/FormatSelector.tsx",
+  "components/campaigns/DestinationCard.tsx",
+  "components/campaigns/DestinationCardFormat.tsx",
+  "components/campaigns/DestinationCardHeader.tsx",
   "components/campaigns/GenerationModeSelector.tsx",
   "components/campaigns/LengthSelector.tsx",
   "components/campaigns/TemplateSelector.tsx",

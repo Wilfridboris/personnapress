@@ -263,3 +263,26 @@ def is_single_video_format(platform: str, post_format) -> bool:
 def takes_video(platform: str, post_format) -> bool:
     """True when the leg's selection may hold a video."""
     return "video" in selection_media_types(platform, post_format)
+
+
+# Story 34-20: the user may remove a connected social platform from one
+# Campaign. The ids live in ``campaigns.excluded_platforms``; this is the one
+# reader every publish path, the readiness gate and the Dashboard go through.
+NOTHING_INCLUDED_MESSAGE = "Add at least one platform to publish this Campaign."
+
+
+def excluded_platforms(campaign) -> frozenset[str]:
+    """The platform ids removed from ``campaign`` (empty when none or unknown).
+
+    Reads only a real list of strings, so an older row, a ``None`` or a test
+    double reads as "every platform included", the behaviour before 34-20.
+    """
+    value = getattr(campaign, "excluded_platforms", None)
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(str(item) for item in value if isinstance(item, str))
+
+
+def is_platform_included(campaign, platform: str) -> bool:
+    """True unless the user removed ``platform`` from this Campaign."""
+    return platform not in excluded_platforms(campaign)

@@ -14,7 +14,7 @@ import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { SkeletonGroup } from "@/components/ui/Skeleton";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { CreateChoices } from "@/components/create/CreateChoices";
-import { FORMAT_LABELS } from "@/components/campaigns/FormatSelector";
+import { FORMAT_LABELS } from "@/lib/formatHint";
 import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { campaignListTitle } from "@/lib/campaignTitle";
 import { platformName } from "@/lib/publishReadiness";
