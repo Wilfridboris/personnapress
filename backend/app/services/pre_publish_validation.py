@@ -25,6 +25,10 @@ human-facing rules a format must satisfy before it can reach a platform:
            video is checked against the constraint-map's Story rules.
   DOCUMENT (Story 28.9) -- LinkedIn Document title, post text, slide count,
            and per-slide heading and text lengths from ``platform_limits``.
+  POST (feed, Story 34-22) -- an Instagram Post has an image, the text a
+           feed publish sends (with the publisher's fallback) is not empty
+           and is within ``HARD_LIMITS``, so the card, the gate and the
+           publisher (which skips or stops such a Post) agree.
 
 The publish gate additionally rejects a selectable format that has no
 publisher yet (``post_formats.is_format_publishable``), so it is never
@@ -43,6 +47,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -135,26 +140,115 @@ def not_drafted_message(platform: str, post_format) -> str:
     )
 
 
+# The platforms whose Post (feed) text lives on the Campaign columns.
+FEED_TEXT_PLATFORMS = frozenset({"x", "linkedin", "instagram", "facebook_page", "threads"})
+
+
+@dataclass(frozen=True)
+class FeedPost:
+    """What a Post (feed) publish sends for one platform (Story 34-22).
+
+    ``text`` is the text after the publisher's fallback ("" when there is
+    none); ``has_image`` whether the Campaign has its main image.
+    """
+
+    text: str
+    has_image: bool
+
+
+FEED_EMPTY_TEXT_MESSAGE = "Add post text."
+INSTAGRAM_NEEDS_IMAGE_MESSAGE = "Add an image to post on Instagram."
+
+
+def feed_post(campaign, platform: str) -> FeedPost | None:
+    """The Post (feed) a publish would send for this platform, or None when not a feed platform.
+
+    The same fallback chain as ``dispatch_publish`` (``resolve_platform_text``):
+    Instagram and Facebook fall back to the LinkedIn text, Threads to the X
+    text. Never raises: a Campaign that cannot be read gives None.
+    """
+    if campaign is None or platform not in FEED_TEXT_PLATFORMS:
+        return None
+    from app.services.publishing import resolve_platform_text
+
+    try:
+        text = resolve_platform_text(campaign, platform)
+        image = getattr(campaign, "image_url", None)
+    except Exception:
+        return None
+    if not isinstance(text, str):
+        return None
+    return FeedPost(text=text, has_image=isinstance(image, str) and bool(image.strip()))
+
+
+def feed_post_text(campaign, platform: str) -> str | None:
+    """The non-empty text a Post (feed) publish sends for this platform, or None."""
+    post = feed_post(campaign, platform)
+    return post.text if post is not None and post.text.strip() else None
+
+
+def feed_post_messages(platform: str, post: FeedPost | None) -> list[str]:
+    """Why this Post (feed) cannot publish: the same skips and stop as the publisher.
+
+    The publisher skips an Instagram Post with no image and any Post whose
+    text is empty after the fallback, and stops one over the platform limit.
+    None (not checked) gives no message.
+    """
+    if post is None:
+        return []
+    if platform == "instagram" and not post.has_image:
+        return [INSTAGRAM_NEEDS_IMAGE_MESSAGE]
+    if not post.text.strip():
+        return [FEED_EMPTY_TEXT_MESSAGE]
+    message = feed_over_limit_message(platform, post.text)
+    return [message] if message else []
+
+
+def feed_over_limit_message(platform: str, text: str | None) -> str | None:
+    """The message "Post text is 12 characters over the X limit.", or None within the limit.
+
+    The same limit as the publisher's ``over_limit`` result (``HARD_LIMITS``).
+    Empty text is never over (``feed_post_messages`` reports it as empty).
+    """
+    if not text:
+        return None
+    overage = over_limit(platform, text)
+    if overage <= 0:
+        return None
+    unit = "character" if overage == 1 else "characters"
+    return f"Post text is {overage} {unit} over the {platform_display_name(platform)} limit."
+
+
 def validate_post(
     platform: str,
     post_format,
     content: dict | None,
     media_refs: list | None = None,
+    *,
+    feed: FeedPost | None = None,
 ) -> list[str]:
     """Return plain-language violations for a single post leg.
 
     Returns an empty list when the leg is valid, not draftable yet (empty or
-    unregistered shape), or is a format with no business rules (feed).
+    unregistered shape), or a Post (feed) within the platform limit.
     Shape and type integrity are the registry's job; this layer never raises
     for a malformed or in-flight draft, it simply reports no business violation.
 
     ``media_refs`` is the leg's ordered media selection. It is read only for
     media formats (carousel, multi_image), whose count rule applies even before
     any caption is written.
+
+    ``feed`` (Story 34-22) is what a Post (feed) publish sends
+    (``feed_post``); it is checked only when the leg is a Post: an Instagram
+    Post needs an image, the text must not be empty after the fallback, and
+    it must be within the platform limit. None leaves the Post unchecked.
     """
     fmt = _as_post_format(post_format)
     if fmt is None:
         return []
+
+    if fmt is PostFormat.feed:
+        return feed_post_messages(platform, feed)
 
     if is_media_selection_format(fmt):
         return _validate_media_post(platform, fmt, content, media_refs)
@@ -185,7 +279,7 @@ def validate_post(
     if fmt is PostFormat.document and isinstance(parsed, DocumentContent):
         return _validate_document(parsed, platform)
 
-    # feed and any other format carry no Phase 1 business rule.
+    # Any other format carries no Phase 1 business rule.
     return []
 
 
@@ -785,6 +879,37 @@ async def _campaign_excluded_platforms(db: AsyncSession, campaign_id) -> frozens
         return frozenset()
 
 
+async def _feed_posts_to_check(db: AsyncSession, campaign_id, platforms, excluded) -> dict[str, FeedPost]:
+    """The Post (feed) of each platform this publish reaches (Story 34-22).
+
+    The publish targets come from ``resolve_publish_targets`` (the connections,
+    a requested list, the removed platforms and, on a re-publish, the
+    platforms already reached), so a platform that will not be posted to never
+    blocks. Best effort: when the Campaign or its connections cannot be read,
+    nothing is checked here and the publisher's own skips and ``over_limit``
+    stop still apply.
+    """
+    from app.db.repositories.campaigns import get_campaign
+    from app.services.publishing import resolve_publish_targets
+
+    try:
+        campaign = await get_campaign(db, campaign_id)
+        if campaign is None:
+            return {}
+        targets = await resolve_publish_targets(db, campaign, list(platforms or []))
+    except Exception:
+        logger.warning("could not read the publish targets of campaign=%s", campaign_id, exc_info=True)
+        return {}
+    feeds: dict[str, FeedPost] = {}
+    for platform in targets if isinstance(targets, (list, tuple, set, frozenset)) else []:
+        if platform in excluded:
+            continue
+        post = feed_post(campaign, platform)
+        if post is not None:
+            feeds[platform] = post
+    return feeds
+
+
 async def validate_campaign_for_publish(
     db: AsyncSession,
     campaign_id: uuid.UUID,
@@ -814,7 +939,26 @@ async def validate_campaign_for_publish(
     if excluded is None:
         excluded = await _campaign_excluded_platforms(db, campaign_id)
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
+    feeds = await _feed_posts_to_check(db, campaign_id, platforms, excluded)
     violations: list[dict] = []
+    active_by_platform: dict[str, object] = {}
+    for post in posts:
+        active_by_platform.setdefault(post.platform, [])
+        active_by_platform[post.platform].append(post)
+    for platform, legs in list(active_by_platform.items()):
+        try:
+            active_by_platform[platform] = pick_active_campaign_post(legs)
+        except Exception:
+            active_by_platform[platform] = legs[0]
+    # Story 34-22: a platform with no leg yet publishes its Post (feed) text.
+    for platform in sorted(feeds):
+        if platform in active_by_platform:
+            continue
+        messages = feed_post_messages(platform, feeds[platform])
+        if messages:
+            violations.append(
+                {"platform": platform, "post_format": PostFormat.feed.value, "messages": messages}
+            )
     for post in posts:
         if platforms and post.platform not in platforms:
             continue
@@ -833,8 +977,15 @@ async def validate_campaign_for_publish(
         if status != "published" and not is_format_publishable(post.platform, post_format):
             messages.append(format_not_publishable_message(post.platform, post_format))
         media_refs = getattr(post, "media_refs", None)
+        # Only the platform's one active leg sends the Post text, and only
+        # while it is not published yet.
+        feed = (
+            feeds.get(post.platform)
+            if status != "published" and active_by_platform.get(post.platform) is post
+            else None
+        )
         messages.extend(
-            validate_post(post.platform, post.post_format, post.content, media_refs)
+            validate_post(post.platform, post.post_format, post.content, media_refs, feed=feed)
         )
         # LinkedIn Multi-image takes JPG, PNG, and GIF only (Story 28.5) and a
         # Facebook Story JPG, PNG, GIF, BMP, or TIFF (Story 28.7); any other

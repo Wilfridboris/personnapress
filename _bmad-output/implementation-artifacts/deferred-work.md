@@ -1982,3 +1982,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: ux-rollout/stories/b07-destination-cards.md
   summary: Publish now and Schedule in the approval footer are raw buttons soft-disabled with aria-disabled; move them to the kit Button with s22's publish bar.
   evidence: app/(app)/campaigns/[id]/approval-panel.tsx publish controls.
+
+- source_spec: `ux-rollout/stories/b08-save-and-publish.md`
+  summary: An Approved Campaign without a schedule that an edit sent back to Needs review shows no reason after a reload; only a held (scheduled) Campaign can be detected from stored data.
+  evidence: Found in the batch 8 review; showing it needs a stored flag or reason on the Campaign (a migration, Ask First in the spec).

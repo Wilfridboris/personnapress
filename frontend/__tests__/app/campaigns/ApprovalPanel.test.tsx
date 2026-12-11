@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { SaveTracker, SaveTrackerProvider } from "@/lib/saveTracker";
 import type { Campaign, CampaignPostFormatState } from "@/lib/types";
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -44,6 +45,7 @@ const mockSchedule = vi.fn();
 const mockCancelSchedule = vi.fn();
 const mockReschedule = vi.fn();
 const mockGetPostFormats = vi.fn().mockResolvedValue({ posts: [] });
+const mockRetryPublish = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   campaignsApi: {
@@ -57,6 +59,7 @@ vi.mock("@/lib/api", () => ({
     cancelSchedule: (...args: unknown[]) => mockCancelSchedule(...args),
     reschedule: (...args: unknown[]) => mockReschedule(...args),
     getPostFormats: (...args: unknown[]) => mockGetPostFormats(...args),
+    retryPublish: (...args: unknown[]) => mockRetryPublish(...args),
   },
   clientsApi: {
     get: vi.fn().mockResolvedValue({ id: "client-456", name: "Test Client" }),
@@ -82,9 +85,18 @@ vi.mock("@/lib/stores/useUIStore", () => ({
     selector({ addToast: mockAddToast, showUpgradePrompt: mockShowUpgradePrompt }),
 }));
 
-// The primary publish button names its target: "Publish to 2 platforms",
-// "Publish to the Blog", or "Publish" with nothing selected.
-const PUBLISH = /^publish( to (?!github).+)?$/i;
+// s22: the publish bar's primary action is always "Publish now".
+const PUBLISH = /^publish now$/i;
+
+/** Kit Button: a button with a reason stays focusable and is aria-disabled. */
+// A test that seeds post states never leaks them into the next one.
+beforeEach(() => {
+  mockGetPostFormats.mockResolvedValue({ posts: [] });
+});
+
+function expectBlocked(button: HTMLElement) {
+  expect(button.getAttribute("aria-disabled") === "true" || (button as HTMLButtonElement).disabled).toBe(true);
+}
 
 function makeCampaign(overrides: Partial<Campaign> = {}): Campaign {
   return {
@@ -115,12 +127,21 @@ function makeCampaign(overrides: Partial<Campaign> = {}): Campaign {
   };
 }
 
-/** The text of one Publish results row, found by its platform name; null when absent. */
+/**
+ * One Publish results chip (s23), found by its label: "WordPress Failed", plus
+ * ": reason" when the chip opens one. Null when absent.
+ */
 function rowText(results: HTMLElement, platform: string): string | null {
   const row = within(results)
     .queryAllByRole("listitem")
-    .find((li) => li.querySelector("span.font-medium")?.textContent === platform);
-  return row ? (row.textContent ?? "").replace(/\s+/g, " ").trim() : null;
+    .find((li) => li.querySelector("[data-chip-label]")?.textContent === platform);
+  if (!row) return null;
+  const state = row.querySelector("[data-chip-state-text]")?.textContent ?? "";
+  const chip = `${platform} ${state}`.trim();
+  const controls = row.querySelector("[aria-controls]")?.getAttribute("aria-controls");
+  const panel = controls ? document.getElementById(controls) : null;
+  const reason = panel?.textContent?.slice(platform.length + 1).trim();
+  return reason ? `${chip}: ${reason}` : chip;
 }
 
 describe("ApprovalPanel — pending_approval state", () => {
@@ -130,8 +151,8 @@ describe("ApprovalPanel — pending_approval state", () => {
 
   it("renders Approve and Reject buttons", () => {
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
-    expect(screen.getByRole("button", { name: /approve/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /reject/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
   });
 
   it("calls campaignsApi.approve on Approve click and triggers optimistic status", async () => {
@@ -140,9 +161,9 @@ describe("ApprovalPanel — pending_approval state", () => {
 
     const { Spied, invalidate } = spiedWrapper();
     render(<ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />, { wrapper: Spied });
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
-    expect(onOptimisticStatus).toHaveBeenCalledWith("approved");
+    await waitFor(() => expect(onOptimisticStatus).toHaveBeenCalledWith("approved"));
     await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
     // The Dashboard and the Content list read ["campaigns"].
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] }));
@@ -154,7 +175,7 @@ describe("ApprovalPanel — pending_approval state", () => {
     mockApprove.mockRejectedValueOnce(new APIError("Approve failed", "INVALID_STATUS_TRANSITION"));
 
     render(<ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Approve failed", "error"));
     expect(onOptimisticStatus).toHaveBeenCalledWith("pending_approval");
@@ -162,9 +183,9 @@ describe("ApprovalPanel — pending_approval state", () => {
 
   it("opens reject dialog when Reject is clicked", () => {
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: "Reject campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByText("Reject this campaign?")).toBeInTheDocument();
+    expect(screen.getByText("Reject this Campaign?")).toBeInTheDocument();
   });
 
   it("calls campaignsApi.reject with reason when confirmed", async () => {
@@ -172,15 +193,11 @@ describe("ApprovalPanel — pending_approval state", () => {
 
     const { Spied, invalidate } = spiedWrapper();
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper: Spied });
-    fireEvent.click(screen.getByRole("button", { name: "Reject campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
 
     const textarea = screen.getByPlaceholderText(/reason \(optional\)/i);
     fireEvent.change(textarea, { target: { value: "Too vague" } });
-    // Click the confirm button in the dialog (text "Reject campaign", not aria-label)
-    const allRejectBtns = screen.getAllByText("Reject campaign");
-    // The one inside the dialog has no aria-label
-    const confirmBtn = allRejectBtns.find((el) => !el.getAttribute("aria-label"))!;
-    fireEvent.click(confirmBtn.closest("button")!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reject Campaign" }));
 
     await waitFor(() => expect(mockReject).toHaveBeenCalledWith("campaign-123", "Too vague"));
     await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
@@ -191,44 +208,28 @@ describe("ApprovalPanel — pending_approval state", () => {
     mockReject.mockResolvedValueOnce({ id: "campaign-123", status: "rejected", rejection_reason: null });
 
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: "Reject campaign" }));
-    const allRejectBtns2 = screen.getAllByText("Reject campaign");
-    const confirmBtn2 = allRejectBtns2.find((el) => !el.getAttribute("aria-label"))!;
-    fireEvent.click(confirmBtn2.closest("button")!);
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reject Campaign" }));
 
     await waitFor(() => expect(mockReject).toHaveBeenCalledWith("campaign-123", undefined));
   });
 
   it("closes reject dialog on Cancel", () => {
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: "Reject campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("renders the pending footer as a full-width mobile bar with equal 44px buttons (Story 22.3)", () => {
+  it("renders the pending actions in the sticky publish bar, full width on mobile (s22)", () => {
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
-    const approve = screen.getByRole("button", { name: "Approve campaign" });
-    const reject = screen.getByRole("button", { name: "Reject campaign" });
-    const footer = approve.parentElement!;
-    expect(reject.parentElement).toBe(footer);
-    for (const cls of [
-      "fixed",
-      "bottom-0",
-      "max-md:p-4",
-      "max-md:gap-3",
-      "max-md:z-40",
-      "max-md:border-[#111111]",
-      "max-md:bg-[#FFFFFF]",
-    ]) {
-      expect(footer).toHaveClass(cls);
-    }
-    // Desktop classes are kept unchanged.
-    expect(footer).toHaveClass("px-6", "py-4", "z-10", "border-t", "border-border", "justify-end");
-    for (const btn of [approve, reject]) {
-      expect(btn).toHaveClass("max-md:flex-1", "max-md:min-h-[44px]", "max-md:justify-center");
-    }
+    const bar = screen.getByRole("region", { name: "Publish" });
+    expect(bar).toHaveClass("fixed", "bottom-0", "border-t", "max-md:z-40");
+    const approve = within(bar).getByRole("button", { name: "Approve" });
+    const reject = within(bar).getByRole("button", { name: "Reject" });
+    expect(approve.parentElement).toBe(reject.parentElement);
+    expect(approve.parentElement).toHaveClass("max-md:w-full");
   });
 });
 
@@ -237,7 +238,9 @@ describe("ApprovalPanel — pre-publish format validation (Story 27.8)", () => {
     vi.clearAllMocks();
   });
 
+  // s22: Approve reads the verdict fresh from the backend after the saves.
   function makeSeededWrapper(posts: Partial<CampaignPostFormatState>[]) {
+    mockGetPostFormats.mockResolvedValue({ posts });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(postFormatsKey("campaign-123"), { posts });
     return function SeededWrapper({ children }: { children: React.ReactNode }) {
@@ -259,7 +262,7 @@ describe("ApprovalPanel — pre-publish format validation (Story 27.8)", () => {
       <ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />,
       { wrapper: seeded },
     );
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() =>
       expect(mockAddToast).toHaveBeenCalledWith("A poll needs a duration.", "error"),
@@ -280,56 +283,61 @@ describe("ApprovalPanel — pre-publish format validation (Story 27.8)", () => {
     ]);
 
     render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper: seeded });
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
   });
 });
 
-describe("ApprovalPanel, unsaved post edits (s21)", () => {
+describe("ApprovalPanel, autosave before Approve (s22)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockGetPostFormats.mockResolvedValue({ posts: [] });
   });
 
-  function editorsRef(saved: boolean) {
-    const values = { x_post: "x", linkedin_post: "li", instagram_caption: "", facebook_post: "", threads_post: "" };
-    return {
-      current: {
-        isDirty: true,
-        getCurrentValues: () => values,
-        saveFormatEdits: vi.fn().mockResolvedValue(saved),
-      },
-    };
+  function renderWithTracker(tracker: SaveTracker, onOptimisticStatus = vi.fn()) {
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <ApprovalPanel campaign={makeCampaign()} onOptimisticStatus={onOptimisticStatus} />
+      </SaveTrackerProvider>,
+      { wrapper },
+    );
+    return onOptimisticStatus;
   }
 
-  it("saves pending Thread, Poll and caption edits before approving", async () => {
-    mockPatch.mockResolvedValueOnce({});
-    mockApprove.mockResolvedValueOnce({ id: "campaign-123", status: "approved", client_id: "client-456" });
-    const ref = editorsRef(true);
-    render(<ApprovalPanel campaign={makeCampaign()} socialEditorsRef={ref} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
-
-    await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
-    const saveOrder = ref.current.saveFormatEdits.mock.invocationCallOrder[0];
-    expect(saveOrder).toBeLessThan(mockApprove.mock.invocationCallOrder[0]);
+  it("holds Approve with Saving changes while an edit is waiting", () => {
+    const tracker = new SaveTracker();
+    tracker.set("post-text-x", { status: "dirty", flush: vi.fn().mockResolvedValue(true) });
+    renderWithTracker(tracker);
+    expectBlocked(screen.getByRole("button", { name: "Approve" }));
+    // Reject waits too, so no save lands on a rejected Campaign (s24).
+    expectBlocked(screen.getByRole("button", { name: "Reject" }));
+    expect(screen.getAllByText("Saving changes").length).toBeGreaterThan(0);
+    expect(mockPatch).not.toHaveBeenCalled();
   });
 
-  it("stops the approval when a pending edit is refused", async () => {
-    const onOptimisticStatus = vi.fn();
-    const ref = editorsRef(false);
-    render(<ApprovalPanel campaign={makeCampaign()} socialEditorsRef={ref} onOptimisticStatus={onOptimisticStatus} />, {
-      wrapper,
-    });
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
-
-    await waitFor(() =>
-      expect(mockAddToast).toHaveBeenCalledWith(
-        "Some post edits were not saved. Fix the marked fields, then approve.",
-        "error",
-      ),
-    );
-    expect(mockApprove).not.toHaveBeenCalled();
+  it("finishes the waiting saves before approving, and patches nothing itself", async () => {
+    mockApprove.mockResolvedValueOnce({ id: "campaign-123", status: "approved", client_id: "client-456" });
+    const tracker = new SaveTracker();
+    renderWithTracker(tracker);
+    const flush = vi.fn().mockResolvedValue(true);
+    // A field fails, then is retried by the flush Approve runs.
+    act(() => tracker.set("post-text-x", { status: "error", flush }));
+    act(() => tracker.set("post-text-x", null));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(mockApprove).toHaveBeenCalledWith("campaign-123"));
     expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it("does not approve while a change is not saved", () => {
+    const onOptimisticStatus = vi.fn();
+    const tracker = new SaveTracker();
+    tracker.set("post-text-x", { status: "error", flush: vi.fn().mockResolvedValue(false) });
+    renderWithTracker(tracker, onOptimisticStatus);
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expectBlocked(approve);
+    fireEvent.click(approve);
+    expect(mockApprove).not.toHaveBeenCalled();
     expect(onOptimisticStatus).not.toHaveBeenCalled();
   });
 });
@@ -361,9 +369,10 @@ describe("ApprovalPanel — approved state", () => {
     vi.clearAllMocks();
   });
 
-  it("shows the approved label while connections load", () => {
+  it("shows the publish bar loading its options while connections load", () => {
     render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
-    expect(screen.getByText(/campaign approved/i)).toBeInTheDocument();
+    const bar = screen.getByRole("region", { name: "Publish" });
+    expect(within(bar).getByRole("status")).toBeInTheDocument();
   });
 
   it("shows a Pull request open link beside the approved label when a PR is open", () => {
@@ -389,7 +398,7 @@ describe("ApprovalPanel — approved state", () => {
       "href",
       "/clients/client-456/connections",
     );
-    const publish = screen.getByRole("button", { name: "Publish to the Blog" });
+    const publish = screen.getByRole("button", { name: PUBLISH });
     fireEvent.click(publish);
     await waitFor(() => expect(mockPublishHeadless).toHaveBeenCalledWith("campaign-123"));
     expect(mockPublishNow).not.toHaveBeenCalled();
@@ -445,7 +454,9 @@ describe("ApprovalPanel — publish now", () => {
     await renderApprovedWithPlatforms();
     fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
 
-    await waitFor(() => expect(screen.getByRole("button", { name: /publishing/i })).toBeDisabled());
+    // The bar lists each sent post while the job runs.
+    const results = await screen.findByRole("list", { name: "Publish results" });
+    await waitFor(() => expect(results).toHaveTextContent(/WordPress\s*Publishing/));
   });
 
   it("stays on the Campaign and lists each sent platform when the job completes", async () => {
@@ -472,6 +483,7 @@ describe("ApprovalPanel — publish now", () => {
         { platform: "linkedin", connected: true },
       ],
     });
+    mockGetPostFormats.mockResolvedValue({ posts: [{ platform: "linkedin", post_format: "feed" }] });
     mockPublishNow.mockResolvedValueOnce({ job_id: "job-skip" });
     mockJobGet.mockResolvedValue({
       status: "complete",
@@ -482,7 +494,10 @@ describe("ApprovalPanel — publish now", () => {
     fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
 
     const results = await screen.findByRole("list", { name: "Publish results" }, { timeout: 6000 });
-    await waitFor(() => expect(results).toHaveTextContent(/Skipped: Nothing to post for this format/), { timeout: 6000 });
+    await waitFor(
+      () => expect(rowText(results, "LinkedIn Post")).toBe("LinkedIn Post Skipped: Nothing to post for this format"),
+      { timeout: 6000 },
+    );
     expect(mockAddToast).toHaveBeenCalledWith(
       "Published to 2 platforms. LinkedIn skipped: nothing to post for that format.",
       "success",
@@ -551,7 +566,7 @@ describe("ApprovalPanel — schedule picker", () => {
   it("Confirm schedule button is disabled when no datetime selected", async () => {
     await renderApprovedWithPlatforms();
     fireEvent.click(screen.getByRole("button", { name: /^schedule$/i }));
-    expect(screen.getByRole("button", { name: /^schedule 2 platforms$/i })).toBeDisabled();
+    expectBlocked(screen.getByRole("button", { name: /^schedule 2 platforms$/i }));
   });
 
   it("selecting a preset chip enables the Confirm button", async () => {
@@ -561,7 +576,7 @@ describe("ApprovalPanel — schedule picker", () => {
     // Click a preset (any future date)
     fireEvent.click(screen.getByRole("button", { name: /tomorrow 9 am/i }));
 
-    expect(screen.getByRole("button", { name: /^schedule 2 platforms$/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /^schedule 2 platforms$/i })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("shows past-time error and disables Confirm when custom past datetime is selected", async () => {
@@ -575,7 +590,7 @@ describe("ApprovalPanel — schedule picker", () => {
     fireEvent.change(input, { target: { value: "2020-01-01T00:00" } });
 
     expect(screen.getByRole("alert")).toHaveTextContent(/scheduled time must be in the future/i);
-    expect(screen.getByRole("button", { name: /^schedule 2 platforms$/i })).toBeDisabled();
+    expectBlocked(screen.getByRole("button", { name: /^schedule 2 platforms$/i }));
   });
 
   it("calls campaignsApi.schedule with ISO UTC string on Confirm click via custom input", async () => {
@@ -641,7 +656,8 @@ describe("ApprovalPanel — scheduled state", () => {
       { wrapper },
     );
     expect(screen.getByText("Scheduled for")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /cancel schedule/i })).toBeInTheDocument();
+    // Change time and Unschedule moved to the page header (s24).
+    expect(screen.queryByRole("button", { name: /cancel schedule|reschedule|unschedule/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View in calendar" })).toHaveAttribute("href", "/calendar");
   });
 
@@ -697,7 +713,7 @@ describe("ApprovalPanel — scheduled state", () => {
     expect(screen.queryByRole("button", { name: PUBLISH })).not.toBeInTheDocument();
   });
 
-  it("failed campaign — returns null (no Approve/Reject buttons shown)", () => {
+  it("failed campaign whose writing failed: no bar (no Approve/Reject buttons shown)", () => {
     render(
       <ApprovalPanel campaign={makeCampaign({ status: "failed" })} />,
       { wrapper },
@@ -707,64 +723,6 @@ describe("ApprovalPanel — scheduled state", () => {
     expect(screen.queryByRole("button", { name: /reject/i })).not.toBeInTheDocument();
   });
 
-  it("calls campaignsApi.cancelSchedule and refreshes on Cancel schedule click", async () => {
-    mockCancelSchedule.mockResolvedValueOnce({ campaign_id: "campaign-123", status: "approved" });
-
-    const { Spied, invalidate } = spiedWrapper();
-    render(
-      <ApprovalPanel
-        campaign={makeCampaign({ status: "approved", scheduled_at: "2099-07-10T13:00:00Z" })}
-      />,
-      { wrapper: Spied },
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /cancel schedule/i }));
-
-    await waitFor(() => expect(mockCancelSchedule).toHaveBeenCalledWith("campaign-123"));
-    await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["campaigns"] });
-  });
-
-  it("shows Reschedule button in scheduled state", () => {
-    render(
-      <ApprovalPanel
-        campaign={makeCampaign({ status: "approved", scheduled_at: "2099-07-10T13:00:00Z" })}
-      />,
-      { wrapper },
-    );
-    expect(screen.getByRole("button", { name: /reschedule/i })).toBeInTheDocument();
-  });
-
-  it("clicking Reschedule shows picker with preset chips", () => {
-    render(
-      <ApprovalPanel
-        campaign={makeCampaign({ status: "approved", scheduled_at: "2099-07-10T13:00:00Z" })}
-      />,
-      { wrapper },
-    );
-    fireEvent.click(screen.getByRole("button", { name: /^reschedule$/i }));
-    expect(screen.getByRole("button", { name: /confirm reschedule/i })).toBeInTheDocument();
-    expect(screen.getByText(/schedules in/i)).toBeInTheDocument();
-  });
-
-  it("calls campaignsApi.reschedule and refreshes on Confirm reschedule via preset", async () => {
-    mockReschedule.mockResolvedValueOnce({ job_id: "job-999", scheduled_at: "2099-07-11T09:00:00Z" });
-
-    render(
-      <ApprovalPanel
-        campaign={makeCampaign({ status: "approved", scheduled_at: "2099-07-10T13:00:00Z" })}
-      />,
-      { wrapper },
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /^reschedule$/i }));
-    // Preset fills a future time, enabling Confirm
-    fireEvent.click(screen.getByRole("button", { name: /tomorrow 9 am/i }));
-    fireEvent.click(screen.getByRole("button", { name: /confirm reschedule/i }));
-
-    await waitFor(() => expect(mockReschedule).toHaveBeenCalledWith("campaign-123", expect.any(String)));
-    await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
-  });
 });
 
 describe("ApprovalPanel — destination chips", () => {
@@ -805,17 +763,15 @@ describe("ApprovalPanel — destination chips", () => {
     // Deselect all
     const chips = screen.getAllByRole("button").filter((btn) => btn.getAttribute("aria-pressed") !== null);
     chips.forEach((chip) => fireEvent.click(chip));
-    expect(screen.getByRole("button", { name: PUBLISH })).toBeDisabled();
+    expectBlocked(screen.getByRole("button", { name: PUBLISH }));
   });
 
-  it("shows the selection count and names the target on the button", async () => {
+  it("says Choose at least one post when nothing is ticked", async () => {
     await renderApprovedWithPlatforms();
-    // Both wordpress + headless selected by default.
-    expect(screen.getByText("2 of 2 selected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Publish to 2 platforms" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /wordpress/i }));
-    expect(screen.getByText("1 of 2 selected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Publish to the Blog" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Blog" }));
+    expectBlocked(screen.getByRole("button", { name: PUBLISH }));
+    expect(screen.getAllByText("Choose at least one post").length).toBeGreaterThan(0);
   });
 
   it("publishNow with only connected platform selected skips publishHeadless", async () => {
@@ -850,6 +806,7 @@ describe("ApprovalPanel — destination chips", () => {
         { platform: "linkedin", connected: true },
       ],
     });
+    mockGetPostFormats.mockResolvedValue({ posts: [{ platform: "linkedin", post_format: "feed" }] });
 
     const utils = render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
     await waitFor(() => expect(screen.queryByRole("button", { name: PUBLISH })).toBeInTheDocument());
@@ -964,7 +921,7 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true");
     expect(chip).not.toHaveAttribute("aria-disabled");
 
-    fireEvent.click(screen.getByRole("button", { name: "Publish to Instagram" }));
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
     await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["instagram"]));
   });
 
@@ -980,9 +937,19 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
         },
       ],
     );
-    const chip = screen.getByRole("button", { name: /instagram reel, not ready: choose a video for this reel\./i });
-    expect(chip).toHaveAttribute("aria-disabled", "true");
+    // Ticked by default and marked not ready; Publish now waits until it is unticked.
+    const chip = screen.getByRole("button", { name: "Instagram Reel, not ready" });
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+    const publish = screen.getByRole("button", { name: PUBLISH });
+    expectBlocked(publish);
+    expect(screen.getAllByText("1 post is not ready").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Why Instagram Reel is not ready" }));
+    expect(screen.getByText(/Not ready: choose a video for this Reel; other\./)).toBeVisible();
+    fireEvent.click(chip);
     expect(chip).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getAllByText("Choose at least one post").length).toBeGreaterThan(0);
+    fireEvent.click(publish);
+    expect(mockPublishNow).not.toHaveBeenCalled();
   });
 
   it("never offers, counts or sends a platform removed from the Campaign (s20)", async () => {
@@ -1010,8 +977,7 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
       { linkedin_post: "LinkedIn text" },
     );
     expect(screen.queryByRole("button", { name: /instagram/i })).toBeNull();
-    expect(screen.queryByRole("list", { name: "Not ready to publish" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Publish to LinkedIn" }));
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
     await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["linkedin"]));
   });
 
@@ -1020,12 +986,12 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
       [{ platform: "instagram", connected: true }],
       [{ platform: "instagram", post_format: "feed", available_formats: ["feed"], included: false }],
     );
-    const reason = await screen.findByText("Add at least one platform to publish this Campaign.");
     const publish = screen.getByRole("button", { name: PUBLISH });
     const schedule = screen.getByRole("button", { name: /^schedule$/i });
     for (const button of [publish, schedule]) {
       expect(button).toHaveAttribute("aria-disabled", "true");
-      expect(button).toHaveAttribute("aria-describedby", reason.id);
+      const reason = document.getElementById(button.getAttribute("aria-describedby") ?? "");
+      expect(reason).toHaveTextContent("Add at least one platform to publish this Campaign.");
     }
     fireEvent.click(publish);
     fireEvent.click(schedule);
@@ -1033,32 +999,24 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
     expect(screen.queryByText(/timezone/i)).toBeNull();
   });
 
-  it("never sends a platform the backend would skip", async () => {
+  it("holds Publish now while a ticked post is not ready, then sends only the ready ones", async () => {
     await renderSocialOnly(
       [
         { platform: "instagram", connected: true },
         { platform: "linkedin", connected: true },
         { platform: "x", connected: true },
       ],
-      [],
-      { x_post: "", linkedin_post: "LinkedIn text" },
+      [
+        { platform: "instagram", post_format: "feed", available_formats: ["feed"], validation: { valid: false, messages: ["Post text is 5 characters over the Instagram limit."] } },
+        { platform: "linkedin", post_format: "feed", available_formats: ["feed"], validation: { valid: true, messages: [] } },
+        { platform: "x", post_format: "thread", available_formats: ["feed", "thread"], publish_ready: false },
+      ],
     );
-    const ig = screen.getByRole("button", { name: /instagram post, not ready: needs a featured image/i });
-    expect(ig).toHaveAttribute("aria-disabled", "true");
-    // Clicking a not-ready chip never selects it.
-    fireEvent.click(ig);
-    expect(ig).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: /x post, not ready: needs post text/i })).toBeInTheDocument();
-
-    const needs = screen.getByRole("list", { name: "Not ready to publish" });
-    expect(needs).toHaveTextContent("Instagram needs a featured image.");
-    expect(needs).toHaveTextContent("X needs post text.");
-    // No post section is on the page (none was reported editable): no dead links.
-    expect(screen.queryByRole("link", { name: /go to .* post/i })).not.toBeInTheDocument();
-    // Not-ready chips are not counted.
-    expect(screen.getByText("1 of 1 ready selected")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Publish to LinkedIn" }));
+    expect(screen.getAllByText("2 posts are not ready").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Instagram Post, not ready" }));
+    expect(screen.getAllByText("1 post is not ready").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "X Thread, not ready" }));
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
     await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["linkedin"]));
   });
 
@@ -1083,9 +1041,11 @@ describe("ApprovalPanel: per-format readiness (review items 2 and 9)", () => {
           available_formats: ["feed", "video"],
           validation: { valid: true, messages: [] },
         },
+        { platform: "x", post_format: "feed", available_formats: ["feed"], publish_ready: false },
       ],
       { x_post: "" },
     );
+    fireEvent.click(screen.getByRole("button", { name: "X Post, not ready" }));
     fireEvent.click(screen.getByRole("button", { name: /^schedule$/i }));
     fireEvent.click(screen.getByRole("button", { name: /tomorrow 9 am/i }));
     fireEvent.click(screen.getByRole("button", { name: "Schedule 2 platforms" }));
@@ -1138,64 +1098,61 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
     await connections([{ platform: "x", connected: true }]);
     renderWith(socialApproved({ x_post: "" }));
 
-    const chip = await screen.findByRole("button", { name: "X, checking readiness" });
+    const chip = await screen.findByRole("button", { name: "X Post, checking" });
     expect(chip).toHaveAttribute("aria-disabled", "true");
     expect(chip).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByRole("button", { name: PUBLISH })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /^schedule$/i })).toBeDisabled();
+    expectBlocked(screen.getByRole("button", { name: PUBLISH }));
+    expectBlocked(screen.getByRole("button", { name: /^schedule$/i }));
     // Not judged by the Feed rules while loading.
     expect(screen.queryByRole("list", { name: "Not ready to publish" })).not.toBeInTheDocument();
     expect(screen.queryByText("Select at least one destination to publish.")).not.toBeInTheDocument();
 
-    resolveLegs({ posts: [] });
-    expect(await screen.findByRole("button", { name: /x post, not ready: needs post text/i })).toBeInTheDocument();
+    resolveLegs({ posts: [{ platform: "x", post_format: "feed", available_formats: ["feed"], publish_ready: false }] });
+    expect(await screen.findByRole("button", { name: "X Post, not ready" })).toBeInTheDocument();
   });
 
   it("shows an error with Retry, not the Post format rules, when the legs fail to load", async () => {
-    mockGetPostFormats.mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce({ posts: [] });
+    mockGetPostFormats
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce({ posts: [{ platform: "x", post_format: "feed" }] });
     await connections([{ platform: "x", connected: true }]);
     renderWith(socialApproved({ x_post: "Ready to go" }));
 
     expect(await screen.findByText(/Couldn't check which posts are ready/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "X, readiness not loaded" })).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("button", { name: PUBLISH })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "X Post, readiness not loaded" })).toHaveAttribute("aria-disabled", "true");
+    expectBlocked(screen.getByRole("button", { name: PUBLISH }));
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "X Post" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Publish to X" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: PUBLISH })).not.toHaveAttribute("aria-disabled", "true");
   });
 
-  it("treats Post format text over the platform limit as not ready", async () => {
+  it("judges a Post only by the backend validation (s22)", async () => {
     await connections([{ platform: "x", connected: true }]);
-    renderWith(socialApproved({ x_post: "a".repeat(281) }), []);
-    expect(
-      await screen.findByRole("button", { name: /x post, not ready: post text is over the limit/i }),
-    ).toBeInTheDocument();
+    renderWith(socialApproved({ x_post: "a".repeat(281) }), [
+      {
+        platform: "x",
+        post_format: "feed",
+        available_formats: ["feed"],
+        validation: { valid: false, messages: ["Post text is 1 character over the X limit."] },
+      },
+    ]);
+    expect(await screen.findByRole("button", { name: "X Post, not ready" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Why X Post is not ready" }));
+    expect(screen.getByText(/Not ready: post text is 1 character over the X limit\./)).toBeVisible();
   });
 
-  it("says no destination is ready when every one is not ready", async () => {
-    await connections([{ platform: "x", connected: true }]);
-    renderWith(socialApproved({ x_post: "" }), []);
-    expect(await screen.findByText("No destination is ready yet. Fix the items below.")).toBeInTheDocument();
-    expect(screen.queryByText("Select at least one destination to publish.")).not.toBeInTheDocument();
-  });
-
-  it("uses the account label in the chip and the needs list, and links to an editable section", async () => {
+  it("uses the account label in the chip and links the reason to an editable section", async () => {
     const onGoToPost = vi.fn();
     await connections([{ platform: "instagram", connected: true, account_identifier: "brand" }]);
-    renderWith(socialApproved({ image_url: null }), [], {
-      editablePostSections: ["instagram"],
-      onGoToPost,
-    });
-    expect(
-      await screen.findByRole("button", { name: "@brand Post, not ready: Needs a featured image" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("list", { name: "Not ready to publish" })).toHaveTextContent(
-      "@brand needs a featured image.",
+    renderWith(
+      socialApproved(),
+      [{ platform: "instagram", post_format: "reel", available_formats: ["feed", "reel"], validation: { valid: false, messages: ["A Reel needs a video."] } }],
+      { editablePostSections: ["instagram"], onGoToPost },
     );
-    const link = screen.getByRole("link", { name: "Go to Instagram post" });
-    expect(link).toHaveAttribute("href", "#post-instagram");
-    fireEvent.click(link);
+    expect(await screen.findByRole("button", { name: "@brand Reel, not ready" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Why @brand Reel is not ready" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Instagram post" }));
     expect(onGoToPost).toHaveBeenCalledWith("instagram");
   });
 
@@ -1211,7 +1168,7 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
     expect(screen.queryByRole("button", { name: "Blog" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("button", { name: "WordPress" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^WordPress/ })).toBeInTheDocument();
   });
 
   it("warns on the scheduled footer about a stored platform that is no longer ready", () => {
@@ -1222,10 +1179,13 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
         scheduled_at: "2099-07-10T13:00:00Z",
         scheduled_platforms: ["x", "linkedin"],
       }),
-      [],
+      [
+        { platform: "x", post_format: "feed", available_formats: ["feed"], validation: { valid: false, messages: ["Add the post text."] } },
+        { platform: "linkedin", post_format: "feed", available_formats: ["feed"], validation: { valid: true, messages: [] } },
+      ],
     );
     const needs = screen.getByRole("list", { name: "Not ready to publish" });
-    expect(needs).toHaveTextContent("X needs post text. It will be skipped unless fixed.");
+    expect(needs).toHaveTextContent("X Post. Not ready: add the post text. It will be skipped unless fixed.");
     expect(needs).not.toHaveTextContent("LinkedIn");
   });
 
@@ -1234,7 +1194,7 @@ describe("ApprovalPanel: readiness loading, labels and connections", () => {
     mockSchedule.mockResolvedValueOnce({ job_id: "job-s", scheduled_at: "2099-01-01T12:00:00Z" });
     mockPublishHeadless.mockRejectedValueOnce(new APIError("Blog down", "BLOG_DOWN"));
     await connections([{ platform: "x", connected: true }]);
-    renderWith(makeCampaign({ status: "approved" }), []);
+    renderWith(makeCampaign({ status: "approved" }), [{ platform: "x", post_format: "feed" }]);
 
     fireEvent.click(await screen.findByRole("button", { name: /^schedule$/i }));
     fireEvent.click(screen.getByRole("button", { name: /tomorrow 9 am/i }));
@@ -1281,8 +1241,11 @@ describe("ApprovalPanel: republish and partly published footers", () => {
     (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       items: items.map((platform) => ({ platform, connected: true })),
     });
+    // A platform the last job did not reach has a post that is ready to go.
+    const posts = items.filter((p) => !(p in results)).map((platform) => ({ platform, post_format: "feed" }));
+    mockGetPostFormats.mockResolvedValue({ posts });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    qc.setQueryData(postFormatsKey("campaign-123"), { posts: [] });
+    qc.setQueryData(postFormatsKey("campaign-123"), { posts });
     render(
       <QueryClientProvider client={qc}>
         <ApprovalPanel
@@ -1304,7 +1267,7 @@ describe("ApprovalPanel: republish and partly published footers", () => {
   }
 
   it("locks already published chips and preselects only the platforms not yet reached", async () => {
-    await renderPublished("published", { x: "success" }, ["x", "linkedin", "instagram"], {
+    await renderPublished("published", { x: "success" }, ["x", "linkedin"], {
       x_post: "x text",
       linkedin_post: "li text",
       image_url: null,
@@ -1314,29 +1277,204 @@ describe("ApprovalPanel: republish and partly published footers", () => {
     const x = await screen.findByRole("button", { name: "X Post, already published" });
     expect(x).toHaveAttribute("aria-disabled", "true");
     expect(x).toHaveAttribute("aria-pressed", "false");
-    expect(
-      screen.getByRole("button", { name: /instagram post, not ready: needs a featured image/i }),
-    ).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "LinkedIn Post" })).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "Publish to LinkedIn" }));
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
     await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["linkedin"]));
   });
 
-  it("names the failures on a partly published footer and leaves them to the Retry panel", async () => {
+  it("lists one line per platform on a partly published footer; the cards retry", async () => {
     await renderPublished("partially_published", { x: "success", linkedin: "auth failed" }, [
       "x",
       "linkedin",
       "threads",
     ]);
-    expect(
-      screen.getByText("Published to X. Failed: LinkedIn. Use Retry above to resend it."),
-    ).toBeInTheDocument();
+    const lines = screen.getByRole("list", { name: "Where this Campaign went" });
+    expect(within(lines).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "X Post: Published.",
+      "LinkedIn Post: Failed",
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Publish to more platforms" }));
     expect(await screen.findByRole("button", { name: "Threads Post" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "X Post, already published" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^linkedin/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("ApprovalPanel: published summary from the post states (s23)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPostFormats.mockResolvedValue({ posts: [] });
+  });
+
+  it("says when each post went out with View live, and names a failure with its post", async () => {
+    const { fetchAPI } = await import("@/lib/api");
+    (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ items: [] });
+    const published = new Date(2026, 5, 18, 9, 2).toISOString().replace(/\.\d{3}Z$/, "");
+    const posts = [
+      {
+        platform: "instagram",
+        post_format: "reel",
+        available_formats: ["feed", "reel"],
+        locked: true,
+        status: "published",
+        published_at: published,
+        permalink: "https://instagram.com/p/abc",
+      },
+      {
+        platform: "linkedin",
+        post_format: "feed",
+        available_formats: ["feed"],
+        locked: false,
+        status: "failed",
+        publish_error: "LinkedIn refused the post. Reconnect LinkedIn, then retry.",
+      },
+    ];
+    mockGetPostFormats.mockResolvedValue({ posts });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), { posts });
+    const onGoToPost = vi.fn();
+    render(
+      <QueryClientProvider client={qc}>
+        <ApprovalPanel
+          campaign={makeCampaign({
+            status: "partially_published",
+            campaign_type: "social_only",
+            blog_html: null,
+            publish_job: { id: "j", attempt_count: 1, status: "failed", error_details: "{}" },
+          })}
+          editablePostSections={["linkedin"]}
+          onGoToPost={onGoToPost}
+        />
+      </QueryClientProvider>,
+    );
+    const lines = screen.getByRole("list", { name: "Where this Campaign went" });
+    const [ig, li] = within(lines).getAllByRole("listitem");
+    expect(ig).toHaveTextContent(/^Instagram Reel: Published Thu 18 Jun, 9:02 AM\. View live/);
+    expect(within(ig).getByRole("link", { name: /View live/ })).toHaveAttribute("href", "https://instagram.com/p/abc");
+    expect(li).toHaveTextContent(/^LinkedIn Post: Failed/);
+    fireEvent.click(within(li).getByRole("button", { name: "Go to LinkedIn post" }));
+    expect(onGoToPost).toHaveBeenCalledWith("linkedin");
+  });
+
+  it("lists a failed publish too, with no Approve or Publish now", () => {
+    render(
+      <ApprovalPanel
+        campaign={makeCampaign({
+          status: "failed",
+          campaign_type: "social_only",
+          blog_html: null,
+          publish_job: { id: "j", attempt_count: 1, status: "failed", error_details: '{"x":"X returned 500: down"}' },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByRole("list", { name: "Where this Campaign went" })).toHaveTextContent("X Post: Failed");
+    expect(screen.queryByRole("button", { name: PUBLISH })).not.toBeInTheDocument();
+  });
+
+  it("retries a failed blog destination from its line, with the attempt", async () => {
+    mockRetryPublish.mockResolvedValueOnce({ job_id: "job-retry" });
+    mockJobGet.mockResolvedValue({ status: "in_progress", error_details: null });
+    render(
+      <ApprovalPanel
+        campaign={makeCampaign({
+          status: "failed",
+          publish_job: { id: "j", attempt_count: 1, status: "failed", error_details: '{"wordpress":"auth failed"}' },
+        })}
+      />,
+      { wrapper },
+    );
+    const line = within(screen.getByRole("list", { name: "Where this Campaign went" })).getByRole("listitem");
+    expect(line).toHaveTextContent(/^WordPress: Failed/);
+    expect(line).toHaveTextContent("Attempt 1 of 3");
+    fireEvent.click(within(line).getByRole("button", { name: "Retry WordPress" }));
+    await waitFor(() => expect(mockRetryPublish).toHaveBeenCalledWith("campaign-123", "wordpress"));
+  });
+
+  it("offers no blog retry once the attempts are used up", () => {
+    render(
+      <ApprovalPanel
+        campaign={makeCampaign({
+          status: "failed",
+          publish_job: { id: "j", attempt_count: 3, status: "failed", error_details: '{"webflow":"down"}' },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(screen.queryByRole("button", { name: "Retry Webflow" })).not.toBeInTheDocument();
+    expect(screen.getByText("Attempt 3 of 3. No retries are left for this publish.")).toBeInTheDocument();
+  });
+
+  it("never reads Published on a failed Campaign with no platform lines, and gives the job's reason", () => {
+    render(
+      <ApprovalPanel
+        campaign={makeCampaign({
+          status: "failed",
+          publish_failure_reason: "The publish could not start. Try again.",
+          publish_job: { id: "j", attempt_count: 1, status: "failed", error_details: '{"general":"boom"}' },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByText("Publishing failed. The publish could not start. Try again.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Published/)).not.toBeInTheDocument();
+  });
+});
+
+describe("ApprovalPanel: Needs review chips and readiness (s24)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetPostFormats.mockResolvedValue({ posts: [] });
+  });
+
+  async function renderWithLegs(campaign: Campaign, posts: Partial<CampaignPostFormatState>[]) {
+    const { fetchAPI } = await import("@/lib/api");
+    (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ items: [{ platform: "x", connected: true }] });
+    mockGetPostFormats.mockResolvedValue({ posts });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), { posts });
+    render(
+      <QueryClientProvider client={qc}>
+        <ApprovalPanel campaign={campaign} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("never calls a connected social post with no post state Ready", async () => {
+    await renderWithLegs(makeCampaign({ status: "approved" }), []);
+    expect(await screen.findByRole("button", { name: "X Post, not ready" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "X Post" })).not.toBeInTheDocument();
+  });
+
+  it("locks the chips in Needs review, with no danger style on a post that is not ready", async () => {
+    await renderWithLegs(makeCampaign({ status: "pending_approval" }), [
+      { platform: "x", post_format: "feed", validation: { valid: false, messages: ["Add the post text."] } },
+    ]);
+    const chip = await screen.findByRole("button", { name: "X Post, not ready" });
+    expect(chip).toHaveAttribute("aria-disabled", "true");
+    expect(chip.className).not.toMatch(/danger/);
+    fireEvent.click(chip);
+    expect(chip).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("finishes the waiting saves before it rejects", async () => {
+    mockReject.mockResolvedValueOnce({});
+    const flush = vi.fn().mockResolvedValue(true);
+    const tracker = new SaveTracker();
+    tracker.set("post-text-x", { status: "error", flush });
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <ApprovalPanel campaign={makeCampaign()} />
+      </SaveTrackerProvider>,
+      { wrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reject Campaign" }));
+    await waitFor(() => expect(mockReject).toHaveBeenCalled());
+    expect(flush).toHaveBeenCalled();
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(mockReject.mock.invocationCallOrder[0]);
   });
 });
 
@@ -1372,8 +1510,9 @@ describe("ApprovalPanel: removed platforms after a partial publish (s20)", () =>
         />
       </QueryClientProvider>,
     );
-    expect(await screen.findByText(/^Published to X/)).toBeInTheDocument();
-    expect(screen.queryByText(/Failed: LinkedIn/)).toBeNull();
+    const lines = await screen.findByRole("list", { name: "Where this Campaign went" });
+    expect(lines).toHaveTextContent("X Post: Published.");
+    expect(lines).not.toHaveTextContent(/LinkedIn/);
   });
 });
 
@@ -1418,7 +1557,7 @@ describe("ApprovalPanel: publish result rows", () => {
   }, 10000);
 
   it.each([
-    ["success_text_only", "WordPress Published: Image could not be attached"],
+    ["success_text_only", "WordPress Published, image could not be attached"],
     ["already_publishing", "WordPress Skipped: Another publish is still running"],
     ["over_limit", "WordPress Failed: Post text is over the limit"],
     ["already_published", "WordPress Already published"],
@@ -1445,7 +1584,7 @@ describe("ApprovalPanel: publish result rows", () => {
     });
     render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
     fireEvent.click(await screen.findByRole("button", { name: "Blog" }));
-    fireEvent.click(screen.getByRole("button", { name: "Publish to WordPress" }));
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
     await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Nothing was published.", "success"), {
       timeout: 6000,
     });
@@ -1480,6 +1619,47 @@ describe("ApprovalPanel: publish result rows", () => {
     expect(results).not.toHaveTextContent("WordPress");
   });
 
+  it("keeps the chips on the page and moves a sent post from Publishing to Published with View live", async () => {
+    const leg = {
+      platform: "linkedin",
+      post_format: "feed",
+      available_formats: ["feed"],
+      publish_ready: true,
+      validation: { valid: true, messages: [] },
+      status: "pending",
+    };
+    mockGetPostFormats.mockResolvedValue({ posts: [leg] });
+    mockJobGet.mockResolvedValue({ status: "in_progress", error_details: null });
+    const { fetchAPI } = await import("@/lib/api");
+    (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      items: [{ platform: "linkedin", connected: true }],
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(postFormatsKey("campaign-123"), { posts: [leg] });
+    render(
+      <QueryClientProvider client={qc}>
+        <ApprovalPanel
+          campaign={makeCampaign({ status: "approved", campaign_type: "social_only", blog_html: null })}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: PUBLISH }));
+    const results = await screen.findByRole("list", { name: "Publish results" });
+    expect(results).toHaveAttribute("aria-live", "polite");
+    await waitFor(() => expect(rowText(results, "LinkedIn Post")).toBe("LinkedIn Post Publishing"));
+    // The worker sent it: the post state says published, with its link.
+    act(() => {
+      qc.setQueryData(postFormatsKey("campaign-123"), {
+        posts: [{ ...leg, status: "published", locked: true, permalink: "https://linkedin.com/feed/update/1" }],
+      });
+    });
+    await waitFor(() => expect(rowText(results, "LinkedIn Post")).toBe("LinkedIn Post Published"));
+    expect(within(results).getByRole("link", { name: /View live/ })).toHaveAttribute(
+      "href",
+      "https://linkedin.com/feed/update/1",
+    );
+  });
+
   it.each([
     [{ phase: "uploading", in_flight: true, percent: 40 }, "Uploading 40%"],
     [{ phase: "processing", in_flight: true }, "Processing"],
@@ -1507,7 +1687,7 @@ describe("ApprovalPanel: publish result rows", () => {
         />
       </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Publish to Instagram" }));
+    fireEvent.click(await screen.findByRole("button", { name: PUBLISH }));
     const results = await screen.findByRole("list", { name: "Publish results" });
     await waitFor(() => expect(results).toHaveTextContent(new RegExp(`Instagram\\s*Reel\\s*${text}`)));
   });

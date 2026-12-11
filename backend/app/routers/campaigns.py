@@ -1,3 +1,4 @@
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -95,8 +96,18 @@ from app.services.post_formats import (
     selection_media_types,
     platform_display_name,
 )
+from app.services.campaign_review import (
+    drop_schedule,
+    return_to_review,
+    schedule_time_passed,
+    unregister_scheduled_job,
+)
+from app.services.publish_results import job_failure_message, publish_result_message
 from app.services.pre_publish_validation import (
     THREAD_MAX_POSTS,
+    FeedPost,
+    feed_over_limit_message,
+    feed_post,
     leg_video_title,
     media_file_violations,
     media_file_warnings,
@@ -121,6 +132,18 @@ _PATCHABLE_FIELDS = frozenset({
 })
 # The leg each editable post text feeds (Epic 29 retro FN-3 in-flight guard).
 _BLOG_DESTINATION_PLATFORMS = ("wordpress", "wordpress-com", "webflow")
+# Story 34-24: the same editable set as the media, content and inclusion
+# routes, so autosave works on Failed and Partly published Campaigns.
+_TEXT_EDITABLE_STATUSES = frozenset({"pending_approval", "approved", "failed", "partially_published"})
+# Every destination the blog (``blog_html`` and its title) is published to.
+_BLOG_PUBLISHED_PLATFORMS = frozenset({"wordpress", "wordpress-com", "webflow", "github_pages"})
+_SUCCESS_RESULTS = frozenset({"success", "success_text_only", "already_published"})
+_BLOG_DESTINATION_NAMES = {
+    "wordpress": "WordPress",
+    "wordpress-com": "WordPress.com",
+    "webflow": "Webflow",
+    "github_pages": "GitHub Pages",
+}
 _TEXT_FIELD_PLATFORMS = {
     "x_post": "x",
     "linkedin_post": "linkedin",
@@ -173,11 +196,16 @@ class ImageRegenerateResponse(BaseModel):
     image_url: str
     image_alt: str
     image_regen_count: int
+    # Story 34-24: the Campaign status after the change (a new image sends an
+    # Approved Campaign back to Needs review).
+    campaign_status: Optional[str] = None
 
 
 class CampaignImagePatchResponse(BaseModel):
     image_url: Optional[str] = None
     image_alt: Optional[str] = None
+    # Story 34-24: the Campaign status after the change.
+    campaign_status: Optional[str] = None
 
 
 class CampaignImagePatch(BaseModel):
@@ -488,8 +516,57 @@ async def get_campaign_by_id(
             "article_slug": article_row[1] if article_row else None,
             "published_platforms": sorted(pub_map.get(campaign_id, set())),
             "scheduled_platforms": _without_excluded(await _scheduled_platforms(db, campaign), campaign),
+            "publish_failure_reason": _job_failure_reason(publish_job),
         }
     )
+
+
+def _job_failure_reason(job) -> Optional[str]:
+    """The plain reason the last publish failed as a whole (its ``general`` or ``error`` result)."""
+    raw = getattr(job, "error_details", None) if job is not None else None
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return job_failure_message(json.loads(raw))
+    except ValueError:
+        return None
+
+
+async def _published_blog_destinations(db: AsyncSession, campaign_id: uuid.UUID, posts) -> set[str]:
+    """The blog destinations this Campaign's blog is already published on.
+
+    A published leg, a success on any publish job (a partial publish leaves
+    its job failed), or a finished GitHub publish (a pull request or a commit).
+    """
+    published = {
+        leg.platform for leg in posts or []
+        if getattr(leg, "platform", None) in _BLOG_PUBLISHED_PLATFORMS and _format_is_locked(leg.status)
+    }
+    jobs = (
+        await db.execute(
+            select(Job).where(
+                Job.campaign_id == campaign_id,
+                Job.job_type.in_(["publish", "scheduled_publish", "github_publish"]),
+            )
+        )
+    ).scalars().all()
+    for job in jobs if isinstance(jobs, (list, tuple)) else []:
+        if not isinstance(job, Job):
+            continue
+        if job.job_type == "github_publish":
+            if job.status == "complete":
+                published.add("github_pages")
+            continue
+        try:
+            results = json.loads(job.error_details or "{}")
+        except ValueError:
+            continue
+        if isinstance(results, dict):
+            published.update(
+                platform for platform, result in results.items()
+                if platform in _BLOG_PUBLISHED_PLATFORMS and result in _SUCCESS_RESULTS
+            )
+    return published
 
 
 @router.patch("/{campaign_id}", response_model=CampaignResponse)
@@ -512,10 +589,10 @@ async def patch_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
-    if campaign.status not in ("pending_approval", "approved"):
+    if campaign.status not in _TEXT_EDITABLE_STATUSES:
         raise HTTPException(
             status_code=400,
-            detail={"error": {"code": "INVALID_STATUS_FOR_EDIT", "message": "Campaign content can only be edited while pending or approved.", "detail": {}}},
+            detail={"error": {"code": "INVALID_STATUS_FOR_EDIT", "message": "This Campaign's content cannot change in its current state.", "detail": {}}},
         )
 
     patch_data = {k: v for k, v in body.model_dump(exclude_none=True).items() if k in _PATCHABLE_FIELDS}
@@ -538,6 +615,7 @@ async def patch_campaign(
     if "blog_html" in patch_data:
         # The blog (and so its title) feeds every blog destination leg.
         edited_platforms.update(_BLOG_DESTINATION_PLATFORMS)
+    posts: list = []
     if edited_platforms:
         # Epic 29 retro FN-3: the post text is part of a publish in flight
         # (an X or LinkedIn video upload); changing it now would post a text
@@ -549,10 +627,44 @@ async def patch_campaign(
         sanitized = _sanitize_blog_html(patch_data["blog_html"])
         patch_data["blog_html"] = sanitized or None
 
-    for key, value in patch_data.items():
+    # Only the columns whose value really changes are written, so a save of
+    # the same text is a no-op (no write, no return to review).
+    changed = {key: value for key, value in patch_data.items() if getattr(campaign, key, None) != value}
+    # A Failed or Partly published Campaign stays editable (autosave), but a
+    # post that already went out keeps its text.
+    for key in sorted(changed):
+        platform = _TEXT_FIELD_PLATFORMS.get(key)
+        if platform and any(
+            _format_is_locked(leg.status) for leg in platform_legs(posts, platform)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": {
+                    "code": "POST_PUBLISHED",
+                    "message": f"The {platform_display_name(platform)} post is published, so its text cannot change.",
+                    "detail": {},
+                }},
+            )
+    if "blog_html" in changed:
+        # The blog (and its title) already went out to a blog destination.
+        published_blog = await _published_blog_destinations(db, campaign_id, posts)
+        if published_blog:
+            names = " and ".join(_BLOG_DESTINATION_NAMES.get(p, p) for p in sorted(published_blog))
+            raise HTTPException(
+                status_code=409,
+                detail={"error": {
+                    "code": "POST_PUBLISHED",
+                    "message": f"The blog is published on {names}, so it cannot change.",
+                    "detail": {},
+                }},
+            )
+    for key, value in changed.items():
         setattr(campaign, key, value)
 
-    if patch_data:
+    if changed:
+        # Story 34-24 (D5): a content edit sends an Approved Campaign back to
+        # Needs review in the same transaction; its schedule stays.
+        return_to_review(db, campaign)
         db.add(campaign)
         await db.commit()
         await db.refresh(campaign)
@@ -582,8 +694,16 @@ async def patch_campaign_image(
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
     if body.image_url is None and body.image_alt is None:
-        return CampaignImagePatchResponse(image_url=campaign.image_url, image_alt=campaign.image_alt)
+        return CampaignImagePatchResponse(
+            image_url=campaign.image_url, image_alt=campaign.image_alt, campaign_status=_status_text(campaign),
+        )
 
+    changed = (body.image_url is not None and body.image_url != campaign.image_url) or (
+        body.image_alt is not None and body.image_alt != campaign.image_alt
+    )
+    if changed:
+        # Story 34-24 (D5): the featured image is part of the posts.
+        return_to_review(db, campaign)
     if body.image_url is not None:
         campaign.image_url = body.image_url
     if body.image_alt is not None:
@@ -603,7 +723,9 @@ async def patch_campaign_image(
     await db.commit()
     await db.refresh(campaign)
 
-    return CampaignImagePatchResponse(image_url=campaign.image_url, image_alt=campaign.image_alt)
+    return CampaignImagePatchResponse(
+        image_url=campaign.image_url, image_alt=campaign.image_alt, campaign_status=_status_text(campaign),
+    )
 
 
 @router.post("/{campaign_id}/image/regenerate", response_model=ImageRegenerateResponse)
@@ -628,7 +750,20 @@ async def regenerate_campaign_image(
     await check_trial_not_expired(user_id, db, "generate content")
 
     new_url, image_alt, regen_count = await image_service.regenerate_image(campaign_id, user_id, db)
-    return ImageRegenerateResponse(image_url=new_url, image_alt=image_alt, image_regen_count=regen_count)
+    # Story 34-24 (D5): a new featured image is a content edit.
+    if return_to_review(db, campaign):
+        await db.commit()
+    return ImageRegenerateResponse(
+        image_url=new_url, image_alt=image_alt, image_regen_count=regen_count,
+        campaign_status=_status_text(campaign),
+    )
+
+
+def _status_text(campaign) -> Optional[str]:
+    """The Campaign status as text, or None for a value that is not one."""
+    status = getattr(campaign, "status", None)
+    status = status.value if hasattr(status, "value") else status
+    return status if isinstance(status, str) else None
 
 
 _INVALID_TRANSITION = {"error": {"code": "INVALID_STATUS_TRANSITION", "message": "Campaign can only be approved from pending_approval status.", "detail": {}}}
@@ -674,8 +809,16 @@ async def approve_campaign(
 
     campaign.status = "approved"
     campaign.rejection_reason = None
+    dropped_job_id = None
+    if schedule_time_passed(campaign):
+        # Story 34-24: the scheduled time passed while the Campaign waited for
+        # review (the run held). Approving now must not publish late, so the
+        # held schedule is dropped and the Campaign is Approved without a
+        # time. Before the time, the schedule stays and fires as planned.
+        dropped_job_id = await drop_schedule(db, campaign)
     db.add(campaign)
     await db.commit()
+    unregister_scheduled_job(dropped_job_id)
     await db.refresh(campaign)
 
     return ApproveResponse(id=campaign.id, status=campaign.status, client_id=campaign.client_id)
@@ -713,9 +856,13 @@ async def reject_campaign(
     campaign.updated_at = utcnow()
     stripped_reason = body.reason.strip() if body.reason else None
     campaign.rejection_reason = stripped_reason if stripped_reason else None
+    # Story 34-24: a Campaign edited after scheduling keeps its schedule while
+    # it waits for review; rejecting it cancels that schedule.
+    dropped_job_id = await drop_schedule(db, campaign) if campaign.scheduled_at is not None else None
 
     db.add(campaign)
     await db.commit()
+    unregister_scheduled_job(dropped_job_id)
     await db.refresh(campaign)
 
     return RejectResponse(id=campaign.id, status=campaign.status, rejection_reason=campaign.rejection_reason)
@@ -1127,8 +1274,19 @@ def build_post_format_state(
     selected_is_video: bool = False,
     video_title: Optional[str] = None,
     included: bool = True,
+    feed: Optional[FeedPost] = None,
+    publish_result: Optional[str] = None,
+    campaign_status: Optional[str] = None,
 ) -> CampaignPostFormatState:
     """Build the per-platform Post Format state from its leg (or none).
+
+    Story 34-22: ``feed`` is what a Post (feed) publish sends (``feed_post``):
+    an Instagram Post needs an image, and the text must not be empty and must
+    be within the platform limit; ``publish_result``
+    is this platform's result on the last publish job, read for
+    ``publish_error``; ``campaign_status`` is echoed so an edit that sends an
+    Approved Campaign back to Needs review is seen at once. Callers pass them
+    with ``**post_state_context(...)``.
 
     ``selected_is_video`` (Story 29.7, from ``selected_item_is_video``) lets
     the status line treat a published or failed video Story as a video publish.
@@ -1157,7 +1315,10 @@ def build_post_format_state(
         # violations inline on the review surface. Additive and non-destructive;
         # publish is the hard gate. feed and not-yet-draftable legs read as valid.
         messages = (
-            validate_post(platform, active, content, media_refs)
+            validate_post(
+                platform, active, content, media_refs,
+                feed=feed if status != "published" else None,
+            )
             + list(extra_messages or [])
             + _document_messages(document, row)
         )
@@ -1183,7 +1344,69 @@ def build_post_format_state(
         video_title=video_title,
         included=included,
         format_limits=format_limits_for(platform, options),
+        permalink=_typed(getattr(row, "permalink", None), str),
+        published_at=_typed(getattr(row, "published_at", None), datetime),
+        publish_error=leg_publish_error(platform, row, publish_result, feed) if included else None,
+        campaign_status=campaign_status,
     )
+
+
+def _typed(value, kind):
+    """``value`` when it is a ``kind``, else None (a leg double or a missing column)."""
+    return value if isinstance(value, kind) else None
+
+
+def leg_publish_error(platform: str, row, publish_result: Optional[str], feed: Optional[FeedPost]) -> Optional[str]:
+    """The plain reason this platform's post failed, or None when it is not failed (Story 34-23).
+
+    Only a ``failed`` leg, or a platform with no leg whose last publish result
+    is a failure, has an error. A leg that changed since (a new format, a
+    retry under way) shows none, so no stale alert stays on the card. The
+    leg's own recorded reason (``meta.publish_failure``) wins over the job
+    result.
+    """
+    if row is not None:
+        status = row.status.value if hasattr(row.status, "value") else row.status
+        if status != "failed":
+            return None
+        meta = row.meta if isinstance(getattr(row, "meta", None), dict) else {}
+        failure = meta.get("publish_failure")
+        if isinstance(failure, dict) and isinstance(failure.get("reason"), str) and failure["reason"].strip():
+            return failure["reason"].strip()
+    text = feed.text if feed is not None else None
+    return publish_result_message(
+        platform, publish_result, over_limit_message=feed_over_limit_message(platform, text)
+    )
+
+
+async def last_publish_results(db: AsyncSession, campaign_id: uuid.UUID) -> dict[str, str]:
+    """Each platform's result on the Campaign's last publish job (best effort, never raises)."""
+    try:
+        job = await get_publish_job_for_campaign(db, campaign_id)
+    except Exception:
+        _logger.warning("could not read the last publish job of campaign=%s", campaign_id, exc_info=True)
+        return {}
+    raw = getattr(job, "error_details", None) if job is not None else None
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def post_state_context(campaign, platform: str, results: Optional[dict] = None) -> dict:
+    """The Campaign-level inputs of ``build_post_format_state`` (Story 34-22)."""
+    status = getattr(campaign, "status", None)
+    status = status.value if hasattr(status, "value") else status
+    return {
+        "feed": feed_post(campaign, platform),
+        "publish_result": (results or {}).get(platform),
+        "campaign_status": status if isinstance(status, str) else None,
+    }
 
 
 @router.get("/{campaign_id}/post-formats", response_model=CampaignPostFormatsResponse)
@@ -1221,6 +1444,7 @@ async def get_campaign_post_formats(
     active_format_job = await get_active_format_generation_job(db, campaign_id)
     active_format_job_id = active_format_job.id if active_format_job else None
 
+    results = await last_publish_results(db, campaign_id)
     states: list[CampaignPostFormatState] = []
     for platform in sorted(connected_platforms):
         options = available_formats(platform)
@@ -1246,6 +1470,7 @@ async def get_campaign_post_formats(
                 selected_is_video=await selected_item_is_video(db, campaign_id, row),
                 video_title=await leg_video_title(db, campaign_id, row),
                 included=is_platform_included(campaign, platform),
+                **post_state_context(campaign, platform, results),
             )
         )
 
@@ -1422,6 +1647,11 @@ async def set_campaign_post_format(
                         "detail": {},
                     }},
                 )
+        # Story 34-24 (D5): a new format is a content edit; an Approved
+        # Campaign returns to Needs review in this same transaction. A
+        # re-select of the current format changes nothing.
+        if (previous_format or PostFormat.feed.value) != active:
+            return_to_review(db, campaign)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -1442,6 +1672,7 @@ async def set_campaign_post_format(
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
         video_title=await leg_video_title(db, campaign_id, row),
         included=is_platform_included(campaign, platform),
+        **post_state_context(campaign, platform, await last_publish_results(db, campaign_id)),
     )
 
 
@@ -1601,6 +1832,8 @@ async def regenerate_campaign_document(
             row.content = {}
         mark_render_pending(row)
         db.add(row)
+        # Story 34-24 (D5): a new PDF (or new slides) is a content edit.
+        return_to_review(db, campaign)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -1615,4 +1848,5 @@ async def regenerate_campaign_document(
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
         video_title=await leg_video_title(db, campaign_id, row),
         included=is_platform_included(campaign, platform),
+        **post_state_context(campaign, platform, await last_publish_results(db, campaign_id)),
     )

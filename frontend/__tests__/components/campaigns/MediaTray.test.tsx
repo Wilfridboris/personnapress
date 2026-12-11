@@ -411,6 +411,31 @@ describe("MediaTray item menu (Story 34-19)", () => {
     expect(status()).toHaveTextContent("Alt text saved.");
   });
 
+  it("passes the Campaign status an alt text save returned up to the page (s24)", async () => {
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("a", "Old")] });
+    vi.mocked(campaignMediaApi.patchAlt).mockResolvedValue({ ...image("a", "New"), campaign_status: "pending_approval" });
+    const onCampaignChanged = vi.fn();
+    renderTray({ onCampaignChanged });
+    const menu = await openMenu("Options for image 1, Old");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Edit alt text" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit alt text" });
+    fireEvent.change(within(dialog).getByLabelText("Alt text"), { target: { value: "New" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onCampaignChanged).toHaveBeenCalledWith("pending_approval"));
+  });
+
+  it("asks the page to read the Campaign status after a remove, whose answer has none (s24)", async () => {
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("a", "Desk")] });
+    vi.mocked(campaignMediaApi.remove).mockResolvedValue(undefined);
+    const onCampaignChanged = vi.fn();
+    renderTray({ onCampaignChanged });
+    const menu = await openMenu("Options for image 1, Desk");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove this image?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove image" }));
+    await waitFor(() => expect(onCampaignChanged).toHaveBeenCalledWith(null));
+  });
+
   it("also saves the featured image's alt text to the Campaign", async () => {
     vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("f", "Old")] });
     vi.mocked(campaignMediaApi.patchAlt).mockResolvedValue(image("f", "New"));

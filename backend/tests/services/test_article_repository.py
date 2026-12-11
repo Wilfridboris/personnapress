@@ -143,3 +143,28 @@ async def test_set_article_status_creates_no_revision():
     assert len(revisions) == 0
     # execute must NOT be called (no revision logic)
     session.execute.assert_not_called()
+
+
+async def test_update_article_content_clears_an_optional_field_to_none():
+    """A None value (sent "" from the editor) clears the field and is recorded."""
+    from app.db.repositories.articles import update_article_content
+    from app.db.repositories.models import ArticleRevision
+
+    article = _make_article(excerpt="Old excerpt", category="Tech")
+    session = AsyncMock()
+    max_rev_result = MagicMock()
+    max_rev_result.scalar_one_or_none.return_value = 1
+    session.execute = AsyncMock(return_value=max_rev_result)
+    added = []
+    session.add = lambda obj: added.append(obj)
+    session.flush = AsyncMock()
+    session.refresh = AsyncMock()
+
+    await update_article_content(session, article, {"excerpt": None, "category": None}, source="edit")
+
+    assert article.excerpt is None
+    assert article.category is None
+    revisions = [obj for obj in added if isinstance(obj, ArticleRevision)]
+    assert len(revisions) == 1
+    assert revisions[0].excerpt is None
+    assert revisions[0].category is None

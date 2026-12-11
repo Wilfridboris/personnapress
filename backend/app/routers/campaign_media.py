@@ -51,9 +51,12 @@ from app.db.repositories.models import Campaign, CampaignPostStatus, PostFormat
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.routers.campaigns import (
     build_post_format_state,
+    last_publish_results,
     post_format_file_messages,
     post_format_file_warnings,
+    post_state_context,
 )
+from app.services.campaign_review import return_to_review
 from app.integrations import supabase_storage
 from app.routers.images import BUCKET as IMAGE_BUCKET, read_validated_image, store_validated_image
 from app.schemas.campaign import (
@@ -271,11 +274,24 @@ async def patch_campaign_media_item(
             )
 
     cleaned = body.alt.strip()
-    item.alt = cleaned or None
+    new_alt = cleaned or None
+    changed = new_alt != item.alt
+    item.alt = new_alt
     db.add(item)
+    if changed and any(
+        any(str(ref) == item_ref for ref in (post.media_refs if isinstance(post.media_refs, list) else []))
+        for post in legs
+    ):
+        # Story 34-24 (D5): the alt text of an image a post uses is part of
+        # that post; an image only in the tray is not.
+        return_to_review(db, campaign)
     await db.commit()
     await db.refresh(item)
-    return MediaItemResponse.model_validate(item)
+    response = MediaItemResponse.model_validate(item)
+    status = getattr(campaign, "status", None)
+    status = status.value if hasattr(status, "value") else status
+    response.campaign_status = status if isinstance(status, str) else None
+    return response
 
 
 @router.delete(
@@ -316,7 +332,13 @@ async def delete_campaign_media_item(
 
     # Epic 29 retro FN-3: a Threads mixed carousel (or any media post) being
     # published right now still needs this image.
-    refuse_if_media_in_flight(await list_campaign_posts_for_campaign(db, campaign.id), media_item_id)
+    legs = await list_campaign_posts_for_campaign(db, campaign.id)
+    refuse_if_media_in_flight(legs, media_item_id)
+    item_ref = str(media_item_id)
+    used_by_a_post = any(
+        any(str(ref) == item_ref for ref in (post.media_refs if isinstance(post.media_refs, list) else []))
+        for post in legs
+    )
 
     try:
         await strip_media_ref_from_posts(db, campaign.id, media_item_id)
@@ -330,6 +352,10 @@ async def delete_campaign_media_item(
             ),
         )
     await delete_media_item(db, item)
+    if used_by_a_post:
+        # Story 34-24 (D5): removing an image a post uses changes that post;
+        # removing one only in the tray does not.
+        return_to_review(db, campaign)
     await db.commit()
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)
 
@@ -502,8 +528,19 @@ async def set_post_media_selection(
                 ],
             },
         )
+    old_refs = [str(ref) for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])]
+    try:
+        # The stored content in the same validated shape, so defaults the
+        # schema fills in never read as a change.
+        old_content = validate_content(PostFormat(active), leg.content or {})
+    except Exception:
+        old_content = leg.content
+    changed = old_refs != ids or content != old_content
     set_media_selection(leg, media_refs=ids, content=content)
     db.add(leg)
+    if changed:
+        # Story 34-24 (D5): a new selection, order or caption is a content edit.
+        return_to_review(db, campaign)
     await db.commit()
     await db.refresh(leg)
 
@@ -514,4 +551,5 @@ async def set_post_media_selection(
         selected_is_video=await selected_item_is_video(db, campaign_id, leg),
         video_title=await leg_video_title(db, campaign_id, leg),
         included=is_platform_included(campaign, platform),
+        **post_state_context(campaign, platform, await last_publish_results(db, campaign_id)),
     )

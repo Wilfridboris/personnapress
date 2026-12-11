@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { isPublishJobOpen } from "@/lib/publishJob";
+import { asUtcDate } from "@/lib/utcDate";
 
 export type StatusDomain =
   | "campaign"
@@ -145,6 +146,13 @@ function parseDate(iso: string | null | undefined): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
+/** A server datetime (naive UTC) as a Date; undefined when missing or invalid. */
+function parseServerDate(iso: string | null | undefined): Date | undefined {
+  if (!iso) return undefined;
+  const date = asUtcDate(iso);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
 const SCHEDULED_DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
 const SCHEDULED_TIME = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
 
@@ -152,9 +160,13 @@ function pick(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTyp
   return parts.find((p) => p.type === type)?.value ?? "";
 }
 
-/** "Thu 18 Jun, 9:00 AM" in local time; undefined for a missing or invalid date. */
+/**
+ * "Thu 18 Jun, 9:00 AM" in local time; undefined for a missing or invalid
+ * date. The server sends naive UTC, so the value is read with `asUtcDate`.
+ * Also used for when a post was published ("Published Thu 18 Jun, 9:02 AM.").
+ */
 export function formatScheduledDetail(iso: string | null | undefined): string | undefined {
-  const date = parseDate(iso);
+  const date = parseServerDate(iso);
   if (!date) return undefined;
   // Built from parts so ICU punctuation and spacing differences never leak in.
   const day = SCHEDULED_DAY.formatToParts(date);
@@ -189,7 +201,7 @@ export function campaignDisplayStatus(campaign: CampaignStatusInput, now: Date =
     case "rejected":
       return { key: "rejected" };
     case "approved": {
-      const at = parseDate(campaign.scheduled_at);
+      const at = parseServerDate(campaign.scheduled_at);
       const jobScheduled = campaign.publish_job?.status === "scheduled";
       const atInFuture = !!at && at.getTime() > now.getTime();
       if (jobScheduled || atInFuture) {

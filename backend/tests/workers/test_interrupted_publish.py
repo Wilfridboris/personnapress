@@ -318,7 +318,10 @@ async def test_a_run_starts_only_when_its_job_waits_and_nothing_else_publishes(s
 
     row = _job_row(status)
     db = _db_returning(row, others)
-    assert await worker._start_allowed(db, row.id, row.campaign_id) is allowed
+    # A scheduled run reads its Campaign first (Story 34-24 hold); this one is approved.
+    approved = SimpleNamespace(id=row.campaign_id, status="approved", scheduled_at=None)
+    with patch.object(worker, "get_campaign", AsyncMock(return_value=approved)):
+        assert await worker._start_allowed(db, row.id, row.campaign_id) is allowed
     if others and status == "pending":
         assert row.status == "failed" and "not sent" in json.loads(row.error_details)["general"]
         db.commit.assert_awaited()

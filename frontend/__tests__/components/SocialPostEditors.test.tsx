@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import { SocialPostEditors, type SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
-import { APIError, campaignMediaApi, campaignsApi } from "@/lib/api";
+import { APIError, campaignMediaApi, campaignsApi, jobsApi } from "@/lib/api";
+import { SaveTracker, SaveTrackerProvider } from "@/lib/saveTracker";
 
 /** The "Post text" field inside the platform's destination card. */
 const getPostText = (name: string) => within(screen.getByRole("region", { name })).getByLabelText("Post text");
@@ -26,7 +27,9 @@ vi.mock("@/lib/api", () => ({
     setPostFormat: vi.fn(),
     setPostInclusion: vi.fn(),
     setPostContent: vi.fn(),
+    retryPublish: vi.fn(),
   },
+  jobsApi: { get: vi.fn() },
   campaignMediaApi: { list: vi.fn().mockResolvedValue({ items: [] }), setSelection: vi.fn() },
   campaignVideosApi: { list: vi.fn().mockResolvedValue({ items: [], upload_limits: {}, formats: [] }) },
   publishingApi: { listConnections: vi.fn().mockResolvedValue({ items: [] }) },
@@ -68,11 +71,15 @@ vi.mock("@/components/campaigns/FormatDraftingIndicator", () => ({
     </div>
   ),
 }));
-vi.mock("@/components/campaigns/DestinationCardMedia", () => ({
-  DestinationCardMedia: ({ state }: { state: { platform: string; post_format: string } }) => (
-    <div data-testid={`card-media-${state.platform}`}>card media {state.post_format}</div>
-  ),
-}));
+vi.mock("@/components/campaigns/DestinationCardMedia", async () => {
+  const { createContext } = await import("react");
+  return {
+    PostMediaSavedContext: createContext(null),
+    DestinationCardMedia: ({ state }: { state: { platform: string; post_format: string } }) => (
+      <div data-testid={`card-media-${state.platform}`}>card media {state.post_format}</div>
+    ),
+  };
+});
 vi.mock("@/components/campaigns/VideoFormatPreview", () => ({
   VideoFormatPreview: ({ platform, checks }: { platform: string; checks?: string }) => (
     <div data-testid={`video-preview-${platform}`}>video preview {platform} {checks}</div>
@@ -89,11 +96,38 @@ vi.mock("@/components/campaigns/FormatDraftPreview", () => ({
   ),
 }));
 
+// s22: every edit autosaves through the page's tracker; tests save at once
+// by flushing it (what a blur or Approve does) instead of pressing Save posts.
+let tracker = new SaveTracker();
+
 function withQueryClient(ui: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return <QueryClientProvider client={client}>{ui}</QueryClientProvider>;
+  tracker = new SaveTracker();
+  return (
+    <QueryClientProvider client={client}>
+      <SaveTrackerProvider tracker={tracker}>{ui}</SaveTrackerProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** Saves every waiting edit now; true when all of them saved. */
+async function savePosts(): Promise<boolean> {
+  let ok = false;
+  await act(async () => {
+    ok = await tracker.flushAll();
+  });
+  return ok;
+}
+
+/** Flushes through the editors' ref, as Approve did before s22. */
+async function flushRef(ref: { current: SocialPostEditorsHandle | null }): Promise<boolean> {
+  let ok = false;
+  await act(async () => {
+    ok = (await ref.current?.flush()) ?? false;
+  });
+  return ok;
 }
 
 function renderEditors(overrides?: Partial<React.ComponentProps<typeof SocialPostEditors>>) {
@@ -188,56 +222,53 @@ describe("SocialPostEditors", () => {
     expect(counter.className).toContain("text-danger");
   });
 
-  it("Save button is visible but disabled when not dirty", () => {
+  it("has no Save posts button; an edit waits as unsaved", () => {
     renderEditors();
-    const btn = screen.getByRole("button", { name: /save posts/i });
-    expect(btn).toBeInTheDocument();
-    expect(btn).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /save posts/i })).toBeNull();
+    fireEvent.change(getPostText("X"), { target: { value: "new content" } });
+    expect(tracker.hasUnsaved()).toBe(true);
   });
 
-  it("Save button becomes enabled after typing", () => {
-    renderEditors();
-    const textarea = getPostText("X");
-    fireEvent.change(textarea, { target: { value: "new content" } });
-    expect(screen.getByRole("button", { name: /save posts/i })).toBeEnabled();
-  });
-
-  it("Save patches only the fields whose text changed", async () => {
+  it("saves only the fields whose text changed", async () => {
     vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
     renderEditors({ initialXPost: "original", initialLinkedInPost: "orig-li" });
-    const xTextarea = getPostText("X");
-    fireEvent.change(xTextarea, { target: { value: "updated x" } });
+    fireEvent.change(getPostText("X"), { target: { value: "updated x" } });
 
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
-
-    await waitFor(() => {
-      expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { x_post: "updated x" });
-    });
+    expect(await savePosts()).toBe(true);
+    expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { x_post: "updated x" });
+    expect(tracker.hasUnsaved()).toBe(false);
   });
 
-  it("shows success toast on save success", async () => {
+  it("saves on its own once typing stops, without a toast", async () => {
     vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
     renderEditors();
     fireEvent.change(getPostText("X"), { target: { value: "x" } });
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
-
-    await waitFor(() => {
-      expect(mockAddToast).toHaveBeenCalledWith("Posts saved.", "success");
-    });
+    await waitFor(() => expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { x_post: "x" }), { timeout: 2000 });
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
-  it("shows error toast on save failure", async () => {
+  it("keeps a refused save at the field, marked not saved", async () => {
     vi.mocked(campaignsApi.patch).mockRejectedValue(new Error("Network error"));
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(xFormatState("feed") as never);
 
     renderEditors();
+    await screen.findByRole("radio", { name: "Thread" });
     fireEvent.change(getPostText("X"), { target: { value: "x" } });
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    expect(await savePosts()).toBe(false);
+    expect(await screen.findByText("This post text was not saved. Try again.")).toBeInTheDocument();
+    expect(tracker.getSummary().status).toBe("error");
+    expect(getPostText("X")).toHaveValue("x");
+  });
 
-    await waitFor(() => {
-      expect(mockAddToast).toHaveBeenCalledWith("Failed to save posts.", "error");
-    });
+  it("reports the Campaign status a save returned", async () => {
+    vi.mocked(campaignsApi.patch).mockResolvedValue({ status: "pending_approval" } as never);
+    const onPostSaved = vi.fn();
+    renderEditors({ onPostSaved });
+    fireEvent.change(getPostText("LinkedIn"), { target: { value: "li" } });
+    await savePosts();
+    expect(onPostSaved).toHaveBeenCalledWith("linkedin", "pending_approval");
   });
 
   it("readOnly=true disables textareas and hides counters and save button", () => {
@@ -256,30 +287,18 @@ describe("SocialPostEditors", () => {
     expect(screen.queryByRole("img", { name: "Campaign image" })).not.toBeInTheDocument();
   });
 
-  it("getCurrentValues ref returns current textarea values for all five fields", () => {
+  it("the ref flushes waiting edits and says when any are unsaved", async () => {
+    vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
     const ref = createRef<SocialPostEditorsHandle>();
     render(
       withQueryClient(
-        <SocialPostEditors
-          campaignId="camp-1"
-          initialXPost="init-x"
-          initialLinkedInPost="init-li"
-          initialInstagramCaption="init-ig"
-          initialFacebookPost="init-fb"
-          initialThreadsPost="init-th"
-          ref={ref}
-        />
+        <SocialPostEditors campaignId="camp-1" initialXPost="init-x" initialLinkedInPost="init-li" ref={ref} />
       )
     );
-    const xTextarea = getPostText("X");
-    fireEvent.change(xTextarea, { target: { value: "new-x" } });
-    expect(ref.current?.getCurrentValues()).toEqual({
-      x_post: "new-x",
-      linkedin_post: "init-li",
-      instagram_caption: "init-ig",
-      facebook_post: "init-fb",
-      threads_post: "init-th",
-    });
+    fireEvent.change(getPostText("X"), { target: { value: "new-x" } });
+    expect(ref.current?.isDirty).toBe(true);
+    expect(await flushRef(ref)).toBe(true);
+    expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { x_post: "new-x" });
   });
 
   // AC 6: Instagram section visibility driven by connection state
@@ -404,11 +423,9 @@ describe("SocialPostEditors", () => {
 
     const igTextarea = getPostText("Instagram");
     fireEvent.change(igTextarea, { target: { value: "ig caption updated" } });
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await savePosts();
 
-    await waitFor(() => {
-      expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { instagram_caption: "ig caption updated" });
-    });
+    expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { instagram_caption: "ig caption updated" });
   });
 
   // Story 27.6: per-platform Post Format selection on the X section.
@@ -518,38 +535,23 @@ describe("SocialPostEditors", () => {
 
   // F23: switching the X format away from feed clears the stale local feed draft
   // so it can never be re-patched to the legacy x_post column on approve.
-  it("clears the local X post draft when the format switches to thread", async () => {
+  it("saves the X post text before the format switches to a Thread", async () => {
     vi.mocked(campaignsApi.getPostFormats)
       .mockResolvedValueOnce(xFormatState("feed") as never)
       .mockResolvedValue(xFormatState("thread") as never);
     vi.mocked(campaignsApi.setPostFormat).mockResolvedValueOnce({ job_id: "job-x" } as never);
+    vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
 
-    const ref = createRef<SocialPostEditorsHandle>();
-    render(
-      withQueryClient(
-        <SocialPostEditors
-          campaignId="camp-1"
-          initialXPost="stale feed draft"
-          initialLinkedInPost=""
-          readOnly={false}
-          ref={ref}
-        />
-      )
-    );
+    renderEditors({ initialXPost: "stale feed draft" });
 
-    // Edit the feed draft so local state diverges from the server value.
-    const textarea = await findPostText("X");
-    fireEvent.change(textarea, { target: { value: "edited feed text" } });
-    expect(ref.current?.getCurrentValues().x_post).toBe("edited feed text");
-
-    // Switch to thread; the mutation resolves and the query refetches as thread.
+    fireEvent.change(await findPostText("X"), { target: { value: "edited feed text" } });
     fireEvent.click(await screen.findByRole("radio", { name: "Thread" }));
 
-    await waitFor(() =>
-      expect(queryPostText("X")).not.toBeInTheDocument()
-    );
-    // The stale feed draft is cleared so approve cannot re-patch it.
-    expect(ref.current?.getCurrentValues().x_post).toBe("");
+    await waitFor(() => expect(queryPostText("X")).not.toBeInTheDocument());
+    expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { x_post: "edited feed text" });
+    const patchOrder = vi.mocked(campaignsApi.patch).mock.invocationCallOrder[0];
+    const switchOrder = vi.mocked(campaignsApi.setPostFormat).mock.invocationCallOrder[0];
+    expect(patchOrder).toBeLessThan(switchOrder);
   });
 
   it("keeps another platform's unsaved text when X switches to a Thread", async () => {
@@ -569,13 +571,14 @@ describe("SocialPostEditors", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Thread" }));
     await waitFor(() => expect(queryPostText("X")).not.toBeInTheDocument());
 
-    expect(ref.current?.isDirty).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
-    await waitFor(() => expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { linkedin_post: "li edited" }));
+    // The waiting LinkedIn edit saved before the switch.
+    expect(campaignsApi.patch).toHaveBeenCalledWith("camp-1", { linkedin_post: "li edited" });
+    expect(getPostText("LinkedIn")).toHaveValue("li edited");
   });
 
   it("asks before the page is left with unsaved post text", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(xFormatState("feed") as never);
+    vi.mocked(campaignsApi.patch).mockReturnValue(new Promise(() => undefined) as never);
     renderEditors({ initialXPost: "saved" });
     await screen.findByRole("radio", { name: "Thread" });
     const event = new Event("beforeunload", { cancelable: true });
@@ -1022,9 +1025,9 @@ describe("SocialPostEditors", () => {
       expect(patchOrder).toBeLessThan(switchOrder);
     });
 
-    it("does not switch format when saving the post edits fails", async () => {
+    it("asks before switching format when saving the post edits fails", async () => {
       vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(mediaStates() as never);
-      vi.mocked(campaignsApi.patch).mockRejectedValueOnce(new Error("nope"));
+      vi.mocked(campaignsApi.patch).mockRejectedValue(new Error("nope"));
       renderEditors({ metaContext: { instagram: true } });
 
       fireEvent.change(await findPostText("Instagram"), {
@@ -1033,9 +1036,7 @@ describe("SocialPostEditors", () => {
       const ig = screen.getByRole("radiogroup", { name: "Format for Instagram" });
       fireEvent.click(within(ig).getByRole("radio", { name: "Carousel" }));
 
-      await waitFor(() =>
-        expect(mockAddToast).toHaveBeenCalledWith("Failed to save posts.", "error")
-      );
+      expect(await screen.findByText("Switch format and drop the unsaved Instagram edits?")).toBeInTheDocument();
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
     });
 
@@ -1316,7 +1317,7 @@ describe("SocialPostEditors post text saving (s21)", () => {
     });
   });
 
-  it("saves an added Thread part through the content endpoint with Save posts", async () => {
+  it("saves an added Thread part through the content endpoint", async () => {
     const state = xState("thread", { posts: [{ text: "first" }] });
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
     vi.mocked(campaignsApi.setPostContent).mockResolvedValue({
@@ -1330,16 +1331,14 @@ describe("SocialPostEditors post text saving (s21)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add part" }));
     fireEvent.change(screen.getByLabelText("Part 2"), { target: { value: "second" } });
     expect(ref.current?.isDirty).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    expect(await savePosts()).toBe(true);
 
-    await waitFor(() =>
-      expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
-        posts: [{ text: "first" }, { text: "second" }],
-      }),
-    );
+    expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
+      posts: [{ text: "first" }, { text: "second" }],
+    });
     // Only format text changed: the Campaign texts are not patched.
     expect(campaignsApi.patch).not.toHaveBeenCalled();
-    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Posts saved.", "success"));
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
   it("shows the 422 messages at the Thread fields and keeps the edit", async () => {
@@ -1352,14 +1351,11 @@ describe("SocialPostEditors post text saving (s21)", () => {
 
     await screen.findByLabelText("Part 1");
     fireEvent.click(screen.getByRole("button", { name: "Add part" }));
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    expect(await savePosts()).toBe(false);
 
     expect(await screen.findByText("Part 2 needs text.")).toBeInTheDocument();
     expect(screen.getByLabelText("Part 2")).toHaveAttribute("aria-invalid", "true");
-    expect(mockAddToast).toHaveBeenCalledWith(
-      "Some posts were not saved. Fix the marked fields, then save again.",
-      "error",
-    );
+    expect(tracker.getSummary().status).toBe("error");
   });
 
   it("saves Poll choices with the saved duration and disables Add choice at the limit", async () => {
@@ -1377,7 +1373,7 @@ describe("SocialPostEditors post text saving (s21)", () => {
     fireEvent.click(add);
     expect(screen.queryByLabelText("Choice 5")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await savePosts();
     await waitFor(() =>
       expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
         question: "Q?",
@@ -1409,25 +1405,30 @@ describe("SocialPostEditors post text saving (s21)", () => {
     const caption = getPostText("Instagram");
     expect(caption).toHaveValue("old");
     fireEvent.change(caption, { target: { value: "new caption" } });
-    // The approval footer saves pending format edits through the ref.
-    await expect(ref.current?.saveFormatEdits()).resolves.toBe(true);
+    // Approve (or a blur) saves pending format edits.
+    expect(await flushRef(ref)).toBe(true);
     expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
       items: [{ media_item_id: "vid-1" }],
       caption: "new caption",
     });
   });
 
-  it("announces only a one-line count of the publish checks", async () => {
+  it("shows the ready line at the card foot, from the backend validation", async () => {
     const state = xState("thread", { posts: [{ text: "a" }] }, {
       validation: { valid: false, messages: ["Part 1 is too short.", "Add a second part."] },
     });
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
     renderEditors();
-    const summary = await screen.findByText("2 things to fix before this can publish.");
-    expect(summary).toHaveAttribute("role", "status");
-    const item = screen.getByText("Add a second part.");
-    expect(item.closest("[role=status]")).toBeNull();
-    expect(item.closest("[aria-live]")).toBeNull();
+    const line = await screen.findByText("Not ready: part 1 is too short; add a second part.");
+    expect(line.closest("[role=status]")).not.toBeNull();
+    expect(screen.queryByText(/things to fix before this can publish/)).toBeNull();
+  });
+
+  it("says Ready with the post's shape when the backend has nothing to fix", async () => {
+    const state = xState("thread", { posts: [{ text: "a" }, { text: "b" }] }, { validation: { valid: true, messages: [] } });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [state] } as never);
+    renderEditors();
+    expect(await screen.findByText(/^Ready: Thread/)).toBeInTheDocument();
   });
 
   it("saves a new Poll with the platform's default duration", async () => {
@@ -1436,7 +1437,7 @@ describe("SocialPostEditors post text saving (s21)", () => {
     vi.mocked(campaignsApi.setPostContent).mockResolvedValue(state as never);
     renderEditors();
     fireEvent.change(await screen.findByLabelText("Choice 2"), { target: { value: "bb" } });
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await savePosts();
     await waitFor(() =>
       expect(campaignsApi.setPostContent).toHaveBeenCalledWith("camp-1", "x", {
         question: "Q?",
@@ -1455,12 +1456,17 @@ describe("SocialPostEditors post text saving (s21)", () => {
     renderEditors({ ref });
 
     fireEvent.change(await screen.findByLabelText("Part 1"), { target: { value: "first a" } });
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    let flushed: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      flushed = tracker.flushAll();
+    });
     await waitFor(() => expect(campaignsApi.setPostContent).toHaveBeenCalled());
     fireEvent.change(screen.getByLabelText("Part 1"), { target: { value: "first ab" } });
-    finish({ ...state, content: { posts: [{ text: "first a" }] } });
+    await act(async () => {
+      finish({ ...state, content: { posts: [{ text: "first a" }] } });
+      await flushed;
+    });
 
-    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Posts saved.", "success"));
     expect(screen.getByLabelText("Part 1")).toHaveValue("first ab");
     expect(ref.current?.isDirty).toBe(true);
   });
@@ -1486,7 +1492,7 @@ describe("SocialPostEditors post text saving (s21)", () => {
     fireEvent.change(await findPostText("Instagram"), { target: { value: "new caption" } });
     // A Move saved elsewhere lands in the cache before the caption is sent.
     client.setQueryData(["campaign-post-formats", "camp-1"], { posts: [{ ...carousel, media_refs: ["m2", "m1"] }] });
-    await expect(ref.current?.saveFormatEdits()).resolves.toBe(true);
+    expect(await flushRef(ref)).toBe(true);
     expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
       items: [{ media_item_id: "m2" }, { media_item_id: "m1" }],
       caption: "new caption",
@@ -1512,7 +1518,7 @@ describe("SocialPostEditors post text saving (s21)", () => {
     );
     renderEditors();
     fireEvent.change(await screen.findByLabelText("Part 3"), { target: { value: "c long" } });
-    fireEvent.click(screen.getByRole("button", { name: /save posts/i }));
+    await savePosts();
     expect(await screen.findByText("Part 3 is too long.")).toBeInTheDocument();
 
     const third = screen.getByLabelText("Part 3");
@@ -1523,5 +1529,83 @@ describe("SocialPostEditors post text saving (s21)", () => {
     expect(moved).toHaveAttribute("aria-invalid", "true");
     expect(screen.queryByLabelText("Part 3")).toBeNull();
     await waitFor(() => expect(screen.getByLabelText("Part 1")).toHaveFocus());
+  });
+});
+
+describe("SocialPostEditors: publish states on the cards (s23)", () => {
+  function linkedIn(extra: Record<string, unknown> = {}) {
+    return {
+      platform: "linkedin",
+      post_format: "feed",
+      available_formats: ["feed"],
+      publishable_formats: ["feed"],
+      locked: false,
+      job_id: null,
+      status: "pending",
+      validation: { valid: true, messages: [] },
+      ...extra,
+    };
+  }
+  const failedJob = { id: "job-1", attempt_count: 1, status: "failed", error_details: '{"linkedin":"x"}' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("reads Published with the time and View live, and the post is read-only", async () => {
+    const at = new Date(2026, 5, 18, 9, 2).toISOString().replace(/\.\d{3}Z$/, "");
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [linkedIn({ status: "published", locked: true, published_at: at, permalink: "https://lnkd.in/p" })],
+    } as never);
+    renderEditors({ initialLinkedInPost: "Hello" });
+    const card = await screen.findByRole("region", { name: "LinkedIn" });
+    const line = await within(card).findByText("Published Thu 18 Jun, 9:02 AM.");
+    expect(line.closest("[role=status]")).not.toBeNull();
+    expect(within(card).getByRole("link", { name: /View live on LinkedIn/ })).toHaveAttribute("href", "https://lnkd.in/p");
+    expect(within(card).getByLabelText("Post text")).toBeDisabled();
+  });
+
+  it("reads Publishing to LinkedIn while the post is sent, and locks the post", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [linkedIn({ publish_activity: { phase: "uploading", in_flight: true } })],
+    } as never);
+    renderEditors({ initialLinkedInPost: "Hello" });
+    const card = await screen.findByRole("region", { name: "LinkedIn" });
+    expect(await within(card).findByText("Publishing to LinkedIn")).toBeInTheDocument();
+    expect(within(card).getByLabelText("Post text")).toBeDisabled();
+  });
+
+  it("shows a failed post's reason, Retry LinkedIn and the attempt at the top of its card, and retries it", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [linkedIn({ status: "failed", publish_error: "LinkedIn refused the post. Reconnect LinkedIn, then retry." })],
+    } as never);
+    vi.mocked(campaignsApi.retryPublish).mockResolvedValue({ job_id: "job-2" } as never);
+    vi.mocked(jobsApi.get).mockResolvedValue({ status: "complete" } as never);
+    const onRetrySettled = vi.fn();
+    renderEditors({
+      initialLinkedInPost: "Hello",
+      campaignStatus: { key: "partly_published" },
+      publishJob: failedJob,
+      onRetrySettled,
+    });
+    const card = await screen.findByRole("region", { name: "LinkedIn" });
+    expect(await within(card).findByText("LinkedIn refused the post. Reconnect LinkedIn, then retry.")).toBeInTheDocument();
+    expect(within(card).getByText("Attempt 1 of 3")).toBeInTheDocument();
+    // A failed post stays editable (s24).
+    expect(within(card).getByLabelText("Post text")).not.toBeDisabled();
+    fireEvent.click(within(card).getByRole("button", { name: "Retry LinkedIn" }));
+    await waitFor(() => expect(campaignsApi.retryPublish).toHaveBeenCalledWith("camp-1", "linkedin"));
+    expect(await within(card).findByText("Publishing to LinkedIn")).toBeInTheDocument();
+    await waitFor(() => expect(onRetrySettled).toHaveBeenCalled(), { timeout: 6000 });
+  }, 10000);
+
+  it("shows the reason without Retry where the Campaign takes none", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [linkedIn({ publish_error: "The post text was over the LinkedIn limit. Shorten it, then retry LinkedIn." })],
+    } as never);
+    renderEditors({ initialLinkedInPost: "Hello", campaignStatus: { key: "approved" }, publishJob: failedJob });
+    const card = await screen.findByRole("region", { name: "LinkedIn" });
+    expect(await within(card).findByText(/over the LinkedIn limit/)).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /Retry/ })).toBeNull();
   });
 });

@@ -41,9 +41,12 @@ from app.db.repositories.platform_connections import get_connections_for_client
 from app.routers.campaigns import (
     _format_is_locked,
     build_post_format_state,
+    last_publish_results,
     post_format_file_messages,
     post_format_file_warnings,
+    post_state_context,
 )
+from app.services.campaign_review import return_to_review
 from app.routers.leg_guard import refuse_if_leg_in_flight
 from app.schemas.campaign import CampaignPostFormatState, SetInclusionRequest, SetPostContentRequest
 from app.schemas.content_schemas import validate_content
@@ -262,6 +265,7 @@ async def _state(
         selected_is_video=await selected_item_is_video(db, campaign_id, row),
         video_title=await leg_video_title(db, campaign_id, row),
         included=is_platform_included(campaign, platform),
+        **post_state_context(campaign, platform, await last_publish_results(db, campaign_id)),
     )
 
 
@@ -312,6 +316,8 @@ async def set_platform_inclusion(
             campaign.updated_at = utcnow()
             if not body.included:
                 became_published = await _settle_results_without(db, campaign, publish_job, platform)
+            # Story 34-24 (D5): adding or removing a platform is a content edit.
+            return_to_review(db, campaign)
             db.add(campaign)
             await db.commit()
         except Exception:
@@ -482,9 +488,13 @@ async def set_post_content(
             detail=_error("POST_CONTENT_INVALID", " ".join(messages), {"messages": messages}),
         )
 
+    changed = content != row.content
     try:
         row.content = content
         db.add(row)
+        if changed:
+            # Story 34-24 (D5): new Thread or Poll content is a content edit.
+            return_to_review(db, campaign)
         await db.commit()
     except Exception:
         await db.rollback()

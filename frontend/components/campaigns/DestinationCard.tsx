@@ -38,8 +38,19 @@ export interface DestinationCardProps {
   inclusionBusyReason?: string;
   onSelectFormat: (format: PostFormat) => void;
   onSetIncluded: (included: boolean) => void;
-  /** The card body: media, post text and previews (s21 replaces it). */
+  /** The card body: media, post text and previews. */
   children?: ReactNode;
+  /**
+   * The card's foot (s22): the ready line, or what the post is doing now. It
+   * sits under a 1px rule inside a polite status region, so a change is read
+   * out. Shown only while the post is in the Campaign.
+   */
+  footer?: ReactNode;
+  /**
+   * An alert at the top of the card body (s23): a failed post's reason with
+   * its Retry. Shown only while the post is in the Campaign.
+   */
+  alert?: ReactNode;
 }
 
 function toneFor(status: DisplayStatus): CardTone {
@@ -65,6 +76,8 @@ export function DestinationCard({
   onSelectFormat,
   onSetIncluded,
   children,
+  footer,
+  alert,
 }: DestinationCardProps) {
   const headingId = useId();
   const name = DESTINATION_NAMES[platform];
@@ -96,6 +109,7 @@ export function DestinationCard({
       />
       {included ? (
         <div className="space-y-6 border-t border-border p-4">
+          {alert}
           {formatState ? (
             <DestinationCardFormat
               platformName={name}
@@ -110,7 +124,13 @@ export function DestinationCard({
           ) : null}
           {children}
         </div>
-      ) : (
+      ) : null}
+      {included && footer ? (
+        <div role="status" aria-live="polite" className="border-t border-border px-4 py-3 text-[0.8125rem] leading-normal">
+          {footer}
+        </div>
+      ) : null}
+      {included ? null : (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3">
           <p className="text-sm text-graphite">Not in this Campaign.</p>
           {canChangeInclusion ? (

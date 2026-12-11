@@ -254,6 +254,13 @@ describe("formatScheduledDetail", () => {
     expect(formatScheduledDetail(new Date(2026, 11, 3, 15, 30).toISOString())).toBe("Thu 3 Dec, 3:30 PM");
   });
 
+  it("reads a naive server time as UTC (b05 deferral)", () => {
+    const local = new Date(2026, 5, 18, 9, 0);
+    // The server sends "2026-06-18T07:00:00" with no zone: that is UTC.
+    const naive = local.toISOString().replace(/\.\d{3}Z$/, "");
+    expect(formatScheduledDetail(naive)).toBe("Thu 18 Jun, 9:00 AM");
+  });
+
   it("returns undefined for a missing or invalid date", () => {
     expect(formatScheduledDetail(null)).toBeUndefined();
     expect(formatScheduledDetail("not a date")).toBeUndefined();

@@ -6,7 +6,8 @@ Two root causes for silent missed posts are addressed here:
 
 This worker runs every 5 minutes (and once at startup) and re-dispatches any
 ``approved`` campaign whose ``scheduled_at`` has passed but whose APScheduler
-job is gone.
+job is gone. Only ``approved`` campaigns are swept: a Campaign edited after
+approval is back in Needs review and its schedule is held (Story 34-24).
 """
 
 import logging
@@ -21,6 +22,7 @@ from app.db.repositories.articles import get_article_by_campaign_id
 from app.db.repositories.campaigns import get_due_scheduled_campaigns
 from app.db.repositories.jobs import get_scheduled_job, read_scheduled_platforms
 from app.db.repositories.models import ArticleStatus, utcnow
+from app.services.campaign_review import CATCHUP_MARGIN_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,7 @@ async def scheduled_publish_catchup() -> None:
     from app.scheduler.scheduler import scheduler
     from app.workers.publish import run_publish, run_publish_headless
 
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=60)
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=CATCHUP_MARGIN_SECONDS)
 
     try:
         async with async_session_factory() as db:

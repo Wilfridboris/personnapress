@@ -419,6 +419,8 @@ async def test_patch_campaign_returns_200_for_owner():
     campaign.status = "pending_approval"
 
     db = AsyncMock()
+    # No publish jobs: the blog is not published anywhere yet.
+    db.execute = AsyncMock(return_value=MagicMock(**{"scalars.return_value.all.return_value": []}))
     body = CampaignPatch(blog_html="<p>Updated</p>")
 
     with (
@@ -2008,6 +2010,8 @@ async def _patch(campaign, body, legs=()):
     client = _make_client(client_id=campaign.client_id)
     db = AsyncMock()
     db.add = MagicMock()
+    # No publish jobs: the blog is not published anywhere yet.
+    db.execute = AsyncMock(return_value=MagicMock(**{"scalars.return_value.all.return_value": []}))
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),

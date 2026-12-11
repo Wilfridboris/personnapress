@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { DestinationCardMedia } from "@/components/campaigns/DestinationCardMedia";
+import { DestinationCardMedia, PostMediaSavedContext } from "@/components/campaigns/DestinationCardMedia";
 import { APIError, campaignMediaApi, campaignVideosApi } from "@/lib/api";
 import type { CampaignPostFormatState, VideoAsset } from "@/lib/types";
 
@@ -104,6 +104,24 @@ describe("DestinationCardMedia (s21)", () => {
         items: [{ media_item_id: "m2" }, { media_item_id: "m1", caption: "alt 1" }, { media_item_id: "m3" }],
       }),
     );
+  });
+
+  it("passes the Campaign status a media save returned up to the page (s24)", async () => {
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(
+      carousel({ media_refs: ["m2", "m1", "m3"], campaign_status: "pending_approval" }) as never,
+    );
+    const onMediaSaved = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const state = carousel();
+    render(
+      <QueryClientProvider client={client}>
+        <PostMediaSavedContext.Provider value={onMediaSaved}>
+          <DestinationCardMedia campaignId="camp-1" platformName="Instagram" state={state} slides={{}} onSlideChange={vi.fn()} />
+        </PostMediaSavedContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Move later: image 1" }));
+    await waitFor(() => expect(onMediaSaved).toHaveBeenCalledWith("instagram", "pending_approval"));
   });
 
   it("keeps the saved order and shows the error when the save fails", async () => {

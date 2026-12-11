@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleAlert, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { DestinationCardMedia } from "@/components/campaigns/DestinationCardMedia";
 import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
@@ -32,7 +32,7 @@ export interface DestinationCardBodyProps {
   /** The Campaign cannot change now. */
   readOnly: boolean;
   /** The Campaign's own text for a Post, saved to the Campaign columns. */
-  feed: { id: string; value: string; onChange: (value: string) => void };
+  feed: { id: string; value: string; onChange: (value: string) => void; error?: string | null };
   /** Instagram Post only: true when the Campaign has no featured image (and the formats loaded). */
   needsFeaturedImage?: boolean;
   /** Format text edits not saved yet. */
@@ -54,42 +54,11 @@ function hasContent(state: CampaignPostFormatState): boolean {
 }
 
 /**
- * The checks the backend reports for this post, until the ready line (s22)
- * replaces them. Only a one-line count is announced, so a refresh that
- * changes nothing is not read out again.
- */
-function PublishChecks({ messages }: { messages: string[] }) {
-  const count = messages.length;
-  const summary = count === 0 ? "" : `${count} ${count === 1 ? "thing" : "things"} to fix before this can publish.`;
-  return (
-    <div className="space-y-1">
-      <p className="sr-only" role="status">{summary}</p>
-      {count > 0 ? <PublishCheckList messages={messages} /> : null}
-    </div>
-  );
-}
-
-function PublishCheckList({ messages }: { messages: string[] }) {
-  return (
-    <div className="space-y-1">
-      <p className="text-label text-graphite">Before this can publish</p>
-      <ul className="space-y-1">
-        {messages.map((message) => (
-          <li key={message} className="flex items-start gap-1.5 text-sm text-ink">
-            <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden="true" />
-            {message}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/**
  * The body of one destination card (kit 6.3, s21): its media, then its post
  * text. A Post edits the Campaign text; a media format its caption; a Thread
  * its parts; a Poll its question and choices. A Document keeps its panel.
- * A post that cannot change shows the format preview instead.
+ * A post that cannot change shows the format preview instead. The ready line
+ * at the card's foot (s22) reports what the post still needs.
  */
 export function DestinationCardBody({
   campaignId,
@@ -128,6 +97,7 @@ export function DestinationCardBody({
           value={feed.value}
           onChange={feed.onChange}
           readOnly={readOnly}
+          error={feed.error}
         />
       </div>
     );
@@ -146,8 +116,6 @@ export function DestinationCardBody({
       />
     );
   }
-
-  const checks = <PublishChecks messages={state.validation?.messages ?? []} />;
 
   if (format === "thread" || format === "poll") {
     const drafting = editable && !!jobId && !hasContent(state);
@@ -194,7 +162,6 @@ export function DestinationCardBody({
             errors={errors}
           />
         )}
-        {checks}
       </div>
     );
   }
@@ -230,7 +197,6 @@ export function DestinationCardBody({
           />
         ) : null}
         {errors.general ? <InlineAlert tone="danger">{errors.general}</InlineAlert> : null}
-        {checks}
       </div>
     );
   }

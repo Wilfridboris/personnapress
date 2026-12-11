@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ImagePlus, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
@@ -25,13 +25,22 @@ import {
   toggleChoice,
 } from "@/lib/mediaPick";
 import { isExpired } from "@/lib/videoAssets";
-import type { CampaignPostFormatState, ReelContent } from "@/lib/types";
+import type { CampaignPostFormatState, CampaignStatus, ReelContent } from "@/lib/types";
+
+/**
+ * Told when a card's media save (picker, Move, Remove from post) answered,
+ * with the Campaign status the server returned (s24): an Approved Campaign
+ * whose post media changed goes back to review. The posts list provides it.
+ */
+export const PostMediaSavedContext = createContext<
+  ((platform: string, campaignStatus: CampaignStatus | null) => void) | null
+>(null);
 
 export interface DestinationCardMediaProps {
   campaignId: string;
   platformName: string;
   state: CampaignPostFormatState;
-  /** Unsaved alt text by media id; saved with "Save posts". */
+  /** Unsaved alt text by media id; autosaved with the post (s22). */
   slides: Record<string, string>;
   onSlideChange: (id: string, value: string) => void;
   errors?: FieldErrors;
@@ -71,6 +80,7 @@ export function DestinationCardMedia({
   const items = pickItems(imagesQuery.data?.items ?? [], videos, (v) => isExpired(v));
   const byId = new Map(items.map((item) => [item.id, item]));
   const selection = useSetMediaSelection(campaignId);
+  const onMediaSaved = useContext(PostMediaSavedContext);
   const busy = selection.isPending;
 
   const [error, setError] = useState<string | null>(null);
@@ -128,7 +138,10 @@ export function DestinationCardMedia({
     selection.mutate(
       { platform, items: selectionItems(state, ids), shareToFeed },
       {
-        onSuccess: () => setAnnouncement(message),
+        onSuccess: (saved) => {
+          setAnnouncement(message);
+          onMediaSaved?.(platform, saved?.campaign_status ?? null);
+        },
         onError: (err) => {
           focusRef.current = null;
           setError(err instanceof APIError ? err.message : "The media could not be saved. Try again.");

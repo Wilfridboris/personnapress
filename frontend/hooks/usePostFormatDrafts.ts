@@ -33,9 +33,9 @@ export function useWritePostState(campaignId: string) {
 
 /**
  * Unsaved edits to each post's format text (s21): the media format caption,
- * per-item alt text, Thread parts and Poll choices. "Save posts" saves every
- * change in one press; a refused save keeps the draft and places its messages
- * at the fields.
+ * per-item alt text, Thread parts and Poll choices. Each post's changes
+ * autosave (s22) through `savePlatform`; a refused save keeps the draft and
+ * places its messages at the fields.
  */
 /** A list field taken out by the edit: its error goes and the later errors move up. */
 export interface RemovedField {
@@ -43,7 +43,12 @@ export interface RemovedField {
   index: number;
 }
 
-export function usePostFormatDrafts(campaignId: string, states: CampaignPostFormatState[]) {
+export function usePostFormatDrafts(
+  campaignId: string,
+  states: CampaignPostFormatState[],
+  /** Told each saved post's new state (its `campaign_status` shows a return to review). */
+  onSaved?: (state: CampaignPostFormatState) => void,
+) {
   const queryClient = useQueryClient();
   const writeState = useWritePostState(campaignId);
   const [drafts, setDrafts] = useState<Record<string, PostDraft>>({});
@@ -112,6 +117,7 @@ export function usePostFormatDrafts(campaignId: string, states: CampaignPostForm
         });
       }
       writeState(saved);
+      onSaved?.(saved);
       // Drop only what was sent, and only while it still holds the sent value.
       setDrafts((prev) => {
         const next = { ...prev };
@@ -145,6 +151,20 @@ export function usePostFormatDrafts(campaignId: string, states: CampaignPostForm
     return results.every(([, found]) => found === null);
   }
 
+  /** Saves one post's changes; true when saved or nothing was waiting. */
+  async function savePlatform(platform: string): Promise<boolean> {
+    const entry = pending.find(({ state }) => state.platform === platform);
+    if (!entry) return true;
+    const found = await saveOne(entry.state, entry.changes);
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (found) next[platform] = found;
+      else delete next[platform];
+      return next;
+    });
+    return found === null;
+  }
+
   return {
     drafts,
     errors,
@@ -153,5 +173,6 @@ export function usePostFormatDrafts(campaignId: string, states: CampaignPostForm
     /** The platforms whose draft changes anything for their current format. */
     dirtyPlatforms: pending.map(({ state }) => state.platform),
     saveAll,
+    savePlatform,
   };
 }

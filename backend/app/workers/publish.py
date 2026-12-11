@@ -197,6 +197,89 @@ async def _remember_targets(db, job_id: UUID, campaign_id: UUID, platforms: list
         logger.warning("could not record the publish targets job=%s", job_id, exc_info=True)
 
 
+# Story 34-24: a publish now that starts after an edit sent its Campaign back to review.
+CHANGED_AFTER_APPROVAL_MESSAGE = "This Campaign changed after approval. Approve it again, then publish."
+# Story 34-24: a scheduled run whose Campaign was rejected meanwhile.
+REJECTED_BEFORE_PUBLISH_LOG = "run_publish: campaign=%s was rejected, scheduled job=%s cancelled"
+
+
+def _status_value(campaign) -> str | None:
+    status = getattr(campaign, "status", None)
+    return status.value if hasattr(status, "value") else status
+
+
+async def _hold_for_review(db, job, campaign_id: UUID) -> bool:
+    """Story 34-24 (D5): what a scheduled run does when its Campaign is not approved.
+
+    Returns True when the run must not start (the job lock is released):
+    - Needs review (edited after approval): held. Nothing is dispatched, the
+      job stays ``scheduled`` and the Campaign keeps its ``scheduled_at``
+      (put back from the job when the catch-up sweep had already cleared it),
+      so the page still shows the time. Approving before the time lets the
+      schedule fire as planned; approving after it drops the schedule.
+    - Rejected: the job is cancelled (deleted) and the time cleared.
+    - The Campaign cannot be read, or its row is gone: held (fail closed).
+    Every other status runs as before this hold existed.
+    """
+    try:
+        campaign = await get_campaign(db, campaign_id)
+    except Exception:
+        # Fail closed: the job stays scheduled and the catch-up sweep runs it
+        # once the Campaign can be read and is approved.
+        logger.warning("run_publish: could not read campaign=%s, scheduled job=%s held", campaign_id, job.id, exc_info=True)
+        await db.rollback()
+        return True
+    if campaign is None:
+        logger.warning("run_publish: campaign=%s not found, scheduled job=%s held", campaign_id, job.id)
+        await db.rollback()
+        return True
+    status = _status_value(campaign)
+    if status == CampaignStatus.rejected.value:
+        logger.info(REJECTED_BEFORE_PUBLISH_LOG, campaign_id, job.id)
+        await db.delete(job)
+        campaign.scheduled_at = None
+        campaign.updated_at = utcnow()
+        db.add(campaign)
+        await db.commit()
+        return True
+    if status != CampaignStatus.pending_approval.value:
+        return False
+    logger.info("run_publish: campaign=%s needs review, scheduled job=%s held until it is approved", campaign_id, job.id)
+    if getattr(campaign, "scheduled_at", None) is None and getattr(job, "scheduled_at", None) is not None:
+        campaign.scheduled_at = job.scheduled_at
+        db.add(campaign)
+        await db.commit()
+    else:
+        await db.rollback()
+    return True
+
+
+async def _refuse_changed_after_approval(db, job, campaign_id: UUID) -> bool:
+    """Story 34-24: a publish now that starts after an edit sent its Campaign back to review.
+
+    Publish now needs an Approved (or already published) Campaign. When the
+    Campaign changed between the click and the run, the job is failed with a
+    plain reason and nothing is sent. Returns True when refused. A Campaign
+    that cannot be read is refused the same way (fail closed).
+    """
+    try:
+        campaign = await get_campaign(db, campaign_id)
+    except Exception:
+        logger.warning("run_publish: could not read campaign=%s before publishing job=%s", campaign_id, job.id, exc_info=True)
+        campaign = None
+    if campaign is not None and _status_value(campaign) in (
+        CampaignStatus.approved.value, CampaignStatus.published.value,
+    ):
+        return False
+    logger.warning("run_publish: campaign=%s is not approved, publish job=%s not sent", campaign_id, job.id)
+    job.status = "failed"
+    job.completed_at = utcnow()
+    job.error_details = json.dumps({"general": CHANGED_AFTER_APPROVAL_MESSAGE})
+    db.add(job)
+    await db.commit()
+    return True
+
+
 async def _start_allowed(db, job_id: UUID, campaign_id: UUID) -> bool:
     """True when this run may start: its job is still waiting, and no other publish of the campaign is open.
 
@@ -219,6 +302,10 @@ async def _start_allowed(db, job_id: UUID, campaign_id: UUID) -> bool:
         return True  # a test double that cannot be checked; the publish proceeds as before
     if job.status not in ("pending", "scheduled"):
         logger.warning("run_publish: job=%s is %s, not starting", job_id, job.status)
+        return False
+    if job.status == "scheduled" and await _hold_for_review(db, job, campaign_id):
+        return False
+    if job.status == "pending" and await _refuse_changed_after_approval(db, job, campaign_id):
         return False
     others = (
         await db.execute(
@@ -290,6 +377,28 @@ async def run_publish_headless(campaign_id_str: str) -> None:
         logger.error("run_publish_headless: invalid campaign_id=%r — skipping", campaign_id_str)
         return
     async with get_session_context() as db:
+        # Story 34-24 (D5): the same fire-time hold as ``run_publish``. A
+        # Campaign edited after approval keeps its Blog schedule but nothing
+        # goes out until it is approved again; a rejected one loses it.
+        try:
+            campaign = await get_campaign(db, campaign_id)
+        except Exception:
+            logger.warning("run_publish_headless: could not read campaign=%s, held", campaign_id, exc_info=True)
+            return
+        if campaign is None:
+            logger.warning("run_publish_headless: campaign=%s not found, held", campaign_id)
+            return
+        status = _status_value(campaign)
+        if status == CampaignStatus.rejected.value:
+            logger.info("run_publish_headless: campaign=%s was rejected, Blog schedule cancelled", campaign_id)
+            campaign.scheduled_at = None
+            campaign.updated_at = utcnow()
+            db.add(campaign)
+            await db.commit()
+            return
+        if status == CampaignStatus.pending_approval.value:
+            logger.info("run_publish_headless: campaign=%s needs review, Blog publish held", campaign_id)
+            return
         article = await get_article_by_campaign_id(db, campaign_id)
         if not article:
             logger.warning("run_publish_headless: no article for campaign=%s — skipping", campaign_id)

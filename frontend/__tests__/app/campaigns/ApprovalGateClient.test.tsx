@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, act, within } from "@testing-library/react";
+import { render, screen, fireEvent, act, within, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
 import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
 import { MediaTray } from "@/components/campaigns/MediaTray";
+import { BlogEditor } from "@/components/campaigns/BlogEditor";
 import { campaignsApi } from "@/lib/api";
 import type { Campaign } from "@/lib/types";
 
@@ -40,6 +41,8 @@ vi.mock("@/lib/api", () => ({
     regenerateImage: vi.fn(),
     patchImage: vi.fn(),
     getPostFormats: vi.fn().mockResolvedValue({ posts: [] }),
+    cancelSchedule: vi.fn(),
+    reschedule: vi.fn(),
   },
   imagesApi: { upload: vi.fn() },
   publishingApi: { listConnections: vi.fn().mockResolvedValue({ items: [] }) },
@@ -142,33 +145,133 @@ describe("Campaign page H1 (lib/campaignTitle.ts)", () => {
   });
 });
 
-describe("Edit toggle button", () => {
+function editorsProps() {
+  return (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+}
+
+describe("No Edit toggle (s24)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("shows Edit button for approved campaign", () => {
-    render(
-      <ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />,
-      { wrapper },
-    );
-    expect(screen.getByRole("button", { name: /^edit$/i })).toBeInTheDocument();
+  it("has no Edit button, and the posts and article are editable in Needs review, Approved, Failed and Partly published", () => {
+    for (const status of ["pending_approval", "approved", "failed", "partially_published"] as const) {
+      const { unmount } = render(
+        <ApprovalGateClient
+          campaign={makeCampaign({
+            status,
+            blog_html: "<p>a</p>",
+            publish_job:
+              status === "failed" || status === "partially_published"
+                ? { id: "job-1", attempt_count: 1, status: "failed", error_details: "{}" }
+                : null,
+          })}
+        />,
+        { wrapper },
+      );
+      expect(screen.queryByRole("button", { name: /^edit$/i })).not.toBeInTheDocument();
+      expect(editorsProps().readOnly).toBe(false);
+      expect((BlogEditor as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0);
+      unmount();
+      vi.clearAllMocks();
+    }
   });
 
-  it("does not show Edit button for pending_approval campaign", () => {
-    render(
-      <ApprovalGateClient campaign={makeCampaign({ status: "pending_approval" })} />,
-      { wrapper },
-    );
-    expect(screen.queryByRole("button", { name: /^edit$/i })).not.toBeInTheDocument();
+  it("keeps a Scheduled Campaign editable", () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
+    expect(editorsProps().readOnly).toBe(false);
   });
 
-  it("does not show Edit button for published campaign", () => {
+  it("makes the posts read-only when published, rejected, publishing or when writing failed", () => {
+    const cases: Partial<Campaign>[] = [
+      { status: "published" },
+      { status: "rejected" },
+      { status: "failed", publish_job: null },
+      {
+        status: "approved",
+        publish_job: { id: "job-1", attempt_count: 0, status: "in_progress", error_details: null },
+      },
+    ];
+    for (const overrides of cases) {
+      const { unmount } = render(<ApprovalGateClient campaign={makeCampaign(overrides)} />, { wrapper });
+      expect(editorsProps().readOnly).toBe(true);
+      unmount();
+    }
+  });
+
+  it("hands the last publish job to the cards for their Retry", () => {
+    const job = { id: "job-1", attempt_count: 2, status: "failed", error_details: '{"linkedin":"boom"}' };
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "partially_published", publish_job: job })} />, {
+      wrapper,
+    });
+    expect(editorsProps().publishJob).toEqual(job);
+    expect(typeof editorsProps().onRetrySettled).toBe("function");
+  });
+});
+
+describe("Re-review after an edit (s24, D5)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const inTwoDays = () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    at.setSeconds(0, 0);
+    return at;
+  };
+
+  it("names the edited post, keeps the time and turns the badge to Needs review", () => {
+    const at = inTwoDays();
     render(
-      <ApprovalGateClient campaign={makeCampaign({ status: "published" })} />,
+      <ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at.toISOString() })} />,
       { wrapper },
     );
-    expect(screen.queryByRole("button", { name: /^edit$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("banner").querySelector("[data-family]")).toHaveTextContent(/^Scheduled, /);
+    act(() => editorsProps().onPostSaved("linkedin", "pending_approval"));
+    const alert = screen.getByText(/^You changed the LinkedIn post/).closest("[role=status]");
+    expect(alert).not.toBeNull();
+    expect(alert).toHaveTextContent(
+      /^You changed the LinkedIn post, so this Campaign needs review again\. It stays scheduled for \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (AM|PM), but will not go out until you approve it\.$/,
+    );
+    expect(screen.getByRole("banner").querySelector("[data-family]")).toHaveTextContent("Needs review");
+  });
+
+  it("leaves out the schedule sentence when the Campaign had no time", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    act(() => editorsProps().onPostSaved("facebook_page", "pending_approval"));
+    expect(
+      screen.getByText("You changed the Facebook post, so this Campaign needs review again."),
+    ).toBeInTheDocument();
+  });
+
+  it("names the article when the article changed", () => {
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ status: "approved", blog_html: "<p>a</p>" })} />,
+      { wrapper },
+    );
+    const blogProps = (BlogEditor as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    act(() => blogProps.onSaved({ status: "pending_approval" }));
+    expect(screen.getByText("You changed the article, so this Campaign needs review again.")).toBeInTheDocument();
+  });
+
+  it("shows no alert for an edit in Needs review", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "pending_approval" })} />, { wrapper });
+    act(() => editorsProps().onPostSaved("linkedin", "pending_approval"));
+    expect(screen.queryByText(/needs review again/)).not.toBeInTheDocument();
+  });
+
+  it("says a held Campaign changed after approval on a reload", () => {
+    const at = inTwoDays();
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ status: "pending_approval", scheduled_at: at.toISOString() })} />,
+      { wrapper },
+    );
+    expect(
+      screen.getByText(
+        /^This Campaign changed after approval, so it needs review again\. It stays scheduled for .+, but will not go out until you approve it\.$/,
+      ),
+    ).toBeInTheDocument();
   });
 });
 
@@ -216,11 +319,47 @@ describe("Campaign page header (s17, Kit 4.5)", () => {
     expect(screen.getByText("From notes, 3 Dec")).toBeInTheDocument();
   });
 
-  it("puts the Edit toggle in the header actions", () => {
-    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+  it("puts Change time and Unschedule in the header of a Scheduled Campaign", async () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    vi.mocked(campaignsApi.cancelSchedule).mockResolvedValueOnce({ campaign_id: "campaign-123", status: "approved" });
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
     const header = screen.getByRole("banner");
-    fireEvent.click(within(header).getByRole("button", { name: "Edit" }));
-    expect(within(header).getByRole("button", { name: "Done editing" })).toBeInTheDocument();
+    const change = within(header).getByRole("button", { name: "Change time" });
+    fireEvent.click(change);
+    expect(change).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Tomorrow 9 AM")).toBeInTheDocument();
+    fireEvent.click(within(header).getByRole("button", { name: "Unschedule" }));
+    await waitFor(() => expect(campaignsApi.cancelSchedule).toHaveBeenCalledWith("campaign-123"));
+    await waitFor(() => expect(header.querySelector("[data-family]")).toHaveTextContent(/^Approved$/));
+  });
+
+  it("changes the time from the header", async () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    vi.mocked(campaignsApi.reschedule).mockResolvedValueOnce({ job_id: "j", scheduled_at: at });
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
+    fireEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "Change time" }));
+    fireEvent.click(screen.getByText("Tomorrow 9 AM"));
+    const confirm = screen.getAllByRole("button", { name: "Change time" }).at(-1)!;
+    fireEvent.click(confirm);
+    // The wait names its own action, not "Scheduling".
+    expect(screen.getByText("Changing time")).toBeInTheDocument();
+    await waitFor(() => expect(campaignsApi.reschedule).toHaveBeenCalledWith("campaign-123", expect.any(String)));
+  });
+
+  it("offers only Unschedule on a held Campaign", () => {
+    const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "pending_approval", scheduled_at: at })} />, {
+      wrapper,
+    });
+    const header = screen.getByRole("banner");
+    expect(within(header).getByRole("button", { name: "Unschedule" })).toBeInTheDocument();
+    expect(within(header).queryByRole("button", { name: "Change time" })).not.toBeInTheDocument();
+  });
+
+  it("offers no schedule actions without a schedule", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    expect(screen.queryByRole("button", { name: "Unschedule" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change time" })).not.toBeInTheDocument();
   });
 
   it("shows the notes under the header", () => {
@@ -518,18 +657,23 @@ describe("Campaign page tabs (s17, Kit 6.1)", () => {
     expect(trayProps()).toMatchObject({ readOnly: false, hasArticle: false });
   });
 
-  it("keeps the tray read-only while an approved Campaign's posts are not being edited, and editable with Edit on", () => {
+  it("keeps the tray editable on an approved Campaign (no Edit toggle, s24)", () => {
     render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
-    expect(trayProps()).toMatchObject({ readOnly: true, altEditable: true });
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(trayProps()).toMatchObject({ readOnly: false, altEditable: true });
   });
 
-  it("keeps the tray read-only, alt text included, on a scheduled Campaign even with Edit on", () => {
+  it("keeps the tray editable on a scheduled Campaign (an edit sends it back to review)", () => {
     const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
     render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    expect(trayProps()).toMatchObject({ readOnly: true, altEditable: false });
+    expect(trayProps()).toMatchObject({ readOnly: false, altEditable: true });
+  });
+
+  it("keeps the tray read-only on a published or rejected Campaign", () => {
+    for (const status of ["published", "rejected"] as const) {
+      const { unmount } = render(<ApprovalGateClient campaign={makeCampaign({ status })} />, { wrapper });
+      expect(trayProps().readOnly).toBe(true);
+      unmount();
+    }
   });
 
   it("keeps the tray read-only, alt text included, while the Campaign is publishing", () => {
@@ -601,7 +745,7 @@ describe("Partial-publish retry affordance", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the Partly published badge and per-platform RetryPanel for a partially_published campaign", () => {
+  it("renders the Partly published badge and leaves Retry to the cards (no Retry panel)", () => {
     const campaign = makeCampaign({
       status: "partially_published",
       publish_job: {
@@ -621,39 +765,9 @@ describe("Partial-publish retry affordance", () => {
       "data-family",
       "partly",
     );
-    expect(screen.getByRole("heading", { level: 2, name: "Partly published" })).toBeInTheDocument();
-    expect(screen.getByText("Attempt 1 of 3")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /retry publishing to linkedin/i }),
-    ).toBeInTheDocument();
-  });
-
-  it("offers no Retry for a platform removed from the Campaign", () => {
-    const campaign = makeCampaign({
-      status: "partially_published",
-      excluded_platforms: ["linkedin"],
-      publish_job: {
-        id: "job-1",
-        attempt_count: 1,
-        status: "failed",
-        error_details: JSON.stringify({ x: "success", linkedin: "LinkedIn returned 500: service unavailable" }),
-      },
-    });
-    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
-    expect(screen.queryByRole("button", { name: /retry publishing to linkedin/i })).toBeNull();
-  });
-
-  it("does not render the RetryPanel for a fully published campaign", () => {
-    const campaign = makeCampaign({
-      status: "published",
-      publish_job: { id: "job-1", attempt_count: 0, status: "complete", error_details: null },
-    });
-    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
-
-    expect(screen.queryByText("Partly published")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /retry publishing/i }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Partly published" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /retry/i })).not.toBeInTheDocument();
+    expect(editorsProps().campaignStatus).toEqual({ key: "partly_published" });
   });
 });
 
@@ -677,7 +791,7 @@ describe("Campaign page status (one status set)", () => {
     expect(screen.queryByText(/Generation Failed/i)).not.toBeInTheDocument();
   });
 
-  it("says publishing failed and points at the retry panel when the publish job has details", () => {
+  it("says publishing failed and points at the posts when the publish job has platform results", () => {
     const campaign = makeCampaign({
       status: "failed",
       publish_job: {
@@ -690,7 +804,9 @@ describe("Campaign page status (one status set)", () => {
     render(<ApprovalGateClient campaign={campaign} />, { wrapper });
 
     expect(headerBadge()).toHaveTextContent("Failed");
-    expect(screen.getByText("Publishing failed. See what went wrong and retry below.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Publishing failed. Each post below says what went wrong, with its Retry."),
+    ).toBeInTheDocument();
   });
 
   it("says only Publishing failed when the publish job details do not parse", () => {
@@ -724,6 +840,16 @@ describe("Campaign page status (one status set)", () => {
 
     expect(screen.getByText("Publishing failed.")).toBeInTheDocument();
     expect(screen.queryByText(/retry below/)).not.toBeInTheDocument();
+  });
+
+  it("adds the publish job's own reason to the header failure line", () => {
+    const campaign = makeCampaign({
+      status: "failed",
+      publish_failure_reason: "The publish could not start. Try again.",
+      publish_job: { id: "job-1", attempt_count: 1, status: "failed", error_details: '{"general":"boom"}' },
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+    expect(screen.getByText("Publishing failed. The publish could not start. Try again.")).toBeInTheDocument();
   });
 
   it("reads Writing while the generation job is active", () => {

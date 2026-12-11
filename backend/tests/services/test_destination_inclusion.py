@@ -832,7 +832,9 @@ async def test_removal_leaves_results_alone_for_an_approved_campaign():
     with _DestPatched(campaign, user_id, connections=("instagram", "x"), publish_job=job):
         await _set_inclusion(campaign, user_id, "instagram", False)
     assert json.loads(job.error_details) == {"instagram": "Instagram refused."}
-    assert campaign.status == "approved"
+    # Story 34-24 (D5): the results stay, but removing a platform is a
+    # content edit, so the Approved Campaign needs review again.
+    assert campaign.status == "pending_approval"
 
 
 async def test_retry_worker_drops_removed_platforms_before_merging():

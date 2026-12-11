@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useImperativeHandle, useState, useEffect, useRef, useCallback } from "react";
+import { forwardRef, useId, useImperativeHandle, useState, useEffect, useRef, useCallback } from "react";
 import { useEditor, EditorContent, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
@@ -10,6 +10,9 @@ import { cn } from "@/lib/utils";
 import { campaignsApi, imagesApi } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { Modal } from "@/components/ui/Modal";
+import { FieldError } from "@/components/ui/FieldError";
+import { useAutosave } from "@/hooks/useAutosave";
+import type { Campaign } from "@/lib/types";
 
 export interface BlogEditorHandle {
   getCurrentHtml: () => string;
@@ -18,13 +21,19 @@ export interface BlogEditorHandle {
 
 interface BlogEditorProps {
   initialHtml: string;
+  /**
+   * The Campaign whose article this is. When set (and not read-only), every
+   * edit autosaves to its `blog_html` (s22). Empty for an editor whose page
+   * saves the html itself (the article editor).
+   */
   campaignId: string;
   /** Client ID required for image uploads. */
   clientId: string;
   readOnly?: boolean;
-  onSave?: (html: string) => void;
-  /** When true, hides the built-in Save button (use with external save handlers). */
-  hideSaveButton?: boolean;
+  /** Told after each edit (and whether the article is now empty), for a page that saves the html itself. */
+  onContentChange?: (empty: boolean) => void;
+  /** Told after an autosave to the Campaign, with the Campaign the server returned. */
+  onSaved?: (campaign: Campaign) => void;
 }
 
 // Allowed tags/attrs mirror the backend _ALLOWED_TAGS / _ALLOWED_ATTRS in html_sanitize.py.
@@ -95,10 +104,19 @@ interface LinkDialogState {
 const CLOSED_LINK_DIALOG: LinkDialogState = { open: false, url: "", nofollow: true };
 
 const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
-  ({ initialHtml, campaignId, clientId, readOnly = false, hideSaveButton = false }, ref) => {
-    const [isDirty, setIsDirty] = useState(false);
-    const [isSaving, setIsSaving] = useState(false);
-    const [isMounted, setIsMounted] = useState(false);
+  ({ initialHtml, campaignId, clientId, readOnly = false, onContentChange, onSaved }, ref) => {
+    // Each edit bumps the revision; the saved revision is the last one stored.
+    const [revision, setRevision] = useState(0);
+    const [savedRevision, setSavedRevision] = useState(0);
+    const isDirty = revision !== savedRevision;
+    // An emptied article is not saved (and is not a failed save): it asks for text.
+    const [empty, setEmpty] = useState(false);
+    const emptyMessageId = useId();
+    // Read by the editor's update handler, which is created once.
+    const onContentChangeRef = useRef(onContentChange);
+    useEffect(() => {
+      onContentChangeRef.current = onContentChange;
+    });
     const [dialog, setDialog] = useState<ImageDialogState>(CLOSED_DIALOG);
     const addToast = useUIStore((s) => s.addToast);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -107,8 +125,6 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
     const confirmBtnRef = useRef<HTMLButtonElement>(null);
     const linkUrlInputRef = useRef<HTMLInputElement>(null);
     const [linkDialog, setLinkDialog] = useState<LinkDialogState>(CLOSED_LINK_DIALOG);
-
-    useEffect(() => { setIsMounted(true); }, []);
 
     const editor = useEditor({
       immediatelyRender: true,
@@ -163,8 +179,10 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
           return true;
         },
       },
-      onUpdate: () => {
-        setIsDirty(true);
+      onUpdate: ({ editor: updated }) => {
+        setEmpty(updated.isEmpty);
+        setRevision((r) => r + 1);
+        onContentChangeRef.current?.(updated.isEmpty);
       },
     });
 
@@ -290,25 +308,38 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
       closeLinkDialog();
     }, [editor, linkDialog, closeLinkDialog]);
 
-    // ── Save ──────────────────────────────────────────────────────────────────
+    // ── Autosave (s22) ───────────────────────────────────────────────────────
 
-    async function handleSave() {
-      if (!editor || editor.isEmpty) return;
+    /** Saves the html to the Campaign; an empty article is never sent. */
+    async function saveToCampaign(): Promise<boolean> {
+      // Not reached while empty (autosave waits for text); nothing to send.
+      if (!editor || editor.isEmpty) return true;
       const html = editor.getHTML();
-      if (!html) return;
-      setIsSaving(true);
+      const sent = revision;
+      let sanitized = html;
       try {
         const { default: DOMPurify } = await import("dompurify");
-        const sanitized = DOMPurify.sanitize(html, _DOMPURIFY_CONFIG);
-        await campaignsApi.patch(campaignId, { blog_html: sanitized });
-        addToast("Article saved.", "success");
-        setIsDirty(false);
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : "Failed to save.", "error");
-      } finally {
-        setIsSaving(false);
+        sanitized = DOMPurify.sanitize(html, _DOMPURIFY_CONFIG);
+      } catch {
+        // DOMPurify not available; the server sanitizes the html again anyway.
+        sanitized = html;
       }
+      const campaign = await campaignsApi.patch(campaignId, { blog_html: sanitized });
+      setSavedRevision(sent);
+      onSaved?.(campaign);
+      return true;
     }
+
+    // Only a Campaign's article saves here; the article editor saves its own.
+    const savesHere = !!campaignId;
+    const showEmptyMessage = savesHere && !readOnly && isDirty && empty;
+    const { flush: flushArticle } = useAutosave({
+      id: "campaign-article",
+      enabled: !readOnly,
+      dirty: savesHere && isDirty && !empty,
+      version: revision,
+      save: saveToCampaign,
+    });
 
     const isImageActive = editorState?.isImage ?? false;
 
@@ -456,23 +487,11 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
           </div>
         )}
 
-        <EditorContent editor={editor} />
-
-        {!readOnly && !hideSaveButton && (
-          <div className="px-6 pb-6">
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={!isMounted || isSaving || !isDirty}
-              className="mt-4 px-4 py-2 border border-ink text-sm font-medium hover:bg-ink hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-40 inline-flex items-center gap-2"
-            >
-              {isSaving && (
-                <span className="inline-block size-4 border-2 border-current border-t-transparent rounded-full animate-spin" aria-hidden="true" />
-              )}
-              Save edits
-            </button>
-          </div>
-        )}
+        {/* Leaving the article saves it at once (kit 4.13), not after the 800 ms wait. */}
+        <div onBlur={savesHere ? () => void flushArticle() : undefined}>
+          <EditorContent editor={editor} />
+        </div>
+        {showEmptyMessage && <FieldError id={emptyMessageId} className="px-6">Add article text to save it.</FieldError>}
 
         {/* Image upload / alt-text dialog */}
         <Modal

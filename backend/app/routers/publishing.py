@@ -1736,7 +1736,11 @@ async def cancel_scheduled_publish(
     await update_campaign_scheduled_at(db, campaign_id, None)
     await db.commit()
 
-    return {"campaign_id": str(campaign_id), "status": "approved"}
+    # A Campaign held for review after an edit (Story 34-24) stays in Needs
+    # review when its schedule is cancelled.
+    status = getattr(campaign, "status", None)
+    status = status.value if hasattr(status, "value") else status
+    return {"campaign_id": str(campaign_id), "status": status if isinstance(status, str) else "approved"}
 
 
 @router.put("/campaigns/{campaign_id}/publish/schedule", status_code=200)

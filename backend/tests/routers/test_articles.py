@@ -600,7 +600,7 @@ async def test_patch_article_html_sanitization_strips_script():
 
     captured: dict = {}
 
-    async def _capture(db, article, fields, source):
+    async def _capture(db, article, fields, source, **_kwargs):
         captured.update(fields)
         return article
 
@@ -1032,3 +1032,74 @@ async def test_patch_article_featured_image_alt_success_no_revision():
     update_mock.assert_not_called()
     assert article.featured_image_alt == "A cat sitting on a laptop"
     db.commit.assert_awaited()
+
+
+# ── PATCH: an explicitly sent "" clears an optional field (batch 8) ──────────
+
+async def _patch_capture(article, payload: dict):
+    """Run PATCH with a JSON-like payload; return (content fields passed on, article)."""
+    from app.routers.articles import patch_article_endpoint
+    from app.schemas.article import ArticlePatch
+
+    captured: dict = {}
+    calls: list = []
+
+    async def _capture(db, art, fields, source, **_kwargs):
+        calls.append(fields)
+        captured.update(fields)
+        return art
+
+    with (
+        patch("app.routers.articles._get_owned_article", AsyncMock(return_value=article)),
+        patch("app.routers.articles.update_article_content", AsyncMock(side_effect=_capture)),
+        patch("app.routers.articles.set_article_status", AsyncMock(return_value=article)),
+    ):
+        await patch_article_endpoint(
+            article_id=article.id,
+            body=ArticlePatch.model_validate(payload),
+            current_user={"user_id": "00000000-0000-0000-0000-000000000000"},
+            db=_make_db(),
+        )
+    return captured, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["excerpt", "meta_description", "category", "author"])
+@pytest.mark.parametrize("sent", ["", "   ", None])
+async def test_patch_article_sent_empty_clears_optional_field(field, sent):
+    article = _make_article()
+    captured, calls = await _patch_capture(article, {field: sent})
+    assert len(calls) == 1
+    assert field in captured and captured[field] is None
+
+
+@pytest.mark.asyncio
+async def test_patch_article_omitted_optional_fields_are_unchanged():
+    article = _make_article()
+    captured, _ = await _patch_capture(article, {"excerpt": "New excerpt"})
+    assert captured == {"excerpt": "New excerpt"}
+
+
+@pytest.mark.asyncio
+async def test_patch_article_empty_title_is_not_applied():
+    article = _make_article()
+    captured, calls = await _patch_capture(article, {"title": "   "})
+    assert "title" not in captured
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["", None])
+async def test_patch_article_sent_empty_clears_featured_image_alt(sent):
+    article = _make_article()
+    article.featured_image_alt = "Old alt"
+    await _patch_capture(article, {"featured_image_alt": sent})
+    assert article.featured_image_alt is None
+
+
+@pytest.mark.asyncio
+async def test_patch_article_omitted_featured_image_alt_is_unchanged():
+    article = _make_article()
+    article.featured_image_alt = "Old alt"
+    await _patch_capture(article, {"excerpt": "x"})
+    assert article.featured_image_alt == "Old alt"

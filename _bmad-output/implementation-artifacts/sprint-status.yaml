@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-10 # batch 7 (34-20, 34-21) in-progress -> review (spec ux-rollout/stories/b07-destination-cards.md; 31 review patches, frontend 2413 pass, backend 4212 pass; s20 awaits Boris sign-off; migration f3c7a1d9e5b2)
+last_updated: 2026-12-11 # batch 8 (34-22, 34-23, 34-24) in-progress -> review (spec ux-rollout/stories/b08-save-and-publish.md; 33 review patches, frontend 2457 pass, backend 4314 pass; s22 and s24 await Boris sign-off; no migration)
+# last_updated: 2026-12-10 # batch 8 (34-22, 34-23, 34-24) backlog -> in-progress (spec ux-rollout/stories/b08-save-and-publish.md)
+# last_updated: 2026-12-10 # batch 7 (34-20, 34-21) in-progress -> review (spec ux-rollout/stories/b07-destination-cards.md; 31 review patches, frontend 2413 pass, backend 4212 pass; s20 awaits Boris sign-off; migration f3c7a1d9e5b2)
 # last_updated: 2026-12-10 # batch 7 (34-20, 34-21) backlog -> in-progress (spec ux-rollout/stories/b07-destination-cards.md)
 # last_updated: 2026-12-10 # batch 6 (34-17, 34-18, 34-19) in-progress -> review (spec ux-rollout/stories/b06-campaign-layout-and-media.md; 27 review patches applied, frontend 2411 pass, backend 4148 pass; s17 and s18 await Boris sign-off)
 # last_updated: 2026-12-10 # batch 6 (34-17, 34-18, 34-19) backlog -> in-progress (spec ux-rollout/stories/b06-campaign-layout-and-media.md)
@@ -547,9 +549,9 @@ development_status:
   34-19-media-tray-item-menu-for-featured-image-alt-text-replace-and-remove: review
   34-20-destination-card-with-header-not-included-state-and-format-choice-buil: review
   34-21-destination-card-media-picker-ordering-and-post-text-fields: review
-  34-22-autosave-with-savestatus-and-one-readiness-source-for-ready-lines-and: backlog
-  34-23-publishing-stays-on-the-campaign-page-with-per-post-progress-failures: backlog
-  34-24-editing-after-approval-returns-the-campaign-to-needs-review-and-holds: backlog
+  34-22-autosave-with-savestatus-and-one-readiness-source-for-ready-lines-and: review
+  34-23-publishing-stays-on-the-campaign-page-with-per-post-progress-failures: review
+  34-24-editing-after-approval-returns-the-campaign-to-needs-review-and-holds: review
   34-25-campaign-list-api-returns-publish-time-source-per-post-chips-thumbnail: backlog
   34-26-content-page-with-thumbnails-sources-post-chips-times-view-live-and-fi: backlog
   34-27-calendar-shows-posts-at-their-real-time-with-a-waiting-for-review-list: backlog

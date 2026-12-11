@@ -315,9 +315,13 @@ async def test_patch_campaign_approved_scheduled_at_unchanged():
     assert campaign.scheduled_at == original_scheduled_at
 
 
-@pytest.mark.parametrize("status", ["published", "rejected", "failed"])
+@pytest.mark.parametrize("status", ["published", "rejected"])
 async def test_patch_campaign_terminal_statuses_rejected(status):
-    """patch_campaign rejects edits for published, rejected, and failed campaigns."""
+    """patch_campaign rejects edits for published and rejected campaigns.
+
+    Failed and Partly published Campaigns stay editable (Story 34-24, autosave
+    on their cards); see test_save_and_publish_b08.
+    """
     from app.routers.campaigns import patch_campaign
     from app.schemas.campaign import CampaignPatch
 

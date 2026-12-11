@@ -11,12 +11,7 @@
   },
   "app/(app)/blog/[id]/article-editor.tsx": {
     "no-restricted-syntax": {
-      "count": 66
-    }
-  },
-  "app/(app)/campaigns/[id]/approval-panel.tsx": {
-    "no-restricted-syntax": {
-      "count": 45
+      "count": 64
     }
   },
   "app/(app)/campaigns/new/page.tsx": {
@@ -127,11 +122,6 @@
   "components/publishing/PlatformConnectionsClient.tsx": {
     "no-restricted-syntax": {
       "count": 13
-    }
-  },
-  "components/publishing/RetryPanel.tsx": {
-    "no-restricted-syntax": {
-      "count": 4
     }
   },
   "components/roadmap/PostCard.tsx": {

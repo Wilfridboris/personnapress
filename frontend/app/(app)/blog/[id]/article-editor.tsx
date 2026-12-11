@@ -13,7 +13,11 @@ import { cn } from "@/lib/utils";
 import type { Article, RevisionListItem, RevisionDetail } from "@/lib/types";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { InlineAlert } from "@/components/ui/InlineAlert";
+import { FieldError } from "@/components/ui/FieldError";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { useAutosave } from "@/hooks/useAutosave";
+import { SaveStatus } from "@/components/ui/SaveStatus";
+import { SaveTracker, useLeavePrompt } from "@/lib/saveTracker";
 import { Skeleton, SkeletonGroup, SkeletonHeader } from "@/components/ui/Skeleton";
 
 const BACK_TO_BLOG = { href: "/articles", label: "Back to Blog" };
@@ -49,6 +53,61 @@ function sourceBadge(source: string) {
       {source}
     </span>
   );
+}
+
+/** The comma-separated tags as a list. */
+function parseTags(input: string): string[] {
+  return input
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+interface ArticleFields {
+  title: string;
+  excerpt: string;
+  metaDescription: string;
+  tagsInput: string;
+  category: string;
+  author: string;
+  featuredImageAlt: string;
+}
+
+/**
+ * What the fields change on the saved article (every field but the slug,
+ * which asks first). Values are trimmed. An emptied field is sent cleared
+ * ("" or no tags), except the title, which an article always keeps.
+ */
+export function articleChanges(fields: ArticleFields, article: Article): Record<string, unknown> {
+  const changes: Record<string, unknown> = {};
+  const text: [string, string, string | null | undefined][] = [
+    ["title", fields.title, article.title],
+    ["excerpt", fields.excerpt, article.excerpt],
+    ["meta_description", fields.metaDescription, article.meta_description],
+    ["category", fields.category, article.category],
+    ["author", fields.author, article.author],
+    ["featured_image_alt", fields.featuredImageAlt, article.featured_image_alt],
+  ];
+  for (const [key, value, saved] of text) {
+    const next = value.trim();
+    if (!next && key === "title") continue;
+    if (next !== (saved ?? "").trim()) changes[key] = next;
+  }
+  const tags = parseTags(fields.tagsInput);
+  const savedTags = Array.isArray(article.tags) ? article.tags : [];
+  if (tags.join("\n") !== savedTags.join("\n")) changes.tags = tags;
+  return changes;
+}
+
+/** The fields a save sent cleared that the saved article still holds. */
+export function unclearedFields(patch: Record<string, unknown>, saved: Article): string[] {
+  return Object.keys(patch).filter((key) => {
+    const sent = patch[key];
+    const kept = (saved as unknown as Record<string, unknown>)[key];
+    if (sent === "") return typeof kept === "string" && kept.trim() !== "";
+    if (Array.isArray(sent) && sent.length === 0) return Array.isArray(kept) && kept.length > 0;
+    return false;
+  });
 }
 
 // ── main component ────────────────────────────────────────────────────────────
@@ -102,6 +161,9 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
   const editorRef = useRef<BlogEditorHandle>(null);
 
   // ── initialise form from article ──────────────────────────────────────────
+  // Once per article: an autosave answer or a featured image change must
+  // never overwrite what is being typed. A restore sets the fields itself.
+  const loadedArticleId = article?.id ?? null;
   useEffect(() => {
     if (!article) return;
     setTitle(article.title ?? "");
@@ -113,7 +175,8 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
     setCategory(article.category ?? "");
     setAuthor(article.author ?? "");
     setFeaturedImageAlt(article.featured_image_alt ?? "");
-  }, [article]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadedArticleId]);
 
   // ── featured image ─────────────────────────────────────────────────────────
   const [isUploadingFeatured, setIsUploadingFeatured] = useState(false);
@@ -145,79 +208,111 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
 
   // ── slug-change dialog ─────────────────────────────────────────────────────
   const [showSlugDialog, setShowSlugDialog] = useState(false);
-  const [pendingPatch, setPendingPatch] = useState<Record<string, unknown> | null>(null);
-  const saveBtnRef = useRef<HTMLButtonElement>(null);
+  const slugInputRef = useRef<HTMLInputElement>(null);
 
-  // ── save mutation ──────────────────────────────────────────────────────────
-  const saveMutation = useMutation({
-    mutationFn: (data: Record<string, unknown>) =>
-      articlesApi.patch(articleId, data as Parameters<typeof articlesApi.patch>[1]),
+  // ── autosave (s22) ─────────────────────────────────────────────────────────
+  // Every field but the slug saves 800 ms after typing stops, and on blur.
+  const [tracker] = useState(() => new SaveTracker());
+  useLeavePrompt(tracker);
+  const [htmlRevision, setHtmlRevision] = useState(0);
+  const [savedHtmlRevision, setSavedHtmlRevision] = useState(0);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // An emptied body is not saved: the article asks for text instead.
+  const [bodyEmpty, setBodyEmpty] = useState(false);
+
+  const changes = article
+    ? articleChanges(
+        { title, excerpt, metaDescription, tagsInput, category, author, featuredImageAlt },
+        article,
+      )
+    : {};
+  const htmlDirty = htmlRevision !== savedHtmlRevision;
+  const htmlToSave = htmlDirty && !bodyEmpty;
+
+  /** Stores the saved article and refreshes what lists it. */
+  const takeSaved = (updated: Article) => {
+    qc.setQueryData(["article", articleId], updated);
+    try {
+      qc.invalidateQueries({ queryKey: ["article-revisions", articleId] });
+      qc.invalidateQueries({ queryKey: ["articles"] });
+    } catch {
+      // invalidate errors are non-fatal
+    }
+  };
+
+  async function saveArticle(): Promise<boolean> {
+    if (!article) return true;
+    const sentRevision = htmlRevision;
+    const patch: Record<string, unknown> = { ...changes };
+    if (htmlToSave) {
+      const html = editorRef.current?.getCurrentHtml() ?? "";
+      // DOMPurify sanitization before sending (mirrors BlogEditor's autosave)
+      let sanitizedHtml = html;
+      if (html) {
+        try {
+          const { default: DOMPurify } = await import("dompurify");
+          sanitizedHtml = DOMPurify.sanitize(html, _DOMPURIFY_CONFIG);
+        } catch {
+          // DOMPurify not available on server; server will re-sanitize anyway
+          sanitizedHtml = html;
+        }
+      }
+      if (sanitizedHtml) patch.html = sanitizedHtml;
+    }
+    const sentHtml = "html" in patch;
+    if (Object.keys(patch).length === 0) return true;
+    try {
+      const updated = await articlesApi.patch(articleId, patch as Parameters<typeof articlesApi.patch>[1]);
+      takeSaved(updated);
+      if (sentHtml) setSavedHtmlRevision(sentRevision);
+      setImageJustReplaced(false);
+      // A cleared field the article still holds was not saved.
+      if (unclearedFields(patch, updated).length > 0) {
+        setSaveError("A cleared field was not saved. Try again.");
+        return false;
+      }
+      setSaveError(null);
+      return true;
+    } catch (err) {
+      setSaveError(err instanceof APIError ? err.message : "This article was not saved. Check your connection.");
+      return false;
+    }
+  }
+
+  useAutosave({
+    id: "article",
+    tracker,
+    enabled: !!article,
+    dirty: Object.keys(changes).length > 0 || htmlToSave,
+    version: `${JSON.stringify(changes)}|${htmlRevision}`,
+    save: saveArticle,
+  });
+
+  // ── slug: asks first, then saves ───────────────────────────────────────────
+  const slugMutation = useMutation({
+    mutationFn: (nextSlug: string) => articlesApi.patch(articleId, { slug: nextSlug }),
     onSuccess: (updated) => {
-      qc.setQueryData(["article", articleId], updated);
+      takeSaved(updated);
       loadedSlug.current = updated.slug;
       setSlug(updated.slug);
-      setImageJustReplaced(false);
-      addToast("Article updated.", "success");
-      try {
-        qc.invalidateQueries({ queryKey: ["article-revisions", articleId] });
-      } catch {
-        // invalidate errors are non-fatal
-      }
-      try {
-        qc.invalidateQueries({ queryKey: ["articles"] });
-      } catch {
-        // invalidate errors are non-fatal
-      }
+      addToast("Slug changed.", "success");
     },
     onError: (err) => {
-      addToast(err instanceof APIError ? err.message : "Failed to save article.", "error");
+      addToast(err instanceof APIError ? err.message : "The slug was not changed.", "error");
     },
   });
 
-  // ── build patch and handle slug-change gate ────────────────────────────────
-  const handleSave = useCallback(async () => {
-    if (!article) return;
-
-    const html = editorRef.current?.getCurrentHtml() ?? "";
-    // DOMPurify sanitization before sending (mirrors BlogEditor's approve flow)
-    let sanitizedHtml = html;
-    if (html) {
-      try {
-        const { default: DOMPurify } = await import("dompurify");
-        sanitizedHtml = DOMPurify.sanitize(html, _DOMPURIFY_CONFIG);
-      } catch {
-        // DOMPurify not available on server; server will re-sanitize anyway
-        sanitizedHtml = html;
-      }
-    }
-
-    const tags = tagsInput
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-
-    const patch: Record<string, unknown> = {
-      title: title.trim() || undefined,
-      html: sanitizedHtml || undefined,
-      excerpt: excerpt.trim() || undefined,
-      meta_description: metaDescription.trim() || undefined,
-      tags: tags.length > 0 ? tags : undefined,
-      category: category.trim() || undefined,
-      author: author.trim() || undefined,
-      slug: slug.trim() || undefined,
-      featured_image_alt: featuredImageAlt.trim() || undefined,
-    };
-
-    // If slug changed, show confirmation dialog
-    if (slug.trim() && slug.trim() !== loadedSlug.current) {
-      setPendingPatch(patch);
-      setShowSlugDialog(true);
+  /** Leaving the slug field with a new slug asks before it is saved. */
+  const slugSaving = slugMutation.isPending;
+  const handleSlugBlur = () => {
+    if (slugSaving) return;
+    const next = slug.trim();
+    if (!next || next === loadedSlug.current) {
+      if (!next) setSlug(loadedSlug.current);
       return;
     }
-
-    setImageJustReplaced(false);
-    saveMutation.mutate(patch);
-  }, [article, title, slug, excerpt, metaDescription, tagsInput, category, author, featuredImageAlt, saveMutation]);
+    setShowSlugDialog(true);
+  };
 
   // ── visibility toggle ──────────────────────────────────────────────────────
   const toggleMutation = useMutation({
@@ -287,6 +382,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
       setTagsInput(Array.isArray(updated.tags) ? updated.tags.join(", ") : "");
       setCategory(updated.category ?? "");
       setAuthor(updated.author ?? "");
+      setFeaturedImageAlt(updated.featured_image_alt ?? "");
       try {
         qc.invalidateQueries({ queryKey: ["article-revisions", articleId] });
       } catch {
@@ -313,7 +409,6 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
   // ── derived state ──────────────────────────────────────────────────────────
   const currentStatus = qc.getQueryData<Article>(["article", articleId])?.status ?? article?.status;
   const isVisible = currentStatus === "published";
-  const isSaving = saveMutation.isPending;
   // The H1 and the tab name show the saved title, not the one being typed.
   const savedTitle = article?.title?.trim() || "Untitled article";
 
@@ -359,10 +454,16 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
 
   return (
     <div>
-      <PageHeader title={savedTitle} back={BACK_TO_BLOG} />
+      <PageHeader title={savedTitle} back={BACK_TO_BLOG} status={<SaveStatus tracker={tracker} />} />
 
-      {/* Two-column layout */}
-      <div className="flex flex-col lg:flex-row gap-8">
+      {saveError ? (
+        <InlineAlert tone="danger" live={false} className="mb-6">
+          {saveError}
+        </InlineAlert>
+      ) : null}
+
+      {/* Two-column layout. Leaving a field saves it at once (kit 4.13). */}
+      <div className="flex flex-col lg:flex-row gap-8" onBlur={() => void tracker.flushAll()}>
         {/* Main column */}
         <div className="flex-1 min-w-0">
           {/* Title input */}
@@ -385,29 +486,13 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
               campaignId=""
               clientId={article.client_id}
               readOnly={false}
-              hideSaveButton={true}
+              onContentChange={(empty) => {
+                setBodyEmpty(empty);
+                setHtmlRevision((r) => r + 1);
+              }}
             />
           </div>
-
-          {/* Save button */}
-          <div className="mt-4 flex items-center gap-3">
-            <button
-              ref={saveBtnRef}
-              type="button"
-              onClick={handleSave}
-              disabled={isSaving}
-              className={cn(
-                "inline-flex items-center gap-2 px-5 py-2.5 bg-[#111111] text-white text-sm font-medium border border-transparent",
-                "shadow-[4px_4px_0px_0px_var(--ink,#111111)]",
-                "active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all duration-150",
-                "focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2",
-                "disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none",
-              )}
-            >
-              {isSaving && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-              {isSaving ? "Saving..." : "Save changes"}
-            </button>
-          </div>
+          {htmlDirty && bodyEmpty ? <FieldError id="article-body-empty">Add article text to save it.</FieldError> : null}
         </div>
 
         {/* Right rail */}
@@ -497,10 +582,12 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 Slug
               </label>
               <input
+                ref={slugInputRef}
                 id="article-slug"
                 type="text"
                 value={slug}
                 onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                onBlur={handleSlugBlur}
                 placeholder="article-slug"
                 className="w-full font-mono text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
               />
@@ -771,17 +858,16 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
       {/* Slug change confirmation dialog */}
       <ConfirmModal
         isOpen={showSlugDialog}
-        onClose={() => { setShowSlugDialog(false); setPendingPatch(null); }}
+        onClose={() => { setShowSlugDialog(false); setSlug(loadedSlug.current); }}
         onConfirm={() => {
           setShowSlugDialog(false);
-          if (pendingPatch) saveMutation.mutate(pendingPatch);
-          setPendingPatch(null);
+          slugMutation.mutate(slug.trim());
         }}
         title="Change the article slug?"
         description={`Existing links to "/${loadedSlug.current}" will break. Customer sites fetching by the old slug will receive a 404. Are you sure you want to change it?`}
         confirmLabel="Change slug"
         confirmVariant="danger"
-        triggerRef={saveBtnRef}
+        triggerRef={slugInputRef}
       />
 
       {/* Revision preview modal */}

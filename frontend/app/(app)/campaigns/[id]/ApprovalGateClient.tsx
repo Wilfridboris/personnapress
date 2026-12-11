@@ -1,11 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { postFormatsKey, useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
-import { campaignMediaKey } from "@/hooks/useCampaignMedia";
+import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
 import { BlogHtmlRenderer } from "@/components/ui/BlogHtmlRenderer";
 import { MediaTray } from "@/components/campaigns/MediaTray";
@@ -15,11 +14,13 @@ import { platformForSection } from "@/lib/destinationCard";
 import { VoiceFidelityBadge } from "@/components/campaigns/VoiceFidelityBadge";
 import { useRouter } from "next/navigation";
 import { ApprovalPanel } from "./approval-panel";
-import { RetryPanel } from "@/components/publishing/RetryPanel";
-import { isPublishJobOpen } from "@/lib/publishJob";
-import { postSectionId } from "@/lib/publishReadiness";
+import { platformName, postSectionId } from "@/lib/publishReadiness";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { SaveStatus } from "@/components/ui/SaveStatus";
+import { SaveTracker, SaveTrackerProvider } from "@/lib/saveTracker";
 import { Button } from "@/components/ui/Button";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { SchedulePicker, getLocalDateTimeString } from "@/components/campaigns/SchedulePicker";
 import { PageHeader } from "@/components/ui/PageHeader";
 import type { PageHeaderBack } from "@/components/ui/PageHeader";
 import { Tabs, tabId } from "@/components/ui/Tabs";
@@ -27,14 +28,13 @@ import type { TabItem } from "@/components/ui/Tabs";
 import { asUtcDate } from "@/lib/utcDate";
 import { SkeletonGroup, SkeletonText } from "@/components/ui/Skeleton";
 import { PullRequestLink } from "@/components/campaigns/PullRequestLink";
-import { campaignDisplayStatus } from "@/lib/status";
+import { campaignDisplayStatus, formatScheduledDetail } from "@/lib/status";
 import { BookOpen, ArrowRight, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClientStore } from "@/lib/stores/useClientStore";
-import { publishingApi } from "@/lib/api";
+import { useUIStore } from "@/lib/stores/useUIStore";
+import { APIError, campaignsApi, publishingApi } from "@/lib/api";
 import type { Campaign, CampaignStatus } from "@/lib/types";
-import type { BlogEditorHandle } from "@/components/campaigns/BlogEditor";
-import type { SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
 import { campaignPageTitle } from "@/lib/campaignTitle";
 
 interface ApprovalGateClientProps {
@@ -47,17 +47,11 @@ interface ApprovalGateClientProps {
   jobIsActive?: boolean;
 }
 
-function parseErrorDetails(raw: string | null | undefined): Record<string, string> | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as Record<string, string>;
-  } catch {
-    return null;
-  }
-}
+/** Keys of a publish job result that are not platforms. */
+const NON_PLATFORM_RESULT_KEYS = new Set(["general", "error"]);
 
-/** True when error_details parses to a non-empty plain object (per-platform results). */
-function hasErrorDetails(raw: string | null | undefined): boolean {
+/** True when error_details parses to a plain object with at least one platform result. */
+function hasPlatformResults(raw: string | null | undefined): boolean {
   const parsed: unknown = (() => {
     try {
       return raw ? JSON.parse(raw) : null;
@@ -66,7 +60,10 @@ function hasErrorDetails(raw: string | null | undefined): boolean {
     }
   })();
   return (
-    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && Object.keys(parsed).length > 0
+    typeof parsed === "object" &&
+    parsed !== null &&
+    !Array.isArray(parsed) &&
+    Object.keys(parsed).some((key) => !NON_PLATFORM_RESULT_KEYS.has(key))
   );
 }
 
@@ -127,6 +124,27 @@ function sectionKeyOf(platform: string): SocialSectionKey | null {
   return Object.hasOwn(SECTION_LABELS, key) ? (key as SocialSectionKey) : null;
 }
 
+/**
+ * Statuses whose posts and article can change (s24): Needs review, Approved,
+ * Scheduled, Failed and Partly published. An edit to an Approved Campaign
+ * sends it back to Needs review; there is no Edit toggle.
+ */
+const POST_EDITABLE_STATUSES: ReadonlySet<CampaignStatus> = new Set<CampaignStatus>([
+  "pending_approval",
+  "approved",
+  "failed",
+  "partially_published",
+]);
+
+/** Server statuses the page adopts when a refresh brings a new one. */
+const ADOPTED_SERVER_STATUSES: ReadonlySet<CampaignStatus> = new Set<CampaignStatus>([
+  "pending_approval",
+  "approved",
+  "failed",
+  "published",
+  "partially_published",
+]);
+
 /** Statuses whose media the server lets change (backend `_EDITABLE_STATUSES`). */
 const MEDIA_EDITABLE_STATUSES: ReadonlySet<CampaignStatus> = new Set<CampaignStatus>([
   "pending_approval",
@@ -136,6 +154,7 @@ const MEDIA_EDITABLE_STATUSES: ReadonlySet<CampaignStatus> = new Set<CampaignSta
 ]);
 
 const TABS_ID = "campaign";
+const CHANGE_TIME_ID = "campaign-change-time";
 const MOBILE_TABS_ID = "campaign-mobile";
 const ARTICLE_PANE_ID = "campaign-pane-article";
 const POSTS_PANE_ID = "campaign-pane-posts";
@@ -150,8 +169,9 @@ export function ApprovalGateClient({
 }: ApprovalGateClientProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const blogEditorRef = useRef<BlogEditorHandle>(null);
-  const socialEditorsRef = useRef<SocialPostEditorsHandle>(null);
+  // One autosave tracker for the page (kit 4.13): the header status, the
+  // leave prompt and Approve all read it.
+  const [saveTracker] = useState(() => new SaveTracker());
 
   const storeClient = useClientStore((s) => s.clients.find((c) => c.id === campaign.client_id));
   const isLowConfidence = storeClient?.brand_voice_profile?.low_confidence === true;
@@ -170,19 +190,115 @@ export function ApprovalGateClient({
   };
 
   const [displayStatus, setDisplayStatus] = useState<CampaignStatus>(campaign.status);
-  const [isEditing, setIsEditing] = useState(false);
+  // What the edit that sent an Approved Campaign back to review changed
+  // ("the LinkedIn post", "the article"), for the alert at the top (s24).
+  const [reReviewSubject, setReReviewSubject] = useState<string | null>(null);
+  const addToast = useUIStore((s) => s.addToast);
 
-  // Sync to server ground truth for terminal states so router.refresh() propagates
-  // without requiring a full page reload (e.g. failed publish, successful retry).
-  useEffect(() => {
-    if (
-      campaign.status === "failed" ||
-      campaign.status === "published" ||
-      campaign.status === "partially_published"
-    ) {
-      setDisplayStatus(campaign.status);
+  // A new server status (router.refresh after a publish, a retry, or an edit
+  // that sent the Campaign back to review) replaces the shown one at once.
+  const [seenServerStatus, setSeenServerStatus] = useState<CampaignStatus>(campaign.status);
+  if (seenServerStatus !== campaign.status) {
+    setSeenServerStatus(campaign.status);
+    if (ADOPTED_SERVER_STATUSES.has(campaign.status)) setDisplayStatus(campaign.status);
+  }
+
+  // An edit to an Approved Campaign sends it back to Needs review (s24): the
+  // save answer carries the new status, and the page follows it at once (the
+  // badge, the alert and the bar) and says what changed. The schedule stays,
+  // held until the next approval.
+  const followSavedStatus = useCallback(
+    (subject: string, status: CampaignStatus | null | undefined) => {
+      if (!status || status === displayStatus) return;
+      if (status !== "pending_approval") return;
+      if (displayStatus === "approved") setReReviewSubject(subject);
+      setDisplayStatus(status);
+      void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      router.refresh();
+    },
+    [displayStatus, queryClient, router],
+  );
+
+  // Every server-side status flip goes through here: text, format, Add and
+  // Remove, media, a new Document, and tray edits. An answer without a status
+  // (a 204 delete, the featured image PATCH) makes the page read the Campaign,
+  // only while it is Approved, the one status an edit can change.
+  const followStatus = useCallback(
+    (subject: string, status: CampaignStatus | null | undefined) => {
+      if (status) {
+        followSavedStatus(subject, status);
+        return;
+      }
+      if (displayStatus !== "approved") return;
+      campaignsApi
+        .get(campaign.id)
+        .then((fresh) => followSavedStatus(subject, fresh.status))
+        .catch(() => undefined);
+    },
+    [displayStatus, campaign.id, followSavedStatus],
+  );
+
+  // The schedule in the header (s24): "Change time" and "Unschedule". After
+  // Unschedule the page drops the time at once; new server data resets it.
+  const [scheduleCleared, setScheduleCleared] = useState(false);
+  const [seenScheduledAt, setSeenScheduledAt] = useState(campaign.scheduled_at);
+  if (seenScheduledAt !== campaign.scheduled_at) {
+    setSeenScheduledAt(campaign.scheduled_at);
+    setScheduleCleared(false);
+  }
+  const scheduledAt = scheduleCleared ? null : (campaign.scheduled_at ?? null);
+  const [showChangeTime, setShowChangeTime] = useState(false);
+  const [changeTimeAt, setChangeTimeAt] = useState("");
+  const [isChangingTime, setIsChangingTime] = useState(false);
+  const [isUnscheduling, setIsUnscheduling] = useState(false);
+
+  const refreshCampaignViews = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["campaign", campaign.id] });
+    void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+    router.refresh();
+  }, [queryClient, campaign.id, router]);
+
+  async function handleUnschedule() {
+    setIsUnscheduling(true);
+    try {
+      const result = await campaignsApi.cancelSchedule(campaign.id);
+      setScheduleCleared(true);
+      setShowChangeTime(false);
+      // The server answers with the Campaign's real status (a held Campaign
+      // stays in Needs review).
+      const status = result?.status as CampaignStatus | undefined;
+      if (status && POST_EDITABLE_STATUSES.has(status)) setDisplayStatus(status);
+      refreshCampaignViews();
+    } catch (err) {
+      addToast(err instanceof APIError ? err.message : "The schedule could not be removed. Try again.", "error");
+    } finally {
+      setIsUnscheduling(false);
     }
-  }, [campaign.status]);
+  }
+
+  async function handleChangeTime() {
+    setIsChangingTime(true);
+    try {
+      // No platform list: the backend keeps the one stored with the schedule.
+      await campaignsApi.reschedule(campaign.id, new Date(changeTimeAt).toISOString());
+      setShowChangeTime(false);
+      refreshCampaignViews();
+    } catch (err) {
+      addToast(err instanceof APIError ? err.message : "The time could not be changed. Try again.", "error");
+    } finally {
+      setIsChangingTime(false);
+    }
+  }
+
+  // The bar's height, so a field scrolled into view is never under it.
+  useEffect(() => {
+    const root = document.documentElement;
+    const previous = root.style.scrollPaddingBottom;
+    root.style.scrollPaddingBottom = "var(--toast-bottom, 0px)";
+    return () => {
+      root.style.scrollPaddingBottom = previous;
+    };
+  }, []);
 
   // The detail response carries no generation status; an active job means
   // Writing, unless the Campaign already failed (a job id left in the URL).
@@ -190,32 +306,66 @@ export function ApprovalGateClient({
   const badgeStatus = campaignDisplayStatus({
     ...campaign,
     status: displayStatus,
+    scheduled_at: scheduledAt,
+    publish_job: scheduleCleared && campaign.publish_job?.status === "scheduled" ? null : campaign.publish_job,
     generation_job_status: jobIsActive && !generationFailed ? "in_progress" : campaign.generation_job_status,
   });
   // The scheduled time is formatted in the browser's timezone: render it only
   // after hydration so the server and first client render match.
   const hydrated = useSyncExternalStore(noopSubscribe, () => true, () => false);
   const badgeDetail = hydrated ? badgeStatus.detail : undefined;
-  // The badge never carries the reason; the line under the title does.
+
+  // Header schedule actions (s24): a Scheduled Campaign changes its time or
+  // unschedules; a held one (sent back to review with its time kept) only
+  // unschedules.
+  const isHeld = displayStatus === "pending_approval" && badgeStatus.key === "needs_review" && !!scheduledAt;
+  const canChangeTime = badgeStatus.key === "scheduled" && !!scheduledAt;
+  const canUnschedule = badgeStatus.key === "scheduled" || isHeld;
+
+  // The re-review alert (s24, D5): what changed when this page made the edit,
+  // or a held Campaign after a reload. The time is local, so it waits for
+  // hydration.
+  const heldDetail = hydrated ? formatScheduledDetail(scheduledAt) : undefined;
+  const stillScheduled = heldDetail
+    ? ` It stays scheduled for ${heldDetail}, but will not go out until you approve it.`
+    : "";
+  const reReviewText =
+    displayStatus !== "pending_approval" || badgeStatus.key !== "needs_review"
+      ? null
+      : reReviewSubject
+        ? `You changed ${reReviewSubject}, so this Campaign needs review again.${stillScheduled}`
+        : isHeld && campaign.status === "pending_approval"
+          ? `This Campaign changed after approval, so it needs review again.${stillScheduled}`
+          : null;
+  // The badge never carries the reason; the line under the title does, with
+  // the publish job's own reason when it has one.
+  const jobReason = campaign.publish_failure_reason?.trim();
   const failureReason =
     badgeStatus.key !== "failed" || campaign.status !== "failed"
       ? null
       : !campaign.publish_job
         ? "Writing failed. Delete this Campaign and start a new one from your notes."
-        : hasErrorDetails(campaign.publish_job.error_details)
-          ? "Publishing failed. See what went wrong and retry below."
-          : "Publishing failed.";
-  const isPending = displayStatus === "pending_approval" && campaign.status === "pending_approval";
-  const isEditableApproved = displayStatus === "approved" && campaign.status !== "published";
+        : `${
+            hasPlatformResults(campaign.publish_job.error_details)
+              ? "Publishing failed. Each post below says what went wrong, with its Retry."
+              : "Publishing failed."
+          }${jobReason ? ` ${jobReason}` : ""}`;
   const rawBlogHtml = campaign.blog_html ?? null;
   const isRoadmapSocialPost = !!campaign.roadmap_id && campaign.blog_html === null;
   const isSocialOnly = campaign.campaign_type === "social_only";
   const hideBlogSection = isRoadmapSocialPost || isSocialOnly;
-  const socialReadOnly = !isPending && !isEditing;
-  // The tray changes media only where the server accepts media writes and the
-  // posts can change now; Generate and Make featured have no server status
-  // check, so a scheduled or publishing Campaign stays read-only here too.
-  const publishLocked = badgeStatus.key === "publishing" || badgeStatus.key === "scheduled";
+  // Posts and the article change in every status but Rejected and Published,
+  // and never while publishing or after writing failed (nothing to edit).
+  const writingFailed = campaign.status === "failed" && !campaign.publish_job;
+  const socialReadOnly =
+    !POST_EDITABLE_STATUSES.has(displayStatus) ||
+    !POST_EDITABLE_STATUSES.has(campaign.status) ||
+    writingFailed ||
+    badgeStatus.key === "publishing";
+  // The tray changes media wherever the server accepts media writes, Approved
+  // and Scheduled included (an edit there sends the Campaign back to review);
+  // it is read-only only while publishing, and once published or rejected.
+  const publishLocked = badgeStatus.key === "publishing";
   const trayReadOnly =
     !MEDIA_EDITABLE_STATUSES.has(campaign.status) ||
     !MEDIA_EDITABLE_STATUSES.has(displayStatus) ||
@@ -334,22 +484,50 @@ export function ApprovalGateClient({
   const showVoiceMeta = !isSocialOnly && (!!campaign.voice_score || isLowConfidence);
 
   return (
-    <>
+    <SaveTrackerProvider tracker={saveTracker}>
       <PageHeader
         back={back}
         title={campaignPageTitle(campaign)}
         subtitle={sourceLine}
-        status={<StatusBadge domain="campaign" status={badgeStatus.key} detail={badgeDetail} size="md" />}
+        status={
+          <span className="inline-flex flex-wrap items-center gap-3">
+            <StatusBadge domain="campaign" status={badgeStatus.key} detail={badgeDetail} size="md" />
+            <SaveStatus tracker={saveTracker} />
+          </span>
+        }
         className={failureReason ? "mb-3" : undefined}
         actions={
-          (displayStatus === "approved" && campaign.github_pr_url) || isEditableApproved ? (
+          (displayStatus === "approved" && campaign.github_pr_url) || canUnschedule ? (
             <>
               {displayStatus === "approved" && campaign.github_pr_url && (
                 <PullRequestLink href={campaign.github_pr_url} />
               )}
-              {isEditableApproved && (
-                <Button variant="secondary" size="sm" onClick={() => setIsEditing((v) => !v)}>
-                  {isEditing ? "Done editing" : "Edit"}
+              {canChangeTime && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-expanded={showChangeTime}
+                  aria-controls={CHANGE_TIME_ID}
+                  disabled={isUnscheduling}
+                  onClick={() => {
+                    const willOpen = !showChangeTime;
+                    setShowChangeTime(willOpen);
+                    if (willOpen && scheduledAt) setChangeTimeAt(getLocalDateTimeString(asUtcDate(scheduledAt)));
+                  }}
+                >
+                  Change time
+                </Button>
+              )}
+              {canUnschedule && (
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  loading={isUnscheduling}
+                  loadingLabel="Unscheduling"
+                  disabled={isChangingTime}
+                  onClick={() => void handleUnschedule()}
+                >
+                  Unschedule
                 </Button>
               )}
             </>
@@ -374,6 +552,26 @@ export function ApprovalGateClient({
         }
       />
       {failureReason && <p className="mb-8 text-sm text-danger">{failureReason}</p>}
+
+      {canChangeTime && showChangeTime && (
+        <div id={CHANGE_TIME_ID} className="mb-6 border border-border bg-paper">
+          <SchedulePicker
+            value={changeTimeAt}
+            onChange={setChangeTimeAt}
+            onConfirm={() => void handleChangeTime()}
+            onCancel={() => setShowChangeTime(false)}
+            confirmLabel="Change time"
+            loadingLabel="Changing time"
+            isSubmitting={isChangingTime}
+          />
+        </div>
+      )}
+
+      {reReviewText && (
+        <InlineAlert tone="act" live={reReviewSubject !== null} className="mb-6">
+          {reReviewText}
+        </InlineAlert>
+      )}
 
       {notes}
 
@@ -408,6 +606,7 @@ export function ApprovalGateClient({
             includedPlatforms={includedPlatforms}
             isGenerating={jobIsActive}
             jobErrorDetails={jobErrorDetails ?? null}
+            onCampaignChanged={(status) => followStatus("the media", status)}
           />
         </div>
       )}
@@ -462,14 +661,14 @@ export function ApprovalGateClient({
                 </h2>
               </div>
               {rawBlogHtml ? (
-                ((isPending || isEditing) && !campaign.article_id) ? (
+                (!socialReadOnly && !campaign.article_id) ? (
                   <div className="max-md:max-h-[60dvh] max-md:overflow-y-auto">
                     <BlogEditor
-                      ref={blogEditorRef}
                       initialHtml={rawBlogHtml}
                       campaignId={campaign.id}
                       clientId={campaign.client_id}
                       readOnly={false}
+                      onSaved={(saved) => followStatus("the article", saved.status)}
                     />
                   </div>
                 ) : (
@@ -501,7 +700,6 @@ export function ApprovalGateClient({
         >
           <div className="p-6">
             <SocialPostEditors
-              ref={socialEditorsRef}
               campaignId={campaign.id}
               initialXPost={campaign.x_post ?? null}
               initialLinkedInPost={campaign.linkedin_post ?? null}
@@ -511,53 +709,28 @@ export function ApprovalGateClient({
               readOnly={socialReadOnly}
               showXSection={showXSection}
               showLinkedInSection={showLinkedInSection}
-              metaContext={(isPending || isEditing || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)) ? metaContext : undefined}
+              metaContext={(!socialReadOnly || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)) ? metaContext : undefined}
               hasFeaturedImage={!!featured.url}
               clientId={campaign.client_id}
               campaignStatus={badgeStatus}
               onEditableSectionsChange={setEditablePostSections}
               onVisibleSectionsChange={setReportedSections}
+              onPostSaved={(platform, status) => followStatus(`the ${platformName(platform)} post`, status)}
+              publishJob={campaign.publish_job ?? null}
+              onRetrySettled={refreshCampaignViews}
             />
           </div>
         </div>
       </div>
 
-      {(displayStatus === "failed" || displayStatus === "partially_published") && campaign.publish_job && (
-        <RetryPanel
-          campaign={campaign}
-          jobId={campaign.publish_job.id}
-          publishRunning={isPublishJobOpen(campaign.publish_job)}
-          jobErrorDetails={parseErrorDetails(campaign.publish_job.error_details)}
-          attemptCount={campaign.publish_job.attempt_count}
-          excludedPlatforms={
-            postFormatsData
-              ? postFormatsData.posts.filter((p) => p.included === false).map((p) => p.platform)
-              : (campaign.excluded_platforms ?? [])
-          }
-          onRetryActive={() => {
-            // Story 29.11 (29.3 deferral): refresh the leg states as the retry
-            // starts and while it runs, so the video status line shows at once.
-            void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
-          }}
-          onRetrySuccess={() => {
-            // FN-7: a settled retry also refreshes the readiness verdict and media pool.
-            void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
-            void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaign.id) });
-            router.refresh();
-          }}
-        />
-      )}
-
       <ApprovalPanel
         campaign={{ ...campaign, status: displayStatus }}
-        blogEditorRef={blogEditorRef}
-        socialEditorsRef={socialEditorsRef}
         onOptimisticStatus={setDisplayStatus}
         jobIsActive={jobIsActive}
         editablePostSections={editablePostSections}
         onGoToPost={goToPost}
       />
-    </>
+    </SaveTrackerProvider>
   );
 }
 

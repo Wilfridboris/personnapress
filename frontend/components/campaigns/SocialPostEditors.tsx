@@ -1,24 +1,32 @@
 "use client";
 
-import { useState, useEffect, useRef, forwardRef, useImperativeHandle, useCallback } from "react";
+import { Fragment, useState, useEffect, useRef, forwardRef, useImperativeHandle, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
-import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { DestinationCard } from "@/components/campaigns/DestinationCard";
 import { DestinationCardBody } from "@/components/campaigns/DestinationCardBody";
+import { PostMediaSavedContext } from "@/components/campaigns/DestinationCardMedia";
+import { PostFailureAlert } from "@/components/campaigns/PostFailureAlert";
+import { PublishedLine, ReadyLine } from "@/components/campaigns/ReadyLine";
 import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
 import {
+  postFormatsKey,
   useCampaignPostFormats,
   useSetCampaignPostFormat,
   useSetPostInclusion,
 } from "@/hooks/useCampaignPostFormats";
+import { useAutosave } from "@/hooks/useAutosave";
+import { usePostMediaLookup } from "@/hooks/usePostMediaLookup";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { usePostFormatDrafts } from "@/hooks/usePostFormatDrafts";
+import { OUTCOME_UNKNOWN, usePublishRetry } from "@/hooks/usePublishRetry";
+import { campaignMediaKey } from "@/hooks/useCampaignMedia";
+import { isPublishJobOpen } from "@/lib/publishJob";
 import {
   DESTINATION_NAMES,
   DESTINATION_PLATFORMS,
@@ -29,9 +37,11 @@ import {
   type DestinationPlatform,
   type SocialSectionKey,
 } from "@/lib/destinationCard";
-import { postDisplayStatus, type DisplayStatus } from "@/lib/status";
+import { readyLine } from "@/lib/readyLine";
+import { useSaveTracker, type SaveTracker } from "@/lib/saveTracker";
+import { formatScheduledDetail, postDisplayStatus, type DisplayStatus } from "@/lib/status";
 import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
-import type { CampaignPostFormatState, PostFormat } from "@/lib/types";
+import type { CampaignPostFormatState, CampaignStatus, PostFormat, PublishJobInfo } from "@/lib/types";
 
 interface MetaContext {
   threads?: boolean;
@@ -63,26 +73,34 @@ interface SocialPostEditorsProps {
    * `data-social-section` key. Read-only sections count too.
    */
   onVisibleSectionsChange?: (sections: SocialSectionKey[]) => void;
+  /**
+   * Told after any change to a post the server saved (s22, s24): its text,
+   * format, format text, media, Add or Remove, or a new Document. It carries
+   * the Campaign status the server returned; null when the answer had none,
+   * so the page reads the Campaign again. An edit to an Approved Campaign
+   * returns it to review.
+   */
+  onPostSaved?: (platform: string, campaignStatus: CampaignStatus | null) => void;
+  /**
+   * The Campaign's last publish job (s23): a failed post's card offers its
+   * retry with the attempt count, and a post sent with no answer offers
+   * "Post again anyway".
+   */
+  publishJob?: PublishJobInfo | null;
+  /** A retry from a card ended: the page reloads its data. */
+  onRetrySettled?: () => void;
 }
 
 export { SOCIAL_SECTION_KEYS, type SocialSectionKey } from "@/lib/destinationCard";
 
 export interface SocialPostEditorsHandle {
-  /** True when any post text, format text, Thread or Poll edit is not saved. */
+  /** True when any post text, format text, Thread or Poll edit is not saved yet. */
   isDirty: boolean;
-  getCurrentValues: () => {
-    x_post: string;
-    linkedin_post: string;
-    instagram_caption: string;
-    facebook_post: string;
-    threads_post: string;
-  };
   /**
-   * Saves the unsaved format captions, alt text, Thread and Poll edits (not
-   * the Campaign texts, which `getCurrentValues` gives the caller). True when
-   * everything saved or nothing was waiting; false leaves the errors at the fields.
+   * Saves every waiting edit now (autosave would in 800 ms). True when all
+   * saved or nothing was waiting; false leaves the errors at the fields.
    */
-  saveFormatEdits: () => Promise<boolean>;
+  flush: () => Promise<boolean>;
 }
 
 type FeedField = "x_post" | "linkedin_post" | "instagram_caption" | "facebook_post" | "threads_post";
@@ -95,6 +113,22 @@ const FEED_FIELDS: Record<DestinationPlatform, { field: FeedField; id: string }>
   facebook_page: { field: "facebook_post", id: "facebook-post" },
   threads: { field: "threads_post", id: "threads-post" },
 };
+
+/** Each platform's string result on the last publish job; anything unreadable is empty. */
+function parseJobResults(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
 
 const hasContent = (state: CampaignPostFormatState | undefined) =>
   !!state?.content && Object.keys(state.content).length > 0;
@@ -118,6 +152,9 @@ export const SocialPostEditors = forwardRef<
   campaignStatus,
   onEditableSectionsChange,
   onVisibleSectionsChange,
+  onPostSaved,
+  publishJob,
+  onRetrySettled,
 }, ref) => {
   const startTexts = (): Record<FeedField, string> => ({
     x_post: initialXPost ?? "",
@@ -130,10 +167,12 @@ export const SocialPostEditors = forwardRef<
   // The last values saved (or loaded) per field: a field is unsaved while its
   // text differs, so a change on one platform never hides another's edit.
   const [savedTexts, setSavedTexts] = useState<Record<FeedField, string>>(startTexts);
-  const [isSaving, setIsSaving] = useState(false);
+  // A refused feed text save, shown at its field until the next save.
+  const [feedErrors, setFeedErrors] = useState<Partial<Record<FeedField, string>>>({});
   const setText = (field: FeedField, value: string) => setTexts((prev) => ({ ...prev, [field]: value }));
   const changedFields = (Object.keys(texts) as FeedField[]).filter((field) => texts[field] !== savedTexts[field]);
   const isDirty = changedFields.length > 0;
+  const tracker = useSaveTracker();
 
   // Sync state when props arrive post-generation (null -> value transition only)
   const initials: Record<FeedField, string | null | undefined> = {
@@ -144,19 +183,22 @@ export const SocialPostEditors = forwardRef<
     threads_post: initialThreadsPost,
   };
   const initialsKey = JSON.stringify(initials);
-  useEffect(() => {
-    // A field still empty takes the arriving text as both its text and its saved value.
+  // Adjusted while rendering (not in an effect): a field still empty takes
+  // the arriving text as both its text and its saved value.
+  const [seenInitialsKey, setSeenInitialsKey] = useState(initialsKey);
+  if (seenInitialsKey !== initialsKey) {
+    setSeenInitialsKey(initialsKey);
     const filled = (Object.keys(initials) as FeedField[]).filter((field) => !!initials[field] && texts[field] === "");
-    if (filled.length === 0) return;
-    const take = (prev: Record<FeedField, string>) => {
-      const next = { ...prev };
-      for (const field of filled) next[field] = initials[field] as string;
-      return next;
-    };
-    setTexts(take);
-    setSavedTexts(take);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialsKey]);
+    if (filled.length > 0) {
+      const take = (prev: Record<FeedField, string>) => {
+        const next = { ...prev };
+        for (const field of filled) next[field] = initials[field] as string;
+        return next;
+      };
+      setTexts(take);
+      setSavedTexts(take);
+    }
+  }
 
   const addToast = useUIStore((s) => s.addToast);
   const router = useRouter();
@@ -175,7 +217,25 @@ export const SocialPostEditors = forwardRef<
   // feed text stays editable.
   const formatsReady = postFormatsData !== undefined;
   const setInclusionMutation = useSetPostInclusion(campaignId);
-  const drafts = usePostFormatDrafts(campaignId, formatStates);
+  const drafts = usePostFormatDrafts(campaignId, formatStates, (saved) =>
+    onPostSaved?.(saved.platform, saved.campaign_status ?? null),
+  );
+  const mediaLookup = usePostMediaLookup(campaignId);
+  // A failed post's card retries it (s23, was the Retry panel). The post
+  // states refresh while it runs, and the page once it ends.
+  const publishRetry = usePublishRetry({
+    campaignId,
+    onActive: () => void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+      void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaignId) });
+      onRetrySettled?.();
+    },
+  });
+  const jobResults = parseJobResults(publishJob?.error_details);
+  const publishRunning = isPublishJobOpen(publishJob);
+  // Retry is offered only where the server takes it.
+  const canRetry = campaignStatus?.key === "failed" || campaignStatus?.key === "partly_published";
   const { data: connectionsData } = useQuery({
     queryKey: ["platform-connections", clientId],
     queryFn: () => publishingApi.listConnections(clientId as string),
@@ -201,19 +261,46 @@ export const SocialPostEditors = forwardRef<
   // A format switch that would drop this card's unsaved format edits asks first.
   const [pendingSwitch, setPendingSwitch] = useState<{ platform: DestinationPlatform; format: PostFormat } | null>(null);
 
-  function handleSelectFormat(platform: DestinationPlatform, format: PostFormat) {
-    if (!readOnly && drafts.dirtyPlatforms.includes(platform)) {
+  async function handleSelectFormat(platform: DestinationPlatform, format: PostFormat) {
+    // Waiting edits save first; only edits that could not save are dropped,
+    // and only after asking.
+    const saved = readOnly ? true : await tracker.flushAll();
+    const unsaved =
+      tracker.status(`post-format-${platform}`) !== null || tracker.status(`post-text-${platform}`) !== null;
+    if (!saved && unsaved) {
       setPendingSwitch({ platform, format });
       return;
     }
-    void switchFormat(platform, format);
+    // Everything waiting just saved (or nothing was): no second save.
+    void switchFormat(platform, format, saved ? "saved" : "save");
   }
 
-  async function switchFormat(platform: DestinationPlatform, format: PostFormat) {
+  /**
+   * `edits`: "saved" when the flush before the switch saved everything,
+   * "drop" when the person chose to drop what could not save, "save" otherwise.
+   */
+  async function switchFormat(
+    platform: DestinationPlatform,
+    format: PostFormat,
+    edits: "save" | "saved" | "drop" = "save",
+  ) {
     // A switch into a media format seeds its caption from the saved feed text,
     // so persist this platform's unsaved feed text first (only that text).
     const { field } = FEED_FIELDS[platform];
-    if ((isMediaPostFormat(format) || isSingleVideoPostFormat(format)) && !readOnly && texts[field] !== savedTexts[field]) {
+    if (edits === "drop") {
+      // Asked first: the Post text that could not save goes back to the saved one.
+      setTexts((prev) => ({ ...prev, [field]: savedTexts[field] }));
+      setFeedErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    } else if (
+      edits === "save" &&
+      (isMediaPostFormat(format) || isSingleVideoPostFormat(format)) &&
+      !readOnly &&
+      texts[field] !== savedTexts[field]
+    ) {
       const saved = await saveFeedTexts([field]);
       if (!saved) return;
     }
@@ -221,6 +308,7 @@ export const SocialPostEditors = forwardRef<
       { platform, postFormat: format },
       {
         onSuccess: (data) => {
+          onPostSaved?.(platform, data.campaign_status ?? null);
           setDraftJobs((prev) => {
             const next = { ...prev };
             if (data.job_id) next[platform] = data.job_id;
@@ -241,7 +329,8 @@ export const SocialPostEditors = forwardRef<
       { platform, included },
       {
         // The scheduled platforms line and the publish footer read the Campaign.
-        onSuccess: () => {
+        onSuccess: (data) => {
+          onPostSaved?.(platform, data?.campaign_status ?? null);
           void queryClient.invalidateQueries({ queryKey: ["campaign", campaignId] });
           void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
           router.refresh();
@@ -282,6 +371,16 @@ export const SocialPostEditors = forwardRef<
       }.`
     : undefined;
 
+  /** This post is being sent now: its own video publish, or its retry. */
+  const isPublishingPost = (platform: string, state: CampaignPostFormatState | undefined) =>
+    state?.publish_activity?.in_flight === true || !!publishRetry.retrying[platform];
+  /**
+   * A post that cannot change now: the page is read-only, the post is being
+   * sent, or it is published (s23).
+   */
+  const cardReadOnly = (platform: string, state: CampaignPostFormatState | undefined) =>
+    readOnly || isPublishingPost(platform, state) || state?.locked === true || state?.status === "published";
+
   /** Props shared by every destination card. */
   function cardProps(platform: DestinationPlatform, state: CampaignPostFormatState | undefined) {
     const videoProcessing = (state?.media_refs ?? []).some((id) => pendingVideoIds.has(id));
@@ -289,19 +388,23 @@ export const SocialPostEditors = forwardRef<
       platform,
       formatState: state,
       account: accountLine(connectionsData?.items.find((c) => c.platform === platform)),
-      status: postDisplayStatus({
-        status: state?.status,
-        included: state?.included !== false,
-        videoReady: !videoProcessing,
-        draftWriting: isDrafting(platform, state),
-        campaign: campaignStatus,
-      }),
+      status: publishRetry.retrying[platform]
+        ? { key: "publishing" }
+        : postDisplayStatus({
+            status: state?.status,
+            included: state?.included !== false,
+            videoReady: !videoProcessing,
+            draftWriting: isDrafting(platform, state),
+            campaign: campaignStatus,
+          }),
+      // The card locks its own format and inclusion while the post is sent,
+      // with the reason; its body (below) goes read-only.
       readOnly,
       videoProcessing: videoProcessing || !!videoWaiting[platform],
       formatSaving: setPostFormatMutation.isPending && setPostFormatMutation.variables?.platform === platform,
       inclusionSaving: inclusionPending?.platform === platform,
       inclusionBusyReason,
-      onSelectFormat: (format: PostFormat) => handleSelectFormat(platform, format),
+      onSelectFormat: (format: PostFormat) => void handleSelectFormat(platform, format),
       onSetIncluded: (included: boolean) => handleSetIncluded(platform, included),
     };
   }
@@ -323,22 +426,15 @@ export const SocialPostEditors = forwardRef<
 
   const anyDirty = isDirty || drafts.isDirty;
 
-  // Any unsaved post text or format edit asks before the page is left.
-  useEffect(() => {
-    if (!anyDirty || readOnly) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [anyDirty, readOnly]);
-
+  // The page's save tracker holds every field's autosave; its provider shows
+  // the browser's leave prompt while any of them is unsaved.
   useImperativeHandle(
     ref,
     () => ({
       isDirty: anyDirty,
-      getCurrentValues: () => ({ ...texts }),
-      saveFormatEdits: () => (drafts.isDirty ? drafts.saveAll() : Promise.resolve(true)),
+      flush: () => tracker.flushAll(),
     }),
-    [anyDirty, texts, drafts],
+    [anyDirty, tracker],
   );
 
   // Which cards show. Once the states load, one per connected platform;
@@ -392,34 +488,38 @@ export const SocialPostEditors = forwardRef<
       </p>
     ) : null;
 
-  /** Patches the given feed fields that differ from their saved text; true when saved. */
+  /**
+   * Patches the given feed fields that differ from their saved text (only
+   * the changed columns); true when saved. The ready lines read the new
+   * validation, so the post states refresh.
+   */
   async function saveFeedTexts(fields: FeedField[]): Promise<boolean> {
     const sent = Object.fromEntries(
       fields.filter((field) => texts[field] !== savedTexts[field]).map((field) => [field, texts[field]]),
     ) as Partial<Record<FeedField, string>>;
-    if (Object.keys(sent).length === 0) return true;
+    const sentFields = Object.keys(sent) as FeedField[];
+    if (sentFields.length === 0) return true;
     try {
-      await campaignsApi.patch(campaignId, sent);
+      const campaign = await campaignsApi.patch(campaignId, sent);
       setSavedTexts((prev) => ({ ...prev, ...sent }));
+      setFeedErrors((prev) => {
+        const next = { ...prev };
+        for (const field of sentFields) delete next[field];
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+      for (const platform of DESTINATION_PLATFORMS) {
+        if (sentFields.includes(FEED_FIELDS[platform].field)) onPostSaved?.(platform, campaign?.status ?? null);
+      }
       return true;
     } catch (err) {
-      addToast(err instanceof APIError ? err.message : "Failed to save posts.", "error");
+      const message = err instanceof APIError ? err.message : "This post text was not saved. Try again.";
+      setFeedErrors((prev) => {
+        const next = { ...prev };
+        for (const field of sentFields) next[field] = message;
+        return next;
+      });
       return false;
-    }
-  }
-
-  async function handleSave(): Promise<boolean> {
-    setIsSaving(true);
-    try {
-      if (isDirty && !(await saveFeedTexts(changedFields))) return false;
-      if (drafts.isDirty && !(await drafts.saveAll())) {
-        addToast("Some posts were not saved. Fix the marked fields, then save again.", "error");
-        return false;
-      }
-      addToast("Posts saved.", "success");
-      return true;
-    } finally {
-      setIsSaving(false);
     }
   }
 
@@ -427,19 +527,51 @@ export const SocialPostEditors = forwardRef<
   const previewed = (state: CampaignPostFormatState) =>
     (readOnly || state.locked) && isSingleVideoPostFormat(state.post_format);
 
+  /**
+   * The card's foot: the ready line (s22); "Publishing to Instagram" while it
+   * is sent; "Published Thu 18 Jun, 9:02 AM." with "View live" once it went
+   * out (s23).
+   */
+  function footerFor(platform: DestinationPlatform, state: CampaignPostFormatState | undefined) {
+    if (!state || state.included === false) return undefined;
+    const name = DESTINATION_NAMES[platform];
+    if (state.locked || state.status === "published") {
+      return (
+        <PublishedLine
+          at={formatScheduledDetail(state.published_at)}
+          permalink={state.permalink}
+          platformName={name}
+        />
+      );
+    }
+    if (isPublishingPost(platform, state) || (campaignStatus?.key === "publishing" && readOnly)) {
+      return <ReadyLine line={{ tone: "waiting", text: `Publishing to ${name}` }} />;
+    }
+    return <ReadyLine line={readyLine(state, { media: mediaLookup, hasFeaturedImage })} />;
+  }
+
+  /** A failed post's alert with its Retry, at the top of its card (s23). */
+  function alertFor(platform: DestinationPlatform, state: CampaignPostFormatState | undefined) {
+    if (!state || state.included === false || !state.publish_error) return undefined;
+    if (state.status === "published" || isPublishingPost(platform, state)) return undefined;
+    return (
+      <PostFailureAlert
+        platformName={DESTINATION_NAMES[platform]}
+        message={state.publish_error}
+        attemptCount={publishJob?.attempt_count ?? 0}
+        canRetry={canRetry && !!publishJob}
+        publishRunning={publishRunning}
+        retrying={!!publishRetry.retrying[platform]}
+        outcomeUnknown={jobResults[platform] === OUTCOME_UNKNOWN}
+        onRetry={(postAgainAnyway) => void publishRetry.retry(platform, postAgainAnyway)}
+      />
+    );
+  }
+
   return (
-    <div className="space-y-8">
-      {!readOnly && (
-        <Button
-          variant="secondary"
-          onClick={handleSave}
-          disabled={!anyDirty}
-          loading={isSaving}
-          loadingLabel="Saving"
-        >
-          Save posts
-        </Button>
-      )}
+    // Leaving a field saves what it holds at once (kit 4.13: flush on blur).
+    <PostMediaSavedContext.Provider value={onPostSaved ?? null}>
+    <div className="space-y-8" onBlur={readOnly ? undefined : () => void tracker.flushAll()}>
       {!readOnly && isFormatsError ? (
         <InlineAlert tone="info">
           Post formats did not load. Post text can still be edited. Refresh the page to try again.
@@ -453,33 +585,60 @@ export const SocialPostEditors = forwardRef<
         const state = formatStateFor(platform);
         const { field, id } = FEED_FIELDS[platform];
         return (
-          <DestinationCard key={platform} {...cardProps(platform, state)}>
-            <DestinationCardBody
-              campaignId={campaignId}
+          <Fragment key={platform}>
+            {/* Outside the card, so a card that redraws never restarts its saves. */}
+            <PostAutosave
               platform={platform}
-              platformName={DESTINATION_NAMES[platform]}
-              state={state}
-              readOnly={readOnly}
+              readOnly={cardReadOnly(platform, state)}
+              tracker={tracker}
               feed={{
-                id,
-                value: texts[field],
-                onChange: (value) => setText(field, value),
+                dirty: texts[field] !== savedTexts[field],
+                version: texts[field],
+                save: () => saveFeedTexts([field]),
               }}
-              needsFeaturedImage={platform === "instagram" && !isFormatsLoading && !hasFeaturedImage}
-              draft={drafts.drafts[platform]}
-              errors={drafts.errors[platform]}
-              onDraft={(patch, changedField, removed) => drafts.update(platform, patch, changedField, removed)}
-              onVideoWaitingChange={(waiting) => reportVideoWaiting(platform, waiting)}
-              videoIds={videoIds}
-              jobId={jobFor(platform)}
-              onJobStarted={(jobId) => setDraftJobs((prev) => ({ ...prev, [platform]: jobId }))}
-              onJobSettled={(message) => {
-                clearJob(platform);
-                if (message) addToast(message, "error");
-                invalidatePostFormats();
+              format={{
+                dirty: drafts.dirtyPlatforms.includes(platform),
+                version: drafts.drafts[platform],
+                save: () => drafts.savePlatform(platform),
               }}
             />
-          </DestinationCard>
+            <DestinationCard
+              {...cardProps(platform, state)}
+              footer={footerFor(platform, state)}
+              alert={alertFor(platform, state)}
+            >
+              <DestinationCardBody
+                campaignId={campaignId}
+                platform={platform}
+                platformName={DESTINATION_NAMES[platform]}
+                state={state}
+                readOnly={cardReadOnly(platform, state)}
+                feed={{
+                  id,
+                  value: texts[field],
+                  onChange: (value) => setText(field, value),
+                  error: feedErrors[field],
+                }}
+                needsFeaturedImage={platform === "instagram" && !isFormatsLoading && !hasFeaturedImage}
+                draft={drafts.drafts[platform]}
+                errors={drafts.errors[platform]}
+                onDraft={(patch, changedField, removed) => drafts.update(platform, patch, changedField, removed)}
+                onVideoWaitingChange={(waiting) => reportVideoWaiting(platform, waiting)}
+                videoIds={videoIds}
+                jobId={jobFor(platform)}
+                onJobStarted={(jobId) => {
+                  setDraftJobs((prev) => ({ ...prev, [platform]: jobId }));
+                  // A new Document: its answer is not passed up, so the page reads the status.
+                  onPostSaved?.(platform, null);
+                }}
+                onJobSettled={(message) => {
+                  clearJob(platform);
+                  if (message) addToast(message, "error");
+                  invalidatePostFormats();
+                }}
+              />
+            </DestinationCard>
+          </Fragment>
         );
       })}
 
@@ -491,7 +650,7 @@ export const SocialPostEditors = forwardRef<
         onConfirm={() => {
           const target = pendingSwitch;
           setPendingSwitch(null);
-          if (target) void switchFormat(target.platform, target.format);
+          if (target) void switchFormat(target.platform, target.format, "drop");
         }}
         title={
           pendingSwitch
@@ -502,7 +661,38 @@ export const SocialPostEditors = forwardRef<
         cancelLabel="Keep editing"
       />
     </div>
+    </PostMediaSavedContext.Provider>
   );
 });
 
 SocialPostEditors.displayName = "SocialPostEditors";
+
+interface AutosaveField {
+  dirty: boolean;
+  version: unknown;
+  save: () => Promise<boolean>;
+}
+
+/**
+ * One card's autosave (s22): its Post text (Campaign column) and its format
+ * text (caption, alt text, Thread or Poll), each saved 800 ms after typing
+ * stops through the page's save tracker.
+ */
+function PostAutosave({
+  platform,
+  readOnly,
+  feed,
+  format,
+  tracker,
+}: {
+  platform: string;
+  readOnly: boolean;
+  feed: AutosaveField;
+  format: AutosaveField;
+  /** The editors' tracker, so the card saves through it even without a provider. */
+  tracker: SaveTracker;
+}) {
+  useAutosave({ id: `post-text-${platform}`, enabled: !readOnly, tracker, ...feed });
+  useAutosave({ id: `post-format-${platform}`, enabled: !readOnly, tracker, ...format });
+  return null;
+}

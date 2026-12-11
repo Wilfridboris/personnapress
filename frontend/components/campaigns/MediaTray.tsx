@@ -20,6 +20,7 @@ import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { buildTrayItems, usesOf, type TrayItem } from "@/lib/mediaTray";
 import { MediaTrayItem, type TrayAction } from "@/components/campaigns/MediaTrayItemMenu";
 import { AltTextDialog, RemoveMediaDialog } from "@/components/campaigns/MediaTrayDialogs";
+import type { CampaignStatus } from "@/lib/types";
 
 /** Per-Campaign cap on image generations (backend services/image.py). */
 export const CAMPAIGN_IMAGE_GENERATIONS = 3;
@@ -48,17 +49,22 @@ export interface MediaTrayProps {
   onFeaturedChange: (url: string, alt: string | null) => void;
   imageRegenCount: number;
   /**
-   * The posts cannot change now (published, scheduled, publishing, or not in
-   * edit mode): no add, generate, replace, remove, make featured or drop.
+   * The media cannot change now (publishing, published or rejected): no add, generate, replace, remove, make featured or drop.
    */
   readOnly: boolean;
-  /** Alt text can change; false while publishing or scheduled. Defaults to true. */
+  /** Alt text can change; false while publishing. Defaults to true. */
   altEditable?: boolean;
   /** Publish platforms shown on the page; their feed posts use the featured image. */
   includedPlatforms?: readonly string[];
   /** Writing is running and the featured image may still arrive. */
   isGenerating?: boolean;
   jobErrorDetails?: string | null;
+  /**
+   * A tray change the posts may use was saved (s24): alt text, remove, make
+   * featured or generate. It carries the Campaign status the server returned,
+   * or null when the answer had none, so the page reads it.
+   */
+  onCampaignChanged?: (campaignStatus: CampaignStatus | null) => void;
 }
 
 /**
@@ -104,6 +110,7 @@ export function MediaTray({
   includedPlatforms,
   isGenerating = false,
   jobErrorDetails = null,
+  onCampaignChanged,
 }: MediaTrayProps) {
   const headingId = useId();
   const { messages, announce } = useAnnouncer();
@@ -144,7 +151,13 @@ export function MediaTray({
     onFeaturedChange,
     announce,
   });
-  const actions = useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount: setRegenCount, announce });
+  const actions = useMediaTrayActions({
+    campaignId,
+    onFeaturedChange,
+    onRegenCount: setRegenCount,
+    announce,
+    onCampaignChanged,
+  });
 
   const images = imageData?.items ?? [];
   const items = buildTrayItems({ images, videos, featuredUrl, featuredAlt, uploads: uploads.uploads });

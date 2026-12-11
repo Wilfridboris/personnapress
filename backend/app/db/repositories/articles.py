@@ -1,6 +1,7 @@
 """Article and ArticleRevision repository — plain async functions over AsyncSession."""
 
 import uuid
+from datetime import timedelta
 from typing import Optional
 
 from bs4 import BeautifulSoup
@@ -84,8 +85,17 @@ async def update_article_content(
     article: Article,
     fields: dict,
     source: str,
+    *,
+    merge_window: Optional[timedelta] = None,
 ) -> Article:
-    """Update content fields and create a revision only if content actually changed."""
+    """Update content fields and create a revision only if content actually changed.
+
+    ``merge_window`` (Story 34-22, autosave): when the latest revision has the
+    same ``source`` and was created less than this long ago, it is updated in
+    place instead of adding a revision, so a typing session saved every few
+    seconds stays one revision. Its ``created_at`` is kept, so a long session
+    still starts a new revision once the window has passed.
+    """
     changed = False
     html_changed = False
     for field in _CONTENT_FIELDS:
@@ -108,6 +118,27 @@ async def update_article_content(
     session.add(article)
     await session.flush()
     await session.refresh(article)
+
+    if merge_window is not None:
+        latest = (
+            await session.execute(
+                select(ArticleRevision)
+                .where(ArticleRevision.article_id == article.id)
+                .order_by(ArticleRevision.revision_number.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if (
+            isinstance(latest, ArticleRevision)
+            and latest.source == source
+            and latest.created_at is not None
+            and latest.created_at > utcnow() - merge_window
+        ):
+            for field in _CONTENT_FIELDS:
+                setattr(latest, field, getattr(article, field))
+            session.add(latest)
+            await session.flush()
+            return article
 
     max_rev_result = await session.execute(
         select(func.max(ArticleRevision.revision_number)).where(

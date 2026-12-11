@@ -2,6 +2,7 @@
 
 import logging
 import uuid
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,9 @@ from app.schemas.article import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="", tags=["articles"])
+
+# Story 34-22: autosaves within this long of the latest edit revision merge into it.
+REVISION_MERGE_WINDOW = timedelta(minutes=10)
 
 
 def _parse_user_id(current_user: dict) -> uuid.UUID:
@@ -109,6 +113,11 @@ async def get_article_endpoint(
 # PATCH /api/v1/articles/{id}
 # ---------------------------------------------------------------------------
 
+# Optional text fields that an explicitly sent "" (or null) clears. Title and
+# body are required: an empty value for them is never applied.
+_CLEARABLE_FIELDS = frozenset({"excerpt", "meta_description", "category", "author"})
+
+
 @router.patch("/articles/{article_id}")
 async def patch_article_endpoint(
     article_id: uuid.UUID,
@@ -125,6 +134,10 @@ async def patch_article_endpoint(
         val = getattr(body, field, None)
         if val is not None:
             content_fields[field] = val
+        elif field in _CLEARABLE_FIELDS and field in body.model_fields_set:
+            # Sent empty ("" strips to None) or null: clear the optional field.
+            # An omitted field is not in model_fields_set and stays unchanged.
+            content_fields[field] = None
 
     # Server-side sanitize incoming html
     if "html" in content_fields:
@@ -144,7 +157,13 @@ async def patch_article_endpoint(
 
     # Apply content changes (creates revision if changed)
     if content_fields:
-        article = await update_article_content(db, article, content_fields, source="edit")
+        # Story 34-22: the editor autosaves, so the user's edits within
+        # REVISION_MERGE_WINDOW of the latest edit revision update it instead
+        # of adding one revision per save. Every in-app edit revision is the
+        # article owner's (revisions are per article, owned through its client).
+        article = await update_article_content(
+            db, article, content_fields, source="edit", merge_window=REVISION_MERGE_WINDOW
+        )
 
     # Handle status change separately (no revision)
     if body.status is not None and body.status != str(article.status.value if hasattr(article.status, "value") else article.status):
@@ -156,8 +175,8 @@ async def patch_article_endpoint(
         article.updated_at = utcnow()
         db.add(article)
 
-    # Handle featured_image_alt separately (no revision)
-    if body.featured_image_alt is not None:
+    # Handle featured_image_alt separately (no revision). Sent empty or null clears it.
+    if "featured_image_alt" in body.model_fields_set and body.featured_image_alt != article.featured_image_alt:
         article.featured_image_alt = body.featured_image_alt
         article.updated_at = utcnow()
         db.add(article)

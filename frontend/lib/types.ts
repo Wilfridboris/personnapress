@@ -271,6 +271,8 @@ export interface MediaItem {
   media_type: string;
   position: number;
   created_at: string;
+  /** Set by the alt text PATCH (s24): the Campaign status after the change. */
+  campaign_status?: CampaignStatus | null;
 }
 
 export interface MediaSelectionItem {
@@ -343,6 +345,22 @@ export interface CampaignPostFormatState {
   included?: boolean;
   /** The limits of each publishable format of this platform (s20), for the format hint. */
   format_limits?: FormatLimits[];
+  /** Where the published post lives (s23); null until published. */
+  permalink?: string | null;
+  /** When the post was published, naive UTC ISO (s23); read it with `asUtcDate`. */
+  published_at?: string | null;
+  /**
+   * The plain reason this post's last publish failed (s23): the leg's own
+   * reason, or the last publish job's result in plain copy. Null when the
+   * post did not fail.
+   */
+  publish_error?: string | null;
+  /**
+   * The Campaign status after this request (s24). A content edit to an
+   * Approved Campaign returns it to `pending_approval`; the page shows the
+   * re-review alert when it changes.
+   */
+  campaign_status?: CampaignStatus | null;
 }
 
 /** A platform's poll rules, from the backend `POLL_LIMITS` (s20). */
@@ -591,6 +609,8 @@ export interface Campaign {
   created_at: string;
   updated_at: string;
   publish_job?: PublishJobInfo | null;
+  /** Plain reason the last publish failed as a whole, not one platform (s23, detail response only). */
+  publish_failure_reason?: string | null;
   article_id?: string | null;
   article_slug?: string | null;
   /**

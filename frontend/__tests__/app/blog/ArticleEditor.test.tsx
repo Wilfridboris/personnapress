@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ArticleEditor } from "@/app/(app)/blog/[id]/article-editor";
+import { ArticleEditor, articleChanges } from "@/app/(app)/blog/[id]/article-editor";
 import { APIError, articlesApi } from "@/lib/api";
+import { BlogEditor } from "@/components/campaigns/BlogEditor";
+import { AUTOSAVE_DELAY_MS } from "@/hooks/useAutosave";
 import type { Article } from "@/lib/types";
 
 vi.mock("next/link", () => ({
@@ -158,5 +160,190 @@ describe("ArticleEditor page header and tab title", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Pricing notes" })).toBeInTheDocument();
     expect(articlesApi.get).toHaveBeenCalledTimes(2);
+  });
+});
+
+// s22: every field but the slug autosaves; the slug asks first, on leaving the field.
+describe("ArticleEditor autosave", () => {
+  beforeEach(() => {
+    vi.mocked(articlesApi.get).mockReset();
+    vi.mocked(articlesApi.patch).mockReset();
+  });
+
+  it("has no Save changes button", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    renderEditor();
+    await screen.findByRole("heading", { level: 1, name: "A post" });
+    expect(screen.queryByRole("button", { name: /save changes/i })).toBeNull();
+  });
+
+  it("saves a changed title when the field is left, and says Saved", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    vi.mocked(articlesApi.patch).mockResolvedValue(makeArticle({ title: "New title" }) as never);
+    renderEditor();
+    const title = await screen.findByRole("textbox", { name: "Article title" });
+    fireEvent.change(title, { target: { value: "New title" } });
+    fireEvent.blur(title);
+    await waitFor(() => expect(articlesApi.patch).toHaveBeenCalledWith("article-1", { title: "New title" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+
+  it("saves on its own once typing stops", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    vi.mocked(articlesApi.patch).mockResolvedValue(makeArticle({ title: "Typed" }) as never);
+    renderEditor();
+    fireEvent.change(await screen.findByRole("textbox", { name: "Article title" }), { target: { value: "Typed" } });
+    await waitFor(() => expect(articlesApi.patch).toHaveBeenCalledWith("article-1", { title: "Typed" }), {
+      timeout: 2000,
+    });
+  });
+
+  it("asks before saving a new slug, and puts the old one back on cancel", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    renderEditor();
+    const slug = await screen.findByLabelText("Slug");
+    fireEvent.change(slug, { target: { value: "new-slug" } });
+    fireEvent.blur(slug);
+    expect(await screen.findByText("Change the article slug?")).toBeInTheDocument();
+    expect(articlesApi.patch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(slug).toHaveValue("a-post"));
+    expect(articlesApi.patch).not.toHaveBeenCalled();
+  });
+
+  it("saves on blur before the 800 ms wait ends", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    vi.mocked(articlesApi.patch).mockResolvedValue(makeArticle({ excerpt: "Short" }) as never);
+    renderEditor();
+    const excerpt = await screen.findByLabelText("Excerpt");
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(excerpt, { target: { value: "Short" } });
+      act(() => vi.advanceTimersByTime(100));
+      expect(articlesApi.patch).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.blur(excerpt);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(articlesApi.patch).toHaveBeenCalledTimes(1);
+      expect(articlesApi.patch).toHaveBeenCalledWith("article-1", { excerpt: "Short" });
+      // The 800 ms timer does not save it again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS);
+      });
+      expect(articlesApi.patch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks before leaving the page while a change is not saved", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    vi.mocked(articlesApi.patch).mockReturnValue(new Promise(() => {}) as never);
+    renderEditor();
+    const leave = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const title = await screen.findByRole("textbox", { name: "Article title" });
+    expect(leave()).toBe(false);
+    fireEvent.change(title, { target: { value: "Typed" } });
+    expect(leave()).toBe(true);
+  });
+
+  it("asks for article text instead of saving an emptied body", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    renderEditor();
+    const title = await screen.findByRole("textbox", { name: "Article title" });
+    const props = vi.mocked(BlogEditor).mock.calls.at(-1)?.[0] as { onContentChange?: (empty: boolean) => void };
+    act(() => props.onContentChange?.(true));
+    expect(screen.getByText("Add article text to save it.")).toBeInTheDocument();
+    fireEvent.blur(title);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, AUTOSAVE_DELAY_MS + 100));
+    });
+    expect(articlesApi.patch).not.toHaveBeenCalled();
+    expect(screen.queryByText("Not saved.")).toBeNull();
+  });
+
+  it("saves an emptied field as cleared, and says Saved once the article no longer holds it", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ excerpt: "Old excerpt" }) as never);
+    vi.mocked(articlesApi.patch).mockResolvedValue(makeArticle({ excerpt: null }) as never);
+    renderEditor();
+    const excerpt = await screen.findByLabelText("Excerpt");
+    await waitFor(() => expect(excerpt).toHaveValue("Old excerpt"));
+    fireEvent.change(excerpt, { target: { value: "" } });
+    fireEvent.blur(excerpt);
+    await waitFor(() => expect(articlesApi.patch).toHaveBeenCalledWith("article-1", { excerpt: "" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+
+  it("says Not saved when the article still holds a cleared field", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ excerpt: "Old excerpt" }) as never);
+    vi.mocked(articlesApi.patch).mockResolvedValue(makeArticle({ excerpt: "Old excerpt" }) as never);
+    const { container } = renderEditor();
+    const excerpt = await screen.findByLabelText("Excerpt");
+    await waitFor(() => expect(excerpt).toHaveValue("Old excerpt"));
+    fireEvent.change(excerpt, { target: { value: "" } });
+    fireEvent.blur(excerpt);
+    expect(await screen.findByText("A cleared field was not saved. Try again.")).toBeInTheDocument();
+    expect(container.querySelector('[data-save-status="error"]')).not.toBeNull();
+  });
+
+  it("saves the slug once confirmed", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
+    vi.mocked(articlesApi.patch).mockResolvedValue(makeArticle({ slug: "new-slug" }) as never);
+    renderEditor();
+    const slug = await screen.findByLabelText("Slug");
+    fireEvent.change(slug, { target: { value: "new-slug" } });
+    fireEvent.blur(slug);
+    fireEvent.click(await screen.findByRole("button", { name: "Change slug" }));
+    await waitFor(() => expect(articlesApi.patch).toHaveBeenCalledWith("article-1", { slug: "new-slug" }));
+  });
+});
+
+describe("articleChanges", () => {
+  const fields = {
+    title: "A post",
+    excerpt: "",
+    metaDescription: "",
+    tagsInput: "",
+    category: "",
+    author: "",
+    featuredImageAlt: "",
+  };
+
+  it("is empty when nothing changed", () => {
+    expect(articleChanges(fields, makeArticle())).toEqual({});
+  });
+
+  it("sends trimmed changed values, and never an emptied title", () => {
+    expect(
+      articleChanges({ ...fields, title: "", excerpt: "  Short  ", tagsInput: "a, b" }, makeArticle()),
+    ).toEqual({ excerpt: "Short", tags: ["a", "b"] });
+  });
+
+  it("sends an emptied field as cleared", () => {
+    const saved = makeArticle({
+      excerpt: "Old",
+      meta_description: "Meta",
+      category: "News",
+      author: "Sam",
+      featured_image_alt: "A desk",
+      tags: ["a", "b"],
+    });
+    expect(articleChanges({ ...fields, excerpt: "  " }, saved)).toEqual({
+      excerpt: "",
+      meta_description: "",
+      category: "",
+      author: "",
+      featured_image_alt: "",
+      tags: [],
+    });
+  });
+
+  it("ignores tags that only differ in spacing", () => {
+    expect(articleChanges({ ...fields, tagsInput: "a ,b" }, makeArticle({ tags: ["a", "b"] }))).toEqual({});
   });
 });

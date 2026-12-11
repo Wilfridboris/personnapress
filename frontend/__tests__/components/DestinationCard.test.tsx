@@ -30,7 +30,10 @@ vi.mock("@/lib/stores/useUIStore", () => ({
 }));
 vi.mock("@/components/campaigns/VideoFormatPreview", () => ({ VideoFormatPreview: () => <div /> }));
 vi.mock("@/components/campaigns/MediaFormatPreview", () => ({ MediaFormatPreview: () => <div /> }));
-vi.mock("@/components/campaigns/DestinationCardMedia", () => ({ DestinationCardMedia: () => <div data-testid="card-media" /> }));
+vi.mock("@/components/campaigns/DestinationCardMedia", async () => {
+  const { createContext } = await import("react");
+  return { PostMediaSavedContext: createContext(null), DestinationCardMedia: () => <div data-testid="card-media" /> };
+});
 vi.mock("@/components/campaigns/VideoPublishStatus", () => ({ VideoPublishStatus: () => null }));
 
 const reelLimits = {
@@ -116,6 +119,34 @@ describe("DestinationCard (s20)", () => {
     expect(screen.queryByRole("radiogroup")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add Instagram" }));
     expect(onSetIncluded).toHaveBeenCalledWith(true);
+  });
+
+  it("puts a failed post's alert at the top of the body, above the format (s23), in the problem tone", () => {
+    render(
+      <DestinationCard
+        {...base}
+        status={{ key: "failed" }}
+        formatState={instagram()}
+        alert={<p>Instagram refused the video.</p>}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "Instagram" });
+    const alert = within(card).getByText("Instagram refused the video.");
+    const format = within(card).getByRole("radiogroup");
+    expect(alert.compareDocumentPosition(format) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card).toHaveClass("border-danger");
+  });
+
+  it("drops the alert of a platform not in the Campaign", () => {
+    render(
+      <DestinationCard
+        {...base}
+        status={{ key: "not_included" }}
+        formatState={instagram({ included: false })}
+        alert={<p>Instagram refused the video.</p>}
+      />,
+    );
+    expect(screen.queryByText("Instagram refused the video.")).toBeNull();
   });
 
   it("offers Remove from Campaign in the card menu", () => {
@@ -337,6 +368,34 @@ describe("SocialPostEditors destination cards (s20)", () => {
     const fb = screen.getByRole("region", { name: "Facebook" });
     expect(within(fb).queryByText("Saving the format.")).toBeNull();
     expect(within(fb).getByRole("radio", { name: "Carousel" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("passes the Campaign status of a format switch and of a Remove up to the page (s24)", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [instagram({ post_format: "carousel" })] } as never);
+    vi.mocked(campaignsApi.setPostFormat).mockResolvedValue({ job_id: null, campaign_status: "pending_approval" } as never);
+    vi.mocked(campaignsApi.setPostInclusion).mockResolvedValue(
+      instagram({ included: false, campaign_status: "pending_approval" }) as never,
+    );
+    const onPostSaved = vi.fn();
+    render(
+      withQueryClient(
+        <SocialPostEditors
+          campaignId="camp-1"
+          clientId="client-1"
+          initialXPost=""
+          initialLinkedInPost=""
+          campaignStatus={{ key: "approved" }}
+          onPostSaved={onPostSaved}
+        />,
+      ),
+    );
+    const card = await screen.findByRole("region", { name: "Instagram" });
+    fireEvent.click(within(card).getByRole("radio", { name: "Reel" }));
+    await waitFor(() => expect(onPostSaved).toHaveBeenCalledWith("instagram", "pending_approval"));
+    onPostSaved.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Options for the Instagram post" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Remove from Campaign/ }));
+    await waitFor(() => expect(onPostSaved).toHaveBeenCalledWith("instagram", "pending_approval"));
   });
 
   it("switches at once when the card has no unsaved edits", async () => {

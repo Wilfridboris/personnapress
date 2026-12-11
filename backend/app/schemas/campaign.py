@@ -133,6 +133,9 @@ class CampaignDetailResponse(CampaignResponse):
     # Platforms a pending scheduled publish will post to; [] means all
     # connected platforms, None means not scheduled or not known.
     scheduled_platforms: Optional[list[str]] = None
+    # Story 34-23: the plain reason the last publish failed as a whole (the
+    # job's ``general`` or ``error`` result, not one platform's); None otherwise.
+    publish_failure_reason: Optional[str] = None
 
 
 class CampaignListResponse(BaseModel):
@@ -309,6 +312,16 @@ class CampaignPostFormatState(BaseModel):
     # Story 34-20: the limits of every publishable format of this platform,
     # so the destination card builds each format's hint from the backend.
     format_limits: list["FormatLimits"] = Field(default_factory=list)
+    # Story 34-23: where the published post lives and when it went out
+    # (from the leg), and the plain reason the last publish of this post
+    # failed (the leg's recorded reason, or the last publish job's result in
+    # plain copy); None when the post did not fail.
+    permalink: Optional[str] = None
+    published_at: Optional[datetime] = None
+    publish_error: Optional[str] = None
+    # Story 34-24: the Campaign status after this request. A content edit to
+    # an Approved Campaign returns it to ``pending_approval`` (Decision D5).
+    campaign_status: Optional[str] = None
 
 
 class PollLimitsInfo(BaseModel):
@@ -362,6 +375,10 @@ class MediaItemResponse(BaseModel):
     media_type: str
     position: int
     created_at: datetime
+    # Story 34-24: set by the alt text PATCH, the Campaign status after the
+    # change (an alt text edit on an image a post uses sends an Approved
+    # Campaign back to Needs review); None elsewhere.
+    campaign_status: Optional[str] = None
 
 
 class MediaItemListResponse(BaseModel):

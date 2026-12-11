@@ -8,6 +8,7 @@ import { campaignMediaKey, useDeleteCampaignMedia } from "@/hooks/useCampaignMed
 import { invalidateCampaignVideoState, useDeleteCampaignVideo } from "@/hooks/useCampaignVideos";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
 import type { TrayItem } from "@/lib/mediaTray";
+import type { CampaignStatus } from "@/lib/types";
 
 const messageOf = (err: unknown, fallback: string) => (err instanceof APIError ? err.message : fallback);
 
@@ -25,10 +26,21 @@ interface ActionOptions {
   onFeaturedChange: (url: string, alt: string | null) => void;
   onRegenCount: (count: number) => void;
   announce: (message: string) => void;
+  /**
+   * A change the posts may use was saved (s24), with the Campaign status the
+   * server returned, or null when the answer had none (the page reads it).
+   */
+  onCampaignChanged?: (campaignStatus: CampaignStatus | null) => void;
 }
 
 /** The tray's item actions and "Generate image" (Stories 34-18 and 34-19). */
-export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount, announce }: ActionOptions) {
+export function useMediaTrayActions({
+  campaignId,
+  onFeaturedChange,
+  onRegenCount,
+  announce,
+  onCampaignChanged,
+}: ActionOptions) {
   const queryClient = useQueryClient();
   const router = useRouter();
   const deleteImage = useDeleteCampaignMedia(campaignId);
@@ -58,6 +70,7 @@ export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount
       onFeaturedChange(result.image_url, result.image_alt);
       onRegenCount(result.image_regen_count);
       announce("Image generated. It is the featured image.");
+      onCampaignChanged?.(null);
     },
     onError: (err) => {
       const message = messageOf(err, "The image could not be generated. Try again.");
@@ -77,6 +90,7 @@ export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount
     onSuccess: (result) => {
       if (result.image_url) onFeaturedChange(result.image_url, result.image_alt);
       announce("Featured image changed.");
+      onCampaignChanged?.(null);
     },
     onError: (err) => {
       const message = messageOf(err, "The featured image could not change. Try again.");
@@ -91,12 +105,18 @@ export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount
     mutationFn: async ({ item, alt }: { item: TrayItem; alt: string }) => {
       const saved = poolAltSaved.current;
       const poolDone = !!saved && saved.key === item.key && saved.alt === alt;
-      if (item.id && !poolDone) await campaignMediaApi.patchAlt(campaignId, item.id, alt);
+      // The pool PATCH answers with the Campaign status (s24).
+      let status: CampaignStatus | null = null;
+      if (item.id && !poolDone) {
+        const saved = await campaignMediaApi.patchAlt(campaignId, item.id, alt);
+        status = saved?.campaign_status ?? null;
+      }
       poolAltSaved.current = null;
       if (item.featured && item.url) {
         try {
           const result = await campaignsApi.patchImage(campaignId, { image_alt: alt.trim() });
-          return { featured: result };
+          // The featured image PATCH has no status: the page reads it.
+          return { featured: result, status: null };
         } catch {
           if (item.id) {
             poolAltSaved.current = { key: item.key, alt };
@@ -105,11 +125,12 @@ export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount
           throw new Error("The alt text could not be saved. Try again.");
         }
       }
-      return { featured: null };
+      return { featured: null, status };
     },
-    onSuccess: ({ featured }) => {
+    onSuccess: ({ featured, status }) => {
       if (featured?.image_url) onFeaturedChange(featured.image_url, featured.image_alt);
       announce("Alt text saved.");
+      onCampaignChanged?.(status);
     },
     onSettled: () => void refreshPool(),
   });
@@ -120,7 +141,11 @@ export function useMediaTrayActions({ campaignId, onFeaturedChange, onRegenCount
       if (!item.id) return Promise.resolve();
       return item.kind === "video" ? deleteVideo.mutateAsync(item.id) : deleteImage.mutateAsync(item.id);
     },
-    onSuccess: (_data, item) => announce(item.kind === "video" ? "Video removed." : "Image removed."),
+    onSuccess: (_data, item) => {
+      announce(item.kind === "video" ? "Video removed." : "Image removed.");
+      // The delete answers 204: the page reads the Campaign status.
+      onCampaignChanged?.(null);
+    },
   });
 
   /** Retry on a video upload the server holds but never checked. */

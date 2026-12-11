@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { BlogEditor, _DOMPURIFY_CONFIG } from "@/components/campaigns/BlogEditor";
+import { SaveTracker, SaveTrackerProvider } from "@/lib/saveTracker";
 
 // Mock @tiptap/react
 const mockChain = {
@@ -106,79 +107,151 @@ describe("BlogEditor", () => {
     expect(screen.getByTestId("editor-content")).toBeInTheDocument();
   });
 
-  it("renders Save button when readOnly=false", () => {
+  // s22: no Save button; each edit autosaves to the Campaign 800 ms after typing stops.
+  async function edit() {
+    const { useEditor } = await import("@tiptap/react");
+    const opts = vi.mocked(useEditor).mock.calls[0]?.[0];
+    act(() => {
+      opts?.onUpdate?.({ editor: mockEditor } as unknown as Parameters<NonNullable<typeof opts.onUpdate>>[0]);
+    });
+  }
+
+  it("has no Save button", () => {
     render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly={false} />);
-    expect(screen.getByRole("button", { name: /save edits/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
   });
 
-  it("does NOT render Save button when readOnly=true", () => {
-    render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly={true} />);
-    expect(screen.queryByRole("button", { name: /save edits/i })).not.toBeInTheDocument();
+  it("autosaves the sanitized html after an edit and reports the saved Campaign", async () => {
+    const { campaignsApi } = await import("@/lib/api");
+    const saved = { id: "camp-1", status: "pending_approval" };
+    const patchMock = vi.mocked(campaignsApi.patch).mockResolvedValue(saved as never);
+    const onSaved = vi.fn();
+    const tracker = new SaveTracker();
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" onSaved={onSaved} />
+      </SaveTrackerProvider>,
+    );
+    await edit();
+    expect(tracker.hasUnsaved()).toBe(true);
+    expect(patchMock).not.toHaveBeenCalled();
+    await act(async () => {
+      await tracker.flushAll();
+    });
+    expect(patchMock).toHaveBeenCalledWith("camp-1", { blog_html: "<p>edited content</p>" });
+    expect(onSaved).toHaveBeenCalledWith(saved);
+    expect(tracker.hasUnsaved()).toBe(false);
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 
-  it("Save button is disabled when not dirty", () => {
-    render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly={false} />);
-    const saveBtn = screen.getByRole("button", { name: /save edits/i });
-    expect(saveBtn).toBeDisabled();
-  });
-
-  it("Save button calls campaignsApi.patch with editor.getHTML() result", async () => {
+  it("saves on its own once typing stops", async () => {
     const { campaignsApi } = await import("@/lib/api");
     const patchMock = vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
-
-    render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly={false} />);
-
-    // Simulate editor becoming dirty by triggering onUpdate
-    const { useEditor } = await import("@tiptap/react");
-    const opts = vi.mocked(useEditor).mock.calls[0]?.[0];
-    opts?.onUpdate?.({ editor: mockEditor } as unknown as Parameters<NonNullable<typeof opts.onUpdate>>[0]);
-
-    const saveBtn = screen.getByRole("button", { name: /save edits/i });
-
-    await waitFor(() => expect(saveBtn).not.toBeDisabled());
-    fireEvent.click(saveBtn);
-
-    await waitFor(() =>
-      expect(patchMock).toHaveBeenCalledWith("camp-1", { blog_html: "<p>edited content</p>" }),
-    );
+    render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" />);
+    await edit();
+    await waitFor(() => expect(patchMock).toHaveBeenCalledTimes(1), { timeout: 2000 });
   });
 
-  it("shows success toast after successful save", async () => {
-    const { campaignsApi } = await import("@/lib/api");
-    vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
-
-    render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly={false} />);
-
-    const { useEditor } = await import("@tiptap/react");
-    const opts = vi.mocked(useEditor).mock.calls[0]?.[0];
-    opts?.onUpdate?.({ editor: mockEditor } as unknown as Parameters<NonNullable<typeof opts.onUpdate>>[0]);
-
-    const saveBtn = screen.getByRole("button", { name: /save edits/i });
-    await waitFor(() => expect(saveBtn).not.toBeDisabled());
-    fireEvent.click(saveBtn);
-
-    await waitFor(() =>
-      expect(mockAddToast).toHaveBeenCalledWith("Article saved.", "success"),
-    );
-  });
-
-  it("shows error toast on save failure", async () => {
+  it("keeps a refused save as not saved, without a toast", async () => {
     const { campaignsApi } = await import("@/lib/api");
     vi.mocked(campaignsApi.patch).mockRejectedValue(new Error("Network error"));
-
-    render(<BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly={false} />);
-
-    const { useEditor } = await import("@tiptap/react");
-    const opts = vi.mocked(useEditor).mock.calls[0]?.[0];
-    opts?.onUpdate?.({ editor: mockEditor } as unknown as Parameters<NonNullable<typeof opts.onUpdate>>[0]);
-
-    const saveBtn = screen.getByRole("button", { name: /save edits/i });
-    await waitFor(() => expect(saveBtn).not.toBeDisabled());
-    fireEvent.click(saveBtn);
-
-    await waitFor(() =>
-      expect(mockAddToast).toHaveBeenCalledWith("Network error", "error"),
+    const tracker = new SaveTracker();
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" />
+      </SaveTrackerProvider>,
     );
+    await edit();
+    let ok = true;
+    await act(async () => {
+      ok = await tracker.flushAll();
+    });
+    expect(ok).toBe(false);
+    expect(tracker.getSummary().status).toBe("error");
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it("does not save when read-only or without a Campaign", async () => {
+    const { campaignsApi } = await import("@/lib/api");
+    const onContentChange = vi.fn();
+    const tracker = new SaveTracker();
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <BlogEditor initialHtml="<p>Hello</p>" campaignId="" clientId="client-1" onContentChange={onContentChange} />
+      </SaveTrackerProvider>,
+    );
+    await edit();
+    expect(onContentChange).toHaveBeenCalled();
+    expect(tracker.hasUnsaved()).toBe(false);
+    expect(campaignsApi.patch).not.toHaveBeenCalled();
+  });
+
+  it("saves on blur before the 800 ms wait ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const { campaignsApi } = await import("@/lib/api");
+      const patchMock = vi.mocked(campaignsApi.patch).mockResolvedValue({} as never);
+      const tracker = new SaveTracker();
+      render(
+        <SaveTrackerProvider tracker={tracker}>
+          <BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" />
+        </SaveTrackerProvider>,
+      );
+      await edit();
+      act(() => vi.advanceTimersByTime(100));
+      expect(patchMock).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.focusOut(screen.getByTestId("editor-content"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(patchMock).toHaveBeenCalledTimes(1);
+      expect(tracker.hasUnsaved()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for text instead of saving an emptied article, without blocking Approve", async () => {
+    const { campaignsApi } = await import("@/lib/api");
+    const tracker = new SaveTracker();
+    mockEditor.isEmpty = true;
+    try {
+      render(
+        <SaveTrackerProvider tracker={tracker}>
+          <BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" />
+        </SaveTrackerProvider>,
+      );
+      await edit();
+      expect(screen.getByText("Add article text to save it.")).toBeInTheDocument();
+      expect(tracker.getSummary().status).not.toBe("error");
+      let ok = false;
+      await act(async () => {
+        ok = await tracker.flushAll();
+      });
+      // Approve waits on flushAll: it goes ahead.
+      expect(ok).toBe(true);
+      expect(tracker.getSummary().status).not.toBe("error");
+      expect(campaignsApi.patch).not.toHaveBeenCalled();
+    } finally {
+      mockEditor.isEmpty = false;
+    }
+  });
+
+  it("keeps unsaved article text as not saved when it turns read-only", async () => {
+    const tracker = new SaveTracker();
+    const { rerender } = render(
+      <SaveTrackerProvider tracker={tracker}>
+        <BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" />
+      </SaveTrackerProvider>,
+    );
+    await edit();
+    rerender(
+      <SaveTrackerProvider tracker={tracker}>
+        <BlogEditor initialHtml="<p>Hello</p>" campaignId="camp-1" clientId="client-1" readOnly />
+      </SaveTrackerProvider>,
+    );
+    expect(tracker.status("campaign-article")).toBe("error");
+    expect(tracker.hasUnsaved()).toBe(true);
   });
 
   it("renders Insert image toolbar button", () => {
