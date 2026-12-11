@@ -106,6 +106,38 @@ describe("CampaignOriginNote", () => {
   });
 });
 
+describe("CampaignOriginNote for Post my media (batch 10)", () => {
+  const MEDIA = { type: "media" as const, platforms: ["instagram", "linkedin"], item_count: 3, copy_job_id: "j1" };
+
+  it("says From media with the file count and no recording link", () => {
+    render(<CampaignOriginNote campaign={campaign({ origin: MEDIA })} />);
+    expect(screen.getByText("From media")).toBeTruthy();
+    expect(screen.getByText("3 files")).toBeTruthy();
+    expect(screen.queryByText("Made from a clip")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("says the post text is being written while the copy job runs, then refreshes", async () => {
+    job = { id: "j1", status: "pending" };
+    const { rerender } = render(<CampaignOriginNote campaign={campaign({ origin: MEDIA })} />);
+    expect(screen.getByRole("status").textContent).toBe("Writing the post text in the Client voice.");
+    job = { id: "j1", status: "complete" };
+    rerender(<CampaignOriginNote campaign={campaign({ origin: MEDIA })} />);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  });
+
+  it("offers the retry when writing failed", () => {
+    job = { id: "j1", status: "failed" };
+    render(<CampaignOriginNote campaign={campaign({ origin: MEDIA })} />);
+    expect(screen.getByRole("button", { name: "Write the post text" })).toBeTruthy();
+  });
+
+  it("counts one file", () => {
+    render(<CampaignOriginNote campaign={campaign({ origin: { ...MEDIA, item_count: 1 } })} />);
+    expect(screen.getByText("1 file")).toBeTruthy();
+  });
+});
+
 describe("route helpers", () => {
   it("builds campaign and clips links", () => {
     expect(campaignHref("a b")).toBe("/campaigns/a%20b");

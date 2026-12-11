@@ -329,10 +329,11 @@ async def test_failure_point_commit_rolls_back_and_deletes_the_copied_object():
 
 async def test_seed_content_matches_the_registry_shapes():
     from app.schemas.content_schemas import validate_content
+    from app.services.clipping.clip_copy import seed_content
 
-    reel = validate_content(PostFormat.reel, cc._seed_content("instagram", "reel"))
-    story = validate_content(PostFormat.story, cc._seed_content("instagram", "story"))
-    video = validate_content(PostFormat.video, cc._seed_content("x", "video"))
+    reel = validate_content(PostFormat.reel, seed_content("instagram", "reel"))
+    story = validate_content(PostFormat.story, seed_content("instagram", "story"))
+    video = validate_content(PostFormat.video, seed_content("x", "video"))
     assert reel["caption"] == "" and reel["share_to_feed"] is True
     assert story["slides"] == [{"caption": ""}] or story["slides"] == [{}] or len(story["slides"]) == 1
     assert video["caption"] == ""

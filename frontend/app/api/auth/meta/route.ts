@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
+import { parseOAuthReturnTo } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 
@@ -17,7 +18,9 @@ export async function GET(request: NextRequest) {
   }
 
   const state = randomBytes(32).toString("hex");
-  const cookieValue = JSON.stringify({ state, clientId });
+  // A fixed key only ("media" returns to "Post my media" step 2); anything else is dropped.
+  const returnTo = parseOAuthReturnTo(searchParams.get("return_to"));
+  const cookieValue = JSON.stringify({ state, clientId, ...(returnTo ? { returnTo } : {}) });
 
   const authUrl = new URL("https://www.facebook.com/v25.0/dialog/oauth");
   authUrl.searchParams.set("client_id", metaAppId);

@@ -18,7 +18,7 @@ from app.integrations.generation_prompts import (
 )
 from app.schemas.content_schemas import validate_content
 from app.services.clipping import clip_copy
-from app.services.clipping.clip_campaign import _seed_content
+from app.services.clipping.clip_copy import seed_content as _seed_content
 from app.services.platform_limits import HARD_LIMITS, over_limit
 
 BVP = {"tone": ["warm", "direct"], "voice_brief": "Talks like a friendly coach.", "cadence": {"avg_sentence_length": 11}}

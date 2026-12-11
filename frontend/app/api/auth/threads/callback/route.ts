@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
-import { parseOAuthStateCookie } from "@/lib/oauthState";
+import { oauthCallbackTargets, parseOAuthReturnTo, parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -11,7 +11,7 @@ function clearCookieRedirect(url: string): NextResponse {
   return res;
 }
 
-type ThreadsOAuthState = { state: string; clientId: string };
+type ThreadsOAuthState = { state: string; clientId: string; returnTo?: string };
 
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
@@ -36,8 +36,11 @@ export async function GET(request: NextRequest) {
   }
 
   if (error) {
+    // A cancelled sign-in started from "Post my media" keeps its way back, but only
+    // when the provider echoed the state (otherwise the cookie is not proven).
+    const keepMediaReturn = state === oauthState.state && parseOAuthReturnTo(oauthState.returnTo) === "media";
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`Threads authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`Threads authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}${keepMediaReturn ? "&return_to=media" : ""}`
     );
   }
 
@@ -45,14 +48,13 @@ export async function GET(request: NextRequest) {
     return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
-  if (!code) {
-    return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent("No authorization code received from Threads. Try connecting again.")}`
-    );
-  }
+  // State validated: the cookie is trusted; its return key picks the redirect targets
+  // ("Post my media" step 2, or the Connections page).
+  const { successUrl, errorUrl } = oauthCallbackTargets(APP_URL, oauthState.clientId, oauthState.returnTo, "threads");
 
-  const successUrl = `${connectionsUrl}?success=threads`;
-  const errorBase = connectionsUrl;
+  if (!code) {
+    return clearCookieRedirect(errorUrl("No authorization code received from Threads. Try connecting again."));
+  }
 
   try {
     const backendResp = await fetch(
@@ -69,14 +71,10 @@ export async function GET(request: NextRequest) {
 
     if (!backendResp.ok) {
       const err = await backendResp.json().catch(() => ({})) as { detail?: { error?: { message?: string } } };
-      return clearCookieRedirect(
-        `${errorBase}?error=${encodeURIComponent(err?.detail?.error?.message ?? "Threads connection failed. Try again.")}`
-      );
+      return clearCookieRedirect(errorUrl(err?.detail?.error?.message ?? "Threads connection failed. Try again."));
     }
   } catch {
-    return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("Threads connection failed. Try again.")}`
-    );
+    return clearCookieRedirect(errorUrl("Threads connection failed. Try again."));
   }
 
   return clearCookieRedirect(successUrl);

@@ -7,7 +7,7 @@ import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
 import { MediaTray } from "@/components/campaigns/MediaTray";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
-import { campaignsApi } from "@/lib/api";
+import { campaignsApi, jobsApi } from "@/lib/api";
 import type { Campaign } from "@/lib/types";
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -46,6 +46,7 @@ vi.mock("@/lib/api", () => ({
   },
   imagesApi: { upload: vi.fn() },
   publishingApi: { listConnections: vi.fn().mockResolvedValue({ items: [] }) },
+  jobsApi: { get: vi.fn().mockResolvedValue({ id: "copy-1", status: "complete" }) },
   APIError: class APIError extends Error {},
 }));
 
@@ -307,6 +308,19 @@ describe("Campaign page header (s17, Kit 4.5)", () => {
       { wrapper },
     );
     expect(screen.getByText("From a clip, 1 Jul")).toBeInTheDocument();
+  });
+
+  it("names media as the source (batch 10)", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          campaign_type: "social_only",
+          origin: { type: "media", platforms: ["instagram"], item_count: 2, copy_job_id: null },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByText("From media, 1 Jul")).toBeInTheDocument();
   });
 
   it("names Plan My Week as the source", () => {
@@ -859,6 +873,73 @@ describe("Campaign page status (one status set)", () => {
 
     expect(headerBadge()).toHaveTextContent("Writing");
     expect(headerBadge()).toHaveAttribute("data-family", "moving");
+  });
+
+  it("reads Writing while the copy job of a media Campaign writes the post text (batch 10)", async () => {
+    vi.mocked(jobsApi.get).mockResolvedValue({ id: "copy-1", status: "in_progress" } as never);
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          campaign_type: "social_only",
+          x_post: null,
+          origin: { type: "media", platforms: ["instagram"], item_count: 1, copy_job_id: "copy-1" },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(headerBadge()).toHaveTextContent("Writing");
+    await waitFor(() => expect(jobsApi.get).toHaveBeenCalledWith("copy-1"));
+    expect(headerBadge()).toHaveTextContent("Writing");
+    // The post cards get the same status.
+    const props = vi.mocked(SocialPostEditors).mock.calls.at(-1)?.[0];
+    expect(props?.campaignStatus).toEqual({ key: "writing" });
+  });
+
+  it("reads Writing while the copy job of a clip Campaign writes the post text", async () => {
+    vi.mocked(jobsApi.get).mockResolvedValue({ id: "clip-copy-1", status: "pending" } as never);
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          campaign_type: "social_only",
+          x_post: null,
+          origin: { type: "clip", clip_id: "c", recording_id: "r", title: "Keynote", copy_job_id: "clip-copy-1" },
+        })}
+      />,
+      { wrapper },
+    );
+    await waitFor(() => expect(jobsApi.get).toHaveBeenCalledWith("clip-copy-1"));
+    expect(headerBadge()).toHaveTextContent("Writing");
+    expect(vi.mocked(SocialPostEditors).mock.calls.at(-1)?.[0]?.campaignStatus).toEqual({ key: "writing" });
+  });
+
+  it("reads Needs review once the copy job has ended", async () => {
+    vi.mocked(jobsApi.get).mockResolvedValue({ id: "copy-1", status: "failed" } as never);
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          campaign_type: "social_only",
+          x_post: null,
+          origin: { type: "media", platforms: ["instagram"], item_count: 1, copy_job_id: "copy-1" },
+        })}
+      />,
+      { wrapper },
+    );
+    await waitFor(() => expect(headerBadge()).toHaveTextContent("Needs review"));
+  });
+
+  it("does not watch the copy job once the post text is there", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          campaign_type: "social_only",
+          x_post: "Written",
+          origin: { type: "media", platforms: ["x"], item_count: 1, copy_job_id: "copy-1" },
+        })}
+      />,
+      { wrapper },
+    );
+    expect(headerBadge()).toHaveTextContent("Needs review");
+    expect(jobsApi.get).not.toHaveBeenCalled();
   });
 
   it("reads Scheduled with the time for an approved Campaign with a future scheduled_at", () => {

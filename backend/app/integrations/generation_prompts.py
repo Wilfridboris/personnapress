@@ -1673,12 +1673,74 @@ def build_clip_source_text(title: str | None, hook: str | None, transcript: str)
     return _no_dashes("\n".join(lines))
 
 
+# ── Media source mode (Post my media, batch 10) ──────────────────────────────
+#
+# A Campaign made from the user's own images or video drafts its post texts
+# through the same social standalone prompt. The brain dump slot carries
+# ``build_media_source_text`` (the user's note, what was attached and the alt
+# text of the images shown), and when images are attached the model is also
+# shown up to ``MEDIA_IMAGES_SHOWN`` of them. Videos are never shown (no frame
+# extraction on the server), so a video with no note is written from the
+# Client's voice alone, short.
+
+#: ``source_mode`` value for posts drafted from the user's own media.
+SOURCE_MODE_MEDIA = "media"
+
+#: Most images shown to the model with the prompt.
+MEDIA_IMAGES_SHOWN = 4
+
+_MEDIA_DIRECTIVE = """
+SOURCE FOR THESE POSTS (the author's own images or video):
+- Each post is the text published WITH the author's media. The source above lists what is attached and the author's note, if any.
+- When images are shown with this request, write about what they actually show. Use the alt text to name people, places or products; never guess names that are not given.
+- Use the author's note as the main point of every post. Do not invent facts, numbers, names, prices, dates, or outcomes that the note and the images do not contain.
+- A video cannot be shown to you. When there is a video and no note, write SHORT posts in the brand voice that invite people to watch, with no claims about what the video contains.
+- Do not describe the media mechanically ("this image shows", "in this photo") and never promise content the media does not have.
+- Keep each platform's length, hashtag, and mention rules exactly as stated above.
+- Never use an em dash or a double hyphen.
+"""
+
+
+def build_media_source_text(
+    note: str | None,
+    *,
+    image_count: int,
+    video_count: int,
+    alts: list[tuple[int, str | None]] | None = None,
+    shown: list[int] | None = None,
+) -> str:
+    """The brain dump for a media Campaign: what is attached, the alt text and the note, dash free.
+
+    ``alts`` pairs each image's 1-based number among the Campaign's images with
+    its alt text, and ``shown`` lists the numbers of the images sent with the
+    request, so an alt line always names the image it belongs to even when an
+    earlier image could not be read.
+    """
+    parts = []
+    if image_count:
+        parts.append(f"{image_count} image" + ("" if image_count == 1 else "s"))
+    if video_count:
+        parts.append(f"{video_count} video" + ("" if video_count == 1 else "s"))
+    lines = [f"Attached media: {' and '.join(parts) or 'none'}."]
+    if shown:
+        names = ", ".join(f"Image {n}" for n in shown)
+        lines.append(f"Images shown with this request, in this order: {names}.")
+    for number, alt in alts or []:
+        if isinstance(alt, str) and alt.strip():
+            lines.append(f"Image {number} alt text: {alt.strip()}")
+    clean = (note or "").strip()
+    lines.append(f"Author's note: {clean}" if clean else "Author's note: none.")
+    return _no_dashes("\n".join(lines))
+
+
 def apply_source_mode(prompt: str, source_mode: str | None) -> str:
     """Append the directive for a non-default source; the default brain dump prompt is unchanged."""
     if source_mode is None:
         return prompt
     if source_mode == SOURCE_MODE_CLIP_TRANSCRIPT:
         return prompt + _CLIP_TRANSCRIPT_DIRECTIVE
+    if source_mode == SOURCE_MODE_MEDIA:
+        return prompt + _MEDIA_DIRECTIVE
     raise ValueError(f"unknown source_mode {source_mode!r}")
 
 

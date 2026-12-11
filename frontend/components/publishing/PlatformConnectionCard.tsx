@@ -11,11 +11,14 @@ import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { GitHubConnect } from "@/components/publishing/GitHubConnect";
 import { publishingApi } from "@/lib/api";
+import { oauthStartHref, type OAuthReturnTo } from "@/lib/oauthState";
 import type { LinkedInOrg, PlatformConnectionStatus, ConnectionCreatePayload } from "@/lib/types";
 
 interface Props {
   clientId: string;
   connection: PlatformConnectionStatus;
+  /** "media": a sign-in started here returns to "Post my media" step 2. */
+  oauthReturnTo?: OAuthReturnTo;
 }
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -34,7 +37,7 @@ const LINKEDIN_TARGET_OPTIONS: ChoiceOption<"personal" | "organization">[] = [
   { value: "organization", label: "Company Page", hint: "A LinkedIn Page you admin", icon: Building2 },
 ];
 
-export function PlatformConnectionCard({ clientId, connection }: Props) {
+export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: Props) {
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [showDisconnect, setShowDisconnect] = useState(false);
@@ -272,7 +275,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                             <span className="text-pretty">
                               New: publish to a Company Page you manage.{" "}
                               <a
-                                href={`/api/auth/linkedin?client_id=${clientId}`}
+                                href={oauthStartHref("linkedin", clientId, oauthReturnTo)}
                                 className="inline-flex items-center gap-1 max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-[#111111] underline underline-offset-2 hover:text-[#111111] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                               >
                                 Reconnect to enable.
@@ -305,7 +308,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
               </button>
             ) : isMetaPlatform ? null : isOAuth ? (
               <a
-                href={`/api/auth/${connection.platform}?client_id=${clientId}`}
+                href={oauthStartHref(connection.platform, clientId, oauthReturnTo)}
                 onClick={() => setLoading(true)}
                 className="inline-block max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:w-full max-md:justify-center px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                 aria-label={`Connect ${label}`}
@@ -354,7 +357,7 @@ export function PlatformConnectionCard({ clientId, connection }: Props) {
                   <p className="text-xs text-graphite">
                     Please{" "}
                     <a
-                      href={`/api/auth/linkedin?client_id=${clientId}`}
+                      href={oauthStartHref("linkedin", clientId, oauthReturnTo)}
                       className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-ink transition-colors"
                     >
                       reconnect LinkedIn

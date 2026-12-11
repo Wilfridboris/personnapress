@@ -116,7 +116,7 @@ afterEach(() => {
 });
 
 describe("CreateDialog", () => {
-  it("lists three card links with descriptions, the client line and the usage line", () => {
+  it("lists four card links with descriptions, the client line and the usage line", () => {
     const dialog = openDialog();
     expect(within(dialog).getByText("For Acme")).toBeInTheDocument();
     expect(dialog).toHaveAccessibleDescription("For Acme");
@@ -124,21 +124,23 @@ describe("CreateDialog", () => {
     const links = within(dialog).getAllByRole("link");
     expect(links.map((l) => l.textContent)).toEqual([
       "Write from my notes",
+      "Post my media",
       "Make clips from a recording",
       "Plan my week",
     ]);
     expect(links.map((l) => l.getAttribute("href"))).toEqual([
       "/campaigns/new",
+      "/campaigns/new/media",
       "/clients/c1/clips?open=1",
       "/roadmap/new",
     ]);
     expect(describedText(links[0])).toBe(
       "Paste notes or talk them through. PersonnaPress writes the article and posts in Acme's voice."
     );
-    expect(describedText(links[1])).toBe("Open a long video, find the best moments and post them as clips.");
-    expect(describedText(links[2])).toBe("A week of posts from one brief, scheduled across your platforms.");
+    expect(describedText(links[1])).toBe("Start from a video or images. Pick where it goes, then review the text.");
+    expect(describedText(links[2])).toBe("Open a long video, find the best moments and post them as clips.");
+    expect(describedText(links[3])).toBe("A week of posts from one brief, scheduled across your platforms.");
     for (const link of links) expect(link).not.toHaveAttribute("aria-disabled");
-    expect(within(dialog).queryByText(/Post my media/)).toBeNull();
     expect(within(dialog).getByText("7 of 10 Campaigns used this month.")).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(BANNED);
   });
@@ -203,7 +205,7 @@ describe("CreateDialog", () => {
     expect(within(dialog).getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/account#choose-plan");
 
     const cards = within(dialog).getAllByRole("link").filter((l) => l.textContent !== "See plans");
-    expect(cards).toHaveLength(3);
+    expect(cards).toHaveLength(4);
     for (const card of cards) {
       expect(card).toHaveAttribute("aria-disabled", "true");
       expect(card).not.toHaveAttribute("href");
@@ -238,12 +240,15 @@ describe("CreateDialog", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("disables only the notes card at the Campaign limit, with the reset date", () => {
+  it("disables the notes and media cards at the Campaign limit, with the reset date", () => {
     mockSubscription = { data: subscription({ campaigns_used: 10 }) };
     const dialog = openDialog();
     const notes = within(dialog).getByRole("link", { name: "Write from my notes" });
     expect(notes).toHaveAttribute("aria-disabled", "true");
     expect(describedText(notes)).toContain("You have used 10 of 10 Campaigns this month. Resets on 1 Jan.");
+    const media = within(dialog).getByRole("link", { name: "Post my media" });
+    expect(media).toHaveAttribute("aria-disabled", "true");
+    expect(describedText(media)).toContain("You have used 10 of 10 Campaigns this month. Resets on 1 Jan.");
     expect(within(dialog).getByRole("link", { name: "Make clips from a recording" })).not.toHaveAttribute(
       "aria-disabled"
     );
@@ -258,7 +263,7 @@ describe("CreateDialog", () => {
   ])("leaves out the reset date when the cycle end is %s", (_, end) => {
     mockSubscription = { data: subscription({ campaigns_used: 10, billing_cycle_end: end }) };
     const dialog = openDialog();
-    expect(within(dialog).getByText("You have used 10 of 10 Campaigns this month.")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("You have used 10 of 10 Campaigns this month.")).toHaveLength(2);
     expect(within(dialog).queryByText(/Resets on/)).toBeNull();
   });
 
@@ -333,11 +338,11 @@ describe("CreateDialog", () => {
 });
 
 describe("CreateChoices inline", () => {
-  it("renders the three choices without a dialog", () => {
+  it("renders the four choices without a dialog", () => {
     render(<CreateChoices />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getAllByRole("link")).toHaveLength(3);
-    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getAllByRole("link")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
   });
 
   it("a disabled card does nothing on Enter", () => {

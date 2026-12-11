@@ -708,6 +708,7 @@ async def generate_social_standalone(
     generation_mode: str | None = None,
     voice_samples: list[dict] | None = None,
     source_mode: str | None = None,
+    images: list[dict] | None = None,
 ) -> dict:
     """Generate standalone social posts for Plan My Week (no blog exists).
 
@@ -726,6 +727,9 @@ async def generate_social_standalone(
     ``source_mode`` (Story 31.10) names a non-default source for the brain
     dump: ``"clip_transcript"`` appends the clip directive from
     ``generation_prompts.apply_source_mode`` and scrubs dashes from the output.
+
+    ``images`` (batch 10, ``source_mode="media"``) are shown to the model
+    before the prompt: ``[{"data": bytes, "media_type": "image/jpeg"}, ...]``.
     """
     is_assist = (generation_mode or "generate") == "assist"
 
@@ -797,9 +801,14 @@ async def generate_social_standalone(
             hook_line=hook_line,
         )
 
+    contents = prompt
+    if images:
+        contents = [
+            types.Part.from_bytes(data=image["data"], mime_type=image["media_type"]) for image in images
+        ] + [prompt]
     response = await _client.aio.models.generate_content(
         model=_MODEL,
-        contents=prompt,
+        contents=contents,
         config=_thinking_config(thinking_tokens),
     )
     raw = _strip_fences(response.text.strip())

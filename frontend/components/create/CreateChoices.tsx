@@ -1,7 +1,7 @@
 "use client";
 
 import { createElement, useId } from "react";
-import { CalendarRange, PenLine, Scissors, type LucideIcon } from "lucide-react";
+import { CalendarRange, ImagePlay, PenLine, Scissors, type LucideIcon } from "lucide-react";
 import { Card, CardLink } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { InlineAlert } from "@/components/ui/InlineAlert";
@@ -13,7 +13,7 @@ import { isUnlimited } from "@/lib/plans/limits";
 import { cn } from "@/lib/utils";
 import type { SubscriptionInfo } from "@/lib/types";
 
-type ChoiceKey = "notes" | "clips" | "plan";
+type ChoiceKey = "notes" | "media" | "clips" | "plan";
 
 interface Choice {
   key: ChoiceKey;
@@ -103,6 +103,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-20 w-full" />
+        <Skeleton className="h-20 w-full" />
       </SkeletonGroup>
     );
   }
@@ -139,6 +140,14 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
         clientName ? `${clientName}'s` : "your Client's"
       } voice.`,
       href: "/campaigns/new",
+      reason: subscription && !blocked ? campaignLimitReason(subscription) : undefined,
+    },
+    {
+      key: "media",
+      icon: ImagePlay,
+      title: "Post my media",
+      description: "Start from a video or images. Pick where it goes, then review the text.",
+      href: "/campaigns/new/media",
       reason: subscription && !blocked ? campaignLimitReason(subscription) : undefined,
     },
     {

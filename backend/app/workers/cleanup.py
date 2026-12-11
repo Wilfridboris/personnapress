@@ -11,6 +11,7 @@ from app.db.repositories.models import Subscription, User
 from app.integrations.email import send_deletion_warning_email
 from app.services.account_service import cleanup_after_wipe, wipe_user
 from app.services.clipping.clip_export import sweep_clip_exports
+from app.services.media_staging import sweep_media_staging
 from app.services.video_assets import (
     sweep_expired_video_uploads,
     sweep_orphan_video_objects,
@@ -32,7 +33,7 @@ async def subscription_cleanup() -> None:
 
 
 async def video_upload_cleanup() -> None:
-    """Hourly APScheduler job (Story 29.2): sweep video uploads that were signed but never confirmed."""
+    """Hourly APScheduler job (Story 29.2): sweep unconfirmed video uploads, clip exports and staged media."""
     async with async_session_factory() as db:
         try:
             removed = await sweep_expired_video_uploads(db)
@@ -56,6 +57,15 @@ async def video_upload_cleanup() -> None:
             await db.rollback()
             sentry_sdk.capture_exception(exc)
             logger.error("Clip export sweep failed: %s", type(exc).__name__)
+        # Post my media (batch 10): staged files left after 24 hours plus grace.
+        try:
+            staged = await sweep_media_staging(db)
+            if staged:
+                logger.info("Swept %d staged media files", staged)
+        except Exception as exc:
+            await db.rollback()
+            sentry_sdk.capture_exception(exc)
+            logger.error("Media staging sweep failed: %s", type(exc).__name__)
 
 
 async def _phase1_warn(db: AsyncSession) -> None:

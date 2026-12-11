@@ -646,13 +646,115 @@ export interface VoiceScore {
 
 export type CampaignGenerationMode = "generate" | "assist";
 
-/** A Campaign made from an exported clip (Story 31.10). */
+/**
+ * Where a Campaign came from: an exported clip (Story 31.10) or "Post my media"
+ * (batch 10). Both have their post text written by a copy job (`copy_job_id`).
+ */
 export interface CampaignOrigin {
-  type: "clip";
-  clip_id: string | null;
-  recording_id: string | null;
-  title: string | null;
+  type: "clip" | "media";
+  clip_id?: string | null;
+  recording_id?: string | null;
+  title?: string | null;
   copy_job_id: string | null;
+  /** The platforms that get a post (clip since 31.12, media). */
+  platforms?: string[] | null;
+  /** Media only: how many files were posted. */
+  item_count?: number | null;
+  /** Media only: the staged ids of the files (sorted), for idempotent create. */
+  staged_ids?: string[] | null;
+}
+
+// ── Post my media (batch 10) ─────────────────────────────────────────────────
+
+/** A staged file is described only by its server-signed `token` (24 hours). */
+export type StagedMediaKind = "image" | "video";
+
+/** `POST /clients/{id}/media-staging/images` */
+export interface StagedImage {
+  token: string;
+  kind: "image";
+  /** Public preview URL of the staged image. */
+  url: string;
+  name: string;
+  staged_id: string;
+  /** ISO time the token and the staged file expire. */
+  expires_at: string;
+}
+
+/** `POST /clients/{id}/media-staging/videos/uploads` */
+export interface StagedVideoUpload {
+  staged_id: string;
+  /** Resumable upload ticket: pass to `uploadVideoResumable`. */
+  upload: VideoUploadTicket;
+  /** Send to the confirm route after the upload ends; also deletes an unconfirmed upload. */
+  upload_token: string;
+  expires_at: string;
+}
+
+/** `POST /clients/{id}/media-staging/videos/{staged_id}/confirm` */
+export interface StagedVideo {
+  token: string;
+  kind: "video";
+  status: "ready";
+  name: string;
+  staged_id: string;
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  expires_at: string;
+}
+
+export interface MediaFormatOption {
+  post_format: PostFormat;
+  /** "Reel", "Video", "Story", "Post", "Carousel", "Multi-image". */
+  label: string;
+}
+
+/** One connected platform in "Choose where it goes". */
+export interface MediaPlanRow {
+  platform: string;
+  /** "Instagram", "LinkedIn", "X", "Facebook", "Threads". */
+  label: string;
+  /** The format the app chose (tick the row), or null when nothing fits. */
+  chosen_format: PostFormat | null;
+  /** Every format the media fits, best first (empty when nothing fits). */
+  formats: MediaFormatOption[];
+  /**
+   * The platform can post the text without the media. Offer "Text only" only when
+   * `formats` is empty: the server refuses text only for a row whose media fits.
+   */
+  text_only: boolean;
+  /** Plain sentence when nothing fits, e.g. "Threads: this video is 6:10; Threads takes up to 5:00." */
+  reason: string | null;
+}
+
+/** `POST /clients/{id}/media-campaigns/plan` */
+export interface MediaPlanResponse {
+  platforms: MediaPlanRow[];
+  /** Social platforms not connected for this Client. */
+  unconnected: { platform: string; label: string }[];
+}
+
+/** `POST /clients/{id}/media-campaigns` (idempotent: 200 with the existing Campaign on a repeat). */
+export interface MediaCampaignCreate {
+  /** Ready tokens in upload order. */
+  items: string[];
+  /** Platforms that get the media, each with one of its row's `formats`. At least one. */
+  platforms: { platform: string; post_format: PostFormat }[];
+  /** Platforms that get the post text alone (rows with `text_only`). */
+  text_only: string[];
+  /** "Anything to say about it?", 0 to 2,000 characters (`MEDIA_NOTE_MAX_CHARS`). */
+  note: string;
+}
+
+/** Same limits as the server (`schemas/media_campaign.py`). */
+export const MEDIA_NOTE_MAX_CHARS = 2000;
+export const MEDIA_BATCH_IMAGE_CAP = 20;
+export const MEDIA_BATCH_VIDEO_CAP = 5;
+
+export interface MediaCampaignCreated {
+  campaign_id: string;
+  job_id: string;
 }
 
 export interface CampaignCreate {

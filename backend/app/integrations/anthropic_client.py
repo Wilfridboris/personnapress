@@ -5,6 +5,7 @@ Implements same 3 function signatures as integrations/gemini.py generation funct
 BVP ingestion (extract_brand_voice, synthesize_voice_brief) always uses Gemini -- not here.
 """
 
+import base64
 import json
 import logging
 import re
@@ -96,12 +97,36 @@ async def _repair_post(platform: str, text: str, caller: str) -> str:
     return sentence_boundary_truncate(text, limit, platform=platform)
 
 
-async def _call(prompt: str, max_tokens: int) -> str:
+def _user_content(prompt: str, images: list[dict] | None = None):
+    """The user message content: the prompt alone, or image blocks then the prompt (batch 10).
+
+    Each image is ``{"data": bytes, "media_type": "image/jpeg"}``; it is sent
+    as a base64 image block (JPEG, PNG, GIF or WebP).
+    """
+    if not images:
+        return prompt
+    blocks: list[dict] = []
+    for image in images:
+        blocks.append(
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image["media_type"],
+                    "data": base64.b64encode(image["data"]).decode("ascii"),
+                },
+            }
+        )
+    blocks.append({"type": "text", "text": prompt})
+    return blocks
+
+
+async def _call(prompt: str, max_tokens: int, images: list[dict] | None = None) -> str:
     """Standard call -- no thinking. Safe to use response.content[0].text."""
     response = await _client.messages.create(
         model=_MODEL,
         max_tokens=max_tokens,
-        messages=[{"role": "user", "content": prompt}],
+        messages=[{"role": "user", "content": _user_content(prompt, images)}],
     )
     if not response.content:
         raise ValueError("_call: Anthropic response content is empty")
@@ -529,6 +554,7 @@ async def generate_social_standalone(
     generation_mode: str | None = None,
     voice_samples: list[dict] | None = None,
     source_mode: str | None = None,
+    images: list[dict] | None = None,
 ) -> dict:
     """Generate standalone social posts for Plan My Week (no blog exists).
 
@@ -547,6 +573,9 @@ async def generate_social_standalone(
     ``source_mode`` (Story 31.10) names a non-default source for the brain
     dump: ``"clip_transcript"`` appends the clip directive from
     ``generation_prompts.apply_source_mode`` and scrubs dashes from the output.
+
+    ``images`` (batch 10, ``source_mode="media"``) are shown to the model with
+    the prompt: ``[{"data": bytes, "media_type": "image/jpeg"}, ...]``.
     """
     is_assist = (generation_mode or "generate") == "assist"
 
@@ -618,7 +647,7 @@ async def generate_social_standalone(
             hook_line=hook_line,
         )
 
-    raw = _strip_fences((await _call(prompt, max_tokens=6144)).strip())
+    raw = _strip_fences((await _call(prompt, max_tokens=6144, images=images)).strip())
 
     try:
         data = json.loads(raw)

@@ -804,7 +804,7 @@ async def load_list_details(
     ]
     scheduled_jobs = await scheduled_jobs_by_campaign(db, with_time) if with_time else {}
 
-    from_clip = [c.id for c in campaigns if campaign_source(c) == "clip"]
+    from_clip = [c.id for c in campaigns if campaign_source(c) in ("clip", "media")]
     copy_jobs = await _load_copy_jobs(db, from_clip, now) if from_clip else {}
 
     details: dict[uuid.UUID, CampaignListDetails] = {}

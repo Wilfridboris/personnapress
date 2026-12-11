@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("@/lib/api", async (importOriginal) => ({
@@ -25,6 +25,7 @@ function openPicker(
   pages: Array<{ id: string; name: string; has_instagram: boolean; instagram_username: string | null }> = [
     { id: "p1", name: "Acme Bakery", has_instagram: false, instagram_username: null },
   ],
+  props: Partial<React.ComponentProps<typeof PlatformConnectionsClient>> = {},
 ) {
   const options = { clientId: "client-1", pages };
   document.cookie = `meta_page_options=${encodeURIComponent(JSON.stringify(options))}; path=/`;
@@ -32,7 +33,7 @@ function openPicker(
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <PlatformConnectionsClient clientId="client-1" />
+      <PlatformConnectionsClient clientId="client-1" {...props} />
     </QueryClientProvider>
   );
 }
@@ -116,5 +117,77 @@ describe("PlatformConnectionsClient Meta page picker", () => {
     fireEvent.keyDown(cafe, { key: "Enter" });
     expect(cafe).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
+  });
+});
+
+describe("PlatformConnectionsClient from Post my media (batch 10)", () => {
+  afterEach(() => {
+    localStorage.removeItem("meta_beta");
+  });
+
+  it("links back to step 2 and keeps the return on the Meta and Threads sign-ins", async () => {
+    localStorage.setItem("meta_beta", "1");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <PlatformConnectionsClient clientId="client-1" returnTo="media" />
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("link", { name: "Back to Post my media" })).toHaveAttribute(
+      "href",
+      "/campaigns/new/media?step=2&client=client-1"
+    );
+    expect(await screen.findByRole("link", { name: "Connect Threads" })).toHaveAttribute(
+      "href",
+      "/api/auth/threads?client_id=client-1&return_to=media"
+    );
+    expect(screen.getByRole("link", { name: "Connect Facebook and Instagram" })).toHaveAttribute(
+      "href",
+      "/api/auth/meta?client_id=client-1&return_to=media"
+    );
+  });
+
+  it("has no way back without the return", async () => {
+    localStorage.setItem("meta_beta", "1");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <PlatformConnectionsClient clientId="client-1" />
+      </QueryClientProvider>
+    );
+    expect(await screen.findByRole("link", { name: "Connect Threads" })).toHaveAttribute(
+      "href",
+      "/api/auth/threads?client_id=client-1"
+    );
+    expect(screen.queryByRole("link", { name: "Back to Post my media" })).toBeNull();
+  });
+});
+
+describe("Meta page choice started from Post my media (batch 10)", () => {
+  afterEach(() => {
+    document.cookie = "meta_page_options=; max-age=0; path=/";
+    window.history.pushState({}, "", "/");
+  });
+
+  it("goes back to step 2 with what was connected after the page is chosen", async () => {
+    selectMetaPage.mockResolvedValue(undefined as never);
+    const navigate = vi.fn();
+    openPicker(undefined, { returnTo: "media", navigate });
+    fireEvent.click(await screen.findByRole("radio", { name: /Acme Bakery/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/campaigns/new/media?step=2&client=client-1&connected=meta")
+    );
+  });
+
+  it("stays on Connections without the media return", async () => {
+    selectMetaPage.mockResolvedValue(undefined as never);
+    const navigate = vi.fn();
+    openPicker(undefined, { navigate });
+    fireEvent.click(await screen.findByRole("radio", { name: /Acme Bakery/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(selectMetaPage).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(navigate).not.toHaveBeenCalled();
   });
 });

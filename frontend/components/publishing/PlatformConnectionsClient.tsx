@@ -13,6 +13,7 @@ import { DeliveryTokensCard } from "./DeliveryTokensCard";
 import { Modal } from "@/components/ui/Modal";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
+import { mediaReturnPath, oauthStartHref, type OAuthReturnTo } from "@/lib/oauthState";
 
 type MetaPageOption = {
   id: string;
@@ -28,6 +29,10 @@ type MetaPageOptions = {
 
 interface Props {
   clientId: string;
+  /** Full-page navigation after the Meta page choice; injected in tests. */
+  navigate?: (url: string) => void;
+  /** "media" when the visit started from "Post my media" (sign-ins then return to its step 2). */
+  returnTo?: OAuthReturnTo;
 }
 
 const ALL_PLATFORMS = [
@@ -46,7 +51,8 @@ const META_PLATFORMS = new Set(["instagram", "facebook_page", "threads"]);
 const META_PUBLISHING_ENABLED =
   process.env.NEXT_PUBLIC_META_PUBLISHING_ENABLED === "true";
 
-export function PlatformConnectionsClient({ clientId }: Props) {
+export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url) => window.location.assign(url) }: Props) {
+  const mediaReturn = returnTo === "media" ? returnTo : undefined;
   const addToast = useUIStore((s) => s.addToast);
   const handledRef = useRef(false);
   const queryClient = useQueryClient();
@@ -123,6 +129,8 @@ export function PlatformConnectionsClient({ clientId }: Props) {
       await queryClient.invalidateQueries({ queryKey: ["platform-connections", clientId] });
       setPickerOpen(false);
       addToast("Meta platforms connected.", "success");
+      // Started from "Post my media": go back to choosing where it goes.
+      if (mediaReturn) navigate(mediaReturnPath(clientId, "meta"));
     } catch (err: unknown) {
       // Only the server's own message is shown; anything else (a network
       // failure, a bug) gets copy that names the fix.
@@ -184,7 +192,11 @@ export function PlatformConnectionsClient({ clientId }: Props) {
 
   return (
     <>
-      <PageHeader title="Connections" subtitle={client?.name || undefined} />
+      <PageHeader
+        title="Connections"
+        subtitle={client?.name || undefined}
+        back={mediaReturn ? { href: mediaReturnPath(clientId), label: "Back to Post my media" } : undefined}
+      />
 
       {isLoading ? (
         <SkeletonGroup label="Connections" className="space-y-4">
@@ -200,6 +212,7 @@ export function PlatformConnectionsClient({ clientId }: Props) {
               key={connection.platform}
               clientId={clientId}
               connection={connection}
+              oauthReturnTo={mediaReturn}
             />
           ))}
 
@@ -209,6 +222,7 @@ export function PlatformConnectionsClient({ clientId }: Props) {
               key={connection.platform}
               clientId={clientId}
               connection={connection}
+              oauthReturnTo={mediaReturn}
             />
           ))}
 
@@ -220,6 +234,7 @@ export function PlatformConnectionsClient({ clientId }: Props) {
               showBetaBadge={!META_PUBLISHING_ENABLED && metaEffectivelyEnabled}
               onUnlock={handleMetaUnlock}
               connectedItems={connectedItems}
+              oauthReturnTo={mediaReturn}
             />
           )}
 
@@ -299,9 +314,10 @@ interface MetaPlatformsSectionProps {
   showBetaBadge: boolean;
   onUnlock: () => void;
   connectedItems: Array<{ platform: string; connected: boolean }>;
+  oauthReturnTo?: OAuthReturnTo;
 }
 
-function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, connectedItems }: MetaPlatformsSectionProps) {
+function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, connectedItems, oauthReturnTo }: MetaPlatformsSectionProps) {
   const hasFBIG = connectedItems.some(
     (c) => (c.platform === "instagram" || c.platform === "facebook_page") && c.connected
   );
@@ -340,7 +356,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
             <div className="flex flex-col gap-2">
               {!hasFBIG && (
                 <a
-                  href={`/api/auth/meta?client_id=${clientId}`}
+                  href={oauthStartHref("meta", clientId, oauthReturnTo)}
                   className="w-full inline-flex items-center justify-center px-5 min-h-[44px] border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                   aria-label="Connect Facebook and Instagram"
                 >
@@ -349,7 +365,7 @@ function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, conn
               )}
               {!hasThreads && (
                 <a
-                  href={`/api/auth/threads?client_id=${clientId}`}
+                  href={oauthStartHref("threads", clientId, oauthReturnTo)}
                   className="w-full inline-flex items-center justify-center px-5 min-h-[44px] border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
                   aria-label="Connect Threads"
                 >

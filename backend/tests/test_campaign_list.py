@@ -440,6 +440,16 @@ async def test_clip_campaign_reports_an_open_copy_job():
     assert "jobs.job_type = 'clip_copy_generation'" in copy_sql
 
 
+async def test_media_campaign_reports_an_open_copy_job_as_writing():
+    # Batch 10: "Post my media" Campaigns share the copy job, so their row reads Writing too.
+    campaign = _campaign(origin={"type": "media", "platforms": ["x"]}, image_url="https://cdn/a.png")
+    copy_row = SimpleNamespace(campaign_id=campaign.id, status="in_progress")
+    db = _details_db([], [copy_row])
+    details = await campaign_list.load_list_details(db, [campaign], now=NOW)
+    assert details[campaign.id].copy_job_status == "in_progress"
+    assert "jobs.job_type = 'clip_copy_generation'" in _sql(db.execute.await_args_list[1].args[0])
+
+
 async def test_details_read_nothing_for_an_empty_page():
     db = AsyncMock()
     assert await campaign_list.load_list_details(db, []) == {}

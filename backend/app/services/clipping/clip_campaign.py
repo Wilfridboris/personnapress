@@ -54,7 +54,6 @@ from app.services.post_formats import (
     VIDEO_OR_IMAGE_PAIRS,
     format_phrase,
     is_format_publishable,
-    is_single_video_format,
     platform_display_name,
     selection_media_types,
 )
@@ -320,13 +319,6 @@ async def clip_source_text(db: AsyncSession, clip: Clip) -> str:
 # ── Create ───────────────────────────────────────────────────────────────────
 
 
-def _seed_content(platform: str, post_format: str) -> dict:
-    """The empty, publish-shaped content of a video leg; the copy job fills the caption later."""
-    if is_single_video_format(platform, post_format):
-        return {"caption": "", "share_to_feed": True}
-    return {"caption": "", "slides": [{}]}
-
-
 async def copy_export(source: dict, dest_path: str) -> None:
     """Copy the export object to the Campaign path, mapping storage errors to plain refusals."""
     try:
@@ -436,7 +428,11 @@ async def create_campaign_from_clip(
                 db, campaign_id=campaign_id, client_id=clip.client_id,
                 platform=platform, post_format=fmt, commit=False,
             )
-            content = validate_content(PostFormat(fmt), _seed_content(platform, fmt))
+            # One seed builder for clip and media legs (``clip_copy`` imports this
+            # module, so it is imported here, not at the top).
+            from app.services.clipping.clip_copy import seed_content
+
+            content = validate_content(PostFormat(fmt), seed_content(platform, fmt))
             set_media_selection(row, media_refs=[str(item_id)], content=content)
             db.add(row)
 

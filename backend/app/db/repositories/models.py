@@ -244,7 +244,8 @@ class Campaign(SQLModel, table=True):
     )
     # Where the Campaign came from (Story 31.10): null for a normal Campaign,
     # ``{"type": "clip", "clip_id", "recording_id", "title", "copy_job_id"}``
-    # for one made from an exported clip.
+    # for one made from an exported clip, ``{"type": "media", "platforms",
+    # "item_count", "copy_job_id"}`` for one made with Post my media (batch 10).
     origin: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     # Connected social platforms the user removed from this Campaign (Story
     # 34-20). Empty means every connected platform is included, which is what

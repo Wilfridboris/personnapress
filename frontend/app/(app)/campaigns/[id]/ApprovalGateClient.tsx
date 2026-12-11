@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
+import { isJobTerminal, useJobStatus } from "@/hooks/useJobStatus";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
 import { BlogHtmlRenderer } from "@/components/ui/BlogHtmlRenderer";
 import { MediaTray } from "@/components/campaigns/MediaTray";
@@ -104,9 +105,13 @@ const SECTION_ONLY_CLASS: Record<SocialSectionKey, string> = {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** "From a clip", "From Plan My Week" or "From notes". */
+/** The post text columns a copy job fills. */
+const POST_TEXT_FIELDS = ["x_post", "linkedin_post", "instagram_caption", "facebook_post", "threads_post"] as const;
+
+/** "From a clip", "From media", "From Plan My Week" or "From notes". */
 export function campaignSourceLabel(campaign: Pick<Campaign, "origin" | "roadmap_id">): string {
   if (campaign.origin?.type === "clip") return "From a clip";
+  if (campaign.origin?.type === "media") return "From media";
   if (campaign.roadmap_id) return "From Plan My Week";
   return "From notes";
 }
@@ -303,12 +308,20 @@ export function ApprovalGateClient({
   // The detail response carries no generation status; an active job means
   // Writing, unless the Campaign already failed (a job id left in the URL).
   const generationFailed = campaign.status === "failed" || displayStatus === "failed";
+  // A clip or "Post my media" Campaign has its post text written by a copy job
+  // (the origin note watches the same job and refreshes the page when it ends):
+  // until then the header and the post cards read Writing.
+  const copyJobId = campaign.origin?.copy_job_id ?? null;
+  const hasPostText = POST_TEXT_FIELDS.some((f) => !!campaign[f]);
+  const { job: copyJob, error: copyJobError } = useJobStatus(copyJobId && !hasPostText ? copyJobId : null);
+  const copyWriting = !!copyJobId && !hasPostText && !copyJobError && !isJobTerminal(copyJob);
   const badgeStatus = campaignDisplayStatus({
     ...campaign,
     status: displayStatus,
     scheduled_at: scheduledAt,
     publish_job: scheduleCleared && campaign.publish_job?.status === "scheduled" ? null : campaign.publish_job,
-    generation_job_status: jobIsActive && !generationFailed ? "in_progress" : campaign.generation_job_status,
+    generation_job_status:
+      (jobIsActive || copyWriting) && !generationFailed ? "in_progress" : campaign.generation_job_status,
   });
   // The scheduled time is formatted in the browser's timezone: render it only
   // after hydration so the server and first client render match.

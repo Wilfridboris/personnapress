@@ -175,6 +175,7 @@ async def test_hourly_sweep_runs_clip_exports_after_video_uploads():
     with patch.object(cleanup, "async_session_factory", factory), \
          patch.object(cleanup, "sweep_expired_video_uploads", AsyncMock(side_effect=RuntimeError("x"))), \
          patch.object(cleanup, "sweep_clip_exports", AsyncMock(return_value=(1, 0))) as sweep, \
+         patch.object(cleanup, "sweep_media_staging", AsyncMock(return_value=0)), \
          patch.object(cleanup, "sentry_sdk"):
         await cleanup.video_upload_cleanup()
     sweep.assert_awaited_once_with(session)

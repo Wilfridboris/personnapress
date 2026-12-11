@@ -293,6 +293,17 @@ describe("PlatformConnectionCard — OAuth platforms", () => {
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute("href", "/api/auth/linkedin?client_id=client-123");
   });
+
+  it("carries the Post my media return on the sign-in link (batch 10)", () => {
+    render(
+      <PlatformConnectionCard clientId="client-123" connection={{ platform: "x", connected: false }} oauthReturnTo="media" />,
+      { wrapper }
+    );
+    expect(screen.getByRole("link", { name: "Connect X" })).toHaveAttribute(
+      "href",
+      "/api/auth/x?client_id=client-123&return_to=media"
+    );
+  });
 });
 
 describe("PlatformConnectionCard — Meta platforms connected state", () => {

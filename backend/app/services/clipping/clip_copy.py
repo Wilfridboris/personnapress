@@ -16,11 +16,18 @@ the exact empty seed it was created with, so text the user already edited is
 never overwritten and a re-run (retry or resume after a lost worker) only
 fills what is still missing. A failure fails the job only; the Campaign stays
 pending with empty text and the UI offers a retry.
+
+Post my media (batch 10) shares this job: a Campaign with ``origin.type ==
+"media"`` is written with ``source_mode="media"`` from the user's note (the
+``brain_dump``), what was attached, and up to four of its images shown to the
+model with their alt text. Captions are filled on every chosen media leg
+(image legs included) whose content is still the exact empty seed.
 """
 from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
@@ -30,12 +37,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
 from app.db.repositories.jobs import create_job
-from app.db.repositories.models import Campaign, CampaignPost, CampaignPostStatus, Client, Job, PostFormat
-from app.integrations.generation_prompts import SOURCE_MODE_CLIP_TRANSCRIPT, scrub_dashes
+from app.db.repositories.models import Campaign, CampaignPost, CampaignPostStatus, Client, Job, MediaItem, PostFormat
+from app.integrations import supabase_storage
+from app.integrations.generation_prompts import (
+    MEDIA_IMAGES_SHOWN,
+    SOURCE_MODE_CLIP_TRANSCRIPT,
+    SOURCE_MODE_MEDIA,
+    build_media_source_text,
+    scrub_dashes,
+)
 from app.schemas.content_schemas import validate_content
-from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE, ORIGIN_CLIP, _seed_content
+from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE, ORIGIN_CLIP
 from app.services.platform_limits import HARD_LIMITS, media_text_supported, over_limit
-from app.services.post_formats import selection_media_types
+from app.services.post_formats import is_media_selection_format, is_single_video_format
 from app.services.video_publish import publish_activity
 
 logger = logging.getLogger(__name__)
@@ -90,13 +104,44 @@ def fit_text(platform: str, text) -> str:
     return text
 
 
-def is_clip_campaign(campaign: Optional[Campaign]) -> bool:
+#: ``campaigns.origin["type"]`` for a Campaign made with "Post my media" (batch 10).
+ORIGIN_MEDIA = "media"
+
+#: Origins whose post text this job writes.
+COPY_JOB_ORIGINS = (ORIGIN_CLIP, ORIGIN_MEDIA)
+
+
+def _origin_type(campaign: Optional[Campaign]) -> Optional[str]:
     origin = getattr(campaign, "origin", None)
-    return isinstance(origin, dict) and origin.get("type") == ORIGIN_CLIP
+    return origin.get("type") if isinstance(origin, dict) else None
+
+
+def is_clip_campaign(campaign: Optional[Campaign]) -> bool:
+    return _origin_type(campaign) == ORIGIN_CLIP
+
+
+def is_media_campaign(campaign: Optional[Campaign]) -> bool:
+    return _origin_type(campaign) == ORIGIN_MEDIA
+
+
+def is_copy_job_campaign(campaign: Optional[Campaign]) -> bool:
+    """True for a Campaign whose post text this job writes (a clip or "Post my media")."""
+    return _origin_type(campaign) in COPY_JOB_ORIGINS
+
+
+def seed_content(platform: str, post_format: str, count: int = 1) -> dict:
+    """The empty content a media leg is created with (clip and media Campaigns alike).
+
+    A single-video format holds a caption and the Feed choice; every other
+    media format holds a caption and one empty slide per selected item.
+    """
+    if is_single_video_format(platform, post_format):
+        return {"caption": "", "share_to_feed": True}
+    return {"caption": "", "slides": [{} for _ in range(max(1, count))]}
 
 
 def chosen_text_columns(campaign: Optional[Campaign]) -> dict[str, str]:
-    """The text columns of the platforms chosen for this clip Campaign (Story 31.12).
+    """The text columns of the platforms chosen for this clip or media Campaign (Story 31.12).
 
     ``origin.platforms`` lists the platforms that get a post; a Campaign made
     before 31.12 has no list and keeps every column (the old behaviour).
@@ -193,7 +238,12 @@ async def write_texts(db: AsyncSession, campaign_id: uuid.UUID, texts: dict[str,
 
 
 async def write_leg_captions(db: AsyncSession, campaign_id: uuid.UUID, texts: dict[str, str]) -> list[str]:
-    """Fill each unpublished video leg's caption while it still holds its exact empty seed."""
+    """Fill each unpublished media leg's caption while it still holds its exact empty seed.
+
+    Video legs (clips) and image legs (Post my media) alike: the seed is the
+    empty content for the leg's format and number of selected items, so a
+    caption or per-item text the user already wrote is never replaced.
+    """
     written = []
     for leg in await list_campaign_posts_for_campaign(db, campaign_id):
         platform = leg.platform
@@ -205,11 +255,12 @@ async def write_leg_captions(db: AsyncSession, campaign_id: uuid.UUID, texts: di
             not text
             or (activity and activity.get("in_flight"))
             or status == CampaignPostStatus.published.value
-            or "video" not in selection_media_types(platform, fmt)
+            or not is_media_selection_format(fmt)
             or not media_text_supported(platform, fmt)
         ):
             continue
-        seed = validate_content(PostFormat(fmt), _seed_content(platform, fmt))
+        refs = leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else []
+        seed = validate_content(PostFormat(fmt), seed_content(platform, fmt, len(refs) or 1))
         if seed.get("caption", None) != "":
             continue
         content = validate_content(PostFormat(fmt), {**seed, "caption": text})
@@ -227,6 +278,82 @@ async def write_leg_captions(db: AsyncSession, campaign_id: uuid.UUID, texts: di
         if result.rowcount:
             written.append(platform)
     return written
+
+
+_IMAGE_MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
+
+
+def _image_media_type(path: str) -> Optional[str]:
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    return _IMAGE_MEDIA_TYPES.get(ext)
+
+
+#: Largest image sent to the model (raw bytes; a provider takes about 5 MB base64).
+MEDIA_IMAGE_MAX_BYTES = int(3.75 * 1024 * 1024)
+#: Total raw bytes of the images sent with one request.
+MEDIA_IMAGES_TOTAL_MAX_BYTES = 12 * 1024 * 1024
+
+
+@dataclass
+class MediaSource:
+    """What the copy job sends for a media Campaign, with and without its images."""
+
+    text: str
+    images: list[dict]
+    text_without_images: str
+
+
+async def media_source(db: AsyncSession, campaign: Campaign) -> MediaSource:
+    """The source text and the images shown to the model for a media Campaign.
+
+    Reads the Campaign's media rows in upload order. Images are downloaded in
+    order until ``MEDIA_IMAGES_SHOWN`` are kept; an image that cannot be read,
+    is over ``MEDIA_IMAGE_MAX_BYTES`` or would pass ``MEDIA_IMAGES_TOTAL_MAX_BYTES``
+    is left out, never failing the job. Every image keeps its number among the
+    Campaign's images, so its alt text (as the user has it now) names the
+    right image.
+    """
+    result = await db.execute(
+        sa.select(MediaItem)
+        .where(MediaItem.campaign_id == campaign.id, MediaItem.media_type.in_(("image", "video")))
+        .order_by(MediaItem.position, MediaItem.created_at)
+    )
+    items = list(result.scalars().all())
+    image_items = [i for i in items if i.media_type == "image"]
+    videos = sum(1 for i in items if i.media_type == "video")
+    images: list[dict] = []
+    shown: list[int] = []
+    total = 0
+    for number, item in enumerate(image_items, start=1):
+        if len(images) >= MEDIA_IMAGES_SHOWN:
+            break
+        meta = item.meta if isinstance(item.meta, dict) else {}
+        bucket, path = meta.get("storage_bucket"), meta.get("storage_path")
+        media_type = _image_media_type(path) if isinstance(path, str) else None
+        if not isinstance(bucket, str) or not isinstance(path, str) or media_type is None:
+            continue
+        try:
+            data = await supabase_storage.download_file(bucket, path)
+        except Exception as exc:  # noqa: BLE001 - an unreadable image is left out
+            logger.warning("clip copy: media image not read campaign=%s: %s", campaign.id, type(exc).__name__)
+            continue
+        if not data or len(data) > MEDIA_IMAGE_MAX_BYTES or total + len(data) > MEDIA_IMAGES_TOTAL_MAX_BYTES:
+            continue
+        total += len(data)
+        images.append({"data": data, "media_type": media_type})
+        shown.append(number)
+    alts = [(number, item.alt) for number, item in enumerate(image_items, start=1)]
+
+    def text(with_images: bool) -> str:
+        return build_media_source_text(
+            campaign.brain_dump,
+            image_count=len(image_items),
+            video_count=videos,
+            alts=alts,
+            shown=shown if with_images else None,
+        )
+
+    return MediaSource(text=text(True), images=images, text_without_images=text(False))
 
 
 async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Optional[GenerateFn] = None) -> None:
@@ -261,7 +388,7 @@ async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Option
     campaign = (
         await db.execute(sa.select(Campaign).where(Campaign.id == job.campaign_id))
     ).scalar_one_or_none() if job.campaign_id else None
-    if campaign is None or not is_clip_campaign(campaign):
+    if campaign is None or not is_copy_job_campaign(campaign):
         await _fail(db, job, FAILURE_MESSAGE)
         return
     client = (await db.execute(sa.select(Client).where(Client.id == campaign.client_id))).scalar_one_or_none()
@@ -272,15 +399,29 @@ async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Option
         from app.services.generation import _llm_with_retry
 
         fn = generate or get_copy_generator()
-        social = await _llm_with_retry(
-            fn,
-            campaign.brain_dump,
-            bvp,
-            0,
-            generation_mode="generate",
-            voice_samples=samples,
-            source_mode=SOURCE_MODE_CLIP_TRANSCRIPT,
-        )
+        fallback: Optional[str] = None
+        if is_media_campaign(campaign):
+            media = await media_source(db, campaign)
+            source, extra = media.text, {"source_mode": SOURCE_MODE_MEDIA}
+            if media.images:
+                extra["images"] = media.images
+                fallback = media.text_without_images
+        else:
+            source, extra = campaign.brain_dump, {"source_mode": SOURCE_MODE_CLIP_TRANSCRIPT}
+        try:
+            social = await _llm_with_retry(
+                fn, source, bvp, 0, generation_mode="generate", voice_samples=samples, **extra,
+            )
+        except Exception as exc:
+            if fallback is None:
+                raise
+            # The provider refused the request with images: write once more from
+            # the note and the brand voice alone.
+            logger.warning("clip copy: job %s retrying without images: %s", job_id, type(exc).__name__)
+            extra.pop("images", None)
+            social = await _llm_with_retry(
+                fn, fallback, bvp, 0, generation_mode="generate", voice_samples=samples, **extra,
+            )
         if not isinstance(social, dict):
             raise ValueError("clip copy: provider returned no posts")
         # Only the platforms the user chose get text: an unchosen platform

@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
-import { parseOAuthStateCookie } from "@/lib/oauthState";
+import { oauthCallbackTargets, parseOAuthReturnTo, parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -11,7 +11,7 @@ function clearCookieRedirect(url: string): NextResponse {
   return res;
 }
 
-type MetaOAuthState = { state: string; clientId: string };
+type MetaOAuthState = { state: string; clientId: string; returnTo?: string };
 
 type MetaPageOption = {
   id: string;
@@ -49,8 +49,11 @@ export async function GET(request: NextRequest) {
   }
 
   if (error) {
+    // A cancelled sign-in started from "Post my media" keeps its way back, but only
+    // when the provider echoed the state (otherwise the cookie is not proven).
+    const keepMediaReturn = state === oauthState.state && parseOAuthReturnTo(oauthState.returnTo) === "media";
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}${keepMediaReturn ? "&return_to=media" : ""}`
     );
   }
 
@@ -58,9 +61,10 @@ export async function GET(request: NextRequest) {
     return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
-  // State validated -- cookie is trusted
-  const successUrl = `${connectionsUrl}?success=meta`;
-  const errorBase = connectionsUrl;
+  // State validated: the cookie is trusted; its return key picks the redirect targets
+  // ("Post my media" step 2, or the Connections page).
+  const { successUrl, errorUrl } = oauthCallbackTargets(APP_URL, oauthState.clientId, oauthState.returnTo, "meta");
+  const backToMedia = parseOAuthReturnTo(oauthState.returnTo) === "media";
 
   try {
     const backendResp = await fetch(
@@ -82,9 +86,7 @@ export async function GET(request: NextRequest) {
         ACCOUNT_DISCOVERY_FAILED: "Could not fetch your Facebook Pages. Ensure your Instagram is linked to a Facebook Page and try again.",
       };
       const safeMessage = SAFE_META_ERRORS[err?.detail?.error?.code ?? ""] ?? "Meta connection failed. Try again.";
-      return clearCookieRedirect(
-        `${errorBase}?error=${encodeURIComponent(safeMessage)}`
-      );
+      return clearCookieRedirect(errorUrl(safeMessage));
     }
 
     const respData = await backendResp.json().catch(() => ({})) as {
@@ -98,7 +100,8 @@ export async function GET(request: NextRequest) {
         clientId: oauthState.clientId,
         pages: respData.pages,
       };
-      const res = NextResponse.redirect(`${connectionsUrl}?meta_picker=1`);
+      // The page is chosen on Connections; with a media return it then goes back to step 2.
+      const res = NextResponse.redirect(`${connectionsUrl}?meta_picker=1${backToMedia ? "&return_to=media" : ""}`);
       res.cookies.delete("oauth_state_meta");
       res.cookies.set("meta_page_options", JSON.stringify(metaPageOptions), {
         httpOnly: false,
@@ -110,9 +113,7 @@ export async function GET(request: NextRequest) {
       return res;
     }
   } catch {
-    return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("Meta connection failed. Try again.")}`
-    );
+    return clearCookieRedirect(errorUrl("Meta connection failed. Try again."));
   }
 
   return clearCookieRedirect(successUrl);

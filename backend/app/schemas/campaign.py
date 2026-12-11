@@ -129,23 +129,31 @@ class CampaignResponse(BaseModel):
     def _origin_or_none(cls, value):
         # Only a stored origin object is shown; anything else (an unknown type,
         # a legacy value) reads as a normal Campaign.
-        if isinstance(value, dict) and value.get("type") == "clip":
+        if isinstance(value, dict) and value.get("type") in ORIGIN_TYPES:
             return value
         if isinstance(value, BaseModel):
             return value
         return None
 
 
+#: Origin types shown to the frontend: a clip (Story 31.10) or the user's own media (batch 10).
+ORIGIN_TYPES = ("clip", "media")
+
+
 class CampaignOrigin(BaseModel):
-    """Where a Campaign came from (Story 31.10). Today only ``type="clip"``."""
+    """Where a Campaign came from: a clip (Story 31.10) or "Post my media" (batch 10)."""
 
     model_config = ConfigDict(extra="ignore")
 
-    type: Literal["clip"]
+    type: Literal["clip", "media"]
     clip_id: Optional[uuid.UUID] = None
     recording_id: Optional[uuid.UUID] = None
     title: Optional[str] = None
     copy_job_id: Optional[uuid.UUID] = None
+    # The platforms that get a post (clip since 31.12, media) and, for media,
+    # how many files were posted.
+    platforms: Optional[list[str]] = None
+    item_count: Optional[int] = None
 
 
 CampaignResponse.model_rebuild()

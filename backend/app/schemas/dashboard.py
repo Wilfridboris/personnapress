@@ -5,7 +5,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.campaign import CampaignOrigin, CampaignResponse
+from app.schemas.campaign import ORIGIN_TYPES, CampaignOrigin, CampaignResponse
 
 
 class DashboardNeedsReview(BaseModel):
@@ -39,10 +39,10 @@ class DashboardCampaignTitle(BaseModel):
     @field_validator("origin", mode="before")
     @classmethod
     def _origin_or_none(cls, value):
-        # Same rule as CampaignResponse: only a stored clip origin is shown.
-        if isinstance(value, dict) and value.get("type") == "clip":
+        # Same rule as CampaignResponse: only a stored clip or media origin is shown.
+        if isinstance(value, dict) and value.get("type") in ORIGIN_TYPES:
             return value
-        if isinstance(value, BaseModel) and getattr(value, "type", None) == "clip":
+        if isinstance(value, BaseModel) and getattr(value, "type", None) in ORIGIN_TYPES:
             return value
         return None
 

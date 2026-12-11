@@ -267,6 +267,19 @@ _CLIP_CAMPAIGN_NO_REGENERATE = {
         "detail": {},
     }
 }
+# Batch 10: a Campaign made with "Post my media" shares the clip copy job and its guards.
+_MEDIA_CAMPAIGN_NO_REGENERATE = {
+    "error": {
+        "code": "MEDIA_CAMPAIGN_USE_RETRY",
+        "message": "This Campaign was made from your media. Use Write the post text, or start again with Post my media.",
+        "detail": {},
+    }
+}
+
+
+def _copy_job_refusal(campaign) -> dict:
+    """The regenerate and revoice refusal for a clip or media Campaign."""
+    return _MEDIA_CAMPAIGN_NO_REGENERATE if clip_copy.is_media_campaign(campaign) else _CLIP_CAMPAIGN_NO_REGENERATE
 
 
 @router.post("", response_model=CampaignCreateResponse, status_code=202)
@@ -317,7 +330,7 @@ async def retry_clip_copy(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> CampaignCreateResponse:
-    """Draft (again) the post text of a Campaign made from a clip (Story 31.10).
+    """Draft (again) the post text of a Campaign made from a clip (Story 31.10) or from media (batch 10).
 
     Joins the copy job already running; otherwise starts one. The job only fills
     text that is still empty, so nothing the user wrote is replaced.
@@ -327,7 +340,7 @@ async def retry_clip_copy(
     except (ValueError, KeyError):
         raise HTTPException(status_code=401, detail=_INVALID_SESSION)
     campaign = await get_campaign(db, campaign_id)
-    if not campaign or not clip_copy.is_clip_campaign(campaign):
+    if not campaign or not clip_copy.is_copy_job_campaign(campaign):
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     client = await get_client(db, campaign.client_id)
     if not client or client.user_id != user_id:
@@ -859,8 +872,8 @@ async def approve_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
-    if clip_copy.is_clip_campaign(campaign) and await clip_copy.active_copy_job(db, campaign.id) is not None:
-        # Story 31.10: approve after the clip's post text is drafted (or failed).
+    if clip_copy.is_copy_job_campaign(campaign) and await clip_copy.active_copy_job(db, campaign.id) is not None:
+        # Story 31.10 (and batch 10 media): approve after the post text is drafted (or failed).
         raise HTTPException(status_code=409, detail=_CLIP_COPY_RUNNING)
 
     if campaign.status != "pending_approval":
@@ -1015,9 +1028,9 @@ async def regenerate_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
-    if clip_copy.is_clip_campaign(campaign):
-        # Story 31.10: a clip Campaign drafts its text from the clip; never as a brain dump.
-        raise HTTPException(status_code=409, detail=_CLIP_CAMPAIGN_NO_REGENERATE)
+    if clip_copy.is_copy_job_campaign(campaign):
+        # Story 31.10: a clip (or media) Campaign drafts its text with the copy job; never as a brain dump.
+        raise HTTPException(status_code=409, detail=_copy_job_refusal(campaign))
 
     if campaign.status != "rejected":
         raise HTTPException(
@@ -1070,9 +1083,9 @@ async def revoice_campaign(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=403, detail={"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}})
 
-    if clip_copy.is_clip_campaign(campaign):
-        # Story 31.10: a clip Campaign drafts its text from the clip; never as a brain dump.
-        raise HTTPException(status_code=409, detail=_CLIP_CAMPAIGN_NO_REGENERATE)
+    if clip_copy.is_copy_job_campaign(campaign):
+        # Story 31.10: a clip (or media) Campaign drafts its text with the copy job; never as a brain dump.
+        raise HTTPException(status_code=409, detail=_copy_job_refusal(campaign))
 
     if campaign.status not in ("approved", "published"):
         raise HTTPException(

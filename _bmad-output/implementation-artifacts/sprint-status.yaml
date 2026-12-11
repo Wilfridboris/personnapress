@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) in-progress -> review (spec ux-rollout/stories/b09-lists.md)
+last_updated: 2026-12-11 # batch 10 (34-29, 34-30) in-progress -> review (spec ux-rollout/stories/b10-post-my-media.md)
+# last_updated: 2026-12-11 # batch 10 (34-29, 34-30) backlog -> in-progress (spec ux-rollout/stories/b10-post-my-media.md)
+# last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) in-progress -> review (spec ux-rollout/stories/b09-lists.md)
 # last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) backlog -> in-progress (spec ux-rollout/stories/b09-lists.md)
 # last_updated: 2026-12-11 # batch 8 (34-22, 34-23, 34-24) in-progress -> review (spec ux-rollout/stories/b08-save-and-publish.md; 33 review patches, frontend 2457 pass, backend 4314 pass; s22 and s24 await Boris sign-off; no migration)
 # last_updated: 2026-12-10 # batch 8 (34-22, 34-23, 34-24) backlog -> in-progress (spec ux-rollout/stories/b08-save-and-publish.md)
@@ -558,8 +560,8 @@ development_status:
   34-26-content-page-with-thumbnails-sources-post-chips-times-view-live-and-fi: review
   34-27-calendar-shows-posts-at-their-real-time-with-a-waiting-for-review-list: review
   34-28-blog-list-and-clips-library-with-thumbnails-live-links-and-search: review
-  34-29-post-my-media-step-1-add-media-on-a-new-route-with-its-own-progress: backlog
-  34-30-post-my-media-steps-2-and-3-choose-where-it-goes-write-posts-open-the: backlog
+  34-29-post-my-media-step-1-add-media-on-a-new-route-with-its-own-progress: review
+  34-30-post-my-media-steps-2-and-3-choose-where-it-goes-write-posts-open-the: review
   34-31-client-area-with-profile-brand-voice-and-connections-tabs-all-clients: backlog
   34-32-one-connection-card-pattern-with-clean-oauth-returns: backlog
   34-33-connection-health-with-reconnect-needed-and-missing-permission: backlog

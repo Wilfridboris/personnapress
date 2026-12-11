@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
-import { parseOAuthStateCookie } from "@/lib/oauthState";
+import { oauthCallbackTargets, parseOAuthReturnTo, parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -37,8 +37,11 @@ export async function GET(request: NextRequest) {
   }
 
   if (error) {
+    // A cancelled sign-in started from "Post my media" keeps its way back, but only
+    // when the provider echoed the state (otherwise the cookie is not proven).
+    const keepMediaReturn = state === oauthState.state && parseOAuthReturnTo(oauthState.returnTo) === "media";
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`LinkedIn authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}`
+      `${connectionsUrl}?error=${encodeURIComponent(`LinkedIn authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}${keepMediaReturn ? "&return_to=media" : ""}`
     );
   }
 
@@ -46,10 +49,9 @@ export async function GET(request: NextRequest) {
     return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
   }
 
-  // State validated — cookie is trusted; derive onboarding redirect targets
-  const isOnboarding = oauthState.returnTo === "onboarding";
-  const successUrl = isOnboarding ? `${APP_URL}/onboarding?success=linkedin` : `${connectionsUrl}?success=linkedin`;
-  const errorBase = isOnboarding ? `${APP_URL}/onboarding` : connectionsUrl;
+  // State validated: the cookie is trusted; its return key picks the redirect targets
+  // (onboarding, "Post my media" step 2, or the Connections page).
+  const { successUrl, errorUrl } = oauthCallbackTargets(APP_URL, oauthState.clientId, oauthState.returnTo, "linkedin");
 
   try {
     const backendResp = await fetch(
@@ -67,12 +69,12 @@ export async function GET(request: NextRequest) {
     if (!backendResp.ok) {
       const err = await backendResp.json().catch(() => ({})) as { error?: { message?: string } };
       return clearCookieRedirect(
-        `${errorBase}?error=${encodeURIComponent(err?.error?.message ?? "LinkedIn connection failed. Try again.")}`
+        errorUrl(err?.error?.message ?? "LinkedIn connection failed. Try again.")
       );
     }
   } catch {
     return clearCookieRedirect(
-      `${errorBase}?error=${encodeURIComponent("LinkedIn connection failed. Try again.")}`
+      errorUrl("LinkedIn connection failed. Try again.")
     );
   }
 

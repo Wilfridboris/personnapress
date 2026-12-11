@@ -601,7 +601,9 @@ async def read_range(bucket: str, object_path: str, offset: int, length: int) ->
 # ── Server-side copy (Story 31.9, used by 31.10) ─────────────────────────────
 
 
-async def copy_object(bucket: str, from_path: str, to_bucket: str, to_path: str) -> str:
+async def copy_object(
+    bucket: str, from_path: str, to_bucket: str, to_path: str, *, timeout: float = 60.0
+) -> str:
     """Copy a stored object on the Storage server (no bytes pass through the API).
 
     ``POST /object/copy`` with ``{bucketId, sourceKey, destinationKey,
@@ -611,6 +613,7 @@ async def copy_object(bucket: str, from_path: str, to_bucket: str, to_path: str)
     the new key Storage reports (``"{to_bucket}/{to_path}"``). Raises
     ``StorageObjectMissing`` when the source is gone, ``StorageNotConfigured``
     without credentials and ``httpx.HTTPStatusError`` for other failures.
+    ``timeout`` is the read timeout in seconds (a large video copy takes longer).
     """
     _require_configured()
     body = {
@@ -619,7 +622,7 @@ async def copy_object(bucket: str, from_path: str, to_bucket: str, to_path: str)
         "destinationKey": to_path,
         "destinationBucket": to_bucket,
     }
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as client:
         resp = await client.post(_storage_url("/object/copy"), json=body, headers=_headers())
     text = resp.text.lower() if resp.status_code in (400, 404) else ""
     if "bucket not found" in text:
