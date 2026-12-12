@@ -34,6 +34,7 @@ import { formatScheduledDetail } from "@/lib/status";
 import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import type { Campaign, CampaignStatus, CampaignPostFormatState } from "@/lib/types";
 import { campaignListTitle } from "@/lib/campaignTitle";
+import { connectionsHref } from "@/lib/oauthState";
 
 const GITHUB_SUPPORTED_FRAMEWORKS = ["jekyll", "plain_static", "astro", "nextjs", "hugo", "eleventy"];
 const BLOG_ONLY_PLATFORMS = new Set(["wordpress", "wordpress-com", "webflow", "headless"]);
@@ -1002,7 +1003,8 @@ export function ApprovalPanel({
     });
 
   const hasSocialDestination = availablePlatforms.some((p) => SOCIAL_PLATFORMS.has(p));
-  const connectionsHref = `/clients/${campaign.client_id}/connections`;
+  // Connect from here comes back to this Campaign page.
+  const connectLink = connectionsHref(campaign.client_id, "campaign", campaign.id);
 
   /** A post's first media item for its chip; the platform icon shows without one. */
   const thumbOf = (platform: string): PublishChipData["thumb"] => {
@@ -1224,7 +1226,7 @@ export function ApprovalPanel({
       {!hasSocialDestination && availablePlatforms.includes("headless") && (
         <p className="text-sm text-graphite">
           No social accounts connected yet.{" "}
-          <Link href={connectionsHref} className="text-ink underline underline-offset-4 hover:no-underline">
+          <Link href={connectLink} className="text-ink underline underline-offset-4 hover:no-underline">
             Connect a platform
           </Link>
         </p>
@@ -1429,7 +1431,7 @@ export function ApprovalPanel({
         }
         actions={
           publishRows ? (isPublishing ? undefined : backToOptions) : noDestinations ? (
-            <Button href={connectionsHref}>Connect a platform</Button>
+            <Button href={connectLink}>Connect a platform</Button>
           ) : loadingDestinations ? undefined : (
             renderPublishActions("approved")
           )

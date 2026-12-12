@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ClientsRedirectClient } from "@/components/clients/ClientsRedirectClient";
+import { AllClientsClient } from "@/components/clients/AllClientsClient";
 
 export const metadata: Metadata = {
-  title: "Clients",
+  title: "All clients",
   robots: { index: false },
 };
 
@@ -13,5 +13,5 @@ interface ClientsPageProps {
 export default async function ClientsPage({ searchParams }: ClientsPageProps) {
   const { error } = await searchParams;
   // Any error value shows the same fixed notice; the value itself is never shown.
-  return <ClientsRedirectClient connectionError={!!error} />;
+  return <AllClientsClient connectionError={!!error} />;
 }

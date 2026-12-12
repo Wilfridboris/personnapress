@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
-import { oauthCallbackTargets, parseOAuthReturnTo, parseOAuthStateCookie } from "@/lib/oauthState";
+import { oauthCallbackTargets, oauthProviderErrorUrl, parseOAuthStateCookie } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -11,7 +11,7 @@ function clearCookieRedirect(url: string): NextResponse {
   return res;
 }
 
-type XOAuthState = { state: string; codeVerifier: string; clientId: string; returnTo?: string };
+type XOAuthState = { state: string; codeVerifier: string; clientId: string; returnTo?: string; campaignId?: string };
 
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
@@ -27,8 +27,6 @@ export async function GET(request: NextRequest) {
   // for: every outcome goes to the fixed notice on /clients, with no provider text.
   if (!oauthState) return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
 
-  const connectionsUrl = `${APP_URL}/clients/${oauthState.clientId}/connections`;
-
   // Handle provider error and CSRF check before trusting the cookie's returnTo field
   // A provider error that carries a state must match the cookie; one without a
   // state (some providers omit it) keeps the provider text on the client's page.
@@ -37,11 +35,16 @@ export async function GET(request: NextRequest) {
   }
 
   if (error) {
-    // A cancelled sign-in started from "Post my media" keeps its way back, but only
-    // when the provider echoed the state (otherwise the cookie is not proven).
-    const keepMediaReturn = state === oauthState.state && parseOAuthReturnTo(oauthState.returnTo) === "media";
+    // A cancelled sign-in keeps its way back ("Post my media", a Campaign page or
+    // the Connections tab), but only when the provider echoed the state
+    // (otherwise the cookie is not proven).
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`X authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}${keepMediaReturn ? "&return_to=media" : ""}`
+      oauthProviderErrorUrl(
+        APP_URL,
+        oauthState,
+        state === oauthState.state,
+        `X authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`,
+      ),
     );
   }
 
@@ -50,8 +53,14 @@ export async function GET(request: NextRequest) {
   }
 
   // State validated: the cookie is trusted; its return key picks the redirect targets
-  // (onboarding, "Post my media" step 2, or the Connections page).
-  const { successUrl, errorUrl } = oauthCallbackTargets(APP_URL, oauthState.clientId, oauthState.returnTo, "x");
+  // (onboarding, "Post my media" step 2, a Campaign page, the Connections tab or page).
+  const { successUrl, errorUrl } = oauthCallbackTargets(
+    APP_URL,
+    oauthState.clientId,
+    oauthState.returnTo,
+    "x",
+    oauthState.campaignId,
+  );
 
   try {
     const backendResp = await fetch(

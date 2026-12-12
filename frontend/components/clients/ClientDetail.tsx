@@ -1,15 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { CircleCheck, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
-import { jobsApi, clientsApi } from "@/lib/api";
-import { useJobStatus, isJobTerminal } from "@/hooks/useJobStatus";
+import { clientsApi, publishingApi } from "@/lib/api";
+import { useJobStatus } from "@/hooks/useJobStatus";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { useUIStore } from "@/lib/stores/useUIStore";
 import type { BrandVoiceProfileStatus, VoiceSample } from "@/lib/types";
-import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -21,6 +21,8 @@ import {
 import type { FileUploadPanelHandle } from "@/components/clients/FileUploadPanel";
 import { LowConfidenceBanner } from "@/components/clients/LowConfidenceBanner";
 import { ClientDetailTabs } from "@/components/clients/ClientDetailTabs";
+import { BrandVoicePreview } from "@/components/clients/BrandVoicePreview";
+import { deleteClientConsequences, deletedClientToast } from "@/components/clients/deleteClient";
 import { PlatformConnectionsClient } from "@/components/publishing/PlatformConnectionsClient";
 import type { ClientResponse } from "@/lib/types";
 
@@ -41,7 +43,7 @@ function SampleRow({ sample, onDelete }: { sample: VoiceSample; onDelete: () => 
   return (
     <div className="p-4 flex gap-3 items-start">
       <div className="flex-1 min-w-0">
-        <span className="inline-block text-xs font-mono uppercase tracking-widest text-graphite border border-border px-2 py-0.5 mb-2">
+        <span className="inline-block text-xs font-medium text-graphite border border-border px-2 py-0.5 mb-2">
           {SOURCE_LABELS[sample.source] ?? sample.source}
         </span>
         <p className={`text-sm text-ink leading-relaxed whitespace-pre-line break-words ${expanded ? "" : "line-clamp-3"}`}>
@@ -76,12 +78,31 @@ function SampleRow({ sample, onDelete }: { sample: VoiceSample; onDelete: () => 
   );
 }
 
+type VoiceState = "ready" | "building" | "missing";
+
+const VOICE_STATUS: Record<VoiceState, string> = {
+  ready: "Ready",
+  building: "Building",
+  missing: "Not set up yet",
+};
+
+/** The brand voice status beside its heading; the words carry it, the icon only repeats it. */
+function VoiceStatus({ state }: { state: VoiceState }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-sm text-graphite">
+      {state === "ready" && <CircleCheck className="size-4 shrink-0 text-success" aria-hidden="true" />}
+      {state === "building" && <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />}
+      {VOICE_STATUS[state]}
+    </span>
+  );
+}
+
 interface Props {
   client: ClientResponse;
 }
 
 const secondaryBtn =
-  "text-sm border border-[#111111] text-[#111111] px-4 py-2 hover:bg-[#111111] hover:text-white transition-colors rounded-none font-medium";
+  "text-sm border border-ink text-ink px-4 py-2 hover:bg-ink hover:text-white transition-colors rounded-none font-medium";
 
 /** Cycle between two status messages while ingestion is running. */
 function useIngestionMessage(domain: string, isIngesting: boolean): string {
@@ -136,6 +157,17 @@ export function ClientDetail({ client }: Props) {
     store.setActiveClientId(client.id);
   }, [client.id, client.name, client.website_url, client.brand_voice_profile, client.job_id, client.campaign_count]);
 
+  // ── Voice profile local state ────────────────────────────────────────────
+  const [hasVoiceProfile, setHasVoiceProfile] = useState(!!client.brand_voice_profile);
+  // The profile the preview reads: the server copy, replaced by a refetch when
+  // a rebuild completes, and re-seeded when the server copy changes.
+  const [voiceProfile, setVoiceProfile] = useState(client.brand_voice_profile);
+  const [profileFromServer, setProfileFromServer] = useState(client.brand_voice_profile);
+  if (client.brand_voice_profile !== profileFromServer) {
+    setProfileFromServer(client.brand_voice_profile);
+    setVoiceProfile(client.brand_voice_profile);
+  }
+
   // ── Active job ID ─────────────────────────────────────────────────────────
   const [jobId, setJobId] = useState<string | null>(client.job_id);
 
@@ -149,6 +181,8 @@ export function ClientDetail({ client }: Props) {
       queryClient.invalidateQueries({ queryKey: ["client", client.id] });
       setHasVoiceProfile(true);
       clientsApi.get(client.id).then((updated) => {
+        // The rebuilt brand voice replaces the one on screen (and its preview).
+        setVoiceProfile(updated.brand_voice_profile);
         useClientStore.getState().updateClient(client.id, {
           brand_voice_profile_status: "ready",
           brand_voice_profile: updated.brand_voice_profile,
@@ -166,9 +200,6 @@ export function ClientDetail({ client }: Props) {
     !!jobId && (!job || job.status === "pending" || job.status === "in_progress");
 
   const jobFailed = !!job && job.status === "failed";
-
-  // ── Voice profile local state ────────────────────────────────────────────
-  const [hasVoiceProfile, setHasVoiceProfile] = useState(!!client.brand_voice_profile);
 
   // ── Ingestion status domain ───────────────────────────────────────────────
   const [websiteUrl, setWebsiteUrl] = useState(client.website_url ?? "");
@@ -196,9 +227,16 @@ export function ClientDetail({ client }: Props) {
   const [reAnalyzeError, setReAnalyzeError] = useState<string | null>(null);
   const saveBtnRef = useRef<HTMLButtonElement>(null);
 
-  // ── Delete modal ──────────────────────────────────────────────────────────
+  // ── Delete dialog ─────────────────────────────────────────────────────────
+  // The saved name: the dialog asks for it, and the toast names it.
+  const [savedName, setSavedName] = useState(client.name);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  // Connected platforms, counted when the dialog opens; null while pending or failed.
+  const [connectionCount, setConnectionCount] = useState<number | null>(null);
+  // Each open gets an id; a reply for an earlier open, or after close, is ignored.
+  const countRequestRef = useRef(0);
   const deleteBtnRef = useRef<HTMLButtonElement>(null);
 
   // ── Refresh modal ─────────────────────────────────────────────────────────
@@ -253,6 +291,7 @@ export function ClientDetail({ client }: Props) {
       const result = await clientsApi.patch(client.id, { name: name.trim() });
       if ("requires_confirmation" in result) return;
       setName(result.name);
+      setSavedName(result.name);
       useClientStore.getState().updateClientName(client.id, result.name);
     } catch (err: unknown) {
       setEditError(err instanceof Error ? err.message : "Failed to save changes.");
@@ -272,6 +311,7 @@ export function ClientDetail({ client }: Props) {
       });
       if ("requires_confirmation" in result) return;
       setName(result.name);
+      setSavedName(result.name);
       useClientStore.getState().updateClientName(client.id, result.name);
       initialUrlRef.current = websiteUrl.trim();
       setHasVoiceProfile(false);
@@ -289,18 +329,53 @@ export function ClientDetail({ client }: Props) {
     }
   };
 
+  const openDeleteDialog = () => {
+    setDeleteError(null);
+    setConnectionCount(null);
+    setShowDeleteModal(true);
+    const requestId = ++countRequestRef.current;
+    publishingApi
+      .listConnections(client.id)
+      .then(({ items }) => {
+        if (requestId !== countRequestRef.current) return;
+        setConnectionCount(items.filter((item) => item.connected).length);
+      })
+      .catch(() => {
+        // The count stays unknown; the dialog names the connections without a number.
+      });
+  };
+
+  const closeDeleteDialog = () => {
+    // Drops the pending count: its reply belongs to a closed dialog.
+    countRequestRef.current += 1;
+    setShowDeleteModal(false);
+    setDeleteError(null);
+  };
+
   const handleDelete = async () => {
     setDeleting(true);
+    setDeleteError(null);
     try {
       await clientsApi.delete(client.id);
-      useClientStore.getState().removeClient(client.id);
-      router.push("/clients");
     } catch (err: unknown) {
-      setEditError(err instanceof Error ? err.message : "Failed to delete client.");
-      setShowDeleteModal(false);
-    } finally {
+      // Shown inside the open dialog, next to the action that failed.
+      setDeleteError(
+        err instanceof Error && err.message ? err.message : `${savedName} could not be deleted. Try again.`
+      );
       setDeleting(false);
+      return;
     }
+    const store = useClientStore.getState();
+    const wasActive = store.activeClientId === client.id;
+    store.removeClient(client.id);
+    // removeClient makes the next Client active when this one was.
+    const after = useClientStore.getState();
+    const next = after.clients.find((c) => c.id === after.activeClientId) ?? null;
+    useUIStore.getState().addToast(deletedClientToast(savedName, wasActive, next?.name ?? null), "success");
+    queryClient.invalidateQueries({ queryKey: ["clients"] });
+    closeDeleteDialog();
+    setDeleting(false);
+    router.push("/clients");
   };
 
   const handleRefreshConfirm = async () => {
@@ -333,16 +408,13 @@ export function ClientDetail({ client }: Props) {
     <>
       {/* ── Edit client ─────────────────────────────────────────────────── */}
       <section aria-labelledby="edit-heading" className="mb-10">
-        <h2
-          id="edit-heading"
-          className="font-display text-lg font-bold text-ink mb-4"
-        >
+        <h2 id="edit-heading" className="font-display text-2xl font-bold text-ink mb-4">
           Edit client
         </h2>
 
         <div className="space-y-4 max-w-md">
           <div>
-            <label htmlFor="client-name" className="block text-xs uppercase tracking-widest text-graphite mb-1">
+            <label htmlFor="client-name" className="block text-xs font-medium text-ink mb-1">
               Client name
             </label>
             <Input
@@ -352,7 +424,7 @@ export function ClientDetail({ client }: Props) {
             />
           </div>
           <div>
-            <label htmlFor="client-website-url" className="block text-xs uppercase tracking-widest text-graphite mb-1">
+            <label htmlFor="client-website-url" className="block text-xs font-medium text-ink mb-1">
               Website URL
             </label>
             <Input
@@ -384,18 +456,14 @@ export function ClientDetail({ client }: Props) {
       <hr className="border-border mb-10" />
 
       {/* ── Danger zone ─────────────────────────────────────────────────── */}
-      <section aria-labelledby="danger-heading">
-        <p
-          id="danger-heading"
-          className="text-xs font-sans uppercase tracking-widest text-ink mb-4"
-        >
+      <section aria-labelledby="danger-heading" className="max-w-md border border-danger p-6">
+        <h2 id="danger-heading" className="font-display text-2xl font-bold text-ink mb-2">
           Danger zone
+        </h2>
+        <p className="text-sm text-graphite mb-4">
+          Deleting a Client removes its Campaigns, brand voice, connections and files.
         </p>
-        <Button
-          ref={deleteBtnRef}
-          variant="danger"
-          onClick={() => setShowDeleteModal(true)}
-        >
+        <Button ref={deleteBtnRef} variant="danger" onClick={openDeleteDialog}>
           Delete client
         </Button>
       </section>
@@ -412,12 +480,12 @@ export function ClientDetail({ client }: Props) {
 
       {/* ── Brand voice ────────────────────────────────────────────────── */}
       <section aria-labelledby="bvp-heading" className="mb-10">
-        <p
-          id="bvp-heading"
-          className="text-xs font-sans uppercase tracking-widest text-ink mb-4"
-        >
-          Brand voice
-        </p>
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 id="bvp-heading" className="font-display text-2xl font-bold text-ink">
+            Brand voice
+          </h2>
+          <VoiceStatus state={isIngesting ? "building" : hasVoiceProfile ? "ready" : "missing"} />
+        </div>
 
         {isIngesting ? (
           <p role="status" className="flex items-center gap-2 font-mono text-sm text-graphite">
@@ -441,7 +509,7 @@ export function ClientDetail({ client }: Props) {
         ) : !hasVoiceProfile ? (
           <div>
             <p className="text-graphite mb-4">
-              No voice profile yet. Upload content or complete the voice questionnaire.
+              No brand voice yet. Upload content or complete the voice questionnaire.
             </p>
             <div className="flex gap-3">
               <button
@@ -460,22 +528,18 @@ export function ClientDetail({ client }: Props) {
             </div>
           </div>
         ) : (
-          <div className="border border-border divide-y divide-border">
-            <div className="p-6">
-              <p className="text-xs uppercase tracking-widest text-graphite mb-2">
-                Profile ready
-              </p>
-              <p className="text-sm text-ink">Voice profile has been generated.</p>
-              <button
-                ref={refreshBtnRef}
-                onClick={() => setShowRefreshModal(true)}
-                className={`${secondaryBtn} inline-flex items-center gap-2 mt-4`}
-              >
-                <RefreshCw className="size-4" aria-hidden="true" />
-                Update brand voice
-              </button>
-            </div>
-          </div>
+          <BrandVoicePreview clientId={client.id} clientName={savedName} profile={voiceProfile}>
+            <Button
+              ref={refreshBtnRef}
+              type="button"
+              variant="quiet"
+              size="sm"
+              iconStart={RefreshCw}
+              onClick={() => setShowRefreshModal(true)}
+            >
+              Update brand voice
+            </Button>
+          </BrandVoicePreview>
         )}
       </section>
 
@@ -490,9 +554,9 @@ export function ClientDetail({ client }: Props) {
 
       {/* ── Writing samples ─────────────────────────────────────────────── */}
       <section aria-labelledby="samples-heading" className="mb-10">
-        <p id="samples-heading" className="text-xs font-sans uppercase tracking-widest text-ink mb-4">
+        <h2 id="samples-heading" className="font-display text-2xl font-bold text-ink mb-4">
           Writing samples
-        </p>
+        </h2>
         {sampleError && (
           <p role="alert" className="text-sm text-danger mb-3">
             {sampleError}
@@ -514,21 +578,14 @@ export function ClientDetail({ client }: Props) {
   );
 
   const connectionsContent = (
-    <PlatformConnectionsClient clientId={client.id} />
-  );
-
-  const profileVoiceContent = (
-    <>
-      {profileContent}
-      <hr className="border-[#E5E5E5] my-8" />
-      {voiceContent}
-    </>
+    <PlatformConnectionsClient clientId={client.id} embedded />
   );
 
   return (
     <>
       <ClientDetailTabs
-        profileVoiceContent={profileVoiceContent}
+        profileContent={profileContent}
+        voiceContent={voiceContent}
         connectionsContent={connectionsContent}
       />
 
@@ -552,16 +609,27 @@ export function ClientDetail({ client }: Props) {
         triggerRef={saveBtnRef}
       />
 
-      {/* ── Delete confirmation modal ────────────────────────────────── */}
-      <ConfirmModal
+      {/* ── Delete confirmation: what goes with it, then type the name ── */}
+      <ConfirmDialog
         isOpen={showDeleteModal}
-        onClose={() => setShowDeleteModal(false)}
+        onClose={closeDeleteDialog}
         onConfirm={handleDelete}
-        title={`Delete '${client.name}'?`}
-        description={`This will remove ${client.campaign_count} campaign${client.campaign_count !== 1 ? "s" : ""} and all platform connections.`}
-        confirmLabel="Delete client"
-        confirmVariant="danger"
+        title={`Delete ${savedName}?`}
+        description="These are deleted with it:"
+        consequences={deleteClientConsequences({
+          campaigns: client.campaign_count,
+          hasBrandVoice: hasVoiceProfile,
+          samples: voiceSamples.length,
+          // Pending or failed: the line reads "Its connections and their tokens".
+          connections: connectionCount,
+        })}
+        irreversible
+        tone="danger"
+        typeToConfirm={savedName}
+        confirmLabel={`Delete ${savedName}`}
+        loadingLabel="Deleting"
         isLoading={deleting}
+        error={deleteError}
         triggerRef={deleteBtnRef}
       />
 

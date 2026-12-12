@@ -10,14 +10,24 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   },
   clientsApi: { get: vi.fn(async () => ({ id: "client-1", name: "Acme" })) },
 }));
-vi.mock("@/components/publishing/PlatformConnectionCard", () => ({
-  PlatformConnectionCard: () => null,
-  PlatformConnectionCardSkeleton: () => null,
-}));
 vi.mock("@/components/publishing/DeliveryTokensCard", () => ({ DeliveryTokensCard: () => null }));
 
 import { PlatformConnectionsClient } from "@/components/publishing/PlatformConnectionsClient";
 import { APIError, publishingApi } from "@/lib/api";
+import { useUIStore } from "@/lib/stores/useUIStore";
+import type { PlatformConnectionsResponse } from "@/lib/types";
+
+const listConnections = vi.mocked(publishingApi.listConnections);
+const CAMPAIGN = "22222222-3333-4444-8555-666666666666";
+
+function renderClient(props: Partial<React.ComponentProps<typeof PlatformConnectionsClient>> = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <PlatformConnectionsClient clientId="client-1" {...props} />
+    </QueryClientProvider>
+  );
+}
 
 const selectMetaPage = vi.mocked(publishingApi.selectMetaPage);
 
@@ -141,23 +151,21 @@ describe("PlatformConnectionsClient from Post my media (batch 10)", () => {
       "href",
       "/api/auth/threads?client_id=client-1&return_to=media"
     );
-    expect(screen.getByRole("link", { name: "Connect Facebook and Instagram" })).toHaveAttribute(
-      "href",
-      "/api/auth/meta?client_id=client-1&return_to=media"
-    );
+    for (const link of screen.getAllByRole("link", { name: "Connect Facebook and Instagram" })) {
+      expect(link).toHaveAttribute("href", "/api/auth/meta?client_id=client-1&return_to=media");
+    }
   });
 
-  it("has no way back without the return", async () => {
+  it("returns sign-ins to the Connections tab without a return, with no way back link", async () => {
     localStorage.setItem("meta_beta", "1");
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={qc}>
-        <PlatformConnectionsClient clientId="client-1" />
-      </QueryClientProvider>
-    );
+    renderClient();
     expect(await screen.findByRole("link", { name: "Connect Threads" })).toHaveAttribute(
       "href",
-      "/api/auth/threads?client_id=client-1"
+      "/api/auth/threads?client_id=client-1&return_to=connections"
+    );
+    expect(screen.getByRole("link", { name: "Connect X" })).toHaveAttribute(
+      "href",
+      "/api/auth/x?client_id=client-1&return_to=connections"
     );
     expect(screen.queryByRole("link", { name: "Back to Post my media" })).toBeNull();
   });
@@ -189,5 +197,141 @@ describe("Meta page choice started from Post my media (batch 10)", () => {
     await waitFor(() => expect(selectMetaPage).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("Connections started from a Campaign page (s32)", () => {
+  afterEach(() => {
+    document.cookie = "meta_page_options=; max-age=0; path=/";
+    window.history.pushState({}, "", "/");
+  });
+
+  it("links back to the Campaign and carries its id on every sign-in", async () => {
+    renderClient({ returnTo: "campaign", campaignId: CAMPAIGN });
+    expect(screen.getByRole("link", { name: "Back to Campaign" })).toHaveAttribute("href", `/campaigns/${CAMPAIGN}`);
+    expect(await screen.findByRole("link", { name: "Connect LinkedIn" })).toHaveAttribute(
+      "href",
+      `/api/auth/linkedin?client_id=client-1&return_to=campaign&campaign_id=${CAMPAIGN}`
+    );
+  });
+
+  it("falls back to the Connections tab when the campaign id is not a UUID", async () => {
+    renderClient({ returnTo: "campaign", campaignId: "../evil" });
+    expect(screen.queryByRole("link", { name: "Back to Campaign" })).toBeNull();
+    expect(await screen.findByRole("link", { name: "Connect X" })).toHaveAttribute(
+      "href",
+      "/api/auth/x?client_id=client-1&return_to=connections"
+    );
+  });
+
+  it("goes back to the Campaign once the Facebook Page is chosen", async () => {
+    selectMetaPage.mockResolvedValue(undefined as never);
+    const navigate = vi.fn();
+    openPicker(undefined, { returnTo: "campaign", campaignId: CAMPAIGN, navigate });
+    fireEvent.click(await screen.findByRole("radio", { name: /Acme Bakery/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(`/campaigns/${CAMPAIGN}?connected=meta`));
+  });
+});
+
+describe("OAuth values leave the URL after their toast (s32)", () => {
+  let replaceState: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    useUIStore.setState({ toasts: [] });
+    replaceState = vi.spyOn(window.history, "replaceState");
+  });
+  afterEach(() => {
+    replaceState.mockRestore();
+    window.history.pushState({}, "", "/");
+  });
+
+  it("toasts a success once and drops it from the URL with history, keeping other params", async () => {
+    window.history.pushState({}, "", "/clients/client-1?tab=connections&success=linkedin");
+    renderClient();
+    await waitFor(() =>
+      expect(useUIStore.getState().toasts.map((t) => t.message)).toContain("Connected to LinkedIn.")
+    );
+    expect(window.location.pathname + window.location.search).toBe("/clients/client-1?tab=connections");
+    expect(replaceState).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears an error the same way", async () => {
+    window.history.pushState({}, "", "/clients/client-1/connections?error=Nope.&return_to=media");
+    renderClient({ returnTo: "media" });
+    await waitFor(() => expect(useUIStore.getState().toasts.map((t) => t.message)).toContain("Nope."));
+    expect(window.location.search).toBe("?return_to=media");
+  });
+
+  it("shows no toast and leaves the URL alone when there is nothing to report (a reload)", async () => {
+    window.history.pushState({}, "", "/clients/client-1?tab=connections");
+    renderClient();
+    await screen.findByRole("link", { name: "Connect X" });
+    expect(useUIStore.getState().toasts).toHaveLength(0);
+    expect(replaceState).not.toHaveBeenCalled();
+  });
+});
+
+describe("Embedded in the Client page tab (s32)", () => {
+  it("hides its own page heading", async () => {
+    renderClient({ embedded: true });
+    await screen.findByRole("link", { name: "Connect X" });
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  });
+
+  it("keeps the heading on the Connections page", async () => {
+    renderClient();
+    expect(screen.getByRole("heading", { level: 1, name: "Connections" })).toBeInTheDocument();
+  });
+});
+
+describe("Connection cards (s32)", () => {
+  afterEach(() => {
+    localStorage.removeItem("meta_beta");
+    listConnections.mockReset();
+    listConnections.mockImplementation(async () => ({ items: [], linkedin_org_posting_enabled: false }));
+  });
+
+  it("draws Instagram, Facebook and Threads as three cards", async () => {
+    localStorage.setItem("meta_beta", "1");
+    renderClient();
+    await screen.findByRole("link", { name: "Connect Threads" });
+    for (const name of ["Instagram", "Facebook", "Threads"]) {
+      expect(screen.getByRole("article", { name })).toBeInTheDocument();
+    }
+    expect(screen.getAllByRole("link", { name: "Connect Facebook and Instagram" })).toHaveLength(2);
+  });
+
+  it("keeps the Meta beta lock: no sign-in until unlocked", async () => {
+    renderClient();
+    const unlock = await screen.findByRole("button", { name: "I'm a beta tester" });
+    expect(screen.queryByRole("link", { name: "Connect Threads" })).toBeNull();
+    fireEvent.click(unlock);
+    expect(await screen.findByRole("link", { name: "Connect Threads" })).toBeInTheDocument();
+    expect(localStorage.getItem("meta_beta")).toBe("1");
+  });
+
+  it("shows a broken connection as Reconnect needed", async () => {
+    listConnections.mockImplementation(async () => ({
+      items: [
+        {
+          platform: "linkedin",
+          connected: true,
+          account_identifier: "Alice",
+          health: "reconnect_needed",
+          reconnect_reason: "expired",
+          token_expires_at: "2026-12-01T00:00:00Z",
+          missing_permissions: [],
+        },
+      ],
+      linkedin_org_posting_enabled: false,
+    }) as PlatformConnectionsResponse);
+    renderClient();
+    const card = await screen.findByRole("article", { name: "LinkedIn, Alice" });
+    expect(card).toHaveTextContent("Reconnect needed");
+    expect(card).toHaveTextContent("Posting to a Company Page is not available yet.");
+    expect(screen.getByRole("link", { name: "Reconnect LinkedIn" })).toHaveAttribute(
+      "href",
+      "/api/auth/linkedin?client_id=client-1&return_to=connections"
+    );
   });
 });

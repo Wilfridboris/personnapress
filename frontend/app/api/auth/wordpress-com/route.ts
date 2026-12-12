@@ -1,5 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
+import { oauthReturnCookieFields, type OAuthReturnTo } from "@/lib/oauthState";
+
+// WordPress.com is not offered on "Post my media"; any other value is dropped.
+const WPCOM_RETURNS: ReadonlySet<OAuthReturnTo> = new Set<OAuthReturnTo>(["onboarding", "connections", "campaign"]);
 
 const APP_URL = (process.env.APP_URL ?? "http://localhost:3000").replace(/[./]+$/, "");
 
@@ -16,7 +20,7 @@ export async function GET(request: NextRequest) {
   }
 
   const state = randomBytes(32).toString("hex");
-  const returnTo = searchParams.get("return_to") ?? undefined;
+  const returnFields = oauthReturnCookieFields(searchParams.get("return_to"), searchParams.get("campaign_id"), WPCOM_RETURNS);
   const redirectUri = `${APP_URL}/api/auth/wordpress-com/callback`;
 
   const params = new URLSearchParams({
@@ -31,7 +35,7 @@ export async function GET(request: NextRequest) {
 
   const authUrl = `https://public-api.wordpress.com/oauth2/authorize?${params.toString()}`;
 
-  const cookieValue = JSON.stringify({ state, clientId, ...(returnTo ? { returnTo } : {}) });
+  const cookieValue = JSON.stringify({ state, clientId, ...returnFields });
   const response = NextResponse.redirect(authUrl);
   response.cookies.set("oauth_state_wpcom", cookieValue, {
     httpOnly: true,

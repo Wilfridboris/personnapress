@@ -76,3 +76,23 @@ _importlib.import_module("app.services.generation")
 # replaced the real worker for every later test (test_generation_service.py's
 # run_generation tests failed only in a full run).
 _importlib.import_module("app.workers.generate")
+
+
+# Story 34-33: reconnect marks run in their own session from the app's session
+# factory. No test may reach a real database, so every test gets a factory that
+# refuses; the writes are best effort and log instead. Tests that check a write
+# patch the factory (or the mark functions) themselves.
+import pytest as _pytest
+
+
+def _refusing_health_session():
+    raise RuntimeError("no database in tests")
+
+
+@_pytest.fixture(autouse=True)
+def _no_real_health_session(monkeypatch):
+    monkeypatch.setattr(
+        "app.db.repositories.platform_connections._health_session_factory",
+        _refusing_health_session,
+    )
+    yield

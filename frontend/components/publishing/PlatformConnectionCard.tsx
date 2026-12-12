@@ -1,47 +1,91 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, ExternalLink, Loader2, Sparkles, User } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { InlineAlert } from "@/components/ui/InlineAlert";
-import { Modal } from "@/components/ui/Modal";
-import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { GitHubConnect } from "@/components/publishing/GitHubConnect";
+import { ConnectionCardShell, OAuthLinkButton } from "@/components/publishing/ConnectionCardShell";
 import { publishingApi } from "@/lib/api";
+import {
+  connectionAccountLine,
+  connectionDisplayStatus,
+  disconnectConsequences,
+  missingPermissionLine,
+  expiryWarningDate,
+  platformLabel,
+  reconnectReasonLine,
+} from "@/lib/connectionCard";
 import { oauthStartHref, type OAuthReturnTo } from "@/lib/oauthState";
 import type { LinkedInOrg, PlatformConnectionStatus, ConnectionCreatePayload } from "@/lib/types";
 
 interface Props {
   clientId: string;
   connection: PlatformConnectionStatus;
-  /** "media": a sign-in started here returns to "Post my media" step 2. */
+  /** Where a sign-in started here returns to ("media", "connections" or "campaign"). */
   oauthReturnTo?: OAuthReturnTo;
+  /** The Campaign a "campaign" return goes back to. */
+  campaignId?: string;
+  /**
+   * The backend's LINKEDIN_ORG_POSTING_ENABLED. Company Page posting is offered
+   * only when this and NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED are both on;
+   * a missing value counts as off.
+   */
+  linkedinOrgPostingEnabled?: boolean;
+  /** Meta publishing is in beta and this user has not unlocked it. */
+  metaLocked?: boolean;
+  /** Marks the Meta cards "Beta". */
+  showBetaBadge?: boolean;
 }
 
-const PLATFORM_LABELS: Record<string, string> = {
-  wordpress: "WordPress",
-  webflow: "Webflow",
-  x: "X",
-  linkedin: "LinkedIn",
-  github_pages: "GitHub Pages",
-  instagram: "Instagram",
-  facebook_page: "Facebook",
-  threads: "Threads",
+const LINKEDIN_PERSONAL_OPTION: ChoiceOption<"personal" | "organization"> = {
+  value: "personal",
+  label: "Personal Account",
+  hint: "Your LinkedIn profile",
+  icon: User,
+};
+const LINKEDIN_ORG_OPTION: ChoiceOption<"personal" | "organization"> = {
+  value: "organization",
+  label: "Company Page",
+  hint: "A LinkedIn Page you admin",
+  icon: Building2,
 };
 
-const LINKEDIN_TARGET_OPTIONS: ChoiceOption<"personal" | "organization">[] = [
-  { value: "personal", label: "Personal Account", hint: "Your LinkedIn profile", icon: User },
-  { value: "organization", label: "Company Page", hint: "A LinkedIn Page you admin", icon: Building2 },
-];
+/** The OAuth start route for a platform, or null when it has none. */
+function signInProvider(connection: PlatformConnectionStatus): string | null {
+  switch (connection.platform) {
+    case "x":
+    case "linkedin":
+    case "threads":
+      return connection.platform;
+    case "instagram":
+    case "facebook_page":
+      return "meta";
+    case "wordpress":
+      return connection.connected_via === "wordpress-com" ? "wordpress-com" : null;
+    default:
+      return null;
+  }
+}
 
-export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: Props) {
+export function PlatformConnectionCard({
+  clientId,
+  connection,
+  oauthReturnTo,
+  campaignId,
+  linkedinOrgPostingEnabled,
+  metaLocked = false,
+  showBetaBadge = false,
+}: Props) {
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [showDisconnect, setShowDisconnect] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wpType, setWpType] = useState<null | "self-hosted" | "wordpress-com">(null);
 
@@ -70,19 +114,30 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
   const [disconnectError, setDisconnectError] = useState<string | null>(null);
 
   const disconnectTriggerRef = useRef<HTMLButtonElement>(null);
-  const connectTriggerRef = useRef<HTMLButtonElement>(null);
 
-  const label = PLATFORM_LABELS[connection.platform] ?? connection.platform;
-  const isOAuth = connection.platform === "x" || connection.platform === "linkedin";
+  const label = platformLabel(connection.platform);
   const isGitHub = connection.platform === "github_pages";
-  const isMetaPlatform =
-    connection.platform === "instagram" ||
-    connection.platform === "facebook_page" ||
-    connection.platform === "threads";
+  const isLinkedIn = connection.platform === "linkedin";
+  const isMetaShared = connection.platform === "instagram" || connection.platform === "facebook_page";
+  const isMeta = isMetaShared || connection.platform === "threads";
 
   if (isGitHub) {
     return <GitHubConnect clientId={clientId} connection={connection} />;
   }
+
+  const status = connectionDisplayStatus(connection);
+  const needsReconnect = status === "reconnect_needed" || status === "missing_permission";
+  const provider = signInProvider(connection);
+  const startHref = (p: string) => oauthStartHref(p, clientId, oauthReturnTo, campaignId);
+
+  // Company Page posting needs the organisation scopes in the sign-in (build
+  // flag) and the backend to post with them (response flag).
+  const orgPostingAvailable =
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED === "true" && linkedinOrgPostingEnabled === true;
+  const postsToCompanyPage = connection.linkedin_target === "organization";
+  const targetOptions = orgPostingAvailable
+    ? [LINKEDIN_PERSONAL_OPTION, LINKEDIN_ORG_OPTION]
+    : [LINKEDIN_PERSONAL_OPTION];
 
   function handleCancel() {
     setShowForm(false);
@@ -95,6 +150,13 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
     setWfCollections(null);
     setWfCollectionId("");
     setWfCollectionFetchFailed(false);
+  }
+
+  function openForm() {
+    setError(null);
+    // Reconnecting a self-hosted WordPress site goes straight to its fields.
+    if (connection.platform === "wordpress" && connection.connected) setWpType("self-hosted");
+    setShowForm(true);
   }
 
   async function handleConnect() {
@@ -137,7 +199,7 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
   }
 
   function handleOpenTargetPicker() {
-    setPickerTarget(connection.linkedin_target === "organization" ? "organization" : "personal");
+    setPickerTarget(postsToCompanyPage && orgPostingAvailable ? "organization" : "personal");
     setSelectedOrgId("");
     setSelectedOrgName("");
     setOrgs(null);
@@ -211,7 +273,7 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
   }
 
   async function handleDisconnect() {
-    setLoading(true);
+    setDisconnecting(true);
     setDisconnectError(null);
     const platformToDelete = connection.connected_via === "wordpress-com"
       ? "wordpress-com"
@@ -222,119 +284,162 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
       setDisconnectError(
         e instanceof Error && e.message ? e.message : "Could not disconnect. Try again.",
       );
-      setLoading(false);
+      setDisconnecting(false);
       return;
     }
     // The disconnect happened: a failed refresh of the list must not report it as failed.
-    setLoading(false);
+    setDisconnecting(false);
     setShowDisconnect(false);
     void queryClient
       .invalidateQueries({ queryKey: ["platform-connections", clientId] })
       .catch(() => {});
   }
 
+  // A healthy sign-in that ends within two weeks gets a warning and a quiet
+  // way to reconnect early.
+  const expiresOn = status === "connected" ? expiryWarningDate(connection.token_expires_at) : null;
+
+  // ── The one primary action ────────────────────────────────────────────────
+  let primaryAction: ReactNode = null;
+  if (needsReconnect || expiresOn) {
+    const variant = needsReconnect ? "primary" : "secondary";
+    primaryAction = provider ? (
+      <OAuthLinkButton href={startHref(provider)} variant={variant}>
+        Reconnect {label}
+      </OAuthLinkButton>
+    ) : (
+      <Button variant={variant} size="sm" onClick={openForm} className="max-md:w-full max-md:justify-center">
+        Reconnect {label}
+      </Button>
+    );
+  } else if (!connection.connected) {
+    if (isMeta) {
+      if (!metaLocked) {
+        primaryAction = isMetaShared ? (
+          <OAuthLinkButton href={startHref("meta")}>Connect Facebook and Instagram</OAuthLinkButton>
+        ) : (
+          <OAuthLinkButton href={startHref("threads")}>Connect Threads</OAuthLinkButton>
+        );
+      }
+    } else if (provider) {
+      primaryAction = <OAuthLinkButton href={startHref(provider)}>Connect {label}</OAuthLinkButton>;
+    } else {
+      primaryAction = (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={openForm}
+          aria-expanded={showForm}
+          className="max-md:w-full max-md:justify-center"
+        >
+          Connect {label}
+        </Button>
+      );
+    }
+  }
+
+  // ── Plain lines under the title ───────────────────────────────────────────
+  const details: ReactNode[] = [];
+  if (status === "reconnect_needed") {
+    details.push(<p key="health">{reconnectReasonLine(connection.reconnect_reason, label)}</p>);
+  } else if (status === "missing_permission") {
+    details.push(
+      <p key="health">
+        {missingPermissionLine(connection.missing_permissions)} Reconnect {label} to allow it.
+      </p>,
+    );
+  }
+  if (expiresOn) {
+    details.push(
+      <p key="expiry">
+        The sign-in expires on {expiresOn}. Reconnect {label} before then.
+      </p>,
+    );
+  }
+  // A Company Page target while Company Page posting is off: one message, and
+  // the way back to the profile. No other Company Page lines.
+  const stuckOnCompanyPage = isLinkedIn && connection.connected && postsToCompanyPage && !orgPostingAvailable;
+  if (isLinkedIn && connection.connected && (orgPostingAvailable || postsToCompanyPage)) {
+    details.push(
+      <p key="target">
+        {stuckOnCompanyPage
+          ? "Posting to a Company Page is not available yet. Posts go nowhere until you switch to your profile."
+          : postsToCompanyPage
+            ? "Posts to the Company Page."
+            : "Posts to your profile."}{" "}
+        <button
+          type="button"
+          onClick={handleOpenTargetPicker}
+          aria-expanded={showTargetPicker}
+          className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-ink underline underline-offset-2 hover:no-underline"
+        >
+          Change where it posts
+        </button>
+      </p>,
+    );
+  }
+  if (isLinkedIn && connection.connected && orgPostingAvailable && connection.linkedin_org_capable === false && !needsReconnect) {
+    details.push(
+      <p key="org-nudge" className="flex items-start gap-1.5">
+        <Sparkles className="size-3.5 shrink-0 mt-1 text-success" aria-hidden="true" />
+        <span className="text-pretty">
+          New: publish to a Company Page you manage.{" "}
+          <a
+            href={startHref("linkedin")}
+            className="inline-flex items-center gap-1 max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-ink underline underline-offset-2 hover:no-underline"
+          >
+            Reconnect to enable.
+            <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+          </a>
+        </span>
+      </p>,
+    );
+  }
+  if (isLinkedIn && !orgPostingAvailable && !stuckOnCompanyPage) {
+    details.push(<p key="org-unavailable">Posting to a Company Page is not available yet.</p>);
+  }
+  if (isMeta && !connection.connected) {
+    if (isMetaShared) {
+      details.push(
+        <p key="meta-shared">
+          Instagram and Facebook share one sign-in. Connect Facebook and Instagram once for both.
+        </p>,
+      );
+    }
+    if (metaLocked) {
+      details.push(<p key="meta-beta">Available to invited beta testers.</p>);
+    } else if (isMetaShared) {
+      details.push(
+        <p key="meta-steps">You choose the Business Portfolio, Pages and Instagram accounts to connect.</p>,
+      );
+    }
+  }
+
   return (
     <>
-      <div
-        className={`bg-white border ${connection.connected ? "border-[#111111]" : "border-[#E5E5E5]"} rounded-none p-5`}
+      <ConnectionCardShell
+        platform={connection.platform}
+        label={label}
+        title={connectionAccountLine(connection)}
+        status={status}
+        badge={
+          isMeta && showBetaBadge ? (
+            <span className="inline-flex h-[22px] items-center rounded-[2px] border border-border px-2 text-label text-ink">
+              Beta
+            </span>
+          ) : undefined
+        }
+        details={details.length > 0 ? details : undefined}
+        primaryAction={primaryAction}
+        onDisconnect={connection.connected ? openDisconnect : undefined}
+        disconnectRef={disconnectTriggerRef}
       >
-        <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
-          <div className="flex items-center gap-3">
-            <PlatformIcon platform={connection.platform} className="size-5 shrink-0" color={connection.connected ? "brand" : "mono"} />
-            <div>
-              <p className="text-xs font-medium uppercase tracking-[0.06em] text-[#111111]">{label}</p>
-              <span aria-live="polite">
-                {connection.connected ? (
-                  <>
-                    <span className="text-xs font-medium uppercase tracking-[0.06em] text-[#2E4F2E]">
-                      Connected
-                    </span>
-                    {connection.account_identifier && (
-                      <span className="block text-xs text-[#555555] mt-0.5">
-                        {connection.account_identifier}
-                      </span>
-                    )}
-                    {connection.platform === "linkedin" && (
-                      <>
-                        <span className="block text-xs text-[#555555] mt-0.5">
-                          Posting as:{" "}
-                          {connection.linkedin_target === "organization" && connection.linkedin_org_name
-                            ? connection.linkedin_org_name
-                            : "Personal Account"}
-                          {" "}
-                          <button
-                            onClick={handleOpenTargetPicker}
-                            className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-[#111111] transition-colors"
-                          >
-                            Change
-                          </button>
-                        </span>
-                        {connection.linkedin_org_capable === false && (
-                          <span className="mt-1.5 flex items-start gap-1.5 text-xs text-[#555555]">
-                            <Sparkles className="size-3.5 shrink-0 mt-px text-[#2E4F2E]" aria-hidden="true" />
-                            <span className="text-pretty">
-                              New: publish to a Company Page you manage.{" "}
-                              <a
-                                href={oauthStartHref("linkedin", clientId, oauthReturnTo)}
-                                className="inline-flex items-center gap-1 max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-[#111111] underline underline-offset-2 hover:text-[#111111] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
-                              >
-                                Reconnect to enable.
-                                <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
-                              </a>
-                            </span>
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <span className="text-xs font-medium uppercase tracking-[0.06em] text-[#555555]">
-                    Not connected
-                  </span>
-                )}
-              </span>
-            </div>
-          </div>
-
-          <div className="shrink-0 max-md:w-full">
-            {connection.connected ? (
-              <button
-                ref={disconnectTriggerRef}
-                onClick={openDisconnect}
-                className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
-                aria-label={`Disconnect ${label}`}
-              >
-                Disconnect
-              </button>
-            ) : isMetaPlatform ? null : isOAuth ? (
-              <a
-                href={oauthStartHref(connection.platform, clientId, oauthReturnTo)}
-                onClick={() => setLoading(true)}
-                className="inline-block max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:w-full max-md:justify-center px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
-                aria-label={`Connect ${label}`}
-              >
-                {loading ? "Connecting..." : `Connect ${label}`}
-              </a>
-            ) : (
-              <Button
-                ref={connectTriggerRef}
-                variant="secondary"
-                onClick={() => { setShowForm(true); setError(null); }}
-                aria-label={`Connect ${label}`}
-                className="text-xs px-4 py-2 max-md:w-full max-md:justify-center"
-              >
-                Connect
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {showTargetPicker && connection.platform === "linkedin" && (
-          <div className="border-t border-[#E5E5E5] mt-4 pt-4 space-y-3">
+        {showTargetPicker && isLinkedIn && (
+          <div className="border-t border-border mt-4 pt-4 space-y-3">
             <ChoiceGroup
-              label="Posting destination"
+              label="Where LinkedIn posts go"
               layout="cards"
-              options={LINKEDIN_TARGET_OPTIONS}
+              options={targetOptions}
               value={pickerTarget}
               onChange={(target) => {
                 // Choosing Company Page loads the Pages; passing over it with
@@ -345,7 +450,7 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
             />
 
             {/* Org list, shown when Company Page is selected */}
-            {pickerTarget === "organization" && (
+            {pickerTarget === "organization" && orgPostingAvailable && (
               <div className="pl-1 space-y-2">
                 {orgsLoading && (
                   <div className="flex items-center gap-2 py-2">
@@ -355,14 +460,13 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
                 )}
                 {!orgsLoading && orgsError === "token_insufficient_scope" && (
                   <p className="text-xs text-graphite">
-                    Please{" "}
                     <a
-                      href={oauthStartHref("linkedin", clientId, oauthReturnTo)}
-                      className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] underline underline-offset-2 hover:text-ink transition-colors"
+                      href={startHref("linkedin")}
+                      className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-ink underline underline-offset-2 hover:no-underline"
                     >
-                      reconnect LinkedIn
+                      Reconnect LinkedIn
                     </a>{" "}
-                    to enable company page access.
+                    to post to a Company Page.
                   </p>
                 )}
                 {!orgsLoading && orgsError && orgsError !== "token_insufficient_scope" && (
@@ -399,17 +503,13 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
             <div className="flex gap-3 pt-1">
               <Button
                 variant="primary"
+                size="sm"
                 onClick={handleSaveTarget}
                 disabled={savingTarget || (pickerTarget === "organization" && !selectedOrgId)}
-                className="text-xs px-4 py-2"
               >
                 {savingTarget ? "Saving..." : "Save"}
               </Button>
-              <Button
-                variant="secondary"
-                onClick={handleCancelPicker}
-                className="text-xs px-4 py-2"
-              >
+              <Button variant="secondary" size="sm" onClick={handleCancelPicker}>
                 Cancel
               </Button>
             </div>
@@ -417,15 +517,15 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
         )}
 
         {showForm && (
-          <div className="mt-4 pt-4 border-t border-[#E5E5E5] space-y-4">
+          <div className="mt-4 pt-4 border-t border-border space-y-4">
             {connection.platform === "wordpress" && wpType === null && (
               <fieldset>
                 <div className="flex items-center justify-between mb-3">
-                  <legend className="text-xs font-medium text-[#111111]">
+                  <legend className="text-xs font-medium text-ink">
                     Where is your WordPress site hosted?
                   </legend>
                   <button type="button" onClick={handleCancel}
-                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-graphite hover:text-ink underline underline-offset-2 transition-colors">
                     Cancel
                   </button>
                 </div>
@@ -433,22 +533,22 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
                   <button
                     type="button"
                     onClick={() => setWpType("self-hosted")}
-                    className="w-full text-left px-4 py-3 border border-[#E5E5E5] hover:border-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors duration-150"
+                    className="w-full text-left px-4 py-3 border border-border hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 transition-colors duration-150"
                     aria-label="Self-hosted WordPress: your own server or managed host"
                   >
-                    <span className="block text-sm font-medium text-[#111111]">Self-hosted WordPress</span>
-                    <span className="block text-xs text-[#555555] mt-0.5">
+                    <span className="block text-sm font-medium text-ink">Self-hosted WordPress</span>
+                    <span className="block text-xs text-graphite mt-0.5">
                       Your own server or managed host: SiteGround, WP Engine, Kinsta, etc.
                     </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setWpType("wordpress-com")}
-                    className="w-full text-left px-4 py-3 border border-[#E5E5E5] hover:border-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 transition-colors duration-150"
+                    className="w-full text-left px-4 py-3 border border-border hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 transition-colors duration-150"
                     aria-label="WordPress.com: free or paid site hosted by Automattic"
                   >
-                    <span className="block text-sm font-medium text-[#111111]">WordPress.com</span>
-                    <span className="block text-xs text-[#555555] mt-0.5">
+                    <span className="block text-sm font-medium text-ink">WordPress.com</span>
+                    <span className="block text-xs text-graphite mt-0.5">
                       Free or paid site hosted by Automattic at wordpress.com
                     </span>
                   </button>
@@ -460,17 +560,17 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button type="button" onClick={() => setWpType(null)}
-                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-graphite hover:text-ink underline underline-offset-2 transition-colors"
                     aria-label="Back to WordPress hosting type selection">
                     Back
                   </button>
                   <button type="button" onClick={handleCancel}
-                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-graphite hover:text-ink underline underline-offset-2 transition-colors">
                     Cancel
                   </button>
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor={`wp-url-${connection.platform}`} className="block text-xs font-medium text-[#111111]">
+                  <label htmlFor={`wp-url-${connection.platform}`} className="block text-xs font-medium text-ink">
                     WordPress site URL
                   </label>
                   <input
@@ -479,12 +579,12 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
                     value={wpSiteUrl}
                     onChange={(e) => setWpSiteUrl(e.target.value)}
                     placeholder="https://mysite.com"
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111] placeholder:text-[#999]"
+                    className="w-full border-b border-ink focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-ink placeholder:text-graphite"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor={`wp-user-${connection.platform}`} className="block text-xs font-medium text-[#111111]">
-                    WordPress Username
+                  <label htmlFor={`wp-user-${connection.platform}`} className="block text-xs font-medium text-ink">
+                    WordPress username
                   </label>
                   <input
                     id={`wp-user-${connection.platform}`}
@@ -492,12 +592,12 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
                     value={wpUsername}
                     onChange={(e) => setWpUsername(e.target.value)}
                     placeholder="admin"
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111] placeholder:text-[#999]"
+                    className="w-full border-b border-ink focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-ink placeholder:text-graphite"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label htmlFor={`wp-pass-${connection.platform}`} className="block text-xs font-medium text-[#111111]">
-                    Application Password
+                  <label htmlFor={`wp-pass-${connection.platform}`} className="block text-xs font-medium text-ink">
+                    Application password
                   </label>
                   <input
                     id={`wp-pass-${connection.platform}`}
@@ -505,26 +605,26 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
                     value={wpPassword}
                     onChange={(e) => setWpPassword(e.target.value)}
                     placeholder="xxxx xxxx xxxx xxxx xxxx xxxx"
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111] placeholder:text-[#999]"
+                    className="w-full border-b border-ink focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-ink placeholder:text-graphite"
                   />
                 </div>
                 {error && (
-                  <p className="text-xs text-[#C0392B]" role="alert">{error}</p>
+                  <p className="text-xs text-danger" role="alert">{error}</p>
                 )}
                 <div className="flex gap-3 pt-1">
                   <Button
                     variant="primary"
                     onClick={handleConnect}
                     disabled={loading}
-                    className="text-xs px-4 py-2"
+                    size="sm"
                   >
-                    {loading ? "Connecting…" : "Connect"}
+                    {loading ? "Connecting" : "Connect"}
                   </Button>
                   <Button
                     variant="secondary"
                     onClick={handleCancel}
                     disabled={loading}
-                    className="text-xs px-4 py-2"
+                    size="sm"
                   >
                     Cancel
                   </Button>
@@ -536,25 +636,25 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <button type="button" onClick={() => setWpType(null)}
-                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors"
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-graphite hover:text-ink underline underline-offset-2 transition-colors"
                     aria-label="Back to WordPress hosting type selection">
                     Back
                   </button>
                   <button type="button" onClick={handleCancel}
-                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-[#555555] hover:text-[#111111] underline underline-offset-2 transition-colors">
+                    className="max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-graphite hover:text-ink underline underline-offset-2 transition-colors">
                     Cancel
                   </button>
                 </div>
-                <p className="text-xs text-[#555555]">
+                <p className="text-xs text-graphite">
                   You will be redirected to WordPress.com to authorize access.
                 </p>
                 <a
-                  href={`/api/auth/wordpress-com?client_id=${clientId}`}
+                  href={startHref("wordpress-com")}
                   onClick={() => setLoading(true)}
-                  className="inline-block max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:w-full max-md:justify-center px-5 py-2.5 border border-[#111111] text-[#111111] text-xs font-medium hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+                  className="inline-block max-md:inline-flex max-md:items-center max-md:min-h-[44px] max-md:w-full max-md:justify-center px-5 py-2.5 border border-ink text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
                   aria-label="Connect with WordPress.com via OAuth"
                 >
-                  {loading ? "Connecting…" : "Connect with WordPress.com"}
+                  {loading ? "Connecting" : "Connect with WordPress.com"}
                 </a>
               </div>
             )}
@@ -562,36 +662,36 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
             {connection.platform === "webflow" && (
               <>
                 <div className="space-y-1">
-                  <label htmlFor={`wf-token-${connection.platform}`} className="block text-xs font-medium text-[#111111]">
-                    Webflow API Bearer Token
+                  <label htmlFor={`wf-token-${connection.platform}`} className="block text-xs font-medium text-ink">
+                    Webflow API token
                   </label>
                   <input
                     id={`wf-token-${connection.platform}`}
                     type="text"
                     value={wfToken}
                     onChange={(e) => { setWfToken(e.target.value); setWfCollections(null); setWfCollectionFetchFailed(false); }}
-                    className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111]"
+                    className="w-full border-b border-ink focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-ink"
                   />
                 </div>
                 <Button
                   variant="secondary"
                   onClick={handleValidateWebflowToken}
                   disabled={!wfToken || wfValidating}
-                  className="text-xs px-4 py-2"
+                  size="sm"
                 >
-                  {wfValidating ? "Validating…" : "Validate token"}
+                  {wfValidating ? "Checking" : "Check token"}
                 </Button>
 
                 {wfCollections && !wfCollectionFetchFailed && (
                   <div className="space-y-1">
-                    <label htmlFor="wf-collection" className="block text-xs font-medium text-[#111111]">
-                      CMS Collection
+                    <label htmlFor="wf-collection" className="block text-xs font-medium text-ink">
+                      CMS collection
                     </label>
                     <select
                       id="wf-collection"
                       value={wfCollectionId}
                       onChange={(e) => setWfCollectionId(e.target.value)}
-                      className="w-full border-b border-[#111111] outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111]"
+                      className="w-full border-b border-ink outline-none bg-transparent py-2 text-sm max-md:text-base text-ink"
                     >
                       {wfCollections.map((c) => (
                         <option key={c.id} value={c.id}>{c.name}</option>
@@ -602,18 +702,18 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
 
                 {wfCollectionFetchFailed && (
                   <div className="space-y-1">
-                    <label htmlFor="wf-collection-manual" className="block text-xs font-medium text-[#111111]">
-                      Webflow Collection ID
+                    <label htmlFor="wf-collection-manual" className="block text-xs font-medium text-ink">
+                      Webflow collection ID
                     </label>
                     <input
                       id="wf-collection-manual"
                       type="text"
                       value={wfCollectionId}
                       onChange={(e) => setWfCollectionId(e.target.value)}
-                      className="w-full border-b border-[#111111] focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-[#111111]"
+                      className="w-full border-b border-ink focus:border-b-2 outline-none bg-transparent py-2 text-sm max-md:text-base text-ink"
                     />
-                    <p className="text-xs text-[#555555]">
-                      Find your Collection ID in Webflow &rarr; CMS &rarr; [Collection] &rarr; Settings
+                    <p className="text-xs text-graphite">
+                      Find the collection ID in Webflow under CMS, then the collection, then Settings.
                     </p>
                   </div>
                 )}
@@ -623,22 +723,22 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
             {connection.platform === "webflow" && (
               <>
                 {error && (
-                  <p className="text-xs text-[#C0392B]" role="alert">{error}</p>
+                  <p className="text-xs text-danger" role="alert">{error}</p>
                 )}
                 <div className="flex gap-3 pt-1">
                   <Button
                     variant="primary"
                     onClick={handleConnect}
                     disabled={loading}
-                    className="text-xs px-4 py-2"
+                    size="sm"
                   >
-                    {loading ? "Connecting…" : "Connect"}
+                    {loading ? "Connecting" : "Connect"}
                   </Button>
                   <Button
                     variant="secondary"
                     onClick={handleCancel}
                     disabled={loading}
-                    className="text-xs px-4 py-2"
+                    size="sm"
                   >
                     Cancel
                   </Button>
@@ -647,44 +747,28 @@ export function PlatformConnectionCard({ clientId, connection, oauthReturnTo }: 
             )}
           </div>
         )}
-      </div>
+      </ConnectionCardShell>
 
-      <Modal
+      <ConfirmDialog
         isOpen={showDisconnect}
         onClose={closeDisconnect}
+        onConfirm={handleDisconnect}
         title={`Disconnect ${label}?`}
-        titleId="disconnect-dialog-heading"
+        consequences={disconnectConsequences(connection)}
+        confirmLabel={`Disconnect ${label}`}
+        loadingLabel="Disconnecting"
+        tone="danger"
+        isLoading={disconnecting}
+        error={disconnectError}
         triggerRef={disconnectTriggerRef}
-      >
-        <p className="text-sm text-[#555555] mb-6">
-          Future campaigns will not publish to this platform.
-        </p>
-        {disconnectError && (
-          <p className="text-sm text-[#C0392B] mb-4" role="alert">
-            {disconnectError}
-          </p>
-        )}
-        <div data-modal-actions className="flex gap-3">
-          <Button
-            variant="danger"
-            onClick={handleDisconnect}
-            disabled={loading}
-            aria-label={`Disconnect ${label}`}
-          >
-            {loading ? "Disconnecting…" : "Disconnect"}
-          </Button>
-          <Button variant="secondary" onClick={closeDisconnect}>
-            Cancel
-          </Button>
-        </div>
-      </Modal>
+      />
     </>
   );
 }
 
 export function PlatformConnectionCardSkeleton() {
   return (
-    <div className="rounded-none border border-border bg-white p-5" aria-hidden="true" data-skeleton="card">
+    <div className="rounded-none border border-border bg-white p-4 md:p-5" aria-hidden="true" data-skeleton="card">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <Skeleton className="size-5" />

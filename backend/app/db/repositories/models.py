@@ -148,6 +148,21 @@ class PlatformConnection(SQLModel, table=True):
     encrypted_credentials: str
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+    # Connection health (Story 34-33, migration a9d4c6e2b7f1). All nullable:
+    # NULL scopes mean unknown (never "missing"), NULL expiry means renewable
+    # or no known lifetime, NULL reason means no reconnect needed.
+    token_expires_at: Optional[datetime] = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    granted_scopes: Optional[list] = Field(
+        default=None, sa_column=Column(JSONB, nullable=True)
+    )
+    reconnect_reason: Optional[str] = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
+    reconnect_marked_at: Optional[datetime] = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
 
 
 class Roadmap(SQLModel, table=True):

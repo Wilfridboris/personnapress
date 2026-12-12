@@ -971,3 +971,25 @@ describe("Campaign page status (one status set)", () => {
     expect(headerBadge()).toHaveTextContent("Approved");
   });
 });
+
+describe("Back from a sign-in started on the Campaign page (s32)", () => {
+  afterEach(() => {
+    window.history.pushState({}, "", "/");
+  });
+
+  it("toasts what was connected once and drops the value from the URL", async () => {
+    mockAddToast.mockClear();
+    window.history.pushState({}, "", "/campaigns/campaign-123?connected=linkedin&tab=posts");
+    render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("LinkedIn is connected.", "success"));
+    expect(window.location.pathname + window.location.search).toBe("/campaigns/campaign-123?tab=posts");
+  });
+
+  it("drops an unknown value without a toast", async () => {
+    mockAddToast.mockClear();
+    window.history.pushState({}, "", "/campaigns/campaign-123?connected=%3Cb%3E");
+    render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    await waitFor(() => expect(window.location.search).toBe(""));
+    expect(mockAddToast).not.toHaveBeenCalledWith(expect.stringContaining("connected"), "success");
+  });
+});

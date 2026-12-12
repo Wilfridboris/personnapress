@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Info } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { publishingApi, clientsApi, APIError } from "@/lib/api";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
@@ -11,9 +10,13 @@ import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "./PlatformConnectionCard";
 import { DeliveryTokensCard } from "./DeliveryTokensCard";
 import { Modal } from "@/components/ui/Modal";
+import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
-import { mediaReturnPath, oauthStartHref, type OAuthReturnTo } from "@/lib/oauthState";
+import { META_PLATFORMS } from "@/lib/connectionCard";
+import { campaignPath, mediaReturnPath, parseCampaignId, type OAuthReturnTo } from "@/lib/oauthState";
+import type { PlatformConnectionStatus } from "@/lib/types";
 
 type MetaPageOption = {
   id: string;
@@ -31,28 +34,47 @@ interface Props {
   clientId: string;
   /** Full-page navigation after the Meta page choice; injected in tests. */
   navigate?: (url: string) => void;
-  /** "media" when the visit started from "Post my media" (sign-ins then return to its step 2). */
+  /**
+   * Where the visit started: "media" ("Post my media" step 2) or "campaign" (a
+   * Campaign page, with `campaignId`). Sign-ins started here go back there;
+   * without either they come back to the Client's Connections tab.
+   */
   returnTo?: OAuthReturnTo;
+  /** The Campaign a "campaign" return goes back to (a UUID). */
+  campaignId?: string;
+  /** Inside the Client page's Connections tab: the tab names the area, so no page heading here. */
+  embedded?: boolean;
 }
 
-const ALL_PLATFORMS = [
-  "wordpress",
-  "webflow",
-  "x",
+/** Card order: the social platforms (Meta together), then the sites. */
+const ALL_PLATFORMS: ReadonlyArray<PlatformConnectionStatus["platform"]> = [
   "linkedin",
-  "github_pages",
+  "x",
   "instagram",
   "facebook_page",
   "threads",
-] as const;
+  "wordpress",
+  "webflow",
+  "github_pages",
+];
 
-const META_PLATFORMS = new Set(["instagram", "facebook_page", "threads"]);
+/** The OAuth values a return carries in the URL; cleared once their toast shows. */
+const OAUTH_RESULT_PARAMS = ["success", "error"] as const;
 
 const META_PUBLISHING_ENABLED =
   process.env.NEXT_PUBLIC_META_PUBLISHING_ENABLED === "true";
 
-export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url) => window.location.assign(url) }: Props) {
-  const mediaReturn = returnTo === "media" ? returnTo : undefined;
+export function PlatformConnectionsClient({
+  clientId,
+  returnTo,
+  campaignId,
+  embedded = false,
+  navigate = (url) => window.location.assign(url),
+}: Props) {
+  const mediaReturn = returnTo === "media";
+  const returnCampaignId = returnTo === "campaign" ? parseCampaignId(campaignId) : undefined;
+  // Sign-ins return where the visit started, else to this Client's Connections tab.
+  const oauthReturnTo: OAuthReturnTo = mediaReturn ? "media" : returnCampaignId ? "campaign" : "connections";
   const addToast = useUIStore((s) => s.addToast);
   const handledRef = useRef(false);
   const queryClient = useQueryClient();
@@ -93,6 +115,7 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
         }
       }
       addToast("Meta connection failed. Try connecting again.", "error");
+      clearUrlParams(["meta_picker"]);
       return;
     }
     const success = params.get("success");
@@ -113,11 +136,37 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
       addToast(message, "success");
     }
     if (error) {
-      addToast(decodeURIComponent(error), "error");
+      let message = error;
+      try {
+        message = decodeURIComponent(error);
+      } catch {
+        // Already decoded by URLSearchParams; a stray "%" stays as it is.
+      }
+      addToast(message, "error");
     }
-    // Do NOT call replaceState or router.replace here.
+    // The toast has shown: drop the OAuth values (keeping every other param) so
+    // a reload does not show it again.
+    clearUrlParams(OAUTH_RESULT_PARAMS);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** Replaces the URL without the given params, keeping the rest. */
+  function clearUrlParams(names: readonly string[]) {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const name of names) {
+      if (url.searchParams.has(name)) {
+        url.searchParams.delete(name);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const query = url.searchParams.toString();
+    // history.replaceState, not router.replace: the router would refetch the
+    // server components for the new URL, which is the known Turbopack re-render
+    // loop on these pages. Only the address bar needs to change.
+    window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
+  }
 
   async function handlePickerConfirm() {
     if (!selectedPageId) return;
@@ -129,8 +178,10 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
       await queryClient.invalidateQueries({ queryKey: ["platform-connections", clientId] });
       setPickerOpen(false);
       addToast("Meta platforms connected.", "success");
-      // Started from "Post my media": go back to choosing where it goes.
+      // Started from "Post my media" or a Campaign page: go back there.
       if (mediaReturn) navigate(mediaReturnPath(clientId, "meta"));
+      else if (returnCampaignId) navigate(campaignPath(returnCampaignId, "meta"));
+      else clearUrlParams(["meta_picker"]);
     } catch (err: unknown) {
       // Only the server's own message is shown; anything else (a network
       // failure, a bug) gets copy that names the fix.
@@ -146,6 +197,7 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
 
   function handlePickerCancel() {
     document.cookie = "meta_page_options=; max-age=0; path=/";
+    clearUrlParams(["meta_picker"]);
     setPickerOpen(false);
     setPickerPages([]);
     setSelectedPageId(null);
@@ -156,6 +208,8 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
     queryKey: ["client", clientId],
     queryFn: () => clientsApi.get(clientId),
     staleTime: 5 * 60_000,
+    // Only the page heading reads the name.
+    enabled: !embedded,
   });
 
   const { data: connections, isLoading } = useQuery({
@@ -164,12 +218,15 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
     staleTime: 30_000,
   });
 
-  const connectedItems = connections?.items ?? [];
+  const items = connections?.items ?? [];
+  const linkedinOrgPostingEnabled = connections?.linkedin_org_posting_enabled ?? false;
 
   const metaEffectivelyEnabled =
     META_PUBLISHING_ENABLED ||
     metaBetaUnlocked ||
-    connectedItems.some((c) => META_PLATFORMS.has(c.platform) && c.connected);
+    items.some((c) => META_PLATFORMS.has(c.platform) && c.connected);
+  const metaLocked = !metaEffectivelyEnabled;
+  const showBetaBadge = !META_PUBLISHING_ENABLED && metaEffectivelyEnabled;
 
   function handleMetaUnlock() {
     localStorage.setItem("meta_beta", "1");
@@ -177,66 +234,48 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
     addToast("Meta platforms unlocked.", "success");
   }
 
-  // Hide MetaPlatformsSection once ALL Meta platforms are connected (individual cards handle them).
-  // If some are connected and some aren't, show connected ones as individual cards AND
-  // the section for remaining unconnected ones (AC7 requires unconnected always have a connect path).
-  const hasAllMetaConnected =
-    META_PLATFORMS.size > 0 &&
-    [...META_PLATFORMS].every((p) => connectedItems.some((c) => c.platform === p && c.connected));
-
-  const normalItems = connectedItems.filter((c) => !META_PLATFORMS.has(c.platform));
-
-  const metaConnectedItems = connectedItems.filter(
-    (c) => META_PLATFORMS.has(c.platform) && c.connected
+  // One card per platform, in a fixed order; a platform the list leaves out
+  // shows as not connected.
+  const cards: PlatformConnectionStatus[] = ALL_PLATFORMS.map(
+    (platform) => items.find((c) => c.platform === platform) ?? { platform, connected: false },
   );
+  const lastMetaIndex = cards.map((c) => META_PLATFORMS.has(c.platform)).lastIndexOf(true);
+  const anyMetaUnconnected = cards.some((c) => META_PLATFORMS.has(c.platform) && !c.connected);
+
+  const back = mediaReturn
+    ? { href: mediaReturnPath(clientId), label: "Back to Post my media" }
+    : returnCampaignId
+      ? { href: campaignPath(returnCampaignId), label: "Back to Campaign" }
+      : undefined;
 
   return (
     <>
-      <PageHeader
-        title="Connections"
-        subtitle={client?.name || undefined}
-        back={mediaReturn ? { href: mediaReturnPath(clientId), label: "Back to Post my media" } : undefined}
-      />
+      {!embedded && <PageHeader title="Connections" subtitle={client?.name || undefined} back={back} />}
 
       {isLoading ? (
         <SkeletonGroup label="Connections" className="space-y-4">
-          {ALL_PLATFORMS.filter((p) => !META_PLATFORMS.has(p)).map((p) => (
+          {ALL_PLATFORMS.map((p) => (
             <PlatformConnectionCardSkeleton key={p} />
           ))}
-          <PlatformConnectionCardSkeleton key="meta-skeleton" />
         </SkeletonGroup>
       ) : (
         <div className="space-y-4">
-          {normalItems.map((connection) => (
-            <PlatformConnectionCard
-              key={connection.platform}
-              clientId={clientId}
-              connection={connection}
-              oauthReturnTo={mediaReturn}
-            />
+          {cards.map((connection, index) => (
+            <div key={connection.platform} className="space-y-4">
+              <PlatformConnectionCard
+                clientId={clientId}
+                connection={connection}
+                oauthReturnTo={oauthReturnTo}
+                campaignId={returnCampaignId}
+                linkedinOrgPostingEnabled={linkedinOrgPostingEnabled}
+                metaLocked={metaLocked}
+                showBetaBadge={showBetaBadge}
+              />
+              {index === lastMetaIndex && metaLocked && anyMetaUnconnected && (
+                <MetaBetaNotice onUnlock={handleMetaUnlock} />
+              )}
+            </div>
           ))}
-
-          {/* Connected Meta platform cards (individual disconnect per platform) */}
-          {metaConnectedItems.map((connection) => (
-            <PlatformConnectionCard
-              key={connection.platform}
-              clientId={clientId}
-              connection={connection}
-              oauthReturnTo={mediaReturn}
-            />
-          ))}
-
-          {/* Meta connect / locked section -- shown when not all Meta platforms are connected */}
-          {!hasAllMetaConnected && (
-            <MetaPlatformsSection
-              clientId={clientId}
-              enabled={metaEffectivelyEnabled}
-              showBetaBadge={!META_PUBLISHING_ENABLED && metaEffectivelyEnabled}
-              onUnlock={handleMetaUnlock}
-              connectedItems={connectedItems}
-              oauthReturnTo={mediaReturn}
-            />
-          )}
 
           <DeliveryTokensCard clientId={clientId} />
         </div>
@@ -251,7 +290,7 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
       >
         <p
           id="meta-page-picker-desc"
-          className="text-sm text-[#555555] mb-4"
+          className="text-sm text-graphite mb-4"
         >
           Choose which page PersonnaPress should publish to.
         </p>
@@ -287,120 +326,45 @@ export function PlatformConnectionsClient({ clientId, returnTo, navigate = (url)
         )}
 
         <div data-modal-actions className="flex gap-3 mt-4">
-          <button
-            onClick={handlePickerCancel}
-            className="border border-[#111111] text-[#111111] text-xs font-medium px-4 min-h-[44px] rounded-none hover:bg-[#F5F5F5]"
-          >
+          <Button variant="secondary" onClick={handlePickerCancel}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             onClick={handlePickerConfirm}
-            disabled={!selectedPageId || pickerLoading}
-            className="bg-[#111111] text-white text-xs font-medium px-4 min-h-[44px] rounded-none disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={!selectedPageId}
+            loading={pickerLoading}
+            loadingLabel="Connecting"
           >
-            {pickerLoading ? "Connecting..." : "Confirm"}
-          </button>
+            Confirm
+          </Button>
         </div>
       </Modal>
     </>
   );
 }
 
-// ── Meta Platforms Section ────────────────────────────────────────────────────
+// ── Meta beta notice ──────────────────────────────────────────────────────────
 
-interface MetaPlatformsSectionProps {
-  clientId: string;
-  enabled: boolean;
-  showBetaBadge: boolean;
-  onUnlock: () => void;
-  connectedItems: Array<{ platform: string; connected: boolean }>;
-  oauthReturnTo?: OAuthReturnTo;
-}
-
-function MetaPlatformsSection({ clientId, enabled, showBetaBadge, onUnlock, connectedItems, oauthReturnTo }: MetaPlatformsSectionProps) {
-  const hasFBIG = connectedItems.some(
-    (c) => (c.platform === "instagram" || c.platform === "facebook_page") && c.connected
-  );
-  const hasThreads = connectedItems.some(
-    (c) => c.platform === "threads" && c.connected
-  );
-
+/** While Meta publishing is in beta: unlock it here, or ask for access. */
+function MetaBetaNotice({ onUnlock }: { onUnlock: () => void }) {
   return (
-    <div className="bg-white border border-[#E5E5E5] rounded-none p-5">
+    <Card as="section" tone="sunken" aria-label="Instagram, Facebook and Threads beta" className="md:p-5">
       <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
-        <div>
-          <div className="flex items-center gap-1.5 mb-1">
-            {!hasFBIG && (
-              <>
-                <PlatformIcon platform="instagram" className="size-4 text-graphite" color="mono" aria-hidden="true" />
-                <PlatformIcon platform="facebook_page" className="size-4 text-graphite" color="mono" aria-hidden="true" />
-              </>
-            )}
-            <PlatformIcon platform="threads" className="size-4 text-graphite" color="mono" aria-hidden="true" />
-          </div>
-          <p className="text-xs font-medium uppercase tracking-[0.06em] text-[#111111] flex items-center gap-1.5">
-            {hasFBIG ? "Threads" : "Meta Platforms"}
-            {showBetaBadge && (
-              <span className="text-[10px] font-medium uppercase tracking-[0.06em] px-1.5 py-0.5 bg-[#FFF1B8] text-[#111111] border border-[#E5E5E5]">
-                Beta
-              </span>
-            )}
-          </p>
-          <p className="text-xs text-[#555555] mt-0.5">
-            {hasFBIG ? "Connect your Threads account" : "Instagram, Facebook, and Threads"}
-          </p>
-        </div>
-
-        <div className="shrink-0 w-56 max-md:w-full">
-          {enabled ? (
-            <div className="flex flex-col gap-2">
-              {!hasFBIG && (
-                <a
-                  href={oauthStartHref("meta", clientId, oauthReturnTo)}
-                  className="w-full inline-flex items-center justify-center px-5 min-h-[44px] border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
-                  aria-label="Connect Facebook and Instagram"
-                >
-                  Connect Facebook &amp; Instagram
-                </a>
-              )}
-              {!hasThreads && (
-                <a
-                  href={oauthStartHref("threads", clientId, oauthReturnTo)}
-                  className="w-full inline-flex items-center justify-center px-5 min-h-[44px] border border-[#111111] text-[#111111] text-xs font-medium rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
-                  aria-label="Connect Threads"
-                >
-                  Connect Threads
-                </a>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col items-end gap-2 max-md:items-stretch">
-              <button
-                type="button"
-                onClick={onUnlock}
-                className="border border-[#111111] text-[#111111] text-xs font-medium px-4 min-h-[44px] rounded-none hover:bg-[#111111] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
-              >
-                I&apos;m a beta tester
-              </button>
-              <a
-                href="mailto:support@personnapress.com?subject=Beta%20Access%20Request%20-%20PersonnaPress"
-                className="text-xs text-[#555555] underline underline-offset-2 hover:text-[#111111] transition-colors max-md:inline-flex max-md:items-center max-md:justify-center max-md:min-h-[44px]"
-              >
-                Request early access
-              </a>
-              <p className="text-xs text-[#555555] mt-2">
-                Currently in beta. Available to invited testers only.
-              </p>
-            </div>
-          )}
+        <p className="text-sm text-graphite">
+          Instagram, Facebook and Threads are in beta. Invited testers can connect them now.
+        </p>
+        <div className="flex shrink-0 items-center gap-3 max-md:flex-col max-md:items-stretch">
+          <Button variant="secondary" size="sm" onClick={onUnlock} className="max-md:justify-center">
+            I&apos;m a beta tester
+          </Button>
+          <a
+            href="mailto:support@personnapress.com?subject=Beta%20Access%20Request%20-%20PersonnaPress"
+            className="text-xs text-graphite underline underline-offset-2 hover:text-ink max-md:inline-flex max-md:min-h-[44px] max-md:items-center max-md:justify-center"
+          >
+            Request early access
+          </a>
         </div>
       </div>
-      {enabled && !hasFBIG && (
-        <p className="flex items-start gap-1.5 mt-3 text-xs text-[#555555]">
-          <Info className="size-3.5 mt-0.5 shrink-0" aria-hidden="true" />
-          <span>You&apos;ll be asked to select your Business Portfolio and choose which Pages and Instagram accounts to connect.</span>
-        </p>
-      )}
-    </div>
+    </Card>
   );
 }

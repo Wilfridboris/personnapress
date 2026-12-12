@@ -857,7 +857,7 @@ async def test_update_linkedin_target_stores_org():
     li_conn = _make_linkedin_connection(client_id=client.id)
     stored_creds = []
 
-    async def fake_upsert(db, client_id, platform, encrypted):
+    async def fake_upsert(db, client_id, platform, encrypted, **health):
         stored_creds.append(json.loads(decrypt_credential(encrypted)))
 
     with (
@@ -997,7 +997,7 @@ async def test_linkedin_oauth_callback_persists_scopes():
     client = _make_client(user_id=user_id)
     stored_creds = []
 
-    async def fake_upsert(db, client_id, platform, encrypted):
+    async def fake_upsert(db, client_id, platform, encrypted, **health):
         stored_creds.append(json.loads(decrypt_credential(encrypted)))
 
     scope_str = "openid,profile,w_member_social,r_organization_admin,w_organization_social"
@@ -1035,7 +1035,7 @@ async def test_linkedin_oauth_callback_preserves_target_on_reconnect():
     client = _make_client(user_id=user_id)
     stored_creds = []
 
-    async def fake_upsert(db, client_id, platform, encrypted):
+    async def fake_upsert(db, client_id, platform, encrypted, **health):
         stored_creds.append(json.loads(decrypt_credential(encrypted)))
 
     existing_blob = {"access_token": "old_tok", "name": "Old Name", "target": "organization", "org_id": "urn:li:organization:999", "org_name": "Acme Corp"}

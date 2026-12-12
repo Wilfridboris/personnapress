@@ -2,7 +2,7 @@ import { SkeletonCard, SkeletonGroup, SkeletonHeader } from "@/components/ui/Ske
 
 export default function ClientsLoading() {
   return (
-    <SkeletonGroup label="Clients">
+    <SkeletonGroup label="all clients">
       <SkeletonHeader subtitle={false} action />
       <div className="space-y-4">
         <SkeletonCard lines={2} />

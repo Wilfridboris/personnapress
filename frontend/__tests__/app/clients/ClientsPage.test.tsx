@@ -1,24 +1,39 @@
-/** The /clients server page: an `error` value shows the fixed notice and stops the redirect. */
+/** The /clients server page: All clients; an `error` value adds the fixed notice. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
-import ClientsPage from "@/app/(app)/clients/page";
+import ClientsPage, { metadata } from "@/app/(app)/clients/page";
 import { useClientStore } from "@/lib/stores/useClientStore";
 
 const replace = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace, push: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/clients",
 }));
+vi.mock("@/lib/api", () => ({ clientsApi: { list: () => new Promise(() => {}) } }));
 
 beforeEach(() => {
   replace.mockClear();
-  useClientStore.setState({ activeClientId: "client-a", isInitialized: true });
+  useClientStore.setState({
+    clients: [
+      { id: "client-a", name: "Acme", website_url: null, brand_voice_profile_status: "ready", campaign_count: 2 },
+    ],
+    activeClientId: "client-a",
+    isInitialized: true,
+    loadFailed: false,
+    planAtLimit: false,
+  });
 });
 
 describe("ClientsPage", () => {
-  it("shows the notice and does not redirect when the URL carries an error", async () => {
+  it("is titled All clients", () => {
+    expect(metadata.title).toBe("All clients");
+  });
+
+  it("shows the notice above the list when the URL carries an error", async () => {
     render(await ClientsPage({ searchParams: Promise.resolve({ error: "connection_not_finished" }) }));
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("The connection did not finish");
-    expect(screen.getByRole("alert")).toHaveAccessibleName("The connection did not finish");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("All clients");
+    expect(screen.getByRole("alert")).toHaveTextContent("The connection did not finish");
+    expect(screen.getByRole("link", { name: "Acme" })).toBeInTheDocument();
     expect(replace).not.toHaveBeenCalled();
   });
 
@@ -28,9 +43,10 @@ describe("ClientsPage", () => {
     expect(document.body.textContent ?? "").not.toContain("Injected");
   });
 
-  it("redirects as before without an error", async () => {
+  it("lists the Clients without a notice and does not redirect", async () => {
     render(await ClientsPage({ searchParams: Promise.resolve({}) }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(replace).toHaveBeenCalledWith("/clients/client-a");
+    expect(screen.getByRole("link", { name: "Acme" })).toHaveAttribute("href", "/clients/client-a");
+    expect(replace).not.toHaveBeenCalled();
   });
 });

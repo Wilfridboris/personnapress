@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "@/components/publishing/PlatformConnectionCard";
 import type { PlatformConnectionStatus } from "@/lib/types";
@@ -11,6 +11,13 @@ vi.mock("@/lib/api", () => ({
     getWebflowCollections: vi.fn(),
     getLinkedInOrganizations: vi.fn(),
     updateLinkedInTarget: vi.fn(),
+    listGitHubRepos: vi.fn(async () => ({ repos: [] })),
+    detectFramework: vi.fn(),
+    setFramework: vi.fn(),
+    updateGitHubSettings: vi.fn(),
+    selectGitHubRepo: vi.fn(),
+    getExistingGithubInstallationId: vi.fn(),
+    connectGithubDirect: vi.fn(),
   },
 }));
 
@@ -88,14 +95,14 @@ describe("PlatformConnectionCard — not connected", () => {
     fireEvent.change(screen.getByLabelText("WordPress site URL"), {
       target: { value: "https://mysite.com" },
     });
-    fireEvent.change(screen.getByLabelText("WordPress Username"), {
+    fireEvent.change(screen.getByLabelText("WordPress username"), {
       target: { value: "admin" },
     });
-    fireEvent.change(screen.getByLabelText("Application Password"), {
+    fireEvent.change(screen.getByLabelText("Application password"), {
       target: { value: "pass pass pass" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Connect" }));
 
     await waitFor(() => {
       expect(publishingApi.createConnection).toHaveBeenCalledWith(
@@ -116,13 +123,13 @@ describe("PlatformConnectionCard — not connected", () => {
     fireEvent.change(screen.getByLabelText("WordPress site URL"), {
       target: { value: "https://mysite.com" },
     });
-    fireEvent.change(screen.getByLabelText("WordPress Username"), {
+    fireEvent.change(screen.getByLabelText("WordPress username"), {
       target: { value: "admin" },
     });
-    fireEvent.change(screen.getByLabelText("Application Password"), {
+    fireEvent.change(screen.getByLabelText("Application password"), {
       target: { value: "wrongpass" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(within(screen.getByRole("article")).getByRole("button", { name: "Connect" }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toBeInTheDocument();
@@ -132,10 +139,10 @@ describe("PlatformConnectionCard — not connected", () => {
 });
 
 describe("PlatformConnectionCard — connected", () => {
-  it("shows Connected status with identifier", () => {
+  it("shows the Connected badge and where it posts", () => {
     renderCard(connected);
     expect(screen.getByText("Connected")).toBeInTheDocument();
-    expect(screen.getByText("https://mysite.com")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "WordPress, mysite.com" })).toBeInTheDocument();
   });
 
   it("Disconnect button has descriptive aria-label", () => {
@@ -165,10 +172,9 @@ describe("PlatformConnectionCard — connected", () => {
 
     renderCard(connected);
     // First click opens the dialog (card's Disconnect button)
-    fireEvent.click(screen.getByText("Disconnect"));
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
     // Confirm inside dialog
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(dialog.querySelector("button[aria-label='Disconnect WordPress']")!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
 
     await waitFor(() => {
       expect(publishingApi.deleteConnection).toHaveBeenCalledWith("client-123", "wordpress");
@@ -179,8 +185,7 @@ describe("PlatformConnectionCard — connected", () => {
     vi.mocked(publishingApi.deleteConnection).mockResolvedValue(undefined);
     renderCard(connected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(dialog.querySelector("button[aria-label='Disconnect WordPress']")!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
@@ -194,9 +199,7 @@ describe("PlatformConnectionCard — connected", () => {
     try {
       renderCard(connected);
       fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
-      fireEvent.click(
-        screen.getByRole("dialog").querySelector("button[aria-label='Disconnect WordPress']")!,
-      );
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
 
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -214,8 +217,7 @@ describe("PlatformConnectionCard — connected", () => {
     );
     renderCard(connected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(dialog.querySelector("button[aria-label='Disconnect WordPress']")!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("The platform did not respond.");
@@ -229,9 +231,7 @@ describe("PlatformConnectionCard — connected", () => {
     renderCard(connected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
     const confirm = () =>
-      fireEvent.click(
-        screen.getByRole("dialog").querySelector("button[aria-label='Disconnect WordPress']")!,
-      );
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
     confirm();
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not disconnect. Try again.");
@@ -247,9 +247,7 @@ describe("PlatformConnectionCard — connected", () => {
     vi.mocked(publishingApi.deleteConnection).mockRejectedValue(new Error("Nope."));
     renderCard(connected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
-    fireEvent.click(
-      screen.getByRole("dialog").querySelector("button[aria-label='Disconnect WordPress']")!,
-    );
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
     await screen.findByRole("alert");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
@@ -267,8 +265,8 @@ describe("PlatformConnectionCard — accessibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
     fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
     expect(screen.getByLabelText("WordPress site URL")).toBeInTheDocument();
-    expect(screen.getByLabelText("WordPress Username")).toBeInTheDocument();
-    expect(screen.getByLabelText("Application Password")).toBeInTheDocument();
+    expect(screen.getByLabelText("WordPress username")).toBeInTheDocument();
+    expect(screen.getByLabelText("Application password")).toBeInTheDocument();
   });
 
   it("disconnect dialog has role=dialog", () => {
@@ -314,7 +312,7 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
       account_identifier: "@mybrand",
     });
     expect(screen.getByText("Connected")).toBeInTheDocument();
-    expect(screen.getByText("@mybrand")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Instagram, @mybrand" })).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Disconnect Instagram" })
     ).toBeInTheDocument();
@@ -327,7 +325,7 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
       account_identifier: "My Brand Page",
     });
     expect(screen.getByText("Connected")).toBeInTheDocument();
-    expect(screen.getByText("My Brand Page")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Facebook, My Brand Page" })).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Disconnect Facebook" })
     ).toBeInTheDocument();
@@ -343,12 +341,23 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
     expect(screen.getByRole("button", { name: "Disconnect Threads" })).toBeInTheDocument();
   });
 
-  it("instagram not connected renders no connect button (handled by MetaPlatformsSection)", () => {
+  it("instagram not connected offers the shared Facebook and Instagram sign-in and says so", () => {
     renderCard({ platform: "instagram", connected: false });
-    // Meta platforms in disconnected state render no button (MetaPlatformsSection handles it)
-    expect(screen.queryByRole("link", { name: /Connect Instagram/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Connect/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Connect Facebook and Instagram" })).toHaveAttribute(
+      "href",
+      "/api/auth/meta?client_id=client-123",
+    );
+    expect(screen.getByText(/Instagram and Facebook share one sign-in/)).toBeInTheDocument();
     expect(screen.getByText("Not connected")).toBeInTheDocument();
+  });
+
+  it("a locked Meta card has no sign-in and names the beta", () => {
+    render(
+      <PlatformConnectionCard clientId="client-123" connection={{ platform: "threads", connected: false }} metaLocked />,
+      { wrapper },
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("Available to invited beta testers.")).toBeInTheDocument();
   });
 
   it("clicking Disconnect on instagram opens confirmation dialog", () => {
@@ -374,10 +383,7 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Disconnect Facebook" })
     );
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(
-      dialog.querySelector("button[aria-label='Disconnect Facebook']")!
-    );
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect Facebook" }));
 
     await waitFor(() => {
       expect(publishingApi.deleteConnection).toHaveBeenCalledWith(
@@ -396,10 +402,7 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
       account_identifier: "@mybrand",
     });
     fireEvent.click(screen.getByRole("button", { name: "Disconnect Threads" }));
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(
-      dialog.querySelector("button[aria-label='Disconnect Threads']")!
-    );
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect Threads" }));
 
     await waitFor(() => {
       expect(publishingApi.deleteConnection).toHaveBeenCalledWith(
@@ -410,47 +413,68 @@ describe("PlatformConnectionCard — Meta platforms connected state", () => {
   });
 });
 
-describe("PlatformConnectionCard — LinkedIn org-capable reconnect hint (Story 5.8)", () => {
+function renderLinkedIn(connection: PlatformConnectionStatus, linkedinOrgPostingEnabled = true) {
+  return render(
+    <PlatformConnectionCard
+      clientId="client-123"
+      connection={connection}
+      linkedinOrgPostingEnabled={linkedinOrgPostingEnabled}
+    />,
+    { wrapper },
+  );
+}
+
+describe("PlatformConnectionCard — LinkedIn Company Page gate (s32)", () => {
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "true";
+  });
   afterEach(() => {
     delete process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED;
   });
 
-  it("shows reconnect hint when linkedin_org_capable is false", () => {
-    renderCard({
-      platform: "linkedin",
-      connected: true,
-      account_identifier: "Alice",
-      linkedin_org_capable: false,
-    });
+  const alice: PlatformConnectionStatus = {
+    platform: "linkedin",
+    connected: true,
+    account_identifier: "Alice",
+    linkedin_org_capable: false,
+  };
+
+  it("offers the reconnect hint when both flags are on and the sign-in lacks the org scopes", () => {
+    renderLinkedIn(alice);
     expect(screen.getByText(/New: publish to a Company Page you manage/)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: /Reconnect to enable/ });
-    expect(link).toBeInTheDocument();
-    expect(link).toHaveAttribute("href", "/api/auth/linkedin?client_id=client-123");
+    expect(screen.getByRole("link", { name: /Reconnect to enable/ })).toHaveAttribute(
+      "href",
+      "/api/auth/linkedin?client_id=client-123",
+    );
+    expect(screen.queryByText("Posting to a Company Page is not available yet.")).toBeNull();
   });
 
-  it("does NOT show reconnect hint when linkedin_org_capable is true", () => {
-    renderCard({
-      platform: "linkedin",
-      connected: true,
-      account_identifier: "Alice",
-      linkedin_org_capable: true,
-    });
-    expect(screen.queryByText(/New: publish to a Company Page you manage/)).not.toBeInTheDocument();
+  it("does not show the hint once the sign-in has the org scopes", () => {
+    renderLinkedIn({ ...alice, linkedin_org_capable: true });
+    expect(screen.queryByText(/New: publish to a Company Page you manage/)).toBeNull();
   });
 
-  it("ignores the build-time org posting flag", () => {
-    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "false";
-    renderCard({
-      platform: "linkedin",
-      connected: true,
-      account_identifier: "Alice",
-      linkedin_org_capable: false,
-    });
-    expect(screen.getByText(/New: publish to a Company Page you manage/)).toBeInTheDocument();
+  it.each([
+    ["the build flag is off", "false", true],
+    ["the backend flag is off", "true", false],
+  ])("says inline that Company Pages are not available when %s", (_name, buildFlag, backendFlag) => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = buildFlag;
+    renderLinkedIn(alice, backendFlag);
+    expect(screen.getByText("Posting to a Company Page is not available yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/New: publish to a Company Page/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change where it posts" })).toBeNull();
+  });
+
+  it("says it on a LinkedIn card that is not connected too", () => {
+    renderLinkedIn({ platform: "linkedin", connected: false }, false);
+    expect(screen.getByText("Posting to a Company Page is not available yet.")).toBeInTheDocument();
   });
 });
 
 describe("PlatformConnectionCard — LinkedIn posting destination", () => {
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "true";
+  });
   afterEach(() => {
     delete process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED;
   });
@@ -464,13 +488,19 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
     linkedin_org_capable: true,
   };
 
-  it("saves Personal Account when switching from a Company Page, with the flag off", async () => {
+  it("names the Company Page it posts to", () => {
+    renderLinkedIn(orgTarget);
+    expect(screen.getByRole("heading", { name: "LinkedIn, Acme page" })).toBeInTheDocument();
+  });
+
+  it("lets a Company Page target switch back to Personal Account when Company Pages are off", async () => {
     process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "false";
     vi.mocked(publishingApi.updateLinkedInTarget).mockResolvedValue(
       undefined as unknown as Awaited<ReturnType<typeof publishingApi.updateLinkedInTarget>>,
     );
-    renderCard(orgTarget);
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    renderLinkedIn(orgTarget);
+    fireEvent.click(screen.getByRole("button", { name: "Change where it posts" }));
+    expect(screen.queryByRole("radio", { name: "Company Page" })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: "Personal Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -480,17 +510,16 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
       });
     });
     await waitFor(() => {
-      expect(screen.queryByText("Posting destination")).not.toBeInTheDocument();
+      expect(screen.queryByText("Where LinkedIn posts go")).not.toBeInTheDocument();
     });
   });
 
-  it("Company Page is always selectable", () => {
+  it("offers Company Page when both flags are on", () => {
     vi.mocked(publishingApi.getLinkedInOrganizations).mockResolvedValue({ organizations: [] } as unknown as Awaited<ReturnType<typeof publishingApi.getLinkedInOrganizations>>);
-    renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    renderLinkedIn({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Change where it posts" }));
     const company = screen.getByRole("radio", { name: "Company Page" });
     expect(company).toBeEnabled();
-    expect(company).not.toHaveAttribute("aria-disabled");
     fireEvent.click(company);
     expect(publishingApi.getLinkedInOrganizations).toHaveBeenCalledWith("client-123");
   });
@@ -498,9 +527,9 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
   it("moves between targets with the arrow keys without loading Pages until Enter", async () => {
     vi.mocked(publishingApi.getLinkedInOrganizations).mockClear();
     vi.mocked(publishingApi.getLinkedInOrganizations).mockResolvedValue({ organizations: [] } as unknown as Awaited<ReturnType<typeof publishingApi.getLinkedInOrganizations>>);
-    renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
-    expect(screen.getByRole("radiogroup", { name: "Posting destination" })).toBeInTheDocument();
+    renderLinkedIn({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Change where it posts" }));
+    expect(screen.getByRole("radiogroup", { name: "Where LinkedIn posts go" })).toBeInTheDocument();
     const personal = screen.getByRole("radio", { name: "Personal Account" });
     const company = screen.getByRole("radio", { name: "Company Page" });
     personal.focus();
@@ -524,8 +553,8 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
     vi.mocked(publishingApi.updateLinkedInTarget).mockResolvedValue(
       undefined as unknown as Awaited<ReturnType<typeof publishingApi.updateLinkedInTarget>>,
     );
-    renderCard({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    renderLinkedIn({ ...orgTarget, linkedin_target: "personal", linkedin_org_name: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Change where it posts" }));
     fireEvent.click(screen.getByRole("radio", { name: "Company Page" }));
     const beta = await screen.findByRole("radio", { name: "Beta Co" });
     expect(screen.getByRole("radio", { name: "Acme" })).toHaveAttribute("aria-checked", "true");
@@ -542,8 +571,8 @@ describe("PlatformConnectionCard — LinkedIn posting destination", () => {
 
   it("shows the save error when saving Personal Account fails", async () => {
     vi.mocked(publishingApi.updateLinkedInTarget).mockRejectedValue(new Error("Could not save."));
-    renderCard(orgTarget);
-    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    renderLinkedIn(orgTarget);
+    fireEvent.click(screen.getByRole("button", { name: "Change where it posts" }));
     fireEvent.click(screen.getByRole("radio", { name: "Personal Account" }));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -557,7 +586,7 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
     expect(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "WordPress.com: free or paid site hosted by Automattic" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Application Password")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Application password")).not.toBeInTheDocument();
   });
 
   it("test_wordpress_selfhosted_selection_reveals_form — Self-hosted click shows 3-field form", () => {
@@ -565,8 +594,8 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
     fireEvent.click(screen.getByRole("button", { name: "Self-hosted WordPress: your own server or managed host" }));
     expect(screen.getByLabelText("WordPress site URL")).toBeInTheDocument();
-    expect(screen.getByLabelText("WordPress Username")).toBeInTheDocument();
-    expect(screen.getByLabelText("Application Password")).toBeInTheDocument();
+    expect(screen.getByLabelText("WordPress username")).toBeInTheDocument();
+    expect(screen.getByLabelText("Application password")).toBeInTheDocument();
   });
 
   it("test_wordpress_com_selection_reveals_oauth_button — WordPress.com click shows OAuth link", () => {
@@ -599,8 +628,7 @@ describe("PlatformConnectionCard — WordPress.com sub-choice", () => {
     };
     renderCard(wpcomConnected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
-    const dialog = screen.getByRole("dialog");
-    fireEvent.click(dialog.querySelector("button[aria-label='Disconnect WordPress']")!);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect WordPress" }));
 
     await waitFor(() => {
       expect(publishingApi.deleteConnection).toHaveBeenCalledWith("client-123", "wordpress-com");
@@ -623,7 +651,7 @@ describe("PlatformConnectionCard mobile layout (Story 22.4)", () => {
   it("makes OAuth connect anchors full width with a 44px floor on mobile", () => {
     renderCard({ platform: "linkedin", connected: false });
     const anchor = screen.getByRole("link", { name: "Connect LinkedIn" });
-    expect(anchor).toHaveClass("inline-block", "max-md:w-full", "max-md:justify-center", "max-md:min-h-[44px]");
+    expect(anchor).toHaveClass("inline-flex", "max-md:w-full", "justify-center", "max-md:min-h-[44px]");
   });
 
   it("gives Disconnect a 44px mobile target", () => {
@@ -635,9 +663,7 @@ describe("PlatformConnectionCard mobile layout (Story 22.4)", () => {
     renderCard(connected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
     const dialog = screen.getByRole("dialog");
-    const confirm = Array.from(dialog.querySelectorAll("button")).find(
-      (b) => b.textContent === "Disconnect"
-    ) as HTMLElement;
+    const confirm = within(dialog).getByRole("button", { name: "Disconnect WordPress" });
     expect(confirm.parentElement).toHaveAttribute("data-modal-actions");
   });
 
@@ -650,5 +676,270 @@ describe("PlatformConnectionCard mobile layout (Story 22.4)", () => {
     const label = document.querySelector(`label[for="${input.id}"]`) as HTMLElement;
     expect(label).toHaveClass("block");
     expect(label.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("PlatformConnectionCard — health (s33)", () => {
+  it("shows Reconnect needed for an expired LinkedIn sign-in, with Reconnect LinkedIn", () => {
+    renderCard({
+      platform: "linkedin",
+      connected: true,
+      account_identifier: "Alice",
+      health: "reconnect_needed",
+      reconnect_reason: "expired",
+      token_expires_at: "2026-12-01T00:00:00Z",
+      missing_permissions: [],
+    });
+    const card = screen.getByRole("article");
+    expect(within(card).getByText("Reconnect needed")).toBeInTheDocument();
+    expect(within(card).queryByText("Connected")).toBeNull();
+    expect(within(card).getByText("The sign-in expired.")).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: "Reconnect LinkedIn" })).toHaveAttribute(
+      "href",
+      "/api/auth/linkedin?client_id=client-123",
+    );
+    // Disconnect stays as the quiet action.
+    expect(within(card).getByRole("button", { name: "Disconnect LinkedIn" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["refresh_failed", "PersonnaPress could not renew the sign-in."],
+    ["signed_out", "X signed PersonnaPress out."],
+    [null, "Sign in to X again to keep posting."],
+  ] as const)("explains the reason %s in plain words", (reason, line) => {
+    renderCard({
+      platform: "x",
+      connected: true,
+      account_identifier: "fastiads",
+      health: "reconnect_needed",
+      reconnect_reason: reason,
+    });
+    expect(screen.getByText("Reconnect needed")).toBeInTheDocument();
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "X, @fastiads" })).toBeInTheDocument();
+  });
+
+  it("shows Missing permission naming what is missing, with Reconnect X to grant it", () => {
+    renderCard({
+      platform: "x",
+      connected: true,
+      account_identifier: "@fastiads",
+      health: "missing_permission",
+      reconnect_reason: null,
+      missing_permissions: ["Upload media to X"],
+    });
+    expect(screen.getByText("Missing permission")).toBeInTheDocument();
+    expect(screen.getByText(/Not allowed yet: Upload media to X\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Reconnect X" })).toHaveAttribute("href", "/api/auth/x?client_id=client-123");
+  });
+
+  it("reconnects Instagram through the shared Meta sign-in", () => {
+    renderCard({ platform: "instagram", connected: true, account_identifier: "acme", health: "reconnect_needed", reconnect_reason: "signed_out" });
+    expect(screen.getByRole("link", { name: "Reconnect Instagram" })).toHaveAttribute(
+      "href",
+      "/api/auth/meta?client_id=client-123",
+    );
+    expect(screen.getByText("Instagram signed PersonnaPress out.")).toBeInTheDocument();
+  });
+
+  it("reconnects WordPress.com through its sign-in", () => {
+    renderCard({
+      platform: "wordpress",
+      connected: true,
+      connected_via: "wordpress-com",
+      account_identifier: "https://acme.wordpress.com",
+      health: "reconnect_needed",
+      reconnect_reason: "signed_out",
+    });
+    expect(screen.getByRole("link", { name: "Reconnect WordPress" })).toHaveAttribute(
+      "href",
+      "/api/auth/wordpress-com?client_id=client-123",
+    );
+  });
+
+  it("reconnects a self-hosted WordPress site by opening its fields in the card", () => {
+    renderCard({ ...connected, health: "reconnect_needed", reconnect_reason: "signed_out" });
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect WordPress" }));
+    expect(within(screen.getByRole("article")).getByLabelText("WordPress site URL")).toBeInTheDocument();
+  });
+
+  it("reads Connected when the backend sends no health", () => {
+    renderCard({ platform: "x", connected: true, account_identifier: "@fastiads" });
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Reconnect/ })).toBeNull();
+  });
+});
+
+describe("PlatformConnectionCard — Disconnect dialog (s32)", () => {
+  it("is a danger ConfirmDialog listing what goes, with Cancel focused first", () => {
+    renderCard({ platform: "linkedin", connected: true, account_identifier: "Alice" });
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect LinkedIn" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect LinkedIn?" });
+    expect(within(dialog).getByText("Scheduled posts to LinkedIn will not go out.")).toBeInTheDocument();
+    expect(within(dialog).getByText("The access token is deleted from PersonnaPress.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("names the application password for a self-hosted WordPress site", () => {
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    expect(
+      within(screen.getByRole("dialog")).getByText("The application password is deleted from PersonnaPress."),
+    ).toBeInTheDocument();
+  });
+
+  it("says the GitHub app installation stays", () => {
+    renderCard({ platform: "github_pages", connected: true, account_identifier: "acme/blog" });
+    expect(screen.getByRole("heading", { name: "GitHub Pages, acme/blog" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect GitHub Pages" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect GitHub Pages?" });
+    expect(within(dialog).getByText(/stays installed on GitHub/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Scheduled posts to GitHub Pages will not go out.")).toBeInTheDocument();
+  });
+
+  it("never uses window.confirm", () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    renderCard(connected);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    confirmSpy.mockRestore();
+  });
+});
+
+describe("PlatformConnectionCard — sign-in returns (s32)", () => {
+  const CAMPAIGN = "22222222-3333-4444-8555-666666666666";
+
+  it("carries the Connections tab return on sign-in links, including WordPress.com", () => {
+    render(
+      <PlatformConnectionCard clientId="client-123" connection={notConnected} oauthReturnTo="connections" />,
+      { wrapper },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Connect WordPress" }));
+    fireEvent.click(screen.getByRole("button", { name: "WordPress.com: free or paid site hosted by Automattic" }));
+    expect(screen.getByRole("link", { name: "Connect with WordPress.com via OAuth" })).toHaveAttribute(
+      "href",
+      "/api/auth/wordpress-com?client_id=client-123&return_to=connections",
+    );
+  });
+
+  it("carries the Campaign return with its id on a reconnect link", () => {
+    render(
+      <PlatformConnectionCard
+        clientId="client-123"
+        connection={{ platform: "threads", connected: true, health: "reconnect_needed", reconnect_reason: "expired" }}
+        oauthReturnTo="campaign"
+        campaignId={CAMPAIGN}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByRole("link", { name: "Reconnect Threads" })).toHaveAttribute(
+      "href",
+      `/api/auth/threads?client_id=client-123&return_to=campaign&campaign_id=${CAMPAIGN}`,
+    );
+  });
+});
+
+describe("PlatformConnectionCard — review round (s32, s33)", () => {
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED;
+    vi.useRealTimers();
+  });
+
+  it("adds 'page' to a Facebook name that does not end with it", () => {
+    renderCard({ platform: "facebook_page", connected: true, account_identifier: "Acme Bakery" });
+    expect(screen.getByRole("heading", { name: "Facebook, Acme Bakery page" })).toBeInTheDocument();
+  });
+
+  it("treats a missing backend flag as off, even with the build flag on", () => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "true";
+    renderCard({ platform: "linkedin", connected: true, account_identifier: "Alice", linkedin_org_capable: false });
+    expect(screen.getByText("Posting to a Company Page is not available yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/New: publish to a Company Page/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change where it posts" })).toBeNull();
+  });
+
+  it("build flag on, backend flag off: no Company Page offer", () => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "true";
+    render(
+      <PlatformConnectionCard
+        clientId="client-123"
+        connection={{ platform: "linkedin", connected: true, account_identifier: "Alice", linkedin_org_capable: false }}
+        linkedinOrgPostingEnabled={false}
+      />,
+      { wrapper },
+    );
+    expect(screen.getByText("Posting to a Company Page is not available yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/New: publish to a Company Page/)).toBeNull();
+  });
+
+  it("a Company Page target while Company Pages are off gets one message and the way back to the profile", () => {
+    renderCard({
+      platform: "linkedin",
+      connected: true,
+      account_identifier: "Alice",
+      linkedin_target: "organization",
+      linkedin_org_name: "Acme",
+      linkedin_org_capable: true,
+    });
+    const card = screen.getByRole("article");
+    expect(
+      within(card).getByText(/Posting to a Company Page is not available yet\. Posts go nowhere until you switch to your profile\./),
+    ).toBeInTheDocument();
+    expect(within(card).getAllByText(/Company Page is not available yet/)).toHaveLength(1);
+    expect(within(card).queryByText(/Posts to the Company Page/)).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Change where it posts" }));
+    expect(screen.getByRole("radio", { name: "Personal Account" })).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Company Page" })).toBeNull();
+  });
+
+  it("says 'Posts to the Company Page.' when the Page has no stored name", () => {
+    process.env.NEXT_PUBLIC_LINKEDIN_ORG_POSTING_ENABLED = "true";
+    render(
+      <PlatformConnectionCard
+        clientId="client-123"
+        connection={{ platform: "linkedin", connected: true, account_identifier: "Alice", linkedin_target: "organization", linkedin_org_capable: true }}
+        linkedinOrgPostingEnabled
+      />,
+      { wrapper },
+    );
+    expect(screen.getByText(/Posts to the Company Page\./)).toBeInTheDocument();
+  });
+
+  it("names GitHub Pages in its reconnect reason", () => {
+    renderCard({ platform: "github_pages", connected: true, account_identifier: "acme/blog", health: "reconnect_needed", reconnect_reason: "signed_out" });
+    expect(screen.getByText("GitHub Pages signed PersonnaPress out.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reconnect GitHub Pages" })).toBeInTheDocument();
+  });
+
+  it("warns two weeks before a sign-in expires, with Reconnect as the secondary action", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-25T12:00:00Z"));
+    renderCard({
+      platform: "linkedin",
+      connected: true,
+      account_identifier: "Alice",
+      health: "connected",
+      token_expires_at: "2027-02-03T12:00:00Z",
+    });
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText("The sign-in expires on 3 Feb. Reconnect LinkedIn before then.")).toBeInTheDocument();
+    const reconnect = screen.getByRole("link", { name: "Reconnect LinkedIn" });
+    expect(reconnect).toHaveClass("bg-transparent");
+    expect(reconnect).not.toHaveClass("bg-ink");
+  });
+
+  it("does not warn when the expiry is further off", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-01T12:00:00Z"));
+    renderCard({ platform: "linkedin", connected: true, account_identifier: "Alice", token_expires_at: "2027-03-01T12:00:00Z" });
+    expect(screen.queryByText(/The sign-in expires on/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Reconnect LinkedIn" })).toBeNull();
+  });
+
+  it("gives sign-in links the kit focus outline and a 44px target", () => {
+    renderCard({ platform: "x", connected: false });
+    const link = screen.getByRole("link", { name: "Connect X" });
+    expect(link).toHaveClass("min-h-11", "focus-visible:outline-2", "focus-visible:outline-offset-2", "focus-visible:outline-ink");
+    expect(link.className).not.toMatch(/md:min-h-8/);
   });
 });

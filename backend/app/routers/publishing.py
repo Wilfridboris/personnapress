@@ -42,6 +42,13 @@ from app.db.repositories.platform_connections import (
     get_connections_for_client,
     upsert_connection,
 )
+from app.services.connection_health import (
+    connection_health,
+    expiry_from_expires_in,
+    parse_scopes,
+    threads_token_expiry,
+    x_token_expiry,
+)
 from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
@@ -180,30 +187,68 @@ async def list_platform_connections(
                 "connected": True,
                 "account_identifier": _extract_identifier(platform, pc.encrypted_credentials),
             }
+            linkedin_target: Optional[str] = None
             if platform == "github_pages":
                 item["github_detection"] = _extract_github_detection(pc.encrypted_credentials)
                 item["direct_commit_default"] = _extract_direct_commit_default(pc.encrypted_credentials)
             if platform == "linkedin":
                 target, org_name, org_capable, member_capable = _extract_linkedin_target(pc.encrypted_credentials)
+                linkedin_target = target
                 item["linkedin_target"] = target
                 if org_name:
                     item["linkedin_org_name"] = org_name
                 item["linkedin_org_capable"] = org_capable
                 item["linkedin_member_capable"] = member_capable
+            item.update(_health_fields(pc, platform, linkedin_target=linkedin_target))
             items.append(item)
         elif platform == "wordpress" and "wordpress-com" in connected_map:
             # WordPress.com connection shown under the wordpress card
             pc = connected_map["wordpress-com"]
-            items.append({
+            item = {
                 "platform": "wordpress",
                 "connected": True,
                 "account_identifier": _extract_identifier("wordpress-com", pc.encrypted_credentials),
                 "connected_via": "wordpress-com",
-            })
+            }
+            item.update(_health_fields(pc, "wordpress-com"))
+            items.append(item)
         else:
             items.append({"platform": platform, "connected": False})
 
-    return {"items": items}
+    return {
+        "items": items,
+        "linkedin_org_posting_enabled": bool(settings.LINKEDIN_ORG_POSTING_ENABLED),
+    }
+
+
+def _health_fields(
+    pc: PlatformConnection,
+    platform: str,
+    *,
+    linkedin_target: Optional[str] = None,
+) -> dict:
+    """Health fields for one connected item (Story 34-33), read from columns only.
+
+    Read-only: a token past ``token_expires_at`` reads ``expired`` without
+    writing a mark.
+    """
+    stored_reason = getattr(pc, "reconnect_reason", None)
+    expires_at = getattr(pc, "token_expires_at", None)
+    if not isinstance(stored_reason, str):
+        stored_reason = None
+    if not isinstance(expires_at, datetime):
+        expires_at = None
+    scopes = getattr(pc, "granted_scopes", None)
+    if not isinstance(scopes, list):
+        scopes = None
+    return connection_health(
+        platform,
+        granted_scopes=scopes,
+        token_expires_at=expires_at,
+        reconnect_reason=stored_reason,
+        linkedin_target=linkedin_target,
+        linkedin_org_enabled=bool(settings.LINKEDIN_ORG_POSTING_ENABLED),
+    )
 
 
 class ConnectionCreate(BaseModel):
@@ -272,7 +317,13 @@ async def create_platform_connection(
         )
 
     encrypted = encrypt_credential(cred_json)
-    await upsert_connection(db, client_id, body.platform, encrypted)
+    # Saving working credentials is a sign-in: it clears any reconnect mark.
+    await upsert_connection(
+        db, client_id, body.platform, encrypted,
+        token_expires_at=None,
+        granted_scopes=None,
+        clear_reconnect=True,
+    )
 
     return {"platform": body.platform, "connected": True, "account_identifier": account_identifier}
 
@@ -370,7 +421,12 @@ async def x_oauth_callback(
 
     cred_json = json.dumps({"access_token": access_token, "refresh_token": refresh_token, "handle": handle})
     encrypted = encrypt_credential(cred_json)
-    await upsert_connection(db, client_id, "x", encrypted)
+    await upsert_connection(
+        db, client_id, "x", encrypted,
+        token_expires_at=x_token_expiry(tokens),
+        granted_scopes=parse_scopes(tokens.get("scope")),
+        clear_reconnect=True,
+    )
 
     return {"platform": "x", "connected": True, "account_identifier": f"@{handle}"}
 
@@ -413,7 +469,12 @@ async def linkedin_oauth_callback(
 
     cred_json = json.dumps({"access_token": access_token, "name": name, "scopes": scope_str, **preserved})
     encrypted = encrypt_credential(cred_json)
-    await upsert_connection(db, client_id, "linkedin", encrypted)
+    await upsert_connection(
+        db, client_id, "linkedin", encrypted,
+        token_expires_at=expiry_from_expires_in(token_data.get("expires_in")),
+        granted_scopes=parse_scopes(scope_str),
+        clear_reconnect=True,
+    )
 
     return {"platform": "linkedin", "connected": True, "account_identifier": name}
 
@@ -621,7 +682,13 @@ async def wordpress_com_oauth_callback(
 
     cred_json = json.dumps(tokens)
     encrypted = encrypt_credential(cred_json)
-    await upsert_connection(db, client_id, "wordpress-com", encrypted)
+    # WordPress.com tokens have no known lifetime and no scope string.
+    await upsert_connection(
+        db, client_id, "wordpress-com", encrypted,
+        token_expires_at=None,
+        granted_scopes=None,
+        clear_reconnect=True,
+    )
 
     result: dict = {"platform": "wordpress-com", "connected": True}
     if tokens.get("blog_url"):
@@ -737,7 +804,12 @@ async def meta_oauth_callback(
                     "facebook_page_name": page_name,
                 })
                 encrypted_ig = encrypt_credential(ig_cred)
-                await upsert_connection(db, client_id, "instagram", encrypted_ig)
+                await upsert_connection(
+                    db, client_id, "instagram", encrypted_ig,
+                    token_expires_at=None,
+                    granted_scopes=None,
+                    clear_reconnect=True,
+                )
                 connected_platforms.append("instagram")
 
         # Step e: Upsert Facebook Page connection for the first page found
@@ -748,7 +820,12 @@ async def meta_oauth_callback(
                 "page_access_token": page_access_token,
             })
             encrypted_fb = encrypt_credential(fb_cred)
-            await upsert_connection(db, client_id, "facebook_page", encrypted_fb)
+            await upsert_connection(
+                db, client_id, "facebook_page", encrypted_fb,
+                token_expires_at=None,
+                granted_scopes=None,
+                clear_reconnect=True,
+            )
             connected_platforms.append("facebook_page")
 
     if not connected_platforms:
@@ -828,7 +905,12 @@ async def meta_select_page(
             "facebook_page_id": page_id,
             "facebook_page_name": page_name,
         })
-        await upsert_connection(db, client_id, "instagram", encrypt_credential(ig_cred))
+        await upsert_connection(
+            db, client_id, "instagram", encrypt_credential(ig_cred),
+            token_expires_at=None,
+            granted_scopes=None,
+            clear_reconnect=True,
+        )
         connected_platforms.append("instagram")
 
     fb_cred = json.dumps({
@@ -836,7 +918,12 @@ async def meta_select_page(
         "page_name": page_name,
         "page_access_token": page_access_token,
     })
-    await upsert_connection(db, client_id, "facebook_page", encrypt_credential(fb_cred))
+    await upsert_connection(
+        db, client_id, "facebook_page", encrypt_credential(fb_cred),
+        token_expires_at=None,
+        granted_scopes=None,
+        clear_reconnect=True,
+    )
     connected_platforms.append("facebook_page")
 
     if ig_user_id:
@@ -844,12 +931,21 @@ async def meta_select_page(
             ig_user_id, long_lived_token
         )
         if threads_user_id:
+            # Threads through the Meta sign-in: a 60-day long-lived token like the
+            # Threads callback, so it renews and expires the same way. No scope string.
+            threads_acquired_at = datetime.now(timezone.utc)
             threads_cred = json.dumps({
                 "threads_user_id": threads_user_id,
                 "username": ig_username or "",
                 "user_access_token": long_lived_token,
+                "token_acquired_at": threads_acquired_at.isoformat(),
             })
-            await upsert_connection(db, client_id, "threads", encrypt_credential(threads_cred))
+            await upsert_connection(
+                db, client_id, "threads", encrypt_credential(threads_cred),
+                token_expires_at=threads_token_expiry(threads_acquired_at),
+                granted_scopes=None,
+                clear_reconnect=True,
+            )
             connected_platforms.append("threads")
 
     await delete_connection(db, client_id, "meta_pending")
@@ -909,14 +1005,20 @@ async def threads_oauth_callback(
         )
 
     # Step d: Upsert the threads platform connection
+    token_acquired_at = datetime.now(timezone.utc)
     threads_cred = json.dumps({
         "threads_user_id": threads_user_id,
         "username": username,
         "user_access_token": long_lived_token,
-        "token_acquired_at": datetime.now(timezone.utc).isoformat(),
+        "token_acquired_at": token_acquired_at.isoformat(),
     })
     encrypted = encrypt_credential(threads_cred)
-    await upsert_connection(db, client_id, "threads", encrypted)
+    await upsert_connection(
+        db, client_id, "threads", encrypted,
+        token_expires_at=threads_token_expiry(token_acquired_at),
+        granted_scopes=None,
+        clear_reconnect=True,
+    )
 
     return {"connected_platforms": ["threads"]}
 
@@ -1029,7 +1131,13 @@ async def connect_github(
         "repo_full_name": None,
     })
     encrypted = encrypt_credential(cred_json)
-    await upsert_connection(db, client_id, "github_pages", encrypted)
+    # GitHub installation tokens renew themselves; a connect clears any reconnect mark.
+    await upsert_connection(
+        db, client_id, "github_pages", encrypted,
+        token_expires_at=None,
+        granted_scopes=None,
+        clear_reconnect=True,
+    )
 
     # Persist installation_id at user level so it survives client disconnects.
     await db.execute(

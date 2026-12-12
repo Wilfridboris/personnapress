@@ -8,7 +8,11 @@ from app.core.exceptions import PlatformError
 
 
 async def exchange_code_for_token(code: str, redirect_uri: str) -> dict:
-    """Exchange OAuth code for access token. Returns {"access_token": str, "scope": str}."""
+    """Exchange OAuth code for access token.
+
+    Returns {"access_token": str, "scope": str, "expires_in": int | None}; ``expires_in``
+    is the token lifetime in seconds when LinkedIn reports it.
+    """
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.post(
             "https://www.linkedin.com/oauth/v2/accessToken",
@@ -29,7 +33,7 @@ async def exchange_code_for_token(code: str, redirect_uri: str) -> dict:
     token = data.get("access_token")
     if not token:
         raise PlatformError("LinkedIn", 200, "token exchange returned no access_token")
-    return {"access_token": token, "scope": data.get("scope") or ""}
+    return {"access_token": token, "scope": data.get("scope") or "", "expires_in": data.get("expires_in")}
 
 
 async def _get_linkedin_author_urn(access_token: str, client: httpx.AsyncClient) -> str:

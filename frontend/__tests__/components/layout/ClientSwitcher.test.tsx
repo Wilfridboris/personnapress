@@ -76,7 +76,7 @@ describe("ClientSwitcher menu (s13)", () => {
     window.matchMedia = originalMatchMedia;
   });
 
-  it("opens a menu of clients as menuitemradio, then New client, focusing the checked client", () => {
+  it("opens a menu of clients as menuitemradio, then All clients and New client, focusing the checked client", () => {
     render(<ClientSwitcher />);
     expect(getTrigger()).toHaveAttribute("aria-haspopup", "menu");
     fireEvent.click(getTrigger());
@@ -86,6 +86,8 @@ describe("ClientSwitcher menu (s13)", () => {
     expect(radios.map((r) => r.textContent)).toEqual(["Acme", "Beta Co", "Cedar"]);
     expect(screen.getByRole("menuitemradio", { name: "Beta Co" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemradio", { name: "Acme" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["All clients", "New client"]);
+    expect(screen.getByRole("menuitem", { name: "All clients" })).toHaveAttribute("href", "/clients");
     expect(screen.getByRole("menuitem", { name: "New client" })).toHaveAttribute("href", "/clients/new");
     expect(screen.getByRole("menuitemradio", { name: "Beta Co" })).toHaveFocus();
     expect(getSheet()).toBeNull();
@@ -96,10 +98,13 @@ describe("ClientSwitcher menu (s13)", () => {
     fireEvent.click(getTrigger());
     const acme = screen.getByRole("menuitemradio", { name: "Acme" });
     const cedar = screen.getByRole("menuitemradio", { name: "Cedar" });
+    const allClients = screen.getByRole("menuitem", { name: "All clients" });
     const newClient = screen.getByRole("menuitem", { name: "New client" });
 
     key("ArrowDown");
     expect(cedar).toHaveFocus();
+    key("ArrowDown");
+    expect(allClients).toHaveFocus();
     key("ArrowDown");
     expect(newClient).toHaveFocus();
     key("ArrowDown");
@@ -201,6 +206,7 @@ describe("ClientSwitcher menu (s13)", () => {
     const row = screen.getByRole("menuitem", { name: "3 of 3 clients. See plans" });
     expect(row).toHaveAttribute("href", "/account#choose-plan");
     expect(screen.queryByRole("menuitem", { name: "New client" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "All clients" })).toHaveAttribute("href", "/clients");
   });
 
   it("offers only New client when there are no clients", () => {
@@ -208,6 +214,7 @@ describe("ClientSwitcher menu (s13)", () => {
     render(<ClientSwitcher />);
     fireEvent.click(getTrigger());
     expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
+    expect(screen.queryByRole("menuitem", { name: "All clients" })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "New client" })).toHaveFocus();
   });
 

@@ -1,6 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { connectionNotFinishedUrl, plainProviderError } from "@/lib/oauthError";
-import { oauthCallbackTargets, parseOAuthReturnTo, parseOAuthStateCookie } from "@/lib/oauthState";
+import {
+  oauthCallbackTargets,
+  oauthPagePickerUrl,
+  oauthProviderErrorUrl,
+  parseOAuthStateCookie,
+} from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
@@ -11,7 +16,7 @@ function clearCookieRedirect(url: string): NextResponse {
   return res;
 }
 
-type MetaOAuthState = { state: string; clientId: string; returnTo?: string };
+type MetaOAuthState = { state: string; clientId: string; returnTo?: string; campaignId?: string };
 
 type MetaPageOption = {
   id: string;
@@ -39,8 +44,6 @@ export async function GET(request: NextRequest) {
   // for: every outcome goes to the fixed notice on /clients, with no provider text.
   if (!oauthState) return clearCookieRedirect(connectionNotFinishedUrl(APP_URL));
 
-  const connectionsUrl = `${APP_URL}/clients/${oauthState.clientId}/connections`;
-
   // Handle provider error and CSRF check before trusting the cookie's returnTo field
   // A provider error that carries a state must match the cookie; one without a
   // state (some providers omit it) keeps the provider text on the client's page.
@@ -49,11 +52,16 @@ export async function GET(request: NextRequest) {
   }
 
   if (error) {
-    // A cancelled sign-in started from "Post my media" keeps its way back, but only
-    // when the provider echoed the state (otherwise the cookie is not proven).
-    const keepMediaReturn = state === oauthState.state && parseOAuthReturnTo(oauthState.returnTo) === "media";
+    // A cancelled sign-in keeps its way back ("Post my media", a Campaign page or
+    // the Connections tab), but only when the provider echoed the state
+    // (otherwise the cookie is not proven).
     return clearCookieRedirect(
-      `${connectionsUrl}?error=${encodeURIComponent(`Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`)}${keepMediaReturn ? "&return_to=media" : ""}`
+      oauthProviderErrorUrl(
+        APP_URL,
+        oauthState,
+        state === oauthState.state,
+        `Meta authorization failed: ${plainProviderError(errorDescription ?? error)}. Try connecting again.`,
+      ),
     );
   }
 
@@ -62,9 +70,14 @@ export async function GET(request: NextRequest) {
   }
 
   // State validated: the cookie is trusted; its return key picks the redirect targets
-  // ("Post my media" step 2, or the Connections page).
-  const { successUrl, errorUrl } = oauthCallbackTargets(APP_URL, oauthState.clientId, oauthState.returnTo, "meta");
-  const backToMedia = parseOAuthReturnTo(oauthState.returnTo) === "media";
+  // ("Post my media" step 2, a Campaign page, the Connections tab or page).
+  const { successUrl, errorUrl } = oauthCallbackTargets(
+    APP_URL,
+    oauthState.clientId,
+    oauthState.returnTo,
+    "meta",
+    oauthState.campaignId,
+  );
 
   try {
     const backendResp = await fetch(
@@ -100,8 +113,10 @@ export async function GET(request: NextRequest) {
         clientId: oauthState.clientId,
         pages: respData.pages,
       };
-      // The page is chosen on Connections; with a media return it then goes back to step 2.
-      const res = NextResponse.redirect(`${connectionsUrl}?meta_picker=1${backToMedia ? "&return_to=media" : ""}`);
+      // The page is chosen in the Connections component, which then carries the return on.
+      const res = NextResponse.redirect(
+        oauthPagePickerUrl(APP_URL, oauthState.clientId, oauthState.returnTo, oauthState.campaignId),
+      );
       res.cookies.delete("oauth_state_meta");
       res.cookies.set("meta_page_options", JSON.stringify(metaPageOptions), {
         httpOnly: false,

@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Mapping, Optional
@@ -37,7 +38,22 @@ from app.services.document_render import (
     document_publish_blocker,
     render_state,
 )
-from app.db.repositories.platform_connections import get_connection_for_platform, get_connections_for_client, upsert_connection
+from app.db.repositories.platform_connections import (
+    get_connection_for_platform,
+    get_connections_for_client,
+    RECONNECT_CLEARABLE_ON_SUCCESS,
+    clear_reconnect_mark,
+    mark_reconnect_needed,
+    upsert_connection,
+)
+from app.services.connection_health import (
+    RECONNECT_REFRESH_FAILED,
+    RECONNECT_SIGNED_OUT,
+    is_refresh_refused,
+    is_signed_out_error,
+    parse_scopes,
+    threads_token_expiry,
+)
 from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
     PUBLISH_CHECKPOINT_KEY,
@@ -239,8 +255,110 @@ def derive_campaign_status(results: Mapping[str, str]) -> CampaignStatus:
     return CampaignStatus.failed
 
 
+@dataclass
+class _LoadedConnection:
+    """The connection row a publish loaded: its ``updated_at`` (race guard) and mark."""
+
+    updated_at: object
+    reconnect_reason: Optional[str]
+
+
+@dataclass
+class _PublishConnections:
+    """What the running publish loaded: the Client and each platform's connection row."""
+
+    client_id: Optional[UUID] = None
+    by_platform: Optional[dict] = None
+
+
+# Set by ``dispatch_publish`` and ``dispatch_publish_for_platform`` (Story 34-33)
+# so a mark or clear from deep inside a format publisher applies only to the
+# credentials that publish actually used.
+_loaded_connections: ContextVar[Optional[_PublishConnections]] = ContextVar("loaded_connections", default=None)
+
+
+def _remember_loaded_connection(client_id, platform: str, conn) -> None:
+    state = _loaded_connections.get()
+    if state is None:
+        return
+    state.client_id = client_id
+    if state.by_platform is None:
+        state.by_platform = {}
+    reason = getattr(conn, "reconnect_reason", None)
+    state.by_platform[platform] = _LoadedConnection(
+        updated_at=getattr(conn, "updated_at", None),
+        reconnect_reason=reason if isinstance(reason, str) else None,
+    )
+
+
+def _loaded_connection(platform: str) -> Optional[_LoadedConnection]:
+    state = _loaded_connections.get()
+    if state is None or not state.by_platform:
+        return None
+    return state.by_platform.get(platform)
+
+
+async def _mark_reconnect_quietly(client_id: UUID, platform: str, reason: str) -> None:
+    """Mark a connection for reconnect without ever failing the publish path.
+
+    Applies only to the credentials this publish loaded (``updated_at`` guard);
+    with no loaded row on record it does nothing. Runs in its own session.
+    """
+    loaded = _loaded_connection(platform)
+    if loaded is None or not isinstance(loaded.updated_at, datetime):
+        logger.info("No loaded %s connection to mark for reconnect client=%s", platform, client_id)
+        return
+    try:
+        if await mark_reconnect_needed(client_id, platform, reason, loaded_updated_at=loaded.updated_at):
+            loaded.reconnect_reason = reason
+    except Exception:
+        logger.warning("Could not mark %s for reconnect client=%s", platform, client_id, exc_info=True)
+
+
+async def _note_signed_out(db: AsyncSession, client_id: UUID, platform: str, exc: Exception) -> None:
+    """A publish the platform refused as signed out marks ``signed_out``.
+
+    HTTP 401, or a Meta OAuthException code 190 (``is_signed_out_error``).
+    Called after the failure is recorded; never raises, never touches ``db``.
+    """
+    if is_signed_out_error(exc):
+        await _mark_reconnect_quietly(client_id, platform, RECONNECT_SIGNED_OUT)
+
+
+async def _clear_marks_after_success(client_id: UUID, results: Mapping[str, str]) -> None:
+    """A successful publish proves the token works: clear ``refresh_failed`` or ``signed_out``."""
+    for platform, value in results.items():
+        if value not in ("success", "success_text_only"):
+            continue
+        loaded = _loaded_connection(platform)
+        if loaded is None or loaded.reconnect_reason not in RECONNECT_CLEARABLE_ON_SUCCESS:
+            continue
+        if not isinstance(loaded.updated_at, datetime):
+            continue
+        try:
+            await clear_reconnect_mark(client_id, platform, loaded_updated_at=loaded.updated_at)
+        except Exception:
+            logger.warning("Could not clear the %s reconnect mark client=%s", platform, client_id, exc_info=True)
+
+
+def _remember_refreshed_connection(platform: str, conn) -> None:
+    """A refresh stored new credentials and cleared the mark: guard on the new row."""
+    loaded = _loaded_connection(platform)
+    if loaded is None:
+        return
+    updated_at = getattr(conn, "updated_at", None)
+    if isinstance(updated_at, datetime):
+        loaded.updated_at = updated_at
+    loaded.reconnect_reason = None
+
+
 async def _refresh_x_token_if_needed(cred: dict, db: AsyncSession, client_id: UUID) -> dict:
-    """Refresh the X access token using the stored refresh token, then persist the new tokens."""
+    """Refresh the X access token using the stored refresh token, then persist the new tokens.
+
+    A refused refresh (400, 401, 403) marks the connection ``refresh_failed``;
+    a successful one clears any reconnect mark in the same write as the new
+    tokens. Neither ever fails the publish path. X stores no blocking expiry.
+    """
     refresh_token = cred.get("refresh_token")
     if not refresh_token:
         return cred
@@ -248,13 +366,20 @@ async def _refresh_x_token_if_needed(cred: dict, db: AsyncSession, client_id: UU
         tokens = await twitter_integration.refresh_access_token(refresh_token)
     except (PlatformError, httpx.HTTPError, httpx.TimeoutException) as exc:
         logger.warning("X token refresh failed for client %s: %s", client_id, exc)
+        if is_refresh_refused(exc):
+            await _mark_reconnect_quietly(client_id, "x", RECONNECT_REFRESH_FAILED)
         return cred
     updated = dict(cred)
     updated["access_token"] = tokens["access_token"]
     if tokens.get("refresh_token"):
         updated["refresh_token"] = tokens["refresh_token"]
     encrypted = encrypt_credential(json.dumps(updated))
-    await upsert_connection(db, client_id, "x", encrypted)
+    health: dict = {"token_expires_at": None, "clear_reconnect": True}
+    scopes = parse_scopes(tokens.get("scope"))
+    if scopes is not None:
+        health["granted_scopes"] = scopes
+    stored = await upsert_connection(db, client_id, "x", encrypted, **health)
+    _remember_refreshed_connection("x", stored)
     return updated
 
 
@@ -283,14 +408,22 @@ async def _refresh_threads_token_if_needed(cred: dict, db: AsyncSession, client_
         new_token = await threads_auth_integration.renew_long_lived_token(user_access_token)
         updated = dict(cred)
         updated["user_access_token"] = new_token
-        updated["token_acquired_at"] = datetime.now(timezone.utc).isoformat()
+        acquired_at = datetime.now(timezone.utc)
+        updated["token_acquired_at"] = acquired_at.isoformat()
         encrypted = encrypt_credential(json.dumps(updated))
-        await upsert_connection(db, client_id, "threads", encrypted)
+        stored = await upsert_connection(
+            db, client_id, "threads", encrypted,
+            token_expires_at=threads_token_expiry(acquired_at),
+            clear_reconnect=True,
+        )
         logger.info("Threads token renewed for client %s", client_id)
-        return updated
     except Exception as exc:
         logger.warning("Threads token renewal failed for client %s: %s", client_id, exc)
+        if is_refresh_refused(exc):
+            await _mark_reconnect_quietly(client_id, "threads", RECONNECT_REFRESH_FAILED)
         return cred
+    _remember_refreshed_connection("threads", stored)
+    return updated
 
 
 def _resolve_platform_content(campaign, platform: str) -> str:
@@ -1299,6 +1432,7 @@ async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> 
             post_format=PostFormat.poll.value,
             reason=reason,
         )
+        await _note_signed_out(db, campaign.client_id, Platform.x.value, pe)
         return reason
     except Exception as exc:
         reason = f"Unexpected error: {str(exc)[:100]}"
@@ -1405,6 +1539,7 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
             post_format=PostFormat.thread.value,
             reason=reason,
         )
+        await _note_signed_out(db, campaign.client_id, Platform.x.value, pe)
         return reason
     except Exception as exc:
         reason = f"Unexpected error: {str(exc)[:100]}"
@@ -1809,7 +1944,9 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error("Instagram carousel publish failed campaign=%s: %s", campaign.id, reason)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.instagram.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "Instagram carousel publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -2093,7 +2230,9 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error("Instagram Story publish failed campaign=%s: %s", campaign.id, reason)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.instagram.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "Instagram Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -2306,7 +2445,9 @@ async def _publish_instagram_video_story(db: AsyncSession, campaign, creds: dict
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error("Instagram video Story publish failed campaign=%s: %s", campaign.id, reason)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.instagram.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "Instagram video Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -2551,7 +2692,9 @@ async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error("Instagram Reel publish failed campaign=%s: %s", campaign.id, reason)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.instagram.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "Instagram Reel publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -2829,7 +2972,9 @@ async def _publish_threads_video(db: AsyncSession, campaign, creds: dict, video_
     except PlatformError as pe:
         reason = _threads_platform_reason(pe)
         logger.error("Threads video publish failed campaign=%s: status=%s", campaign.id, pe.status_code)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.threads.value, pe)
+        return failed
     except httpx.TransportError:
         logger.error("Threads video publish failed campaign=%s: transport error", campaign.id)
         return await _fail(_TH_UNREACHABLE)
@@ -3071,7 +3216,9 @@ async def _publish_threads_carousel(db: AsyncSession, campaign, creds: dict, car
     except PlatformError as pe:
         reason = _threads_platform_reason(pe)
         logger.error("Threads carousel publish failed campaign=%s: status=%s", campaign.id, pe.status_code)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.threads.value, pe)
+        return failed
     except httpx.TransportError:
         logger.error("Threads carousel publish failed campaign=%s: transport error", campaign.id)
         return await _fail(_TH_UNREACHABLE)
@@ -3367,7 +3514,9 @@ async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story
             "Facebook Story publish failed campaign=%s: status=%s %s",
             campaign.id, pe.status_code, str(pe.message)[:200],
         )
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.facebook_page.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "Facebook Story publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -3565,7 +3714,9 @@ async def _publish_facebook_video_story(db: AsyncSession, campaign, creds: dict,
             # A definite refusal of the upload or finish (an invalid or vanished
             # session, for one): a retry opens a new session instead of reusing it.
             await _discard_dead_facebook_video_story_session(db, campaign)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.facebook_page.value, pe)
+        return failed
     except httpx.TransportError as exc:
         logger.error(
             "Facebook video Story publish could not reach Meta campaign=%s: %s", campaign.id, type(exc).__name__
@@ -3879,7 +4030,9 @@ async def _publish_facebook_reel(db: AsyncSession, campaign, creds: dict, reel_l
             "Facebook Reel publish failed campaign=%s: status=%s %s",
             campaign.id, pe.status_code, str(pe.message)[:200],
         )
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.facebook_page.value, pe)
+        return failed
     except httpx.TransportError as exc:
         # A start, upload or status call that never completed (a definite
         # failure for those steps; an unknown finish is handled by the engine).
@@ -4116,7 +4269,9 @@ async def _publish_x_multi_image(db: AsyncSession, campaign, creds: dict, multi_
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
         logger.error("X multi-image publish failed campaign=%s: %s", campaign.id, reason)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.x.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "X multi-image publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -4457,7 +4612,9 @@ async def _publish_x_video(db: AsyncSession, campaign, creds: dict, video_leg) -
         )
         if _x_media_gone(pe):
             await _discard_x_video_upload(db, campaign)
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.x.value, pe)
+        return failed
     except httpx.TransportError as exc:
         # An init, append, finalize or status call that never completed: the
         # chunk checkpoint is kept, so a retry resumes from the last confirmed
@@ -4786,7 +4943,9 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             "LinkedIn multi-image publish failed campaign=%s: status=%s %s",
             campaign.id, pe.status_code, str(pe.message)[:200],
         )
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.linkedin.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "LinkedIn multi-image publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -4947,7 +5106,9 @@ async def _publish_linkedin_poll(db: AsyncSession, campaign, creds: dict, poll_l
             "LinkedIn poll publish failed campaign=%s: status=%s %s",
             campaign.id, pe.status_code, str(pe.message)[:200],
         )
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.linkedin.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "LinkedIn poll publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -5229,7 +5390,9 @@ async def _publish_linkedin_document(db: AsyncSession, campaign, creds: dict, do
             "LinkedIn document publish failed campaign=%s: status=%s %s",
             campaign.id, pe.status_code, str(pe.message)[:200],
         )
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.linkedin.value, pe)
+        return failed
     except Exception as exc:
         logger.error(
             "LinkedIn document publish failed campaign=%s: %s", campaign.id, str(exc)[:200],
@@ -5599,7 +5762,9 @@ async def _publish_linkedin_video(db: AsyncSession, campaign, creds: dict, video
         logger.error(
             "LinkedIn video publish failed campaign=%s: status=%s %s", campaign.id, pe.status_code, str(pe.message)[:200],
         )
-        return await _fail(reason)
+        failed = await _fail(reason)
+        await _note_signed_out(db, campaign.client_id, Platform.linkedin.value, pe)
+        return failed
     except httpx.TransportError as exc:
         # A call that never completed: the part checkpoint is kept, so a retry
         # resumes from the last confirmed part (an unknown post outcome is the
@@ -6181,6 +6346,27 @@ async def dispatch_publish_for_platform(
     campaign_id: UUID,
     platform: str,
 ) -> dict:
+    """Retry publishing for a single platform (see ``_dispatch_publish_for_platform``).
+
+    Tracks the connection it loads so a sign-out marks only those credentials,
+    and a success clears a ``refresh_failed`` or ``signed_out`` mark (Story 34-33).
+    """
+    token = _loaded_connections.set(_PublishConnections())
+    try:
+        result = await _dispatch_publish_for_platform(db, campaign_id, platform)
+        state = _loaded_connections.get()
+        if state is not None and state.client_id is not None and isinstance(result, dict):
+            await _clear_marks_after_success(state.client_id, result)
+        return result
+    finally:
+        _loaded_connections.reset(token)
+
+
+async def _dispatch_publish_for_platform(
+    db: AsyncSession,
+    campaign_id: UUID,
+    platform: str,
+) -> dict:
     """
     Retry publishing for a single platform.
     Returns per-platform result dict with "success" or a formatted error string.
@@ -6196,6 +6382,7 @@ async def dispatch_publish_for_platform(
     connection = await get_connection_for_platform(db, campaign.client_id, platform)
     if not connection:
         return {platform: "no platform connection found"}
+    _remember_loaded_connection(campaign.client_id, platform, connection)
     try:
         # A selectable format with no publisher yet is failed here, never
         # published as a feed post (Story 28.2).
@@ -6423,6 +6610,7 @@ async def dispatch_publish_for_platform(
             campaign_id,
             error_msg,
         )
+        await _note_signed_out(db, campaign.client_id, platform, pe)
         return {platform: error_msg}
     except Exception as exc:
         logger.error(
@@ -6498,6 +6686,28 @@ async def dispatch_publish(
     db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None,
     *, fire_time_gate: bool = False,
 ) -> dict:
+    """Publish to connected platforms (see ``_dispatch_publish``).
+
+    Tracks the connections it loads so a sign-out marks only those credentials,
+    and each success clears a ``refresh_failed`` or ``signed_out`` mark (Story 34-33).
+    """
+    token = _loaded_connections.set(_PublishConnections())
+    try:
+        results = await _dispatch_publish(
+            db, campaign_id, job_id, platforms, fire_time_gate=fire_time_gate
+        )
+        state = _loaded_connections.get()
+        if state is not None and state.client_id is not None and isinstance(results, dict):
+            await _clear_marks_after_success(state.client_id, results)
+        return results
+    finally:
+        _loaded_connections.reset(token)
+
+
+async def _dispatch_publish(
+    db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None,
+    *, fire_time_gate: bool = False,
+) -> dict:
     """
     Publish to connected platforms. Returns per-platform results dict.
     If platforms is non-empty, only those platforms are targeted.
@@ -6552,6 +6762,7 @@ async def dispatch_publish(
 
     for conn in connections:
         platform = conn.platform if isinstance(conn.platform, str) else conn.platform.value
+        _remember_loaded_connection(campaign.client_id, platform, conn)
         if platform in skip_platforms:
             logger.info("dispatch_publish: skipping %s (already published) campaign=%s", platform, campaign_id)
             continue
@@ -6862,6 +7073,7 @@ async def dispatch_publish(
                 exc_info=True,
             )
             results[platform] = str(exc)
+            await _note_signed_out(db, campaign.client_id, platform, exc)
 
     # If all platforms were already published (nothing dispatched), treat as success.
     if not results and skip_platforms:

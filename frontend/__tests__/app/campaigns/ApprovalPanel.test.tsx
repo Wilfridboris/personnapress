@@ -418,7 +418,28 @@ describe("ApprovalPanel — approved state", () => {
 
     expect(await screen.findByText(/connect a platform to publish/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Blog" })).not.toBeInTheDocument();
+    // "campaign-123" is not a UUID, so the link carries no way back.
+    expect(screen.getByRole("link", { name: "Connect a platform" })).toHaveAttribute(
+      "href",
+      "/clients/client-456/connections",
+    );
     expect(screen.queryByRole("button", { name: PUBLISH })).not.toBeInTheDocument();
+  });
+});
+
+describe("ApprovalPanel — Connect comes back here (s32)", () => {
+  it("passes the Campaign return with its id on Connect a platform", async () => {
+    const { fetchAPI } = await import("@/lib/api");
+    (fetchAPI as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ items: [] });
+    const id = "33333333-4444-4555-8666-777777777777";
+    render(
+      <ApprovalPanel campaign={makeCampaign({ id, status: "approved", campaign_type: "social_only", blog_html: null })} />,
+      { wrapper },
+    );
+    expect(await screen.findByRole("link", { name: "Connect a platform" })).toHaveAttribute(
+      "href",
+      `/clients/client-456/connections?return_to=campaign&campaign_id=${id}`,
+    );
   });
 });
 

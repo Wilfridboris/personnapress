@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-11 # batch 10 (34-29, 34-30) in-progress -> review (spec ux-rollout/stories/b10-post-my-media.md)
+last_updated: 2026-12-11 # batch 11 Clients and connections (34-31, 34-32, 34-33) built, reviewed, verified; awaiting Boris browser sign-off
+# last_updated: 2026-12-11 # batch 11 (34-31, 34-32, 34-33) backlog -> in-progress (spec ux-rollout/stories/b11-clients-and-connections.md)
+# last_updated: 2026-12-11 # batch 10 (34-29, 34-30) in-progress -> review (spec ux-rollout/stories/b10-post-my-media.md)
 # last_updated: 2026-12-11 # batch 10 (34-29, 34-30) backlog -> in-progress (spec ux-rollout/stories/b10-post-my-media.md)
 # last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) in-progress -> review (spec ux-rollout/stories/b09-lists.md)
 # last_updated: 2026-12-11 # batch 9 (34-25, 34-26, 34-27, 34-28) backlog -> in-progress (spec ux-rollout/stories/b09-lists.md)
@@ -562,9 +564,9 @@ development_status:
   34-28-blog-list-and-clips-library-with-thumbnails-live-links-and-search: review
   34-29-post-my-media-step-1-add-media-on-a-new-route-with-its-own-progress: review
   34-30-post-my-media-steps-2-and-3-choose-where-it-goes-write-posts-open-the: review
-  34-31-client-area-with-profile-brand-voice-and-connections-tabs-all-clients: backlog
-  34-32-one-connection-card-pattern-with-clean-oauth-returns: backlog
-  34-33-connection-health-with-reconnect-needed-and-missing-permission: backlog
+  34-31-client-area-with-profile-brand-voice-and-connections-tabs-all-clients: review
+  34-32-one-connection-card-pattern-with-clean-oauth-returns: review
+  34-33-connection-health-with-reconnect-needed-and-missing-permission: review
   34-34-check-your-inbox-page-after-sign-up: backlog
   34-35-onboarding-with-one-progress-indicator-headings-back-skip-this-step-an: backlog
   34-36-account-with-profile-plan-and-usage-and-billing: backlog

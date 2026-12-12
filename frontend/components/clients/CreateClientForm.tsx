@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { fetchAPI, APIError } from "@/lib/api";
 import type { ClientResponse } from "@/lib/types";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
+import { useClientStore } from "@/lib/stores/useClientStore";
 
 type FormState = {
   nameError?: string;
@@ -16,10 +17,10 @@ type FormState = {
 } | null;
 
 const inputClass =
-  "w-full bg-transparent border-b border-[#111111] focus:border-b-2 outline-none py-2 text-[0.9375rem] text-[#111111] placeholder:text-[#555555]";
+  "w-full bg-transparent border-b border-ink focus:border-b-2 outline-none py-2 text-[0.9375rem] text-ink placeholder:text-graphite";
 
 const labelClass =
-  "block text-xs font-sans text-[#111111] uppercase tracking-widest mb-2";
+  "block text-xs font-sans font-medium text-ink mb-2";
 
 function UpgradePrompt({ message }: { message: string }) {
   return (
@@ -35,8 +36,29 @@ function UpgradePrompt({ message }: { message: string }) {
   );
 }
 
+/**
+ * Where "Skip for now" goes: back to All clients when the user has a Client,
+ * else the Dashboard. The label names the place. Until the Client list has
+ * loaded, a remembered active Client means All clients; otherwise a neutral
+ * "Back" to the Dashboard, so the label never flips from one place to another.
+ */
+export function skipTarget(
+  initialized: boolean,
+  clientCount: number,
+  hadClient: boolean,
+): { href: string; label: string } {
+  const hasClient = initialized ? clientCount > 0 : hadClient;
+  if (hasClient) return { href: "/clients", label: "Back to All clients" };
+  return initialized ? { href: "/dashboard", label: "Back to Dashboard" } : { href: "/dashboard", label: "Back" };
+}
+
 export function CreateClientForm() {
   const router = useRouter();
+  const clientCount = useClientStore((s) => s.clients.length);
+  const initialized = useClientStore((s) => s.isInitialized);
+  // Only the active Client id survives a reload (persisted), so it is the early hint.
+  const hadClient = useClientStore((s) => s.activeClientId !== null);
+  const skip = skipTarget(initialized, clientCount, hadClient);
 
   async function action(_prev: FormState, formData: FormData): Promise<FormState> {
     const name = (formData.get("name") as string) ?? "";
@@ -111,7 +133,7 @@ export function CreateClientForm() {
           <label htmlFor="website_url" className={labelClass}>
             Website URL
           </label>
-          <p className="text-sm text-[#555555] mb-2">
+          <p className="text-sm text-graphite mb-2">
             Recommended: automatic voice setup
           </p>
           <input
@@ -129,11 +151,11 @@ export function CreateClientForm() {
           Create client
         </Button>
         <Link
-          href="/clients"
-          className="text-sm text-[#555555] hover:underline"
+          href={skip.href}
+          className="inline-flex min-h-11 items-center text-sm text-graphite hover:text-ink hover:underline underline-offset-4"
           tabIndex={isPending ? -1 : 0}
         >
-          Skip for now
+          {skip.label}
         </Link>
       </div>
     </form>

@@ -63,6 +63,28 @@ def _extract_error(resp: httpx.Response) -> str:
         return resp.text[:200]
 
 
+def _graph_code_of(resp: httpx.Response) -> Optional[int]:
+    """The Graph ``error.code`` of a failed response, or None."""
+    try:
+        body = resp.json()
+        error = body.get("error") if isinstance(body, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        return int(code) if code is not None and not isinstance(code, bool) else None
+    except Exception:
+        return None
+
+
+def _graph_error(platform: str, resp: httpx.Response) -> PlatformError:
+    """A ``PlatformError`` carrying the Graph ``error.code`` as ``graph_code`` (Story 34-33).
+
+    Meta reports an expired or revoked token as HTTP 400 with OAuthException
+    code 190; keeping the code lets the publisher mark the connection signed out.
+    """
+    err = PlatformError(platform, resp.status_code, _extract_error(resp))
+    err.graph_code = _graph_code_of(resp)
+    return err
+
+
 async def exchange_code_for_short_lived_token(code: str, redirect_uri: str) -> str:
     """Exchange an OAuth authorization code for a short-lived user access token."""
     async with httpx.AsyncClient(timeout=10.0) as client:
@@ -175,7 +197,7 @@ async def publish_instagram_feed_post(
             },
         )
     if resp.status_code != 200:
-        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+        raise _graph_error("instagram", resp)
     container_id = resp.json().get("id", "")
     if not container_id:
         raise PlatformError("instagram", 200, "media container creation returned no id")
@@ -190,7 +212,7 @@ async def publish_instagram_feed_post(
                 headers=_bearer(page_access_token),
             )
         if status_resp.status_code != 200:
-            raise PlatformError("instagram", status_resp.status_code, _extract_error(status_resp))
+            raise _graph_error("instagram", status_resp)
         status_code = status_resp.json().get("status_code", "")
         if status_code == "FINISHED":
             break
@@ -205,7 +227,7 @@ async def publish_instagram_feed_post(
             data={"creation_id": container_id, "access_token": page_access_token},
         )
     if pub_resp.status_code != 200:
-        raise PlatformError("instagram", pub_resp.status_code, _extract_error(pub_resp))
+        raise _graph_error("instagram", pub_resp)
     media_id = pub_resp.json().get("id", "")
     if not media_id:
         raise PlatformError("instagram", 200, "media_publish returned no id")
@@ -239,7 +261,7 @@ async def create_instagram_carousel_item(
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(f"{META_GRAPH_BASE}/{instagram_user_id}/media", data=data)
     if resp.status_code != 200:
-        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+        raise _graph_error("instagram", resp)
     container_id = resp.json().get("id", "")
     if not container_id:
         raise PlatformError("instagram", 200, "carousel item container creation returned no id")
@@ -264,7 +286,7 @@ async def create_instagram_carousel_container(
             },
         )
     if resp.status_code != 200:
-        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+        raise _graph_error("instagram", resp)
     container_id = resp.json().get("id", "")
     if not container_id:
         raise PlatformError("instagram", 200, "carousel container creation returned no id")
@@ -293,7 +315,7 @@ async def create_instagram_story_container(
             },
         )
     if resp.status_code != 200:
-        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+        raise _graph_error("instagram", resp)
     container_id = resp.json().get("id", "")
     if not container_id:
         raise PlatformError("instagram", 200, "story container creation returned no id")
@@ -355,7 +377,7 @@ def _instagram_video_error(resp: httpx.Response) -> PlatformError:
     subcode = _graph_error_subcode(resp)
     if subcode in INSTAGRAM_VIDEO_SUBCODE_MESSAGES:
         return InstagramMediaRefusedError(resp.status_code, INSTAGRAM_VIDEO_SUBCODE_MESSAGES[subcode], subcode)
-    return PlatformError("instagram", resp.status_code, _extract_error(resp))
+    return _graph_error("instagram", resp)
 
 
 async def create_instagram_reel_container(
@@ -438,7 +460,7 @@ async def get_instagram_container_status(container_id: str, page_access_token: s
             headers=_bearer(page_access_token),
         )
     if resp.status_code != 200:
-        raise PlatformError("instagram", resp.status_code, _extract_error(resp))
+        raise _graph_error("instagram", resp)
     return resp.json().get("status_code", "") or ""
 
 
@@ -499,7 +521,7 @@ async def publish_facebook_page_post(
     if resp.status_code == 401:
         raise PlatformError("facebook_page", 401, "Facebook connection expired. Reconnect it in Connections.")
     if resp.status_code != 200:
-        raise PlatformError("facebook_page", resp.status_code, _extract_error(resp))
+        raise _graph_error("facebook_page", resp)
     body = resp.json()
     # Photo posts return both "id" (photo object) and "post_id" (Page feed story).
     # Insights API keys on the feed post_id, so prefer it for photo posts.
@@ -537,9 +559,11 @@ def _facebook_page_error(resp: httpx.Response) -> PlatformError:
     code = _graph_error_code(resp)
     status = resp.status_code
     if status == 401 or code in _GRAPH_TOKEN_ERROR_CODES:
-        return PlatformError(
+        expired = PlatformError(
             "facebook_page", 401, "Facebook connection expired. Reconnect it in Connections."
         )
+        expired.graph_code = code
+        return expired
     if status == 429 or code in _GRAPH_RATE_LIMIT_ERROR_CODES:
         return PlatformError("facebook_page", 429, "Facebook Page rate limit reached")
     if status == 403 or code in _GRAPH_PERMISSION_ERROR_CODES:
@@ -945,7 +969,7 @@ async def publish_threads_post(
             data=container_data,
         )
     if resp.status_code != 200:
-        raise PlatformError("threads", resp.status_code, _extract_error(resp))
+        raise _graph_error("threads", resp)
     container_id = resp.json().get("id", "")
     if not container_id:
         raise PlatformError("threads", 200, "threads container creation returned no id")
@@ -959,7 +983,7 @@ async def publish_threads_post(
                 params={"fields": "status,error_message", "access_token": user_access_token},
             )
         if status_resp.status_code != 200:
-            raise PlatformError("threads", status_resp.status_code, _extract_error(status_resp))
+            raise _graph_error("threads", status_resp)
         status_data = status_resp.json()
         status = status_data.get("status", "")
         if status == "FINISHED":
@@ -982,7 +1006,7 @@ async def publish_threads_post(
     if pub_resp.status_code == 401:
         raise PlatformError("threads", 401, "Threads connection expired - reconnect in Connections")
     if pub_resp.status_code != 200:
-        raise PlatformError("threads", pub_resp.status_code, _extract_error(pub_resp))
+        raise _graph_error("threads", pub_resp)
     post_id = pub_resp.json().get("id", "")
     if not post_id:
         raise PlatformError("threads", 200, "threads_publish returned no id")
@@ -1045,7 +1069,9 @@ def _threads_error(resp: httpx.Response) -> PlatformError:
     # A non-JSON body (an HTML error page) or a message carrying a URL is never shown.
     message = raw[:200] if raw and "http" not in raw.lower() and "<" not in raw else THREADS_GENERIC_ERROR_MESSAGE
     if resp.status_code == 401 or code == 190:
-        return ThreadsRefusedError(resp.status_code, THREADS_EXPIRED_MESSAGE)
+        expired = ThreadsRefusedError(resp.status_code, THREADS_EXPIRED_MESSAGE)
+        expired.graph_code = code
+        return expired
     if resp.status_code == 429 or code in (4, 17, 32, 613):
         return ThreadsRefusedError(resp.status_code, THREADS_RATE_LIMIT_MESSAGE)
     if resp.status_code == 403 or code in (10, 200):

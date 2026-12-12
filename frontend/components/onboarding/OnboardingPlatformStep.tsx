@@ -78,7 +78,11 @@ export function OnboardingPlatformStep({ clientId, oauthError, onContinue, onSki
                   window.location.href = url.toString();
                 }}
               >
-                <PlatformConnectionCard clientId={clientId} connection={connection} />
+                <PlatformConnectionCard
+                  clientId={clientId}
+                  connection={connection}
+                  linkedinOrgPostingEnabled={connections?.linkedin_org_posting_enabled}
+                />
               </div>
             ))}
       </div>

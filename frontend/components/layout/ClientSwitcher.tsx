@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useId, type KeyboardEvent as ReactKeyboard
 import { createPortal } from "react-dom";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
-import { ChevronDown, Check, Plus } from "lucide-react";
+import { ChevronDown, Check, LayoutList, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { useClientStore } from "@/lib/stores/useClientStore";
@@ -57,8 +57,8 @@ const ITEM_CLASSES = [
 
 /**
  * The client switcher (kit 4.4 and section 7): a `menu` of clients as
- * `menuitemradio`, then "New client" or, at the client limit, a "See plans"
- * row. Up, Down, Home and End move focus and wrap; Enter and Space choose;
+ * `menuitemradio`, then "All clients" (when there is a Client) and "New
+ * client" or, at the client limit, a "See plans" row. Up, Down, Home and End move focus and wrap; Enter and Space choose;
  * Esc closes and returns focus to the trigger. Below md (drawer instance) the
  * menu sits in a kit `Dialog` sheet above toasts, marked `data-client-sheet`
  * so the drawer's own focus trap steps aside.
@@ -247,6 +247,22 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
         );
       })}
       {clients.length > 0 && <div role="separator" className="my-1 border-t border-border" />}
+      {clients.length > 0 && (
+        <Link
+          href="/clients"
+          role="menuitem"
+          tabIndex={-1}
+          onClick={closeMenu}
+          className={cn(
+            ITEM_CLASSES,
+            sheetMode && "px-6 text-base",
+            "border-transparent text-graphite hover:bg-highlighter hover:text-ink"
+          )}
+        >
+          <LayoutList className="size-4 shrink-0" aria-hidden="true" />
+          <span>All clients</span>
+        </Link>
+      )}
       {planAtLimit ? (
         <Link
           href={CHOOSE_PLAN_HREF}

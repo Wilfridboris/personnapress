@@ -1,67 +1,77 @@
 "use client";
 
-import { useState } from "react";
-import { cn } from "@/lib/utils";
+import { useState, type ReactNode } from "react";
+import { useSearchParams } from "next/navigation";
+import { Tabs, TabPanel, type TabItem } from "@/components/ui/Tabs";
 
-const TABS = ["Profile & Voice", "Connections"] as const;
-type Tab = (typeof TABS)[number];
+/** The Client tabs (kit section 3, D9). The value is also the `?tab=` key. */
+export type ClientTab = "profile" | "voice" | "connections";
 
-function tabSlug(tab: Tab): string {
-  return tab.toLowerCase().replace(/\s*&\s*/g, "-").replace(/\s+/g, "-");
+const TABS: readonly TabItem<ClientTab>[] = [
+  { value: "profile", label: "Profile" },
+  { value: "voice", label: "Brand voice" },
+  { value: "connections", label: "Connections" },
+];
+
+const ID_BASE = "client";
+
+/** The tab a `?tab=` value names, or Profile for anything else. */
+export function parseClientTab(raw: string | null | undefined): ClientTab {
+  return raw === "voice" || raw === "connections" ? raw : "profile";
+}
+
+/** The Client page, opened on one tab: `/clients/{id}?tab=connections`. */
+export function clientTabHref(clientId: string, tab: ClientTab): string {
+  const base = `/clients/${encodeURIComponent(clientId)}`;
+  return tab === "profile" ? base : `${base}?tab=${tab}`;
 }
 
 interface Props {
-  defaultTab?: Tab;
-  profileVoiceContent: React.ReactNode;
-  connectionsContent: React.ReactNode;
+  profileContent: ReactNode;
+  voiceContent: ReactNode;
+  connectionsContent: ReactNode;
 }
 
-export function ClientDetailTabs({
-  profileVoiceContent,
-  connectionsContent,
-  defaultTab = "Profile & Voice",
-}: Props) {
-  const [active, setActive] = useState<Tab>(defaultTab);
+/**
+ * Three kit tabs (Profile, Brand voice, Connections). The selected tab follows
+ * `?tab=`, so a link can open any of them; a click rewrites only that value in
+ * the address (other params stay) without a server round trip. Panels stay
+ * mounted, so a half-edited form survives a switch.
+ */
+export function ClientDetailTabs({ profileContent, voiceContent, connectionsContent }: Props) {
+  const searchParams = useSearchParams();
+  const paramTab = parseClientTab(searchParams?.get("tab"));
+
+  const [active, setActive] = useState<ClientTab>(paramTab);
+  // A navigation that changes `?tab=` (a link, back and forward) selects that
+  // tab; adjusted during render rather than in an effect.
+  const [seenParam, setSeenParam] = useState<ClientTab>(paramTab);
+  if (seenParam !== paramTab) {
+    setSeenParam(paramTab);
+    setActive(paramTab);
+  }
+
+  function handleChange(next: ClientTab) {
+    setActive(next);
+    const url = new URL(window.location.href);
+    if (next === "profile") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", next);
+    // The native history API syncs with useSearchParams and does not refetch the page.
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+  }
 
   return (
     <div>
-      <div className="flex border-b border-border mb-8" role="tablist" aria-label="Client settings">
-        {TABS.map((tab) => (
-          <button
-            key={tab}
-            role="tab"
-            aria-selected={active === tab}
-            aria-controls={`tabpanel-${tabSlug(tab)}`}
-            id={`tab-${tabSlug(tab)}`}
-            onClick={() => setActive(tab)}
-            className={cn(
-              "font-mono text-xs uppercase tracking-widest px-6 py-3 max-md:min-h-[44px] border-b-2 -mb-px transition-colors focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-inset",
-              active === tab
-                ? "border-ink text-ink"
-                : "border-transparent text-graphite hover:text-ink hover:border-border"
-            )}
-          >
-            {tab}
-          </button>
-        ))}
-      </div>
-
-      <div
-        id={`tabpanel-${tabSlug("Profile & Voice")}`}
-        role="tabpanel"
-        aria-labelledby={`tab-${tabSlug("Profile & Voice")}`}
-        hidden={active !== "Profile & Voice"}
-      >
-        {profileVoiceContent}
-      </div>
-      <div
-        id={`tabpanel-${tabSlug("Connections")}`}
-        role="tabpanel"
-        aria-labelledby={`tab-${tabSlug("Connections")}`}
-        hidden={active !== "Connections"}
-      >
+      <Tabs label="Client" tabs={TABS} value={active} onChange={handleChange} idBase={ID_BASE} className="mb-8" />
+      <TabPanel idBase={ID_BASE} value="profile" selected={active === "profile"}>
+        {profileContent}
+      </TabPanel>
+      <TabPanel idBase={ID_BASE} value="voice" selected={active === "voice"}>
+        {voiceContent}
+      </TabPanel>
+      <TabPanel idBase={ID_BASE} value="connections" selected={active === "connections"}>
         {connectionsContent}
-      </div>
+      </TabPanel>
     </div>
   );
 }

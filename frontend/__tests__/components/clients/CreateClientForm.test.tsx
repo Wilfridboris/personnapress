@@ -25,6 +25,7 @@ vi.mock("@/lib/api", () => {
 });
 
 import { CreateClientForm } from "@/components/clients/CreateClientForm";
+import { useClientStore } from "@/lib/stores/useClientStore";
 
 describe("CreateClientForm submit button", () => {
   beforeEach(() => {
@@ -54,5 +55,42 @@ describe("CreateClientForm submit button", () => {
 
     fireEvent.click(submit);
     expect(mockFetchAPI).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CreateClientForm Skip for now", () => {
+  it("goes back to All clients and says so when the user has a Client", () => {
+    useClientStore.setState({
+      clients: [{ id: "c1", name: "Acme", website_url: null, brand_voice_profile_status: "ready", campaign_count: 0 }],
+      isInitialized: true,
+    });
+    render(<CreateClientForm />);
+    expect(screen.getByRole("link", { name: "Back to All clients" })).toHaveAttribute("href", "/clients");
+    expect(screen.queryByText("Skip for now")).not.toBeInTheDocument();
+  });
+
+  it("goes back to the Dashboard and says so when the user has no Client", () => {
+    useClientStore.setState({ clients: [], isInitialized: true, activeClientId: null });
+    render(<CreateClientForm />);
+    expect(screen.getByRole("link", { name: "Back to Dashboard" })).toHaveAttribute("href", "/dashboard");
+  });
+
+  it("waits for the Client list: a remembered active Client means All clients", () => {
+    useClientStore.setState({ clients: [], isInitialized: false, activeClientId: "c1" });
+    render(<CreateClientForm />);
+    expect(screen.getByRole("link", { name: "Back to All clients" })).toHaveAttribute("href", "/clients");
+  });
+
+  it("waits for the Client list: without a remembered Client the link is a neutral Back", () => {
+    useClientStore.setState({ clients: [], isInitialized: false, activeClientId: null });
+    render(<CreateClientForm />);
+    expect(screen.getByRole("link", { name: "Back" })).toHaveAttribute("href", "/dashboard");
+    expect(screen.queryByRole("link", { name: "Back to Dashboard" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Back to All clients" })).not.toBeInTheDocument();
+  });
+
+  it("uses sentence-case labels", () => {
+    render(<CreateClientForm />);
+    expect(screen.getByText("Client name").className).not.toContain("uppercase");
   });
 });

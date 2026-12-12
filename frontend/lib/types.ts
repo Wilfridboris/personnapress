@@ -891,6 +891,34 @@ export interface PlatformConnectionStatus {
   linkedin_org_name?: string;
   linkedin_org_capable?: boolean;
   linkedin_member_capable?: boolean;
+  /**
+   * Connection health (s33). Present on connected items only. "reconnect_needed"
+   * wins over "missing_permission"; unknown permissions are never missing.
+   */
+  health?: ConnectionHealth;
+  /** Why a new sign-in is needed; null unless `health` is "reconnect_needed". */
+  reconnect_reason?: ConnectionReconnectReason | null;
+  /** When the stored token stops working (ISO-8601 UTC); null when renewable or unknown. */
+  token_expires_at?: string | null;
+  /** Plain names of the missing permissions, e.g. "Upload media to X"; [] when none. */
+  missing_permissions?: string[];
+}
+
+/** Health of a connected platform (s33, kit 2.7 connection statuses). */
+export type ConnectionHealth = "connected" | "reconnect_needed" | "missing_permission";
+
+/**
+ * Why a connection needs a new sign-in: the token passed its expiry ("expired"),
+ * PersonnaPress could not renew it ("refresh_failed"), or the platform refused a
+ * publish as signed out ("signed_out").
+ */
+export type ConnectionReconnectReason = "expired" | "refresh_failed" | "signed_out";
+
+/** GET /clients/{id}/connections. */
+export interface PlatformConnectionsResponse {
+  items: PlatformConnectionStatus[];
+  /** The backend LINKEDIN_ORG_POSTING_ENABLED flag (Company Page posting available). */
+  linkedin_org_posting_enabled: boolean;
 }
 
 export interface ConnectionCreatePayload {

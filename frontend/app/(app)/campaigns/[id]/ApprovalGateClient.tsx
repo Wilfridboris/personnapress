@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -37,6 +37,7 @@ import { useUIStore } from "@/lib/stores/useUIStore";
 import { APIError, campaignsApi, publishingApi } from "@/lib/api";
 import type { Campaign, CampaignStatus } from "@/lib/types";
 import { campaignPageTitle } from "@/lib/campaignTitle";
+import { connectedToastMessage } from "@/lib/oauthState";
 
 interface ApprovalGateClientProps {
   campaign: Campaign;
@@ -199,6 +200,23 @@ export function ApprovalGateClient({
   // ("the LinkedIn post", "the article"), for the alert at the top (s24).
   const [reReviewSubject, setReReviewSubject] = useState<string | null>(null);
   const addToast = useUIStore((s) => s.addToast);
+
+  // Back from a sign-in started on this page (`?connected=linkedin`): say so
+  // once, then drop the value so a reload does not say it again. Read and
+  // cleared through window.location and history.replaceState, not the router,
+  // so the server components are not refetched (the known re-render loop).
+  const connectedHandledRef = useRef(false);
+  useEffect(() => {
+    if (connectedHandledRef.current) return;
+    connectedHandledRef.current = true;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("connected")) return;
+    const message = connectedToastMessage(url.searchParams.get("connected"));
+    if (message) addToast(message, "success");
+    url.searchParams.delete("connected");
+    const query = url.searchParams.toString();
+    window.history.replaceState(window.history.state, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
+  }, [addToast]);
 
   // A new server status (router.refresh after a publish, a retry, or an edit
   // that sent the Campaign back to review) replaces the shown one at once.

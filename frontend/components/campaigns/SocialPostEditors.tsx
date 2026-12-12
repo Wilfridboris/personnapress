@@ -38,6 +38,7 @@ import {
   type SocialSectionKey,
 } from "@/lib/destinationCard";
 import { readyLine } from "@/lib/readyLine";
+import { connectionsHref } from "@/lib/oauthState";
 import { useSaveTracker, type SaveTracker } from "@/lib/saveTracker";
 import { formatScheduledDetail, postDisplayStatus, type DisplayStatus } from "@/lib/status";
 import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
@@ -479,7 +480,7 @@ export const SocialPostEditors = forwardRef<
     missing.length > 0 && clientId ? (
       <p className="text-sm text-graphite">
         <Link
-          href={`/clients/${clientId}/connections`}
+          href={connectionsHref(clientId, "campaign", campaignId)}
           className="text-ink underline underline-offset-4 hover:no-underline"
         >
           Connect

@@ -1,12 +1,19 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { Modal } from "@/components/ui/Modal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { ConnectionCardShell } from "@/components/publishing/ConnectionCardShell";
 import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { publishingApi } from "@/lib/api";
+import {
+  connectionAccountLine,
+  connectionDisplayStatus,
+  disconnectConsequences,
+  missingPermissionLine,
+  reconnectReasonLine,
+} from "@/lib/connectionCard";
 import type { GitHubDetectionResult, PlatformConnectionStatus } from "@/lib/types";
 
 const FRAMEWORK_NAMES: Record<string, string> = {
@@ -123,10 +130,20 @@ export function GitHubConnect({ clientId, connection }: Props) {
       setShowDisconnect(false);
       setDetectionResult(null);
     } catch (e: unknown) {
-      setDisconnectError(e instanceof Error ? e.message : "Disconnect failed. Please try again.");
+      setDisconnectError(e instanceof Error && e.message ? e.message : "Could not disconnect. Try again.");
     } finally {
       setDisconnecting(false);
     }
+  }
+
+  function openDisconnect() {
+    setDisconnectError(null);
+    setShowDisconnect(true);
+  }
+
+  function closeDisconnect() {
+    setShowDisconnect(false);
+    setDisconnectError(null);
   }
 
   function handleRescan() {
@@ -174,60 +191,44 @@ export function GitHubConnect({ clientId, connection }: Props) {
   const isUnknown = !isAmbiguous && activeDetection?.detected_framework === "unknown";
   const isConfident = !!activeDetection && !isAmbiguous && !isUnknown;
 
+  const status = connectionDisplayStatus(connection);
+  const needsReconnect = status === "reconnect_needed" || status === "missing_permission";
+
+  let primaryAction: ReactNode = null;
+  if (!connection.connected || needsReconnect) {
+    primaryAction = (
+      <Button
+        variant={needsReconnect ? "primary" : "secondary"}
+        size="sm"
+        onClick={handleConnect}
+        loading={connecting}
+        loadingLabel="Connecting"
+        className="max-md:w-full max-md:justify-center"
+      >
+        {needsReconnect ? "Reconnect GitHub Pages" : "Connect GitHub"}
+      </Button>
+    );
+  }
+
+  const healthLine =
+    status === "reconnect_needed"
+      ? reconnectReasonLine(connection.reconnect_reason, "GitHub Pages")
+      : status === "missing_permission"
+        ? `${missingPermissionLine(connection.missing_permissions)} Reconnect GitHub Pages to allow it.`
+        : null;
+
   return (
     <>
-      <div
-        className={`bg-white border ${connection.connected ? "border-ink" : "border-border"} rounded-none p-5`}
+      <ConnectionCardShell
+        platform="github_pages"
+        label="GitHub Pages"
+        title={connectionAccountLine(connection)}
+        status={status}
+        details={healthLine ? <p>{healthLine}</p> : undefined}
+        primaryAction={primaryAction}
+        onDisconnect={connection.connected ? openDisconnect : undefined}
+        disconnectRef={disconnectTriggerRef}
       >
-        <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:items-stretch">
-          <div className="flex items-center gap-3 min-w-0">
-            <GitBranch className="size-5 shrink-0" aria-hidden="true" />
-            <div className="min-w-0">
-              <p className="text-xs font-medium uppercase tracking-[0.06em] text-ink">GitHub Pages</p>
-              <span aria-live="polite">
-                {connection.connected ? (
-                  <>
-                    <span className="text-xs font-medium uppercase tracking-[0.06em] text-success">
-                      Connected
-                    </span>
-                    {connection.account_identifier && (
-                      <span className="block text-xs text-graphite mt-0.5 font-mono break-all">
-                        {connection.account_identifier}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="text-xs font-medium uppercase tracking-[0.06em] text-graphite">
-                    Not connected
-                  </span>
-                )}
-              </span>
-            </div>
-          </div>
-
-          <div className="shrink-0 max-md:w-full">
-            {!connection.connected ? (
-              <button
-                onClick={handleConnect}
-                disabled={connecting}
-                className="inline-block max-md:w-full max-md:min-h-[44px] px-5 py-2.5 border border-ink text-ink text-xs font-medium hover:bg-ink hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-50"
-                aria-label="Connect GitHub"
-              >
-                {connecting ? "Connecting…" : "Connect GitHub"}
-              </button>
-            ) : (
-              <button
-                ref={disconnectTriggerRef}
-                onClick={() => setShowDisconnect(true)}
-                className="max-md:min-h-[44px] text-xs text-graphite hover:text-ink underline underline-offset-2 transition-colors"
-                aria-label="Disconnect GitHub"
-              >
-                Disconnect
-              </button>
-            )}
-          </div>
-        </div>
-
         {connectError && (
           <p className="text-xs text-danger mt-2" role="alert">{connectError}</p>
         )}
@@ -436,47 +437,35 @@ export function GitHubConnect({ clientId, connection }: Props) {
             )}
           </div>
         )}
-      </div>
+      </ConnectionCardShell>
 
-      <Modal
+      <ConfirmDialog
         isOpen={showDisconnect}
-        onClose={() => setShowDisconnect(false)}
-        title="Disconnect GitHub?"
-        titleId="disconnect-github-dialog-heading"
+        onClose={closeDisconnect}
+        onConfirm={handleDisconnect}
+        title="Disconnect GitHub Pages?"
+        description={
+          <>
+            To connect a different GitHub account later, first{" "}
+            <a
+              href="https://github.com/settings/installations"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-ink underline underline-offset-2 hover:no-underline"
+            >
+              remove the PersonnaPress app on GitHub
+            </a>
+            , then connect again here.
+          </>
+        }
+        consequences={disconnectConsequences(connection)}
+        confirmLabel="Disconnect GitHub Pages"
+        loadingLabel="Disconnecting"
+        tone="danger"
+        isLoading={disconnecting}
+        error={disconnectError}
         triggerRef={disconnectTriggerRef}
-      >
-        <p className="text-sm text-graphite mb-3">
-          Future campaigns will not publish to this GitHub repository. The GitHub App installation itself is not revoked.
-        </p>
-        <p className="text-sm text-graphite mb-6">
-          To connect a different GitHub account, first{" "}
-          <a
-            href="https://github.com/settings/installations"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline underline-offset-2 hover:text-ink transition-colors"
-          >
-            uninstall the PersonnaPress GitHub App
-          </a>{" "}
-          from GitHub, then reconnect here.
-        </p>
-        {disconnectError && (
-          <p className="text-xs text-danger mb-4" role="alert">{disconnectError}</p>
-        )}
-        <div data-modal-actions className="flex gap-3">
-          <Button
-            variant="danger"
-            onClick={handleDisconnect}
-            disabled={disconnecting}
-            aria-label="Disconnect GitHub"
-          >
-            {disconnecting ? "Disconnecting…" : "Disconnect"}
-          </Button>
-          <Button variant="secondary" onClick={() => setShowDisconnect(false)}>
-            Cancel
-          </Button>
-        </div>
-      </Modal>
+      />
     </>
   );
 }

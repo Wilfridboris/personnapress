@@ -59,6 +59,8 @@ const reelLimits = {
   summary: [],
 };
 
+const CAMPAIGN_ID = "44444444-5555-4666-8777-888888888888";
+
 function instagram(extra: Partial<CampaignPostFormatState> = {}): CampaignPostFormatState {
   return {
     platform: "instagram",
@@ -222,7 +224,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     return render(
       withQueryClient(
         <SocialPostEditors
-          campaignId="camp-1"
+          campaignId={CAMPAIGN_ID}
           clientId="client-1"
           initialXPost=""
           initialLinkedInPost=""
@@ -249,7 +251,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     vi.mocked(campaignsApi.setPostInclusion).mockResolvedValue(instagram() as never);
     renderEditors();
     fireEvent.click(await screen.findByRole("button", { name: "Add Instagram" }));
-    await waitFor(() => expect(campaignsApi.setPostInclusion).toHaveBeenCalledWith("camp-1", "instagram", true));
+    await waitFor(() => expect(campaignsApi.setPostInclusion).toHaveBeenCalledWith(CAMPAIGN_ID, "instagram", true));
     expect(await screen.findByRole("radiogroup", { name: "Format for Instagram" })).toBeInTheDocument();
     expect(screen.queryByText("Not in this Campaign.")).toBeNull();
   });
@@ -271,7 +273,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     renderEditors();
     fireEvent.click(await screen.findByRole("button", { name: "Options for the Instagram post" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Remove from Campaign/ }));
-    await waitFor(() => expect(campaignsApi.setPostInclusion).toHaveBeenCalledWith("camp-1", "instagram", false));
+    await waitFor(() => expect(campaignsApi.setPostInclusion).toHaveBeenCalledWith(CAMPAIGN_ID, "instagram", false));
     expect(await screen.findByText("Not in this Campaign.")).toBeInTheDocument();
   });
 
@@ -288,7 +290,10 @@ describe("SocialPostEditors destination cards (s20)", () => {
     expect(document.querySelector('[data-social-section="facebook"]')).toBeNull();
     expect(document.querySelector('[data-social-section="threads"]')).toBeNull();
     const link = screen.getByRole("link", { name: "Connect" });
-    expect(link).toHaveAttribute("href", "/clients/client-1/connections");
+    expect(link).toHaveAttribute(
+      "href",
+      `/clients/client-1/connections?return_to=campaign&campaign_id=${CAMPAIGN_ID}`,
+    );
     expect(link.parentElement).toHaveTextContent("Connect Facebook or Threads to post there.");
   });
 
@@ -342,7 +347,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
     fireEvent.click(within(card).getByRole("radio", { name: "Reel" }));
     fireEvent.click(await screen.findByRole("button", { name: "Switch format" }));
-    await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "reel"));
+    await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith(CAMPAIGN_ID, "instagram", "reel"));
   });
 
   it("holds Add and Remove on every card while one inclusion saves, naming it", async () => {
@@ -380,7 +385,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     render(
       withQueryClient(
         <SocialPostEditors
-          campaignId="camp-1"
+          campaignId={CAMPAIGN_ID}
           clientId="client-1"
           initialXPost=""
           initialLinkedInPost=""
@@ -404,7 +409,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     renderEditors();
     const card = await screen.findByRole("region", { name: "Instagram" });
     fireEvent.click(within(card).getByRole("radio", { name: "Reel" }));
-    await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "reel"));
+    await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith(CAMPAIGN_ID, "instagram", "reel"));
     expect(screen.queryByText(/drop the unsaved/)).toBeNull();
   });
 });

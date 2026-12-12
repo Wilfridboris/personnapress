@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { randomBytes, createHash } from "crypto";
-import { parseOAuthReturnTo } from "@/lib/oauthState";
+import { oauthReturnCookieFields } from "@/lib/oauthState";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 
@@ -39,8 +39,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "X OAuth is not configured" }, { status: 500 });
   }
 
-  const returnTo = parseOAuthReturnTo(searchParams.get("return_to"));
-  const cookieValue = JSON.stringify({ state, codeVerifier, clientId, ...(returnTo ? { returnTo } : {}) });
+  // Fixed keys only (a Campaign return also keeps its UUID id); anything else is dropped.
+  const returnFields = oauthReturnCookieFields(searchParams.get("return_to"), searchParams.get("campaign_id"));
+  const cookieValue = JSON.stringify({ state, codeVerifier, clientId, ...returnFields });
   const response = NextResponse.redirect(authUrl);
   response.cookies.set("oauth_state_x", cookieValue, {
     httpOnly: true,
