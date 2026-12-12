@@ -69,11 +69,6 @@
       "count": 14
     }
   },
-  "components/clipping/library/RecordingPage.tsx": {
-    "no-restricted-syntax": {
-      "count": 3
-    }
-  },
   "components/layout/AppShell.tsx": {
     "no-restricted-syntax": {
       "count": 1

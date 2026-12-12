@@ -9,6 +9,7 @@ import {
   type TranscriptSegment,
   type TranscriptWord,
 } from "@/lib/clipping/transcriptionApi";
+import { Button } from "@/components/ui/Button";
 
 interface TranscriptViewProps {
   clientId: string;
@@ -137,9 +138,11 @@ export function TranscriptView({ clientId, recordingId, api = transcriptionApi, 
       )}
 
       {(nextOffset !== null && words.length > 0) || error ? (
-        <button
+        <Button
           type="button"
-          disabled={loading}
+          variant="secondary"
+          iconStart={error ? RotateCcw : ChevronDown}
+          loading={loading}
           onClick={() =>
             void load(
               genRef.current,
@@ -147,15 +150,10 @@ export function TranscriptView({ clientId, recordingId, api = transcriptionApi, 
               error !== null && words.length === 0,
             )
           }
-          className="mt-6 inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+          className="mt-6"
         >
-          {error ? (
-            <RotateCcw className="size-4" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="size-4" aria-hidden="true" />
-          )}
           {error ? "Try again" : "Show more"}
-        </button>
+        </Button>
       ) : null}
     </section>
   );

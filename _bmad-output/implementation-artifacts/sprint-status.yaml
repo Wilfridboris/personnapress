@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-12 # batch 13 (34-38 to 34-40) in-progress -> review, built and reviewed (spec ux-rollout/stories/b13-plan-my-week.md, s40 browser checkpoint pending)
+last_updated: 2026-12-12 # batch 14 (34-41, 34-42) in-progress -> review, built and reviewed (spec ux-rollout/stories/b14-clip-studio.md, s41 browser checkpoint pending)
+# last_updated: 2026-12-12 # batch 14 (34-41, 34-42) backlog -> in-progress (spec ux-rollout/stories/b14-clip-studio.md)
+# last_updated: 2026-12-12 # batch 13 (34-38 to 34-40) in-progress -> review, built and reviewed (spec ux-rollout/stories/b13-plan-my-week.md, s40 browser checkpoint pending)
 # last_updated: 2026-12-12 # batch 13 (34-38 to 34-40) backlog -> in-progress (spec ux-rollout/stories/b13-plan-my-week.md)
 # last_updated: 2026-12-12 # batch 12 Account and onboarding (34-34 to 34-37) built, reviewed, verified; awaiting Boris browser sign-off
 # last_updated: 2026-12-11 # batch 12 (34-34 to 34-37) backlog -> in-progress (spec ux-rollout/stories/b12-account-and-onboarding.md)
@@ -578,8 +580,8 @@ development_status:
   34-38-plan-my-week-honest-progress-lines-and-a-week-grid-that-fits-the-page: review
   34-39-plan-my-week-removals-saved-with-undo-and-a-summary-before-scheduling: review
   34-40-plan-my-week-format-on-each-planned-post-and-add-a-video-for-reel-and: review
-  34-41-clip-studio-stepper-with-one-visible-next-action: backlog
-  34-42-clip-studio-file-needed-banner-reasons-on-disabled-controls-keep-group: backlog
+  34-41-clip-studio-stepper-with-one-visible-next-action: review
+  34-42-clip-studio-file-needed-banner-reasons-on-disabled-controls-keep-group: review
   34-43-wcag-2-2-aa-pass-across-the-main-pages-after-the-kit: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"

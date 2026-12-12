@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, FileText, RotateCcw } from "lucide-react";
 import { APIError } from "@/lib/api";
+import { Button } from "@/components/ui/Button";
 import { limitRefusal, resetSentence, type LimitRefusal } from "@/lib/clipping/usageApi";
 import {
   isTranscriptionRunning,
@@ -21,10 +21,13 @@ interface TranscriptionStatusProps {
   pollMs?: number;
   /** Called once when the transcript becomes available. */
   onTranscribed?: (status: Status) => void;
+  /** The start button's label (s41: "Transcribe and find clips"). */
+  startLabel?: string;
+  /** Called once a start (or retry) was accepted by the server. */
+  onStart?: () => void;
+  /** Called when a start is refused or fails, or the transcription itself fails (s41 clears its chain). */
+  onFailure?: () => void;
 }
-
-const BUTTON =
-  "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
 
 const LOAD_ERROR = "The transcription status could not be loaded. Check your connection and try again.";
 
@@ -39,6 +42,9 @@ export function TranscriptionStatus({
   api = transcriptionApi,
   pollMs = 3000,
   onTranscribed,
+  startLabel = "Transcribe",
+  onStart,
+  onFailure,
 }: TranscriptionStatusProps) {
   const headingId = useId();
   const [status, setStatus] = useState<Status | null>(null);
@@ -47,6 +53,8 @@ export function TranscriptionStatus({
   const [refusal, setRefusal] = useState<LimitRefusal | null>(null);
   const [starting, setStarting] = useState(false);
   const [checking, setChecking] = useState(false);
+  /** Set before the start call so a second click never starts twice. */
+  const startingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lineRef = useRef<HTMLParagraphElement>(null);
   /** Bumped per recording and on unmount; a response from an older generation is ignored. */
@@ -55,12 +63,14 @@ export function TranscriptionStatus({
   const failuresRef = useRef(0);
   const notifiedRef = useRef<string | null>(null);
   const onTranscribedRef = useRef(onTranscribed);
+  const onFailureRef = useRef(onFailure);
   /** The latest poll, so a scheduled tick can call it without a self-reference. */
   const pollRef = useRef<(gen: number, keepError?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
     onTranscribedRef.current = onTranscribed;
-  }, [onTranscribed]);
+    onFailureRef.current = onFailure;
+  }, [onTranscribed, onFailure]);
 
   const schedule = useCallback((gen: number, delay: number, run: (gen: number) => void) => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -85,6 +95,7 @@ export function TranscriptionStatus({
         setError(null);
         setRefusal(null);
       }
+      if (next.recording_status === "transcription_failed") onFailureRef.current?.();
       const key = `${clientId}/${recordingId}`;
       if (next.transcript_available && notifiedRef.current !== key) {
         notifiedRef.current = key;
@@ -141,15 +152,19 @@ export function TranscriptionStatus({
 
   async function start() {
     const gen = genRef.current;
+    if (startingRef.current) return;
+    startingRef.current = true;
     setStarting(true);
     try {
       const next = await api.start(clientId, recordingId);
       if (gen !== genRef.current) return;
+      onStart?.();
       apply(next);
       lineRef.current?.focus(); // the button that had focus is gone
       if (isTranscriptionRunning(next)) schedule(gen, pollMs, (g) => void poll(g));
     } catch (err) {
       if (gen !== genRef.current) return;
+      onFailureRef.current?.();
       // Server refusals carry a plain message; anything else (offline) gets ours.
       setRefusal(limitRefusal(err));
       setError(
@@ -159,6 +174,7 @@ export function TranscriptionStatus({
       );
       void poll(gen, true); // the state may have moved on; keep the reason on screen
     } finally {
+      startingRef.current = false;
       if (gen === genRef.current) setStarting(false);
     }
   }
@@ -179,9 +195,9 @@ export function TranscriptionStatus({
       <div className="flex items-start gap-4">
         <FileText className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
+          <h3 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
             Transcription
-          </h2>
+          </h3>
 
           <p
             ref={lineRef}
@@ -234,13 +250,9 @@ export function TranscriptionStatus({
                 <p className="text-sm text-graphite">{resetSentence(refusal, "Your allowance resets on")}</p>
               )}
               {refusal.upgradeHref && (
-                <Link
-                  href={refusal.upgradeHref}
-                  className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
-                >
+                <Button href={refusal.upgradeHref} variant="secondary" iconEnd={ArrowRight} className="mt-3">
                   See plans
-                  <ArrowRight className="size-4" aria-hidden="true" />
-                </Link>
+                </Button>
               )}
             </div>
           )}
@@ -248,37 +260,19 @@ export function TranscriptionStatus({
           {(canStart || failed || error) && (
             <div className="mt-6 flex flex-wrap items-center gap-3">
               {canStart && (
-                <button
-                  type="button"
-                  disabled={starting}
-                  onClick={() => void start()}
-                  className={`${BUTTON} bg-ink text-paper hover:bg-paper hover:text-ink`}
-                >
-                  <FileText className="size-4" aria-hidden="true" />
-                  Transcribe
-                </button>
+                <Button variant="primary" iconStart={FileText} loading={starting} onClick={() => void start()}>
+                  {startLabel}
+                </Button>
               )}
               {failed && (
-                <button
-                  type="button"
-                  disabled={starting}
-                  onClick={() => void start()}
-                  className={`${BUTTON} bg-ink text-paper hover:bg-paper hover:text-ink`}
-                >
-                  <RotateCcw className="size-4" aria-hidden="true" />
+                <Button variant="primary" iconStart={RotateCcw} loading={starting} onClick={() => void start()}>
                   Try again
-                </button>
+                </Button>
               )}
               {error && !canStart && !failed && (
-                <button
-                  type="button"
-                  disabled={checking}
-                  onClick={() => void poll(genRef.current)}
-                  className={`${BUTTON} bg-paper text-ink hover:bg-ink hover:text-paper`}
-                >
-                  <RotateCcw className="size-4" aria-hidden="true" />
+                <Button variant="secondary" iconStart={RotateCcw} loading={checking} onClick={() => void poll(genRef.current)}>
                   Check again
-                </button>
+                </Button>
               )}
             </div>
           )}

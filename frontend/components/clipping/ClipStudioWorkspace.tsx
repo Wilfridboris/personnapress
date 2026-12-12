@@ -11,6 +11,7 @@ import { ReframeControl } from "./reframe/ReframeControl";
 import { CaptionControl } from "./captions/CaptionControl";
 import { CaptionOverlay } from "./captions/CaptionOverlay";
 import { ClipExportPanel } from "./export/ClipExportPanel";
+import { ClipCampaignAction } from "./export/ClipCampaignAction";
 import type { ClippingSupport } from "@/lib/clipping/capabilities";
 import type { ClipExportApi } from "@/lib/clipping/export/exportApi";
 import type { ClipCampaignApi } from "@/lib/clipping/campaignApi";
@@ -29,15 +30,16 @@ export interface ClipStudioWorkspaceProps extends ClipReviewWorkspaceProps {
   exportUpload?: RunClipExportOptions["upload"];
   /** Clip to Campaign routes (31.10); injected in tests and the browser harness. */
   campaignApi?: ClipCampaignApi;
+  /** The linked Campaign's title for the Post step (tests inject a fake). */
+  loadCampaignTitle?: (campaignId: string) => Promise<string>;
 }
 
 /**
- * The clip editor as the Clips area mounts it (31.12): the generic review
- * workspace (31.5) with each editing story plugged into its slots. 31.7 adds
- * the crop overlay and the reframe settings here; 31.8 adds its caption
- * preview to the overlay and its editor to the settings (done), and 31.9 its export
- * panel to `renderClipActions` (done), alongside these. Slots passed in props are
- * rendered after the built-in ones.
+ * The clip editor as the Clips area mounts it (31.12, s41): the generic review
+ * workspace (31.5) with each editing story plugged into its slots: the crop
+ * overlay and the Reframe tab (31.7), the caption preview and the Captions tab
+ * (31.8), the Export step (31.9) and the Post step with "Make a Campaign from
+ * this clip" (31.10). Slots passed in props are rendered after the built-in ones.
  */
 export function ClipStudioWorkspace({
   reframeApi,
@@ -48,9 +50,12 @@ export function ClipStudioWorkspace({
   exportApi,
   exportUpload,
   campaignApi,
+  loadCampaignTitle,
   renderPlayerOverlay,
-  renderClipSettings,
+  renderReframe,
+  renderCaptions,
   renderClipActions,
+  renderClipPost,
   ...props
 }: ClipStudioWorkspaceProps) {
   const [store] = useState(createReframeStore);
@@ -96,7 +101,7 @@ export function ClipStudioWorkspace({
           {renderPlayerOverlay?.(ctx)}
         </>
       )}
-      renderClipSettings={(ctx) => (
+      renderReframe={(ctx) => (
         <>
           <ReframeControl
             key={ctx.clip.id}
@@ -109,6 +114,11 @@ export function ClipStudioWorkspace({
             api={reframeApi}
             loadWorker={loadWorker}
           />
+          {renderReframe?.(ctx)}
+        </>
+      )}
+      renderCaptions={(ctx) => (
+        <>
           <TranscriptBridge ctx={ctx} onChange={setTranscript} />
           <CaptionControl
             key={`captions-${ctx.clip.id}`}
@@ -123,7 +133,7 @@ export function ClipStudioWorkspace({
             api={captionsApi}
             loadFonts={loadCaptionFonts}
           />
-          {renderClipSettings?.(ctx)}
+          {renderCaptions?.(ctx)}
         </>
       )}
       renderClipActions={(ctx) => (
@@ -140,10 +150,24 @@ export function ClipStudioWorkspace({
             support={support}
             api={exportApi}
             upload={exportUpload}
-            campaignApi={campaignApi}
             loadWorker={loadWorker as unknown as () => Promise<ExportWorker>}
           />
           {renderClipActions?.(ctx)}
+        </>
+      )}
+      renderClipPost={(ctx) => (
+        <>
+          <ClipCampaignAction
+            key={`campaign-${ctx.clip.id}`}
+            clientId={props.clientId}
+            recordingId={props.recordingId}
+            clip={ctx.clip}
+            onClipChange={ctx.onClipChange}
+            api={campaignApi}
+            loadCampaignTitle={loadCampaignTitle}
+            onShowExport={ctx.goToStep ? () => ctx.goToStep?.(5) : undefined}
+          />
+          {renderClipPost?.(ctx)}
         </>
       )}
     />

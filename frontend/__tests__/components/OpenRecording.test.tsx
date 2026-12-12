@@ -6,6 +6,7 @@ import type { ExtractedAudio } from "@/lib/clipping/audioExtract";
 import { ClippingError } from "@/lib/clipping/engine";
 import type { MediaRunner } from "@/lib/clipping/openRecording";
 import type { ProbeResult } from "@/lib/clipping/probe";
+import type { FileHandleStore } from "@/lib/clipping/fileHandles";
 import type { RecordingsApi, SourceRecording } from "@/lib/clipping/recordingsApi";
 
 const BANNED = /[—–]|--|[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
@@ -216,5 +217,58 @@ describe("OpenRecording", () => {
       expect(line.length).toBeLessThan(80);
       expect(line).not.toMatch(BANNED);
     }
+  });
+});
+
+describe("OpenRecording remembers the file where the browser can (s41)", () => {
+  function store(pick: FileHandleStore["pick"], canRemember = true): FileHandleStore {
+    return {
+      canRemember: () => canRemember,
+      get: vi.fn(async () => null),
+      remember: vi.fn(async () => undefined),
+      forget: vi.fn(async () => undefined),
+      reopen: vi.fn(async () => ({ status: "none" as const })),
+      pick: vi.fn(pick),
+    };
+  }
+
+  it("picks through the handle picker and remembers the handle under the new recording", async () => {
+    const handle = { name: "talk.mp4" } as FileSystemFileHandle;
+    const handleStore = store(async () => ({ status: "picked", file: file(), handle }));
+    const { input, onOpened } = setup({ handleStore });
+    await userEvent.click(input);
+    expect(handleStore.pick).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onOpened).toHaveBeenCalled());
+    const id = onOpened.mock.calls[0][0].recording.id;
+    await waitFor(() => expect(handleStore.remember).toHaveBeenCalledWith(id, handle));
+  });
+
+  it("when the picker is not supported, asks to choose again and the next click uses the plain input", async () => {
+    const handleStore = store(async () => ({ status: "unsupported" }));
+    const { input, onOpened } = setup({ handleStore });
+    const plainClick = vi.spyOn(HTMLInputElement.prototype, "click");
+    await userEvent.click(input);
+    expect(await screen.findByText("Choose the file again.")).toBeInTheDocument();
+    // Never opened from code after the await.
+    expect(plainClick).not.toHaveBeenCalled();
+    plainClick.mockRestore();
+    await userEvent.upload(input, file());
+    expect(handleStore.pick).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onOpened).toHaveBeenCalled());
+    expect(handleStore.remember).not.toHaveBeenCalled();
+  });
+
+  it("while a file is being opened the control stays focusable and says why it waits", async () => {
+    const handleStore = store(async () => ({ status: "cancelled" }), false);
+    let release: () => void = () => {};
+    const { input } = setup({
+      handleStore,
+      fingerprint: () => new Promise<string>((r) => (release = () => r("v1:4:" + "a".repeat(64)))),
+    });
+    await userEvent.upload(input, file());
+    expect(input).not.toBeDisabled();
+    expect(input).toHaveAttribute("aria-disabled", "true");
+    expect(input).toHaveAccessibleDescription("Another file can be chosen once this one is ready or cancelled.");
+    release();
   });
 });

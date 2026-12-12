@@ -183,9 +183,9 @@ export function PauseCleanupControl({
       <div className="flex items-start gap-4">
         <AudioLines className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
+          <h3 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
             Pause cleanup
-          </h2>
+          </h3>
 
           <div className="mt-4 flex min-h-11 items-center justify-between gap-4">
             <span id={`${headingId}-switch`} className="text-sm font-medium text-ink">
@@ -196,9 +196,10 @@ export function PauseCleanupControl({
               role="switch"
               aria-checked={enabled}
               aria-disabled={saving || undefined}
+              aria-describedby={saving ? `${headingId}-wait` : undefined}
               aria-labelledby={`${headingId}-switch`}
               onClick={toggle}
-              className="inline-flex min-h-11 min-w-16 items-center border-[1.5px] border-ink bg-paper p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 aria-checked:bg-ink"
+              className="inline-flex min-h-11 min-w-16 items-center border-[1.5px] border-ink bg-paper p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 aria-checked:bg-ink aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             >
               <span
                 aria-hidden="true"
@@ -208,6 +209,12 @@ export function PauseCleanupControl({
               />
             </button>
           </div>
+
+          {saving && (
+            <p id={`${headingId}-wait`} className="text-xs text-graphite">
+              Wait for pause cleanup to save.
+            </p>
+          )}
 
           <div className="mt-4">
             <div className="flex items-baseline justify-between gap-4">

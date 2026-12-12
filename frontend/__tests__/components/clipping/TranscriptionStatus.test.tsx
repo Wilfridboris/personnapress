@@ -326,3 +326,52 @@ describe("TranscriptView", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 });
+
+describe("TranscriptionStatus in the recording steps (s41)", () => {
+  it("names the start after both actions, reports the start once, and is the step's primary action", async () => {
+    let finish: (s: Status) => void = () => {};
+    const api = fakeApi({ start: vi.fn(() => new Promise<Status>((r) => (finish = r))) });
+    const onStart = vi.fn();
+    render(
+      <TranscriptionStatus
+        clientId="c1"
+        recordingId="r1"
+        api={api}
+        startLabel="Transcribe and find clips"
+        onStart={onStart}
+      />,
+    );
+    const button = await screen.findByRole("button", { name: "Transcribe and find clips" });
+    expect(button.className).toMatch(/shadow-brutal/);
+    expect(screen.getByRole("heading", { level: 3, name: "Transcription" })).toBeTruthy();
+    fireEvent.click(button);
+    fireEvent.click(button); // a second click while the first start is on its way
+    await waitFor(() => expect(api.start).toHaveBeenCalledTimes(1));
+    // Reported only once the server accepted the start.
+    expect(onStart).not.toHaveBeenCalled();
+    await act(async () => finish(status({ recording_status: "transcribing", job_status: "pending" })));
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Transcribe and find clips" })).toBeNull();
+  });
+
+  it("reports a refused start, and a failed transcription, as a failure (never as a start)", async () => {
+    const api = fakeApi({
+      start: vi.fn(async () => {
+        throw new APIError("You have used all your transcription minutes.", "LIMIT", 402);
+      }),
+    });
+    const onStart = vi.fn();
+    const onFailure = vi.fn();
+    const { unmount } = render(
+      <TranscriptionStatus clientId="c1" recordingId="r1" api={api} onStart={onStart} onFailure={onFailure} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Transcribe" }));
+    await waitFor(() => expect(onFailure).toHaveBeenCalled());
+    expect(onStart).not.toHaveBeenCalled();
+    unmount();
+    const failedApi = fakeApi({ status: vi.fn(async () => status({ recording_status: "transcription_failed" })) });
+    const onFailed = vi.fn();
+    render(<TranscriptionStatus clientId="c1" recordingId="r1" api={failedApi} onFailure={onFailed} />);
+    await waitFor(() => expect(onFailed).toHaveBeenCalled());
+  });
+});

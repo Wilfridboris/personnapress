@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Save, Undo2 } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import {
@@ -15,6 +16,7 @@ import {
   type WordSpan,
 } from "@/lib/clipping/clipRange";
 import { formatClipTime } from "@/lib/clipping/playback";
+import { DISCARDED_REASON } from "./ClipDetailsForm";
 import type { TranscriptWord } from "@/lib/clipping/transcriptionApi";
 
 interface ClipTrimControlProps {
@@ -24,6 +26,8 @@ interface ClipTrimControlProps {
   /** Saves a new source range; resolves with the server's snapped clip. */
   onSave: (startSeconds: number, endSeconds: number) => Promise<Clip>;
   disabled?: boolean;
+  /** Why trimming is off; defaults to the discarded-clip reason. */
+  disabledReason?: string;
 }
 
 /** Seconds of transcript shown around the saved range. */
@@ -49,7 +53,7 @@ function previewText(words: readonly TranscriptWord[], from: number, to: number)
  * words, Home and End to the window edge). Save sends the range; the server
  * snaps again and its answer is shown.
  */
-export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipTrimControlProps) {
+export function ClipTrimControl({ clip, words, onSave, disabled = false, disabledReason }: ClipTrimControlProps) {
   const headingId = useId();
   const statusId = useId();
   const trackRef = useRef<HTMLDivElement>(null);
@@ -94,6 +98,13 @@ export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipT
   const percent = (t: number) => ((t - windowStart) / windowLength) * 100;
   const changed = span.first !== savedSpan.first || span.last !== savedSpan.last;
   const problem = spanProblem(words, span);
+  const saveReason = disabled
+    ? (disabledReason ?? DISCARDED_REASON)
+    : !changed
+      ? "Save is off until you change the range."
+      : problem !== null
+        ? "Save is off until the range can be a clip."
+        : undefined;
 
   function update(next: WordSpan) {
     setSpan(next);
@@ -147,7 +158,7 @@ export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipT
   }
 
   async function save() {
-    if (!span || problem || !changed) return;
+    if (!span || problem || !changed || disabled || saving) return;
     const savingFor = clip.id;
     setSaving(true);
     setError(null);
@@ -232,25 +243,25 @@ export function ClipTrimControl({ clip, words, onSave, disabled = false }: ClipT
       <p id={statusId} role="status" aria-live="polite" className="mt-3 font-mono text-sm text-graphite text-pretty">
         {statusText}
       </p>
-      <div className="mt-4 flex flex-wrap gap-3">
-        <button
+      <div className="mt-4 flex flex-wrap items-start gap-3">
+        <Button
           type="button"
+          variant="secondary"
+          iconStart={Save}
           onClick={() => void save()}
-          disabled={disabled || saving || !changed || problem !== null}
-          className="inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-ink px-4 text-sm font-medium text-paper transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+          loading={saving}
+          loadingLabel="Saving"
+          disabledReason={saveReason}
         >
-          <Save className="size-4" aria-hidden="true" />
-          {saving ? "Saving" : "Save range"}
-        </button>
-        <button
-          type="button"
-          onClick={() => update(savedSpan)}
-          disabled={disabled || saving || !changed}
-          className="inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
-        >
-          <Undo2 className="size-4" aria-hidden="true" />
-          Cancel
-        </button>
+          Save range
+        </Button>
+        {changed && !disabled && (
+          <Button type="button" variant="quiet" iconStart={Undo2} onClick={() => update(savedSpan)}
+            disabledReason={saving ? "Wait for the range to save." : undefined}
+          >
+            Cancel
+          </Button>
+        )}
       </div>
     </section>
   );

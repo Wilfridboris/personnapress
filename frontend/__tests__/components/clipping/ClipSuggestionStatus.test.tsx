@@ -260,3 +260,86 @@ describe("ClipSuggestionStatus edge cases", () => {
     expect(screen.getByRole("status").textContent).toBe("2 suggested clips to review.");
   });
 });
+
+describe("ClipSuggestionStatus in the recording steps (s41)", () => {
+  it("starts the first run by itself once after Transcribe and find clips, and reports every status", async () => {
+    const api = fakeApi();
+    const onStatus = vi.fn();
+    const onAutoStartSettled = vi.fn();
+    const { rerender } = render(
+      <ClipSuggestionStatus
+        clientId="c1"
+        recordingId="r1"
+        api={api}
+        autoStart
+        onStatus={onStatus}
+        onAutoStartSettled={onAutoStartSettled}
+      />,
+    );
+    await waitFor(() => expect(api.startSuggestions).toHaveBeenCalledTimes(1));
+    expect(onAutoStartSettled).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenCalledWith(expect.objectContaining({ job_status: null }));
+    // Focus stays where the user is: an automatic start does not move it.
+    expect(document.activeElement).toBe(document.body);
+    rerender(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={api} autoStart onStatus={onStatus} />);
+    await screen.findByText(/Finding clips/);
+    expect(api.startSuggestions).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start by itself when the runs are used up, and keeps the refusal line", async () => {
+    const api = fakeApi({ suggestionStatus: vi.fn(async () => status({ runs_used: 3, runs_limit: 3 })) });
+    const onAutoStartSettled = vi.fn();
+    render(
+      <ClipSuggestionStatus clientId="c1" recordingId="r1" api={api} autoStart onAutoStartSettled={onAutoStartSettled} />,
+    );
+    await screen.findByText("You have used all 3 clip suggestion runs on your plan this month.");
+    expect(screen.getByRole("link", { name: "See plans" })).toBeTruthy();
+    expect(onAutoStartSettled).toHaveBeenCalledTimes(1);
+    expect(api.startSuggestions).not.toHaveBeenCalled();
+  });
+
+  it("does not start by itself after an earlier run, and offers Find clips again as a secondary action", async () => {
+    const api = fakeApi({ suggestionStatus: vi.fn(async () => status({ job_id: "j0", job_status: "complete" })) });
+    render(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={api} autoStart />);
+    const again = await screen.findByRole("button", { name: "Find clips again" });
+    expect(again.className).not.toMatch(/shadow-brutal/);
+    expect(api.startSuggestions).not.toHaveBeenCalled();
+  });
+
+  it("shows Find clips as the primary action when no run was made, and never starts twice", async () => {
+    let finish: (s: Status) => void = () => {};
+    const api = fakeApi({ startSuggestions: vi.fn(() => new Promise<Status>((r) => (finish = r))) });
+    render(<ClipSuggestionStatus clientId="c1" recordingId="r1" api={api} />);
+    const find = await screen.findByRole("button", { name: "Find clips" });
+    expect(find.className).toMatch(/shadow-brutal/);
+    fireEvent.click(find);
+    fireEvent.click(find);
+    await waitFor(() => expect(api.startSuggestions).toHaveBeenCalledTimes(1));
+    await act(async () => finish(status({ job_id: "j1", job_status: "pending", windows_total: 3 })));
+  });
+});
+
+describe("ClipSuggestionStatus first read failure (s41)", () => {
+  it("reports it, and gives up a pending automatic start instead of leaving it waiting", async () => {
+    const api = fakeApi({
+      suggestionStatus: vi.fn(async () => {
+        throw new Error("offline");
+      }),
+    });
+    const onStatusError = vi.fn();
+    const onAutoStartSettled = vi.fn();
+    render(
+      <ClipSuggestionStatus
+        clientId="c1"
+        recordingId="r1"
+        api={api}
+        autoStart
+        onStatusError={onStatusError}
+        onAutoStartSettled={onAutoStartSettled}
+      />,
+    );
+    await waitFor(() => expect(onStatusError).toHaveBeenCalledTimes(1));
+    expect(onAutoStartSettled).toHaveBeenCalledTimes(1);
+    expect(api.startSuggestions).not.toHaveBeenCalled();
+  });
+});

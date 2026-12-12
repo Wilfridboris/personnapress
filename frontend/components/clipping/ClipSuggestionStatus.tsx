@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, RotateCcw, Scissors } from "lucide-react";
 import { APIError } from "@/lib/api";
+import { Button } from "@/components/ui/Button";
 import { CHOOSE_PLAN_HREF, limitRefusal, resetSentence, type LimitRefusal } from "@/lib/clipping/usageApi";
 import {
   clipsApi,
@@ -21,10 +21,19 @@ interface ClipSuggestionStatusProps {
   pollMs?: number;
   /** Called once per finished run (31.5 reloads the clip list). */
   onComplete?: (status: Status) => void;
+  /** Every status read, so the recording page can tell which step it is on (s41). */
+  onStatus?: (status: Status) => void;
+  /**
+   * s41: start the first run by itself once the status shows none yet ("Transcribe
+   * and find clips"). Skipped when the allowance is used up (the at-limit line
+   * says so). Starts at most once per mount.
+   */
+  autoStart?: boolean;
+  /** Called once the automatic start was tried or skipped. */
+  onAutoStartSettled?: () => void;
+  /** The first status read failed (s41: the page stops waiting for it). */
+  onStatusError?: () => void;
 }
-
-const BUTTON =
-  "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
 
 const LOAD_ERROR = "The clip suggestion status could not be loaded. Check your connection and try again.";
 
@@ -40,6 +49,10 @@ export function ClipSuggestionStatus({
   api = clipsApi,
   pollMs = 3000,
   onComplete,
+  onStatus,
+  autoStart = false,
+  onAutoStartSettled,
+  onStatusError,
 }: ClipSuggestionStatusProps) {
   const headingId = useId();
   const [status, setStatus] = useState<Status | null>(null);
@@ -58,11 +71,24 @@ export function ClipSuggestionStatus({
   const notifiedRef = useRef<Set<string>>(new Set());
   const sawRunningRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
+  const onStatusRef = useRef(onStatus);
+  /** Set before the start call so a second click (or the automatic start) never starts twice. */
+  const startingRef = useRef(false);
+  const autoTriedRef = useRef(false);
+  const autoStartRef = useRef(autoStart);
+  const onAutoStartSettledRef = useRef(onAutoStartSettled);
+  const onStatusErrorRef = useRef(onStatusError);
+  /** The latest start, so a status read can call it without a self-reference. */
+  const startRef = useRef<(auto?: boolean) => Promise<void>>(async () => {});
   const pollRef = useRef<(gen: number, keepError?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
     onCompleteRef.current = onComplete;
-  }, [onComplete]);
+    onStatusRef.current = onStatus;
+    autoStartRef.current = autoStart;
+    onAutoStartSettledRef.current = onAutoStartSettled;
+    onStatusErrorRef.current = onStatusError;
+  }, [onComplete, onStatus, autoStart, onAutoStartSettled, onStatusError]);
 
   const schedule = useCallback((gen: number, delay: number) => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -82,11 +108,20 @@ export function ClipSuggestionStatus({
     statusRef.current = next;
     failuresRef.current = 0;
     setStatus(next);
+    onStatusRef.current?.(next);
     if (!keepError) {
       setError(null);
       setRefusal(null);
     }
     if (isSuggestionRunning(next)) sawRunningRef.current = true;
+    // s41: after "Transcribe and find clips", the first run starts by itself,
+    // once, unless the allowance is used up (the at-limit line says so).
+    if (autoStartRef.current && !autoTriedRef.current && !isSuggestionRunning(next)) {
+      autoTriedRef.current = true;
+      const atLimit = next.runs_limit != null && next.runs_used >= next.runs_limit;
+      if (next.job_status === null && next.suggestions_available && !atLimit) void startRef.current(true);
+      onAutoStartSettledRef.current?.();
+    }
     if (
       next.job_status === "complete" &&
       next.job_id &&
@@ -113,6 +148,14 @@ export function ClipSuggestionStatus({
         if (!keepError) {
           setError(LOAD_ERROR);
           setRefusal(null);
+        }
+        if (!statusRef.current) {
+          onStatusErrorRef.current?.();
+          // Nothing to start from: an automatic start is given up, not left waiting.
+          if (autoStartRef.current && !autoTriedRef.current) {
+            autoTriedRef.current = true;
+            onAutoStartSettledRef.current?.();
+          }
         }
         // Keep following a run through a network blip, backing off up to 30 seconds.
         if (isSuggestionRunning(statusRef.current)) {
@@ -143,15 +186,17 @@ export function ClipSuggestionStatus({
     };
   }, [poll]);
 
-  async function start() {
+  async function start(auto = false) {
     const gen = genRef.current;
+    if (startingRef.current) return;
+    startingRef.current = true;
     setStarting(true);
     try {
       const next = await api.startSuggestions(clientId, recordingId);
       if (gen !== genRef.current) return;
       sawRunningRef.current = true;
       apply(next);
-      lineRef.current?.focus(); // the button that had focus is gone
+      if (!auto) lineRef.current?.focus(); // the button that had focus is gone
       if (isSuggestionRunning(next)) schedule(gen, pollMs);
     } catch (err) {
       if (gen !== genRef.current) return;
@@ -164,9 +209,14 @@ export function ClipSuggestionStatus({
       );
       void poll(gen, true); // the state may have moved on; keep the reason on screen
     } finally {
+      startingRef.current = false;
       if (gen === genRef.current) setStarting(false);
     }
   }
+
+  useEffect(() => {
+    startRef.current = start;
+  });
 
   const running = isSuggestionRunning(status);
   const failed = status?.job_status === "failed";
@@ -184,6 +234,8 @@ export function ClipSuggestionStatus({
   const planHref = error && refusal ? refusal.upgradeHref : atLimit && ready ? CHOOSE_PLAN_HREF : null;
   const startLabel = failed ? "Try again" : status?.job_status === "complete" ? "Find clips again" : "Find clips";
   const StartIcon = failed ? RotateCcw : Scissors;
+  // The first run (or a retry) is the step's main action; running it again is not.
+  const startVariant = status?.job_status === "complete" ? "secondary" : "primary";
 
   return (
     <section
@@ -193,9 +245,9 @@ export function ClipSuggestionStatus({
       <div className="flex items-start gap-4">
         <Scissors className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
+          <h3 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
             Clip suggestions
-          </h2>
+          </h3>
 
           <p
             ref={lineRef}
@@ -257,38 +309,22 @@ export function ClipSuggestionStatus({
           )}
 
           {planHref && (
-            <Link
-              href={planHref}
-              className={`${BUTTON} mt-3 bg-paper text-ink hover:bg-ink hover:text-paper`}
-            >
+            <Button href={planHref} variant="secondary" iconEnd={ArrowRight} className="mt-3">
               See plans
-              <ArrowRight className="size-4" aria-hidden="true" />
-            </Link>
+            </Button>
           )}
 
           {(ready || (error && !status)) && (
             <div className="mt-6 flex flex-wrap items-center gap-3">
               {canStart && (
-                <button
-                  type="button"
-                  disabled={starting}
-                  onClick={() => void start()}
-                  className={`${BUTTON} bg-ink text-paper hover:bg-paper hover:text-ink`}
-                >
-                  <StartIcon className="size-4" aria-hidden="true" />
+                <Button variant={startVariant} iconStart={StartIcon} loading={starting} onClick={() => void start()}>
                   {startLabel}
-                </button>
+                </Button>
               )}
               {error && !status && (
-                <button
-                  type="button"
-                  disabled={checking}
-                  onClick={() => void poll(genRef.current)}
-                  className={`${BUTTON} bg-paper text-ink hover:bg-ink hover:text-paper`}
-                >
-                  <RotateCcw className="size-4" aria-hidden="true" />
+                <Button variant="secondary" iconStart={RotateCcw} loading={checking} onClick={() => void poll(genRef.current)}>
                   Check again
-                </button>
+                </Button>
               )}
             </div>
           )}

@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, Gauge, RotateCcw } from "lucide-react";
 import {
@@ -13,15 +12,13 @@ import {
   type ClippingUsage as Usage,
   type ClippingUsageApi,
 } from "@/lib/clipping/usageApi";
+import { Button } from "@/components/ui/Button";
 
 interface ClippingUsageProps {
   api?: ClippingUsageApi;
   /** Change it to load the usage again (for example after a transcription finishes). */
   refreshKey?: number | string;
 }
-
-const BUTTON =
-  "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
 
 const STATE_NOTE: Record<AllowanceState, string | null> = {
   unlimited: null,
@@ -152,15 +149,17 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
               <p role="alert" className="text-sm text-pretty text-ink">
                 Your clipping usage could not be loaded. Check your connection and try again.
               </p>
-              <button
+              <Button
                 type="button"
-                disabled={loading}
+                variant="secondary"
+                iconStart={RotateCcw}
+                loading={loading}
+                loadingLabel="Checking"
                 onClick={() => void load()}
-                className={`${BUTTON} mt-4 bg-paper text-ink hover:bg-ink hover:text-paper`}
+                className="mt-4"
               >
-                <RotateCcw className="size-4" aria-hidden="true" />
                 Check again
-              </button>
+              </Button>
             </div>
           )}
 
@@ -228,13 +227,9 @@ export function ClippingUsage({ api = clippingUsageApi, refreshKey }: ClippingUs
               )}
 
               {showUpgrade && (
-                <Link
-                  href={upgradeHref}
-                  className={`${BUTTON} mt-6 bg-ink text-paper hover:bg-paper hover:text-ink`}
-                >
+                <Button href={upgradeHref} variant="secondary" iconEnd={ArrowRight} className="mt-6">
                   See plans
-                  <ArrowRight className="size-4" aria-hidden="true" />
-                </Link>
+                </Button>
               )}
             </>
           )}

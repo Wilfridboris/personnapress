@@ -8,7 +8,12 @@ import { abortedError } from "@/lib/clipping/engine";
 import { decideClippingSupport, type ClippingCapabilities } from "@/lib/clipping/capabilities";
 import type { ClipExportApi } from "@/lib/clipping/export/exportApi";
 import { CLOUD_UNAVAILABLE_REASON } from "@/lib/clipping/export/target";
-import { ClipExportPanel, statusLine } from "@/components/clipping/export/ClipExportPanel";
+import {
+  ClipExportPanel,
+  EXPORT_DISCARDED,
+  EXPORT_NEEDS_FILE,
+  statusLine,
+} from "@/components/clipping/export/ClipExportPanel";
 
 function clip(over: Partial<Clip> = {}): Clip {
   return {
@@ -84,7 +89,6 @@ const caps: ClippingCapabilities = {
   hardwareEncoder: true,
 };
 
-// Create Campaign in the panel refreshes the Campaign queries.
 function QueryWrapper({ children }: { children: React.ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -142,7 +146,9 @@ describe("ClipExportPanel", () => {
         "This computer cannot create AAC audio in the browser. Export this clip from a current desktop version of Chrome or Edge on another computer.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+    const exportButton = screen.getByRole("button", { name: "Export" });
+    expect(exportButton).toHaveAttribute("aria-disabled", "true");
+    expect(exportButton).toHaveAccessibleDescription("This computer cannot export this clip.");
     // The only mention of the cloud is the disabled radio and its reason.
     const cloudRadio = screen.getByRole("radio", { name: /In the cloud/ }).closest("div");
     const rest = Array.from(container.querySelectorAll("p, span, h3, legend, button")).filter(
@@ -217,10 +223,21 @@ describe("ClipExportPanel", () => {
     expect(screen.getByText(/too long for X/)).toBeInTheDocument();
   });
 
-  it("is read-only for a discarded clip", () => {
-    setup({ clip: clip({ status: "discarded" }) });
-    expect(screen.getByText(/Restore it to export it/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+  it("is read-only for a discarded clip, and says why under Export", () => {
+    const { api } = setup({ clip: clip({ status: "discarded" }) });
+    const exportButton = screen.getByRole("button", { name: "Export" });
+    expect(exportButton).toHaveAttribute("aria-disabled", "true");
+    expect(exportButton).toHaveAccessibleDescription(EXPORT_DISCARDED);
+    fireEvent.click(exportButton);
+    expect(api.start).not.toHaveBeenCalled();
+  });
+
+  it("without the recording file, Export points at the file banner (s41)", () => {
+    const { api } = setup({ file: null });
+    const exportButton = screen.getByRole("button", { name: "Export" });
+    expect(exportButton).toHaveAccessibleDescription(EXPORT_NEEDS_FILE);
+    fireEvent.click(exportButton);
+    expect(api.start).not.toHaveBeenCalled();
   });
 
   it("can cancel an export left unfinished in another session", async () => {
@@ -280,18 +297,48 @@ describe("ClipExportPanel review fixes", () => {
   });
 });
 
-describe("Clip to Campaign in the panel (Story 31.10)", () => {
-  const campaignApi = {
-    preview: vi.fn(async () => ({ campaign_id: null, can_create: true, refusal: null, platforms: [], skipped: [] })),
-    create: vi.fn(),
-  };
-
-  it("offers Create Campaign only for an exported clip", () => {
-    const first = setup({ campaignApi });
-    expect(screen.queryByRole("button", { name: "Create Campaign" })).toBeNull();
+describe("Export status badge (s41)", () => {
+  it("reads Exporting, Exported or Export failed, and nothing before a first export", async () => {
+    const first = setup();
+    expect(screen.queryByText("Exported")).toBeNull();
+    expect(screen.getByRole("button", { name: "Export" }).className).toMatch(/shadow-brutal/);
     first.unmount();
-    setup({ campaignApi, clip: clip({ export_state: "exported", export: { id: "e1", url: "https://s/x.mp4" } }) });
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
-    expect(campaignApi.preview).toHaveBeenCalledWith("cl", "r1", "c1");
+    const second = setup({ clip: clip({ export_state: "exported", export: { id: "e1", url: "https://s/x.mp4" } }) });
+    expect(screen.getByText("Exported")).toBeInTheDocument();
+    // Once exported, exporting again is not the step's main action.
+    expect(screen.getByRole("button", { name: "Export again" }).className).not.toMatch(/shadow-brutal/);
+    second.unmount();
+    setup({ clip: clip({ export_state: "failed", export: { id: "e1", error_message: "It stopped." } }) });
+    expect(screen.getByText("Export failed")).toBeInTheDocument();
+  });
+
+  it("reads Exporting during a run in this tab, and Export failed after a failed run", async () => {
+    let fail: (e: Error) => void = () => {};
+    const api = makeApi({ start: vi.fn(() => new Promise((_, reject) => (fail = reject))) as never });
+    setup({ api });
+    fireEvent.click(screen.getByRole("button", { name: "Export" }));
+    expect(await screen.findByText("Exporting")).toBeInTheDocument();
+    await act(async () => fail(new Error("offline")));
+    expect(await screen.findByText("Export failed")).toBeInTheDocument();
+  });
+
+  it("gives the discarded reason to the disabled choices too", () => {
+    setup({ clip: clip({ status: "discarded" }) });
+    expect(screen.getByRole("radio", { name: /On this computer/ })).toHaveAccessibleDescription(
+      expect.stringContaining(EXPORT_DISCARDED),
+    );
+    expect(screen.getByLabelText("Quality")).toHaveAccessibleDescription(EXPORT_DISCARDED);
+  });
+
+  it("offers Download as a button-styled link to the stored export", () => {
+    setup({ clip: clip({ export_state: "exported", export: { id: "e1", url: "https://s/x.mp4" } }) });
+    const link = screen.getByRole("link", { name: "Download" });
+    expect(link).toHaveAttribute("download", "My clip.mp4");
+    expect(link.className).toMatch(/min-h-11/);
+  });
+
+  it("no longer holds the Campaign action (it moved to the Post step)", () => {
+    setup({ clip: clip({ export_state: "exported", export: { id: "e1", url: "https://s/x.mp4" } }) });
+    expect(screen.queryByRole("button", { name: /Campaign/ })).toBeNull();
   });
 });

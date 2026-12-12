@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef } from "react";
 import { MonitorX, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { CLIPPING_REQUIREMENT, type ClippingSupport } from "@/lib/clipping/capabilities";
 
 type UnsupportedSupport = Extract<ClippingSupport, { status: "unsupported" }>;
@@ -61,14 +62,9 @@ export function ClippingCapabilityMessage({
             {CLIPPING_REQUIREMENT}, on a laptop or desktop computer.
           </p>
           {onRetry && (
-            <button
-              type="button"
-              onClick={onRetry}
-              className="mt-6 inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-            >
-              <RefreshCw className="size-4" aria-hidden="true" />
+            <Button type="button" variant="secondary" iconStart={RefreshCw} onClick={onRetry} className="mt-6">
               Check again
-            </button>
+            </Button>
           )}
         </div>
       </div>

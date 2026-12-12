@@ -98,19 +98,21 @@ async def _call(patches, coro_factory):
 
 
 @pytest.mark.parametrize(
-    "route,start,origin,expected,changed",
+    "route,start,origin,expected,changed,stamped",
     [
-        ("accept", "suggested", "suggested", "accepted", True),
-        ("accept", "accepted", "suggested", "accepted", False),
-        ("discard", "suggested", "suggested", "discarded", True),
-        ("discard", "accepted", "manual", "discarded", True),
-        ("discard", "discarded", "suggested", "discarded", False),
-        ("restore", "discarded", "suggested", "accepted", True),
-        ("restore", "discarded", "manual", "accepted", True),
-        ("restore", "accepted", "suggested", "accepted", False),
+        ("accept", "suggested", "suggested", "accepted", True, True),
+        ("accept", "accepted", "suggested", "accepted", False, False),
+        # Discarding an untouched suggestion keeps updated_at == created_at (the Undo marker).
+        ("discard", "suggested", "suggested", "discarded", True, False),
+        ("discard", "accepted", "manual", "discarded", True, True),
+        ("discard", "accepted", "suggested", "discarded", True, True),
+        ("discard", "discarded", "suggested", "discarded", False, False),
+        ("restore", "discarded", "suggested", "accepted", True, True),
+        ("restore", "discarded", "manual", "accepted", True, True),
+        ("restore", "accepted", "suggested", "accepted", False, False),
     ],
 )
-async def test_status_transitions(owner, db, route, start, origin, expected, changed):
+async def test_status_transitions(owner, db, route, start, origin, expected, changed, stamped):
     from app.routers import clips as routes
 
     fn = {"accept": routes.accept_recording_clip, "discard": routes.discard_recording_clip,
@@ -124,11 +126,231 @@ async def test_status_transitions(owner, db, route, start, origin, expected, cha
     assert get_clip.await_args.args[1] == client.id and get_clip.await_args.kwargs["for_update"] is True
     if changed:
         db.commit.assert_awaited()
-        assert clip.updated_at != before
     else:
         db.commit.assert_not_awaited()
         db.rollback.assert_awaited()  # releases the row lock
-        assert clip.updated_at == before
+    assert (clip.updated_at != before) is stamped
+
+
+@pytest.mark.parametrize(
+    "to,start,origin,expected,changed",
+    [
+        ("suggested", "discarded", "suggested", "suggested", True),  # Undo from To review, untouched
+        ("accepted", "discarded", "suggested", "accepted", True),  # Undo from Kept, or Restore
+        ("suggested", "discarded", "manual", "accepted", True),  # a manual clip is never suggested
+        ("suggested", "accepted", "suggested", "accepted", False),  # never demotes a kept clip
+        ("suggested", "suggested", "suggested", "suggested", False),
+        ("accepted", "suggested", "suggested", "suggested", False),
+    ],
+)
+async def test_restore_to(owner, db, to, start, origin, expected, changed):
+    from app.routers.clips import restore_recording_clip
+    from app.schemas.clip import ClipRestoreRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _clip(rec, status=start, origin=origin)
+    res, get_clip = await _call(
+        _patches(client, rec, clip),
+        lambda: restore_recording_clip(client.id, rec.id, clip.id, _user(user_id), db, ClipRestoreRequest(to=to)),
+    )
+    assert res.status == expected and clip.status == expected
+    assert get_clip.await_args.args[1] == client.id and get_clip.await_args.kwargs["for_update"] is True
+    if changed:
+        db.commit.assert_awaited()
+    else:
+        db.commit.assert_not_awaited()
+        db.rollback.assert_awaited()
+
+
+def _edit_trim(clip):
+    assert clip_review.set_range(clip, 2.0, 30.0)
+
+
+def _edit_title(clip):
+    assert clip_review.set_text(clip, title="My own title")
+
+
+def _edit_hook(clip):
+    assert clip_review.set_text(clip, hook="My hook", hook_set=True)
+
+
+def _edit_hook_cleared(clip):
+    assert clip_review.set_text(clip, hook=None, hook_set=True)
+
+
+def _edit_cleanup(clip):
+    from app.services.clipping import pause_cleanup
+
+    assert pause_cleanup._store(clip, [[1.0, 10.0], [12.0, 31.0]], 0.5)
+
+
+def _edit_cleanup_then_off(clip):
+    from app.services.clipping import pause_cleanup
+
+    assert pause_cleanup._store(clip, [[1.0, 10.0], [12.0, 31.0]], 0.5)
+    assert pause_cleanup._store(clip, None, None)
+
+
+def _edit_crop(clip):
+    from app.services.clipping.reframe import store_crop
+
+    assert store_crop(clip, {"aspect": "9:16", "mode": "manual", "manual_x": 0.4})
+
+
+def _edit_crop_then_cleared(clip):
+    from app.services.clipping.reframe import store_crop
+
+    assert store_crop(clip, {"aspect": "9:16", "mode": "manual", "manual_x": 0.4})
+    assert store_crop(clip, None)
+
+
+def _edit_captions(clip):
+    from app.services.clipping.captions import store_captions
+
+    assert store_captions(clip, {"enabled": True, "style": "bold", "corrections": {}})
+
+
+def _edit_export(clip):
+    clip.export_state = "exported"
+
+
+def _edit_failed_export(clip):
+    clip.export_state = "failed"
+    clip.export = {"error_code": "X"}
+
+
+def _edit_video(clip):
+    clip.video_media_item_id = uuid.uuid4()
+
+
+def _edit_campaign(clip):
+    clip.campaign_id = uuid.uuid4()
+
+
+def _edit_any_stamped_change(clip):
+    # The timestamp is the trim, title and hook signal: any stamp after creation counts as an edit.
+    clip.updated_at = datetime(2026, 11, 30, 12, 5, 0)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _edit_trim, _edit_title, _edit_hook, _edit_hook_cleared, _edit_cleanup, _edit_cleanup_then_off,
+        _edit_crop, _edit_crop_then_cleared, _edit_captions, _edit_export, _edit_failed_export, _edit_video,
+        _edit_campaign, _edit_any_stamped_change,
+    ],
+)
+async def test_undo_to_suggested_keeps_an_edited_clip(owner, db, edit):
+    """Any user edit made before the discard: Undo with to=suggested restores it as accepted."""
+    from app.routers.clips import discard_recording_clip, restore_recording_clip
+    from app.schemas.clip import ClipRestoreRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _clip(rec)
+    edit(clip)
+    p = _patches(client, rec, clip)
+    await _call(p, lambda: discard_recording_clip(client.id, rec.id, clip.id, _user(user_id), db))
+    assert clip.status == "discarded"
+    p = _patches(client, rec, clip)
+    res, _ = await _call(
+        p,
+        lambda: restore_recording_clip(
+            client.id, rec.id, clip.id, _user(user_id), db, ClipRestoreRequest(to="suggested")
+        ),
+    )
+    assert res.status == "accepted" and clip.status == "accepted"
+    assert clip_review.is_untouched_suggestion(clip) is False
+
+
+async def test_undo_round_trip_of_an_untouched_suggestion(owner, db):
+    """Discard then Undo, twice: an untouched suggestion goes back to review each time."""
+    from app.routers.clips import discard_recording_clip, restore_recording_clip
+    from app.schemas.clip import ClipRestoreRequest
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _clip(rec)
+    for _ in range(2):
+        await _call(_patches(client, rec, clip), lambda: discard_recording_clip(client.id, rec.id, clip.id, _user(user_id), db))
+        assert clip.status == "discarded" and clip.updated_at == clip.created_at
+        await _call(
+            _patches(client, rec, clip),
+            lambda: restore_recording_clip(
+                client.id, rec.id, clip.id, _user(user_id), db, ClipRestoreRequest(to="suggested")
+            ),
+        )
+        assert clip.status == "suggested" and clip_review.is_untouched_suggestion(clip)
+
+
+def test_kept_then_discarded_clip_is_not_untouched():
+    rec = _recording(uuid.uuid4(), uuid.uuid4())
+    clip = _clip(rec)
+    assert clip_review.accept_clip(clip) and clip_review.discard_clip(clip)
+    assert clip_review.restore_clip(clip, "suggested") and clip.status == "accepted"
+
+
+@pytest.mark.parametrize("bad", ["discarded", "kept", "", None, "Suggested"])
+def test_restore_clip_rejects_an_unknown_target(bad):
+    rec = _recording(uuid.uuid4(), uuid.uuid4())
+    clip = _clip(rec, status="discarded")
+    with pytest.raises(ValueError):
+        clip_review.restore_clip(clip, bad)
+    assert clip.status == "discarded"
+
+
+def test_restore_request_body():
+    from app.schemas.clip import ClipRestoreRequest
+
+    assert ClipRestoreRequest().to == "accepted"
+    assert ClipRestoreRequest(to="suggested").to == "suggested"
+    for bad in ({"to": "discarded"}, {"to": "kept"}, {"to": None}, {"to": "accepted", "extra": 1}):
+        with pytest.raises(ValidationError):
+            ClipRestoreRequest(**bad)
+
+
+@pytest.mark.parametrize(
+    "kwargs,expected,code",
+    [
+        ({}, "accepted", 200),  # no body: shipped behaviour
+        ({"json": {}}, "accepted", 200),
+        ({"json": {"to": "accepted"}}, "accepted", 200),
+        ({"json": {"to": "suggested"}}, "suggested", 200),
+        ({"json": {"to": "discarded"}}, None, 422),
+    ],
+)
+async def test_restore_over_http(owner, db, kwargs, expected, code):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.core.dependencies import get_current_user
+    from app.db.connection import get_session
+    from app.routers.clips import router
+
+    user_id, client = owner
+    rec = _recording(client.id, user_id)
+    clip = _clip(rec, status="discarded")
+
+    async def _db():
+        yield db
+
+    # A bare app with the clips router (the full app's slowapi handler is stubbed in tests).
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: _user(user_id)
+    app.dependency_overrides[get_session] = _db
+    url = f"/api/v1/clients/{client.id}/recordings/{rec.id}/clips/{clip.id}/restore"
+    p = _patches(client, rec, clip)
+    with p[0], p[1], p[2], p[3], p[4]:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            res = await http.post(url, **kwargs)
+    assert res.status_code == code, res.text
+    if expected is not None:
+        assert res.json()["status"] == expected
+    else:
+        assert clip.status == "discarded"
+        db.commit.assert_not_awaited()
 
 
 async def test_accepting_a_discarded_clip_is_409(owner, db):

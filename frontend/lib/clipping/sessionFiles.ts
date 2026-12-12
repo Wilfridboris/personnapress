@@ -1,11 +1,14 @@
 /**
  * Recording files selected in this browser tab (Story 31.12).
  *
- * The long recording never leaves the browser (D-2) and is never persisted:
- * the `File` lives in this module's memory only, keyed by recording id, so
- * moving from the library to a recording page (client-side navigation) does
- * not ask for the file again. A page reload empties it; the recording page
- * then asks for the file and matches it by fingerprint.
+ * The long recording never leaves the browser (D-2) and its bytes are never
+ * persisted: the `File` lives in this module's memory only, keyed by
+ * recording id, so moving from the library to a recording page (client-side
+ * navigation) does not ask for the file again. A page reload empties it.
+ * Where the browser allows, `fileHandles.ts` remembers the file's handle
+ * (the handle only, never the bytes) so the file can be reopened with one
+ * click; otherwise the recording page asks for the file again and matches it
+ * by fingerprint.
  */
 
 import { useSyncExternalStore } from "react";

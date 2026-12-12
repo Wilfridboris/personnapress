@@ -8,11 +8,37 @@ Status machine (``clips.status``)::
     accept   suggested -> accepted, accepted -> accepted (no change)
              discarded -> refused (restore first)
     discard  suggested | accepted -> discarded, discarded -> discarded (no change)
-    restore  discarded -> accepted; any other status is returned unchanged
+    restore  discarded -> accepted (default); any other status is returned unchanged
+             discarded -> suggested with ``to="suggested"`` (Undo, suggested clips only)
 
 Restore keeps the clip (accepted): restoring is a choice to keep it, and a
 clip put back to ``suggested`` would be deleted by the next suggestion run,
 losing any trim or title made before it was discarded.
+
+Undo (batch 14) is different: it returns a just-discarded clip to the status
+it had before, so the frontend sends ``to`` with the previous status. Only a
+discarded clip moves; Undo never demotes a clip that is not discarded. A later
+Restore from the Discarded group still keeps the clip (accepted).
+
+``to="suggested"`` is honoured only for an untouched suggestion
+(``is_untouched_suggestion``); any other clip comes back accepted, because a
+``suggested`` clip is deleted by the next "Find clips again" run and the
+user's work would go with it. There is no column for "edited" (and no
+migration in batch 14), so the signal is the row itself:
+
+- ``updated_at == created_at``. A run writes both from one ``now``, and every
+  user change stamps ``updated_at``: trim, title and hook (here), pause
+  cleanup, crop, captions and making a Campaign. Discarding an untouched
+  suggestion (and its Undo) deliberately leaves ``updated_at`` alone so the
+  marker survives the round trip; every other status change still stamps it.
+  Keep stamps it too, so a kept clip never reads as untouched.
+- And, belt and braces for paths that might not stamp ``updated_at``: no
+  pause cleanup (``keep_segments``, ``pause_threshold``), no ``crop``, no
+  ``captions``, no export (``export_state``, ``export``,
+  ``video_media_item_id``) and no ``campaign_id``.
+
+A row that fails any check (including clips discarded before this change,
+whose ``updated_at`` was stamped) restores as accepted: the safe default.
 
 Editing a ``suggested`` clip (trim, title, hook) accepts it: a later "Find
 clips again" run replaces only untouched suggestions (31.4), so the user's
@@ -25,9 +51,9 @@ suggestion run never overlaps accepted, discarded or manual clips.
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Literal, Optional
 
-from app.db.repositories.models import Clip, ClipStatus, utcnow
+from app.db.repositories.models import Clip, ClipOrigin, ClipStatus, utcnow
 from app.services.clipping.clip_time import round_time, to_micros
 from app.services.clipping.pause_cleanup import export_exists
 from app.services.clipping.suggestion_validation import HOOK_MAX_CHARS, TITLE_MAX_CHARS, sanitize_text
@@ -72,20 +98,58 @@ def accept_clip(clip: Clip) -> bool:
     return True
 
 
+def is_untouched_suggestion(clip: Clip) -> bool:
+    """True when a run made this clip and the user never changed it (see the module docstring)."""
+    return (
+        clip.origin == ClipOrigin.suggested.value
+        and clip.created_at is not None
+        and clip.updated_at == clip.created_at
+        and clip.keep_segments is None
+        and clip.pause_threshold is None
+        and clip.crop is None
+        and clip.captions is None
+        and clip.export_state is None
+        and clip.export is None
+        and clip.video_media_item_id is None
+        and clip.campaign_id is None
+    )
+
+
 def discard_clip(clip: Clip) -> bool:
     if clip.status == ClipStatus.discarded.value:
         return False
+    # An untouched suggestion keeps ``updated_at == created_at`` so an Undo can
+    # tell it apart from a clip holding the user's work.
+    untouched = clip.status == ClipStatus.suggested.value and is_untouched_suggestion(clip)
     clip.status = ClipStatus.discarded.value
-    _touch(clip)
+    if not untouched:
+        _touch(clip)
     return True
 
 
-def restore_clip(clip: Clip) -> bool:
-    """Bring a discarded clip back as accepted (kept), whatever its origin."""
+RestoreTarget = Literal["suggested", "accepted"]
+_RESTORE_TARGETS = (ClipStatus.suggested.value, ClipStatus.accepted.value)
+
+
+def restore_clip(clip: Clip, to: RestoreTarget = "accepted") -> bool:
+    """Bring a discarded clip back. Returns True when the status changed.
+
+    ``to="accepted"`` (default, Restore) keeps the clip whatever its origin.
+    ``to="suggested"`` (Undo of a discard from "To review") returns the clip to
+    review only when it is an untouched suggestion; otherwise it comes back
+    accepted so a later run cannot delete the user's work. A clip that is not
+    discarded is never changed. Any other ``to`` raises ``ValueError``.
+    """
+    if to not in _RESTORE_TARGETS:
+        raise ValueError(f"restore target must be 'suggested' or 'accepted', not {to!r}")
     if clip.status != ClipStatus.discarded.value:
         return False
-    clip.status = ClipStatus.accepted.value
-    _touch(clip)
+    if to == ClipStatus.suggested.value and is_untouched_suggestion(clip):
+        # No stamp: the clip stays recognisably untouched for a later Undo.
+        clip.status = ClipStatus.suggested.value
+    else:
+        clip.status = ClipStatus.accepted.value
+        _touch(clip)
     return True
 
 

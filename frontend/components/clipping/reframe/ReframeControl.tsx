@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Crop } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import { timelineForClip } from "@/lib/clipping/clipTimeline";
@@ -28,6 +29,10 @@ import { sourceRangesForClip } from "@/lib/clipping/timeline";
 import { previewCrop } from "./CropOverlay";
 
 const SAVE_ERROR = "The crop could not be saved. Check your connection and try again.";
+/** The reason next to Analyse faces while no recording file is loaded (the file banner offers it). */
+export const ANALYSE_NEEDS_FILE = "Analyse faces needs the recording file.";
+/** The reason next to every reframe control of a discarded clip. */
+export const REFRAME_NEEDS_CLIP = "Reframe needs a clip that is not discarded.";
 const ANALYSIS_ERROR = "Face analysis stopped. The saved crop is unchanged. Try again.";
 
 async function loadDefaultWorker(): Promise<ReframeWorker> {
@@ -102,6 +107,7 @@ export function ReframeControl({
   const aspectId = useId();
   const modeId = useId();
   const sliderId = useId();
+  const editReasonId = useId();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [line, setLine] = useState<string | null>(null);
@@ -295,9 +301,22 @@ export function ReframeControl({
   const mode = saved?.mode ?? "auto";
   const aspect = shown?.aspect ?? "9:16";
   const sliderValue = draft !== undefined ? percent(draft) : playheadPercent;
-  const disabledEdit = !shown || busy;
+  const discarded = clip.status === "discarded";
+  const disabledEdit = !shown || busy || discarded;
+  // One reason line for the shape and position choices and the slider while they cannot be used.
+  const editReason = discarded
+    ? REFRAME_NEEDS_CLIP
+    : busy
+      ? "Wait for face analysis to finish."
+      : !shown
+        ? file
+          ? "Load the video in the player, or analyse faces, to set a position."
+          : "Reframe needs the recording file."
+        : null;
+  const editDescribedBy = editReason ? editReasonId : undefined;
+  const savingReason = saving > 0 ? "Wait for the crop to save." : undefined;
   const buttonBase =
-    "inline-flex min-h-11 items-center justify-center border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
+    "inline-flex min-h-11 items-center justify-center border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
   const modes = ["auto", "manual"] as const;
 
   return (
@@ -308,9 +327,9 @@ export function ReframeControl({
       <div className="flex items-start gap-4">
         <Crop className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
+          <h3 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
             Vertical reframe
-          </h2>
+          </h3>
 
           <p id={aspectId} className="mt-4 text-sm font-medium text-ink">
             Shape
@@ -328,8 +347,9 @@ export function ReframeControl({
                 role="radio"
                 aria-checked={aspect === a}
                 tabIndex={aspect === a ? 0 : -1}
-                disabled={disabledEdit}
-                onClick={() => chooseAspect(a)}
+                aria-disabled={disabledEdit || undefined}
+                aria-describedby={editDescribedBy}
+                onClick={() => !disabledEdit && chooseAspect(a)}
                 className={`${buttonBase} bg-paper text-ink aria-checked:bg-ink aria-checked:text-paper`}
               >
                 {ASPECT_LABELS[a]}
@@ -337,35 +357,30 @@ export function ReframeControl({
             ))}
           </div>
 
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap items-start gap-2">
             {busy ? (
-              <button type="button" onClick={() => controllerRef.current?.abort()} className={`${buttonBase} bg-paper text-ink`}>
+              <Button type="button" variant="secondary" onClick={() => controllerRef.current?.abort()}>
                 Cancel analysis
-              </button>
+              </Button>
             ) : (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
                 onClick={() => void analyse()}
-                disabled={!file || saving > 0}
-                className={`${buttonBase} bg-ink text-paper`}
+                disabledReason={discarded ? REFRAME_NEEDS_CLIP : !file ? ANALYSE_NEEDS_FILE : savingReason}
               >
                 Analyse faces
-              </button>
+              </Button>
             )}
             {saved && !busy && (
-              <button type="button" onClick={reset} disabled={saving > 0} className={`${buttonBase} bg-paper text-ink`}>
+              <Button type="button" variant="quiet" onClick={reset} disabledReason={discarded ? REFRAME_NEEDS_CLIP : savingReason}>
                 Reset crop
-              </button>
+              </Button>
             )}
           </div>
-          {!file && (
-            <p className="mt-2 text-sm text-pretty text-graphite">
-              Select the recording file to analyse faces. The file stays on this computer.
-            </p>
-          )}
-          {!shown && file && (
-            <p className="mt-2 text-sm text-pretty text-graphite">
-              Load the video in the player, or analyse faces, to set a position.
+          {editReason && (
+            <p id={editReasonId} className="mt-2 text-sm text-pretty text-graphite">
+              {editReason}
             </p>
           )}
 
@@ -387,8 +402,9 @@ export function ReframeControl({
                     role="radio"
                     aria-checked={mode === m}
                     tabIndex={mode === m ? 0 : -1}
-                    disabled={disabledEdit}
-                    onClick={() => chooseMode(m)}
+                    aria-disabled={disabledEdit || undefined}
+                    aria-describedby={editDescribedBy}
+                    onClick={() => !disabledEdit && chooseMode(m)}
                     className={`${buttonBase} bg-paper text-ink aria-checked:bg-ink aria-checked:text-paper`}
                   >
                     {m === "auto" ? "Auto, follow the speaker" : "Manual, fixed position"}
@@ -412,10 +428,11 @@ export function ReframeControl({
                   max={100}
                   step={1}
                   value={sliderValue}
-                  disabled={disabledEdit}
+                  aria-disabled={disabledEdit || undefined}
+                  aria-describedby={editDescribedBy}
                   aria-valuetext={`Crop centre ${sliderValue} percent from the left`}
-                  onChange={(e) => slide(Number(e.currentTarget.value))}
-                  className="mt-2 h-11 w-full cursor-pointer accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+                  onChange={(e) => !disabledEdit && slide(Number(e.currentTarget.value))}
+                  className="mt-2 h-11 w-full cursor-pointer aria-disabled:cursor-not-allowed aria-disabled:opacity-50 accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
                 />
                 <p className="text-sm text-pretty text-graphite">
                   Moving the slider, or dragging on the video, sets a fixed position.

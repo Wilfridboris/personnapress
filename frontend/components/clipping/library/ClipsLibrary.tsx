@@ -19,6 +19,7 @@ import {
 } from "@/lib/clipping/library";
 import { recordingDisplayStatus } from "@/lib/status";
 import { clearSessionFile, setSessionFile } from "@/lib/clipping/sessionFiles";
+import { forgetFileHandle } from "@/lib/clipping/fileHandles";
 import { campaignHref, clipsRecordingHref } from "@/lib/routes";
 import { subscribeNavigation, takeNavigationFocus } from "@/lib/navigation-focus";
 import { ClippingCapabilityGate, type DetectClippingSupport } from "../ClippingCapabilityGate";
@@ -313,6 +314,8 @@ export function ClipsLibrary({
                     setAnnouncement(`${recording.file_name} deleted.`);
                     listHeadingRef.current?.focus();
                     clearSessionFile(recording.id);
+                    // The remembered file handle (never the bytes) goes with the recording.
+                    void forgetFileHandle(recording.id);
                     queryClient.setQueryData<{ items: SourceRecording[] }>(recordingsQueryKey(clientId), (old) =>
                       old ? { items: old.items.filter((r) => r.id !== recording.id) } : old,
                     );

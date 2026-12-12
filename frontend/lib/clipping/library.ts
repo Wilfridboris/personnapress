@@ -23,6 +23,89 @@ export function recordingStage(status: SourceRecordingStatus | string): Recordin
   }
 }
 
+/** The six steps of a recording page (s41): Prepare, Transcribe and find clips, Pick clips, Edit, Export, Post. */
+export type StudioStep = 1 | 2 | 3 | 4 | 5 | 6;
+/** The steps the clip workspace draws (3 to 6). */
+export type WorkspaceStep = 3 | 4 | 5 | 6;
+
+export interface StudioStepInfo {
+  step: StudioStep;
+  /** Short name in the stepper. */
+  label: string;
+  /** The heading of the step on the page. */
+  title: string;
+}
+
+export const STUDIO_STEPS: readonly StudioStepInfo[] = [
+  { step: 1, label: "Prepare", title: "Prepare the sound" },
+  { step: 2, label: "Transcribe and find clips", title: "Transcribe and find clips" },
+  { step: 3, label: "Pick clips", title: "Pick clips" },
+  { step: 4, label: "Edit", title: "Edit the clip" },
+  { step: 5, label: "Export", title: "Export the clip" },
+  { step: 6, label: "Post", title: "Post the clip" },
+];
+
+export function studioStepInfo(step: StudioStep): StudioStepInfo {
+  return STUDIO_STEPS[step - 1];
+}
+
+/** What the page knows about the clip suggestion run (from `ClipSuggestionStatus`). */
+export interface StudioSuggestionState {
+  running: boolean;
+  /** A run was ever started for this recording. */
+  hasRun: boolean;
+  /** The latest run stopped with a failure. */
+  failed: boolean;
+}
+
+export interface StudioStepInput {
+  recordingStatus: SourceRecordingStatus | string;
+  /** Null while the suggestion status is not known yet. */
+  suggestion: StudioSuggestionState | null;
+  /** Null while the clips are loading. */
+  clipCount: number | null;
+  /** A clip is selected in the workspace. */
+  selected: boolean;
+}
+
+/**
+ * The step a recording is on (s41): no sound yet is 1; sound ready,
+ * transcribing, or clips not found yet (or being found) is 2; clips and none
+ * selected is 3; a clip selected is 4. Steps 5 and 6 are only reached by
+ * choosing them. Null while a transcribed recording's suggestion status or
+ * clips are still loading, so the page never shows a step it then leaves.
+ */
+export function currentStudioStep({
+  recordingStatus,
+  suggestion,
+  clipCount,
+  selected,
+}: StudioStepInput): StudioStep | null {
+  const stage = recordingStage(recordingStatus);
+  if (stage === "audio") return 1;
+  if (stage === "transcribe") return 2;
+  if (suggestion?.running) return 2;
+  if (!suggestion || clipCount === null) return null;
+  if (clipCount === 0 && (!suggestion.hasRun || suggestion.failed)) return 2;
+  return selected ? 4 : 3;
+}
+
+/**
+ * The step to show after the automatic step moved from `previous` to `next`
+ * (s41): a step the user chose stays until the automatic step moves forward
+ * past it, so picking a clip on Export, or a finished "Find clips again",
+ * never pulls the user back.
+ */
+export function keepChosenStep(
+  chosen: StudioStep | null,
+  previous: StudioStep | null,
+  next: StudioStep | null,
+): StudioStep | null {
+  if (chosen === null || next === null) return chosen;
+  if (next > chosen && (previous === null || previous <= chosen)) return null;
+  return chosen;
+}
+
 /** Reasons the server records on a failed recording (31.2 and 31.3), in plain words. */
 const FAILURE_REASONS: Record<string, string> = {
   upload_timed_out: "Preparing the sound stopped before it finished. Open the file again to resume.",

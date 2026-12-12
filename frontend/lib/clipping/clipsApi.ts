@@ -169,10 +169,18 @@ export type ManualClipPayload =
  * `TRANSCRIPT_NOT_READY`, `CLEANUP_*`). Every call returns the saved clip,
  * which wins over any local guess.
  */
+/** Where a restored clip goes: "accepted" (Kept, the default) or "suggested" (To review, the Undo path). */
+export type RestoreTarget = Extract<ClipStatus, "suggested" | "accepted">;
+
 export interface ClipReviewApi {
   accept(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
   discard(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
-  restore(clientId: string, recordingId: string, clipId: string): Promise<Clip>;
+  /**
+   * Bring a discarded clip back. Without `to` (or with "accepted") it is kept,
+   * so a new Find clips run never replaces it. `to: "suggested"` is the Undo
+   * of a discard: the clip returns to To review.
+   */
+  restore(clientId: string, recordingId: string, clipId: string, to?: RestoreTarget): Promise<Clip>;
   /** New source range; the server snaps it to whole words. */
   trim(clientId: string, recordingId: string, clipId: string, startSeconds: number, endSeconds: number): Promise<Clip>;
   /** Title and/or hook; an empty hook clears it. */
@@ -186,7 +194,8 @@ const clipPath = (clientId: string, recordingId: string, clipId: string) =>
 export const clipReviewApi: ClipReviewApi = {
   accept: (c, r, id) => fetchAPI(`${clipPath(c, r, id)}/accept`, { method: "POST", body: "{}" }),
   discard: (c, r, id) => fetchAPI(`${clipPath(c, r, id)}/discard`, { method: "POST", body: "{}" }),
-  restore: (c, r, id) => fetchAPI(`${clipPath(c, r, id)}/restore`, { method: "POST", body: "{}" }),
+  restore: (c, r, id, to) =>
+    fetchAPI(`${clipPath(c, r, id)}/restore`, { method: "POST", body: to ? JSON.stringify({ to }) : "{}" }),
   trim: (c, r, id, startSeconds, endSeconds) =>
     fetchAPI(`${clipPath(c, r, id)}/range`, {
       method: "PUT",
@@ -206,4 +215,34 @@ export function sortClipsForReview(clips: readonly Clip[]): Clip[] {
     if (a.start_seconds !== b.start_seconds) return a.start_seconds - b.start_seconds;
     return a.created_at.localeCompare(b.created_at);
   });
+}
+
+/** The review groups, in the order they are listed: Kept first, then To review, then Discarded. */
+export const CLIP_GROUP_ORDER: readonly ClipStatus[] = ["accepted", "suggested", "discarded"];
+
+export interface ClipGroup {
+  /** A review status, or "other" for statuses this browser does not know yet. */
+  status: ClipStatus | "other";
+  clips: Clip[];
+}
+
+/**
+ * Clips grouped by status in `CLIP_GROUP_ORDER`, each group in review order
+ * (`sortClipsForReview`). A status outside that order goes into a last
+ * "other" group, so no clip disappears. Empty groups are left out.
+ */
+export function groupClipsForReview(clips: readonly Clip[]): ClipGroup[] {
+  const sorted = sortClipsForReview(clips);
+  const known = new Set<string>(CLIP_GROUP_ORDER);
+  const groups: ClipGroup[] = CLIP_GROUP_ORDER.map((status) => ({
+    status,
+    clips: sorted.filter((c) => c.status === status),
+  }));
+  groups.push({ status: "other", clips: sorted.filter((c) => !known.has(c.status)) });
+  return groups.filter((g) => g.clips.length > 0);
+}
+
+/** One flat list in the order the grouped list shows it (Kept, To review, Discarded, then any other). */
+export function sortClipsByGroup(clips: readonly Clip[]): Clip[] {
+  return groupClipsForReview(clips).flatMap((g) => g.clips);
 }

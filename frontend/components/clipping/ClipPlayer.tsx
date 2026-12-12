@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Pause, Play, RotateCcw } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import { timelineForClip } from "@/lib/clipping/clipTimeline";
 import { clipToSourceTime, type ClipTimeline } from "@/lib/clipping/timeline";
@@ -286,41 +287,41 @@ export function ClipPlayer({
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={togglePlay}
-          disabled={failed}
-          aria-label={playing ? "Pause" : "Play"}
-          className="inline-flex size-11 items-center justify-center border-[1.5px] border-ink bg-ink text-paper transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
-        >
-          {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
-        </button>
-        <button
-          type="button"
-          onClick={restart}
-          disabled={failed}
-          aria-label="Restart the clip"
-          className="inline-flex size-11 items-center justify-center border-[1.5px] border-ink bg-paper text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
-        >
-          <RotateCcw className="size-4" aria-hidden="true" />
-        </button>
-        <input
-          type="range"
-          min={0}
-          max={duration}
-          step={0.1}
-          value={Math.min(clipTime, duration)}
-          disabled={failed}
-          onChange={(e) => seekClip(Number(e.target.value))}
-          aria-label="Clip position"
-          aria-valuetext={`${formatClipTime(clipTime)} of ${formatClipTime(duration)}`}
-          className="h-11 min-w-0 flex-1 cursor-pointer accent-ink"
-        />
-        <span className="font-mono text-sm text-ink tabular-nums" aria-hidden="true">
-          {formatClipTime(clipTime)} / {formatClipTime(duration)}
-        </span>
-      </div>
+      {/* When the browser cannot play the file, the message above replaces the controls. */}
+      {!failed && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="secondary"
+            iconOnly
+            onClick={togglePlay}
+            aria-label={playing ? "Pause" : "Play"}
+            iconStart={playing ? Pause : Play}
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            iconOnly
+            onClick={restart}
+            aria-label="Restart the clip"
+            iconStart={RotateCcw}
+          />
+          <input
+            type="range"
+            min={0}
+            max={duration}
+            step={0.1}
+            value={Math.min(clipTime, duration)}
+            onChange={(e) => seekClip(Number(e.target.value))}
+            aria-label="Clip position"
+            aria-valuetext={`${formatClipTime(clipTime)} of ${formatClipTime(duration)}`}
+            className="h-11 min-w-0 flex-1 cursor-pointer accent-ink"
+          />
+          <span className="font-mono text-sm text-ink tabular-nums" aria-hidden="true">
+            {formatClipTime(clipTime)} / {formatClipTime(duration)}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

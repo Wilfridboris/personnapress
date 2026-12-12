@@ -7,7 +7,7 @@ import {
   wordAt,
   wordSpanForRange,
 } from "@/lib/clipping/clipRange";
-import { clipReviewApi, sortClipsForReview, type Clip } from "@/lib/clipping/clipsApi";
+import { clipReviewApi, groupClipsForReview, sortClipsByGroup, sortClipsForReview, type Clip } from "@/lib/clipping/clipsApi";
 import { buildClipTimeline } from "@/lib/clipping/timeline";
 import { displayClipTime, formatClipTime, planPlayback, SEEK_TOLERANCE_SECONDS } from "@/lib/clipping/playback";
 import { fetchAPI } from "@/lib/api";
@@ -111,5 +111,47 @@ describe("review API", () => {
     expect(sortClipsForReview([c("m", null, 0), c("a", 50, 9), c("b", 90, 5), c("d", 50, 1)]).map((x) => x.id)).toEqual(
       ["b", "d", "a", "m"],
     );
+  });
+
+  it("restores to Kept by default and to To review for the Undo path", async () => {
+    vi.mocked(fetchAPI).mockClear();
+    await clipReviewApi.restore("c", "r", "x");
+    await clipReviewApi.restore("c", "r", "x", "suggested");
+    await clipReviewApi.restore("c", "r", "x", "accepted");
+    const calls = vi.mocked(fetchAPI).mock.calls.map(([path, init]) => [path, init?.method, init?.body]);
+    expect(calls).toEqual([
+      ["/clients/c/recordings/r/clips/x/restore", "POST", "{}"],
+      ["/clients/c/recordings/r/clips/x/restore", "POST", JSON.stringify({ to: "suggested" })],
+      ["/clients/c/recordings/r/clips/x/restore", "POST", JSON.stringify({ to: "accepted" })],
+    ]);
+  });
+
+  it("groups Kept first, then To review, then Discarded, each in review order", () => {
+    const c = (id: string, status: Clip["status"], score: number | null, start: number) =>
+      ({ id, status, score, start_seconds: start, created_at: "2026-11-30" }) as Clip;
+    const clips = [
+      c("s-low", "suggested", 40, 0),
+      c("d", "discarded", 99, 1),
+      c("k-man", "accepted", null, 2),
+      c("s-high", "suggested", 90, 3),
+      c("k", "accepted", 70, 4),
+    ];
+    const groups = groupClipsForReview(clips);
+    expect(groups.map((g) => [g.status, g.clips.map((x) => x.id)])).toEqual([
+      ["accepted", ["k", "k-man"]],
+      ["suggested", ["s-high", "s-low"]],
+      ["discarded", ["d"]],
+    ]);
+    expect(sortClipsByGroup(clips).map((x) => x.id)).toEqual(["k", "k-man", "s-high", "s-low", "d"]);
+    // An unknown status lands in a last "other" group instead of vanishing.
+    const odd = c("z", "archived" as Clip["status"], 10, 0);
+    expect(groupClipsForReview([odd, ...clips]).map((g) => g.status)).toEqual([
+      "accepted",
+      "suggested",
+      "discarded",
+      "other",
+    ]);
+    // Empty groups are left out.
+    expect(groupClipsForReview([c("only", "suggested", 1, 0)]).map((g) => g.status)).toEqual(["suggested"]);
   });
 });

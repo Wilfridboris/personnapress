@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Captions, Play, RotateCcw } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import { timelineForClip } from "@/lib/clipping/clipTimeline";
@@ -306,9 +307,9 @@ export function CaptionControl({
         <div className="flex items-start gap-4">
           <Captions className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
           <div className="min-w-0 flex-1">
-            <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
+            <h3 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
               Captions
-            </h2>
+            </h3>
             <p className="mt-2 text-sm text-pretty text-graphite">This clip was discarded. Restore it to edit captions.</p>
           </div>
         </div>
@@ -328,9 +329,9 @@ export function CaptionControl({
       <div className="flex items-start gap-4">
         <Captions className="mt-0.5 size-6 shrink-0 text-ink" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h2 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
+          <h3 id={headingId} className="text-xl font-semibold tracking-tight text-balance text-ink">
             Captions
-          </h2>
+          </h3>
 
           <label className="mt-4 flex min-h-11 cursor-pointer items-center justify-between gap-4">
             <span className="text-sm font-medium text-ink">Show captions</span>
@@ -436,18 +437,19 @@ export function CaptionControl({
           </label>
 
           <div className="mt-6 flex flex-wrap items-baseline justify-between gap-2">
-            <h3 id={wordsId} className="text-base font-semibold text-ink">
+            <h4 id={wordsId} className="text-base font-semibold text-ink">
               Words
-            </h3>
+            </h4>
             {correctedCount > 0 && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
+                iconStart={RotateCcw}
                 onClick={() => change({ corrections: {} }, true)}
-                className={`${buttonBase} bg-paper text-ink`}
               >
-                <RotateCcw className="size-4" aria-hidden="true" />
                 Undo all corrections
-              </button>
+              </Button>
             )}
           </div>
           <p className="mt-1 text-sm text-pretty text-graphite">
@@ -459,15 +461,17 @@ export function CaptionControl({
             <ol aria-labelledby={wordsId} className="mt-3 max-h-96 space-y-3 overflow-y-auto pr-1">
               {groups.map((group) => (
                 <li key={group.words[0].i} className="border-l-4 border-ink pl-3">
-                  <button
+                  <Button
                     type="button"
+                    variant="quiet"
+                    size="sm"
+                    iconStart={Play}
                     onClick={() => seekClip?.(group.start)}
                     aria-label={`Play from ${formatClipTime(group.start)}`}
-                    className="inline-flex min-h-11 items-center gap-1 font-mono text-xs text-graphite hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                    className="-ml-3 font-mono text-graphite hover:text-ink"
                   >
-                    <Play className="size-3" aria-hidden="true" />
                     {formatClipTime(group.start)}
-                  </button>
+                  </Button>
                   <div className="flex flex-wrap gap-1">
                     {group.words.map((w) => {
                       const key = String(w.i);
@@ -515,14 +519,15 @@ export function CaptionControl({
                           {corrected && !shown ? w.text : shown}
                         </button>
                         {corrected && (
-                          <button
+                          <Button
                             type="button"
+                            variant="quiet"
+                            iconOnly
+                            iconStart={RotateCcw}
                             onClick={() => revert(w.i)}
                             aria-label={`Undo correction of ${w.text}`}
-                            className="inline-flex size-11 items-center justify-center text-graphite transition-colors hover:bg-ink/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
-                          >
-                            <RotateCcw className="size-4" aria-hidden="true" />
-                          </button>
+                            className="text-graphite hover:text-ink"
+                          />
                         )}
                         </span>
                       );

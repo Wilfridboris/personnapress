@@ -12,6 +12,8 @@ import {
   type OpenStage,
 } from "@/lib/clipping/openRecording";
 import { recordingsApi, type RecordingsApi } from "@/lib/clipping/recordingsApi";
+import { Button } from "@/components/ui/Button";
+import { fileHandleStore, type FileHandleStore } from "@/lib/clipping/fileHandles";
 import type { PutBlob } from "@/lib/clipping/audioUpload";
 import {
   CHOOSE_PLAN_HREF,
@@ -40,6 +42,12 @@ interface OpenRecordingProps {
   put?: PutBlob;
   /** Story 31.11: reads the remaining allowance shown before a file is chosen. */
   usageApi?: ClippingUsageApi;
+  /**
+   * s41: where the browser can remember files, the picker keeps the file's
+   * handle (never its bytes) per recording, so the recording page can reopen it
+   * after a reload. Tests inject a fake.
+   */
+  handleStore?: FileHandleStore;
 }
 
 /** One line about the plan before a long recording is chosen (Story 31.11). */
@@ -104,6 +112,7 @@ export function OpenRecording({
   fingerprint,
   put,
   usageApi = clippingUsageApi,
+  handleStore = fileHandleStore,
 }: OpenRecordingProps) {
   const headingId = useId();
   const inputId = useId();
@@ -111,6 +120,9 @@ export function OpenRecording({
   const controllerRef = useRef<AbortController | null>(null);
   const runnerRef = useRef<(MediaRunner & { terminate?: () => void }) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** The handle picker said "unsupported" after an await: the next click uses the plain input. */
+  const [plainInput, setPlainInput] = useState(false);
+  const [pickNote, setPickNote] = useState<string | null>(null);
   const [usage, setUsage] = useState<ClippingUsage | null>(null);
   /** Bumped after each opened recording so the allowance line is read again. */
   const [usageTick, setUsageTick] = useState(0);
@@ -142,7 +154,24 @@ export function OpenRecording({
     [],
   );
 
-  async function handleFile(file: File) {
+  /** Where the browser remembers files, pick through the handle picker instead of the plain input. */
+  async function pickWithHandle() {
+    setPickNote(null);
+    let picked: Awaited<ReturnType<FileHandleStore["pick"]>>;
+    try {
+      picked = await handleStore.pick();
+    } catch {
+      picked = { status: "unsupported" };
+    }
+    if (picked.status === "picked") void handleFile(picked.file, picked.handle);
+    else if (picked.status === "unsupported") {
+      // After an await the click no longer counts as the user's: never open the input from here.
+      setPlainInput(true);
+      setPickNote("Choose the file again.");
+    }
+  }
+
+  async function handleFile(file: File, handle?: FileSystemFileHandle) {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -164,6 +193,8 @@ export function OpenRecording({
       // Finished, even if Cancel was pressed at the very last moment.
       setView({ phase: "done", result, fileName: file.name });
       setUsageTick((n) => n + 1);
+      // Only the handle is kept, never the bytes; a failure only means no Reopen later.
+      if (handle) void handleStore.remember(result.recording.id, handle).catch(() => undefined);
       onOpened?.(result, file);
     } catch (error) {
       if (controllerRef.current !== controller) return;
@@ -180,7 +211,9 @@ export function OpenRecording({
 
   const busy = view.phase === "busy";
   const statusText =
-    view.phase === "busy"
+    pickNote && !busy
+      ? pickNote
+      : view.phase === "busy"
       ? stageLine(view.stage)
       : view.phase === "done"
         ? view.result.reopened
@@ -232,7 +265,19 @@ export function OpenRecording({
               type="file"
               accept={ACCEPT}
               className="sr-only"
-              disabled={busy}
+              // Stays focusable while busy; the reason below says when another file can be chosen.
+              aria-disabled={busy || undefined}
+              aria-describedby={busy ? `${inputId}-reason` : undefined}
+              onClick={(event) => {
+                if (busy) {
+                  event.preventDefault();
+                  return;
+                }
+                setPickNote(null);
+                if (plainInput || !handleStore.canRemember()) return;
+                event.preventDefault();
+                void pickWithHandle();
+              }}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) void handleFile(file);
@@ -250,16 +295,16 @@ export function OpenRecording({
               {view.phase === "idle" ? "Choose a video file" : "Choose another file"}
             </label>
             {busy && (
-              <button
-                type="button"
-                onClick={() => controllerRef.current?.abort()}
-                className="inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-              >
-                <X className="size-4" aria-hidden="true" />
+              <Button variant="secondary" iconStart={X} onClick={() => controllerRef.current?.abort()}>
                 Cancel
-              </button>
+              </Button>
             )}
           </div>
+          {busy && (
+            <p id={`${inputId}-reason`} className="mt-1 text-xs text-graphite">
+              Another file can be chosen once this one is ready or cancelled.
+            </p>
+          )}
 
           {(view.phase === "busy" || view.phase === "done" || view.phase === "error") && (
             <p className="mt-4 truncate text-sm text-ink" title={view.fileName ?? undefined}>
@@ -303,13 +348,9 @@ export function OpenRecording({
           {view.phase === "done" && view.result.usageNotice && (
             <div className="mt-3" role="status" aria-live="polite">
               <p className="text-sm text-ink text-pretty">{view.result.usageNotice}</p>
-              <Link
-                href={CHOOSE_PLAN_HREF}
-                className="mt-3 inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-              >
+              <Button href={CHOOSE_PLAN_HREF} variant="secondary" iconEnd={ArrowRight} className="mt-3">
                 See plans
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </Link>
+              </Button>
             </div>
           )}
 

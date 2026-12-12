@@ -11,10 +11,12 @@ import {
   type Ref,
 } from "react";
 import { Plus, Scissors } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import { problemMessage, spanProblem, spanRange, wordAt, type WordSpan } from "@/lib/clipping/clipRange";
 import { formatTimestamp, type TranscriptSegment, type TranscriptWord } from "@/lib/clipping/transcriptionApi";
+import { DISCARDED_REASON } from "./ClipDetailsForm";
 import { groupTranscriptLines } from "./TranscriptView";
 
 /** Imperative playhead updates: no React render per frame. */
@@ -34,8 +36,8 @@ interface ReviewTranscriptProps {
   ref?: Ref<ReviewTranscriptHandle>;
 }
 
-const ACTION =
-  "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
+/** Shown next to the other transcript action while one is saving. */
+const TRANSCRIPT_BUSY_REASON = "Wait for the change to save.";
 
 /**
  * Transcript with word selection (Story 31.5). One tab stop: a multi-select
@@ -50,7 +52,7 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
   const headingId = useId();
   const [anchor, setAnchor] = useState<number | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"range" | "create" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const draggingRef = useRef(false);
   const currentRef = useRef<HTMLElement | null>(null);
@@ -104,6 +106,18 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
     anchor !== null && focus !== null ? { first: Math.min(anchor, focus), last: Math.max(anchor, focus) } : null;
   const problem = span ? spanProblem(words, span) : null;
   const clipEditable = selectedClip !== null && selectedClip.status !== "discarded";
+  const selectionReason = !span
+    ? "Select words in the transcript first."
+    : problem !== null
+      ? "The selected words cannot make a clip."
+      : undefined;
+  const rangeReason =
+    selectedClip === null
+      ? "Choose a clip first."
+      : selectedClip.status === "discarded"
+        ? DISCARDED_REASON
+        : selectionReason;
+  const createReason = selectionReason;
 
   function select(position: number, extend: boolean) {
     setMessage(null);
@@ -140,8 +154,9 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
   }
 
   async function run(action: "range" | "create") {
-    if (!span || problem) return;
-    setBusy(true);
+    if (!span || problem || busy) return;
+    if (action === "range" && !clipEditable) return;
+    setBusy(action);
     setMessage(null);
     try {
       const first = words[span.first];
@@ -153,7 +168,7 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
     } catch (e) {
       setMessage(e instanceof APIError ? e.message : "That change could not be saved. Try again.");
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -177,25 +192,27 @@ export function ReviewTranscript({ words, segments, selectedClip, onSetRange, on
       <p role="status" aria-live="polite" className="mt-2 font-mono text-sm text-graphite text-pretty">
         {message ?? selectionLine}
       </p>
-      <div className="mt-3 flex flex-wrap gap-3">
-        <button
+      <div className="mt-3 flex flex-wrap items-start gap-3">
+        <Button
           type="button"
-          disabled={busy || !span || problem !== null || !clipEditable}
+          variant="secondary"
+          iconStart={Scissors}
+          loading={busy === "range"}
+          disabledReason={busy === "create" ? TRANSCRIPT_BUSY_REASON : rangeReason}
           onClick={() => void run("range")}
-          className={ACTION + " bg-paper text-ink hover:bg-ink hover:text-paper"}
         >
-          <Scissors className="size-4" aria-hidden="true" />
           Set as clip range
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          disabled={busy || !span || problem !== null}
+          variant="secondary"
+          iconStart={Plus}
+          loading={busy === "create"}
+          disabledReason={busy === "range" ? TRANSCRIPT_BUSY_REASON : createReason}
           onClick={() => void run("create")}
-          className={ACTION + " bg-ink text-paper hover:bg-paper hover:text-ink"}
         >
-          <Plus className="size-4" aria-hidden="true" />
           Create clip
-        </button>
+        </Button>
       </div>
 
       {words.length === 0 ? (

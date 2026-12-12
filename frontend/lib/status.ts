@@ -309,3 +309,30 @@ export function subscriptionDisplayStatus(
   const detail = days === 0 ? "ends today" : days === 1 ? "1 day left" : `${days} days left`;
   return { key, detail };
 }
+
+const CLIP_KEYS: Record<string, string> = {
+  suggested: "to_review",
+  accepted: "kept",
+  discarded: "discarded",
+};
+
+/** Kit 2.5, clip review: To review, Kept, Discarded. Unknown statuses pass through and render nothing. */
+export function clipDisplayStatus(status: string): DisplayStatus {
+  return { key: lookup(CLIP_KEYS, status) ?? status };
+}
+
+/**
+ * Kit 2.5, clip export. `running` is an export running in this tab; `failed`
+ * an export in this tab that stopped. Null when the clip has no export yet
+ * (no badge). A clip used by a Campaign shows a link, not a badge.
+ */
+export function exportDisplayStatus(
+  clip: { export_state?: string | null },
+  running = false,
+  failed = false,
+): DisplayStatus | null {
+  if (running || clip.export_state === "exporting") return { key: "exporting" };
+  if (failed || clip.export_state === "failed") return { key: "export_failed" };
+  if (clip.export_state === "exported") return { key: "exported" };
+  return null;
+}

@@ -1,4 +1,4 @@
-/** Story 31.10: "Create Campaign" in the export panel, with a fake API. */
+/** Story 31.10, s41: the Post step, "Make a Campaign from this clip", with a fake API. */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -46,20 +46,38 @@ function makeApi(over: Partial<ClipCampaignApi> = {}): ClipCampaignApi {
   };
 }
 
-function setup(c: Clip = clip(), api = makeApi()) {
+const START = "Make a Campaign from this clip";
+
+function setup(
+  c: Clip = clip(),
+  api = makeApi(),
+  extra: { onShowExport?: () => void; loadCampaignTitle?: (id: string) => Promise<string> } = {},
+) {
   const onClipChange = vi.fn();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-  const view = render(<ClipCampaignAction clientId="cl" recordingId="r1" clip={c} onClipChange={onClipChange} api={api} />, {
-    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
-  });
+  const loadCampaignTitle = extra.loadCampaignTitle ?? vi.fn(() => new Promise<string>(() => {}));
+  const view = render(
+    <ClipCampaignAction
+      clientId="cl"
+      recordingId="r1"
+      clip={c}
+      onClipChange={onClipChange}
+      api={api}
+      onShowExport={extra.onShowExport}
+      loadCampaignTitle={loadCampaignTitle}
+    />,
+    {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    },
+  );
   return { api, onClipChange, view, invalidate };
 }
 
 describe("ClipCampaignAction", () => {
   it("shows the platforms and skipped reasons before confirming, then links to the new Campaign", async () => {
     const { api, onClipChange, invalidate } = setup();
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     const heading = await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(screen.getByText("Instagram Reel")).toBeTruthy();
@@ -80,17 +98,17 @@ describe("ClipCampaignAction", () => {
   it("Cancel returns focus to the start button; a preview that finds a link focuses Open Campaign", async () => {
     const api = makeApi();
     setup(clip(), api);
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Create Campaign" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: START })));
   });
 
   it("a preview that already has a Campaign merges the server clip and focuses the link", async () => {
     const server = clip({ campaign_id: "camp7", title: "Newer" });
     const api = makeApi({ preview: vi.fn(async () => ({ ...PREVIEW, campaign_id: "camp7", can_create: false, clip: server })) });
     const { onClipChange } = setup(clip(), api);
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     const link = await screen.findByRole("link", { name: "Open Campaign" });
     expect(link.getAttribute("href")).toBe("/campaigns/camp7");
     expect(onClipChange).toHaveBeenCalledWith(server);
@@ -101,37 +119,84 @@ describe("ClipCampaignAction", () => {
   it("a generic failure shows the plain fallback message", async () => {
     const api = makeApi({ preview: vi.fn(async () => { throw new Error("boom"); }) });
     setup(clip(), api);
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/could not be made/);
   });
 
   it("Escape cancels the confirm step without creating anything", async () => {
     const { api } = setup();
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     const heading = await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.keyDown(heading, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Make a Campaign from this clip" })).toBeNull());
     expect(api.create).not.toHaveBeenCalled();
   });
 
-  it("a linked clip shows Open Campaign instead of Create", () => {
-    setup(clip({ campaign_id: "camp9" }));
+  it("a linked clip reads In a Campaign: {title}, linking to it, instead of offering a new one", async () => {
+    const loadCampaignTitle = vi.fn(async () => "Spring launch");
+    setup(clip({ campaign_id: "camp9" }), makeApi(), { loadCampaignTitle });
+    const link = await screen.findByRole("link", { name: "Spring launch" });
+    expect(link.getAttribute("href")).toBe("/campaigns/camp9");
+    expect(link.closest("p")?.textContent).toBe("In a Campaign: Spring launch");
+    expect(loadCampaignTitle).toHaveBeenCalledWith("camp9");
+    expect(screen.queryByRole("button", { name: START })).toBeNull();
+  });
+
+  it("a linked clip still links to its Campaign while the title cannot be read", () => {
+    setup(clip({ campaign_id: "camp9" }), makeApi(), { loadCampaignTitle: vi.fn(async () => Promise.reject(new Error("x"))) });
     expect(screen.getByRole("link", { name: "Open Campaign" }).getAttribute("href")).toBe("/campaigns/camp9");
-    expect(screen.queryByRole("button", { name: "Create Campaign" })).toBeNull();
   });
 
-  it("a stale export asks to export again", () => {
-    setup(clip({ export_stale: true }));
+  it("a stale export asks to export again and offers the Export step", () => {
+    const onShowExport = vi.fn();
+    setup(clip({ export_stale: true }), makeApi(), { onShowExport });
     expect(screen.getByText(/Export the clip again to make a Campaign/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Create Campaign" })).toBeNull();
+    expect(screen.queryByRole("button", { name: START })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Export" }));
+    expect(onShowExport).toHaveBeenCalled();
   });
 
-  it("renders nothing for a clip that is not exported or is discarded", () => {
-    const { view } = setup(clip({ export_state: null }));
-    expect(view.container.innerHTML).toBe("");
+  it("without an export reads Export the clip first, with the way to the Export step", () => {
+    const onShowExport = vi.fn();
+    const { api } = setup(clip({ export_state: null }), makeApi(), { onShowExport });
+    expect(screen.getByText("Export the clip first.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: START })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Export" }));
+    expect(onShowExport).toHaveBeenCalled();
+    expect(api.preview).not.toHaveBeenCalled();
+  });
+
+  it("a deleted Campaign reads This Campaign no longer exists, without a link", async () => {
+    const loadCampaignTitle = vi.fn(async () => {
+      throw new APIError("Not found", "NOT_FOUND", 404);
+    });
+    setup(clip({ campaign_id: "camp9" }), makeApi(), { loadCampaignTitle });
+    expect(await screen.findByText("This Campaign no longer exists.")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(loadCampaignTitle).toHaveBeenCalledTimes(1); // a 404 is not retried
+  });
+
+  it("says when the export is running or failed, with the way to the Export step", () => {
+    const onShowExport = vi.fn();
+    const { view } = setup(clip({ export_state: "exporting" }), makeApi(), { onShowExport });
+    expect(screen.getByText("The export is running.")).toBeTruthy();
     view.unmount();
-    const second = setup(clip({ status: "discarded" as Clip["status"] }));
-    expect(second.view.container.innerHTML).toBe("");
+    setup(clip({ export_state: "failed" }), makeApi(), { onShowExport });
+    expect(screen.getByText("The export failed. Export again.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Export" }));
+    expect(onShowExport).toHaveBeenCalled();
+  });
+
+  it("a discarded clip asks to restore it first", () => {
+    setup(clip({ status: "discarded" as Clip["status"] }));
+    expect(screen.getByText("This clip was discarded. Restore it to post it.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: START })).toBeNull();
+  });
+
+  it("the start is the one primary action of the step", () => {
+    setup();
+    const start = screen.getByRole("button", { name: START });
+    expect(start.className).toMatch(/shadow-brutal/);
   });
 
   it("a click that lost the race links to the Campaign made first", async () => {
@@ -145,7 +210,7 @@ describe("ClipCampaignAction", () => {
         .mockResolvedValueOnce({ ...PREVIEW, campaign_id: "other", can_create: false }),
     });
     const { onClipChange } = setup(clip(), api);
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     await waitFor(() => expect(onClipChange).toHaveBeenCalledWith(expect.objectContaining({ campaign_id: "other" })));
@@ -160,7 +225,7 @@ describe("ClipCampaignAction", () => {
       })),
     });
     setup(clip(), api);
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/Export it again/);
   });
 
@@ -171,7 +236,7 @@ describe("ClipCampaignAction", () => {
       }),
     });
     setup(clip(), api);
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/could not attach the video/);
@@ -179,7 +244,7 @@ describe("ClipCampaignAction", () => {
 
   it("ticks the video platforms, leaves text-only ones unticked with their reason, and sends the choice", async () => {
     const { api } = setup();
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     expect(screen.getByRole("group", { name: "Choose where it goes" })).toBeInTheDocument();
     const ig = screen.getByRole("checkbox", { name: "Instagram Reel" });
@@ -204,7 +269,7 @@ describe("ClipCampaignAction", () => {
 
   it("refuses to continue without a video platform and says why", async () => {
     const { api } = setup();
-    fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
+    fireEvent.click(screen.getByRole("button", { name: START }));
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.click(screen.getByRole("checkbox", { name: /Instagram Reel/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /LinkedIn/ }));

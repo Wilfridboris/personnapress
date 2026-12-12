@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import * as statusModule from "@/lib/status";
 import {
   campaignDisplayStatus,
+  clipDisplayStatus,
+  exportDisplayStatus,
   formatScheduledDetail,
   planDisplayStatus,
   postDisplayStatus,
@@ -301,5 +303,34 @@ describe("status tables", () => {
   it("returns an empty label and no entry for unknown keys", () => {
     expect(statusLabel("campaign", "pr_open")).toBe("");
     expect(statusEntry("campaign", "toString")).toBeUndefined();
+  });
+});
+
+describe("clip and export display status (kit 2.5)", () => {
+  it("maps the clip review statuses to To review, Kept and Discarded", () => {
+    expect(clipDisplayStatus("suggested")).toEqual({ key: "to_review" });
+    expect(clipDisplayStatus("accepted")).toEqual({ key: "kept" });
+    expect(clipDisplayStatus("discarded")).toEqual({ key: "discarded" });
+    expect(statusLabel("clip", clipDisplayStatus("suggested").key)).toBe("To review");
+    expect(statusLabel("clip", clipDisplayStatus("accepted").key)).toBe("Kept");
+    expect(statusLabel("clip", clipDisplayStatus("discarded").key)).toBe("Discarded");
+    // Unknown statuses pass through and render nothing; inherited keys never resolve.
+    expect(clipDisplayStatus("mystery")).toEqual({ key: "mystery" });
+    expect(clipDisplayStatus("constructor")).toEqual({ key: "constructor" });
+    expect(statusLabel("clip", "mystery")).toBe("");
+  });
+
+  it("maps the export state, with a run in this tab first", () => {
+    expect(exportDisplayStatus({ export_state: null })).toBeNull();
+    expect(exportDisplayStatus({})).toBeNull();
+    expect(exportDisplayStatus({ export_state: null }, true)).toEqual({ key: "exporting" });
+    expect(exportDisplayStatus({ export_state: "exported" }, true)).toEqual({ key: "exporting" });
+    expect(exportDisplayStatus({ export_state: "exporting" })).toEqual({ key: "exporting" });
+    expect(exportDisplayStatus({ export_state: "exported" })).toEqual({ key: "exported" });
+    expect(exportDisplayStatus({ export_state: "failed" })).toEqual({ key: "export_failed" });
+    expect(exportDisplayStatus({ export_state: "exported" }, false, true)).toEqual({ key: "export_failed" });
+    expect(statusLabel("export", "exporting")).toBe("Exporting");
+    expect(statusLabel("export", "exported")).toBe("Exported");
+    expect(statusLabel("export", "export_failed")).toBe("Export failed");
   });
 });

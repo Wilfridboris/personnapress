@@ -89,10 +89,13 @@ function setup(over: Partial<Parameters<typeof ReframeControl>[0]> = {}) {
 }
 
 describe("ReframeControl", () => {
-  it("asks for the file before analysing", () => {
+  it("asks for the file before analysing, with the reason next to the button", () => {
     setup({ file: null });
-    expect(screen.getByRole("button", { name: "Analyse faces" })).toBeDisabled();
-    expect(screen.getByText(/Select the recording file/)).toBeInTheDocument();
+    const analyse = screen.getByRole("button", { name: "Analyse faces" });
+    expect(analyse).toHaveAttribute("aria-disabled", "true");
+    expect(analyse).toHaveAccessibleDescription("Analyse faces needs the recording file.");
+    fireEvent.click(analyse);
+    expect(screen.queryByText(/Analysing faces/)).toBeNull();
   });
 
   it("analyses in the worker with progress, then saves the path", async () => {

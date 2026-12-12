@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type Ref } from "react";
 import Link from "next/link";
-import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, CircleAlert, Megaphone, X } from "lucide-react";
-import { APIError } from "@/lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, CircleAlert, Megaphone, Upload, X } from "lucide-react";
+import { APIError, campaignsApi } from "@/lib/api";
+import { campaignListTitle } from "@/lib/campaignTitle";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import {
   clipCampaignApi,
@@ -14,11 +15,7 @@ import {
 } from "@/lib/clipping/campaignApi";
 import { campaignHref } from "@/lib/routes";
 import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
-
-const BUTTON =
-  "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50";
-const PRIMARY = `${BUTTON} bg-ink text-white hover:bg-ink/85`;
-const SECONDARY = `${BUTTON} bg-white text-ink hover:bg-ink/5`;
+import { Button } from "@/components/ui/Button";
 
 export interface ClipCampaignActionProps {
   clientId: string;
@@ -26,7 +23,18 @@ export interface ClipCampaignActionProps {
   clip: Clip;
   onClipChange: (clip: Clip) => void;
   api?: ClipCampaignApi;
+  /** s41: shows the Export step, offered while the clip has no fresh export. */
+  onShowExport?: () => void;
+  /** The linked Campaign's title for "In a Campaign: {title}" (tests inject a fake). */
+  loadCampaignTitle?: (campaignId: string) => Promise<string>;
 }
+
+/** The linked Campaign was deleted. */
+function isGone(err: unknown): boolean {
+  return err instanceof APIError && err.status === 404;
+}
+
+const defaultLoadCampaignTitle = async (campaignId: string) => campaignListTitle(await campaignsApi.get(campaignId));
 
 type Step =
   | { kind: "idle" }
@@ -70,7 +78,10 @@ export function defaultChosenPlatforms(preview: ClipCampaignPreview): string[] {
 }
 
 /**
- * "Create Campaign" for an exported, fresh clip (Story 31.10): a small confirm
+ * The Post step (s41): "Make a Campaign from this clip" for an exported, fresh
+ * clip (Story 31.10), or "Export the clip first." with a way to the Export
+ * step. A clip in a Campaign reads "In a Campaign: {title}" (kit 2.5). The
+ * Campaign is made after a small confirm
  * step with a checkbox per connected platform (Story 31.12): platforms the
  * video fits are ticked; platforms it does not fit are unticked and marked
  * "text only" with the plain reason (and disabled when they cannot post text
@@ -78,11 +89,19 @@ export function defaultChosenPlatforms(preview: ClipCampaignPreview): string[] {
  * line while the Campaign is made, then a link to open it. A clip already in a Campaign shows "Open Campaign" instead. Focus
  * follows every step so keyboard and screen reader users keep their place.
  */
-export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, api = clipCampaignApi }: ClipCampaignActionProps) {
+export function ClipCampaignAction({
+  clientId,
+  recordingId,
+  clip,
+  onClipChange,
+  api = clipCampaignApi,
+  onShowExport,
+  loadCampaignTitle = defaultLoadCampaignTitle,
+}: ClipCampaignActionProps) {
   const headingId = useId();
   const confirmHeadingRef = useRef<HTMLHeadingElement>(null);
-  const startRef = useRef<HTMLButtonElement>(null);
-  const openRef = useRef<HTMLAnchorElement>(null);
+  const startRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const openRef = useRef<HTMLAnchorElement | HTMLButtonElement>(null);
   const focusNext = useRef<FocusTarget>(null);
   const queryClient = useQueryClient();
   const [step, setStep] = useState<Step>({ kind: "idle" });
@@ -104,7 +123,51 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
 
   const exported = clip.export_state === "exported";
   const linked = clip.campaign_id;
-  if (clip.status === "discarded" || !exported) return null;
+  // The linked Campaign's title, read once per Campaign (kept in the query cache).
+  const titleQuery = useQuery({
+    queryKey: ["clip-campaign-title", linked],
+    queryFn: () => loadCampaignTitle(linked as string),
+    enabled: !!linked,
+    retry: (count, err) => !isGone(err) && count < 1,
+    staleTime: 60_000,
+  });
+  const linkedTitle = linked ? (titleQuery.data ?? null) : null;
+  const campaignGone = !!linked && isGone(titleQuery.error);
+
+  const heading = (
+    <h3 id={headingId} className="text-base font-semibold text-ink">
+      Campaign
+    </h3>
+  );
+  const goToExport = onShowExport ? (
+    <Button variant="secondary" size="sm" iconStart={Upload} onClick={onShowExport}>
+      Go to Export
+    </Button>
+  ) : null;
+
+  if (clip.status === "discarded" && !linked) {
+    return (
+      <section aria-labelledby={headingId} className="space-y-3">
+        {heading}
+        <p className="text-sm text-ink">This clip was discarded. Restore it to post it.</p>
+      </section>
+    );
+  }
+  if (!exported && !linked) {
+    const line =
+      clip.export_state === "exporting"
+        ? "The export is running."
+        : clip.export_state === "failed"
+          ? "The export failed. Export again."
+          : "Export the clip first.";
+    return (
+      <section aria-labelledby={headingId} className="space-y-3">
+        {heading}
+        <p className="text-sm text-ink">{line}</p>
+        {goToExport}
+      </section>
+    );
+  }
 
   const go = (next: Step, focus: FocusTarget) => {
     focusNext.current = focus;
@@ -178,23 +241,32 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
     step.kind === "created" || step.kind === "linked" ? campaignHref(step.campaignId) : linked ? campaignHref(linked) : null;
 
   return (
-    <section aria-labelledby={headingId} className="space-y-3 border-t-[1.5px] border-ink pt-4">
-      <h4 id={headingId} className="text-sm font-medium text-ink">
-        Campaign
-      </h4>
+    <section aria-labelledby={headingId} className="space-y-3">
+      {heading}
 
-      {openHref ? (
-        <div className="space-y-2">
-          {step.kind !== "created" && step.kind !== "linked" && (
-            <p className="text-sm text-ink">This clip is already in a Campaign.</p>
-          )}
-          <Link ref={openRef} href={openHref} className={step.kind === "created" ? PRIMARY : SECONDARY}>
-            Open Campaign
-            <ArrowRight className="size-4" aria-hidden="true" />
+      {step.kind === "created" && openHref ? (
+        <Button ref={openRef} href={openHref} variant="primary" iconEnd={ArrowRight}>
+          Open Campaign
+        </Button>
+      ) : campaignGone && step.kind !== "linked" ? (
+        <p className="text-sm text-ink">This Campaign no longer exists.</p>
+      ) : openHref ? (
+        <p className="text-sm text-ink">
+          In a Campaign:{" "}
+          <Link
+            ref={openRef as Ref<HTMLAnchorElement>}
+            href={openHref}
+            aria-label={linkedTitle ? undefined : "Open Campaign"}
+            className="font-medium underline underline-offset-4 hover:no-underline"
+          >
+            {linkedTitle ?? "Open Campaign"}
           </Link>
-        </div>
+        </p>
       ) : clip.export_stale ? (
-        <p className="text-sm text-ink">Export the clip again to make a Campaign from it.</p>
+        <div className="space-y-3">
+          <p className="text-sm text-ink">Export the clip again to make a Campaign from it.</p>
+          {goToExport}
+        </div>
       ) : step.kind === "confirm" || step.kind === "creating" ? (
         <div
           role="group"
@@ -207,14 +279,14 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
             }
           }}
         >
-          <h5
+          <h4
             id={`${headingId}-confirm`}
             ref={confirmHeadingRef}
             tabIndex={-1}
             className="text-sm font-medium text-ink focus-visible:outline-none"
           >
             Make a Campaign from this clip
-          </h5>
+          </h4>
           <div className="min-w-0 space-y-2">
             <ChoiceGroup
               multiple
@@ -234,40 +306,38 @@ export function ClipCampaignAction({ clientId, recordingId, clip, onClipChange, 
           </div>
           <p className="text-sm text-ink/80">The Campaign waits for your approval. Nothing is published until you approve it.</p>
           <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              className={PRIMARY}
-              aria-disabled={step.kind === "creating"}
+            <Button
+              variant="primary"
+              loading={step.kind === "creating"}
+              loadingLabel="Creating"
               onClick={() => {
                 if (step.kind === "confirm") void create(step.preview, step.chosen);
               }}
             >
               Create Campaign
-            </button>
-            <button
-              type="button"
-              className={SECONDARY}
-              aria-disabled={step.kind === "creating"}
+            </Button>
+            <Button
+              variant="secondary"
+              iconStart={X}
+              aria-disabled={step.kind === "creating" || undefined}
               onClick={() => {
                 if (step.kind === "confirm") go({ kind: "idle" }, "start");
               }}
             >
-              <X className="size-4" aria-hidden="true" />
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
-        <button
+        <Button
           ref={startRef}
-          type="button"
-          className={SECONDARY}
-          aria-disabled={step.kind === "loading"}
+          variant="primary"
+          iconStart={Megaphone}
+          loading={step.kind === "loading"}
           onClick={() => void openConfirm()}
         >
-          <Megaphone className="size-4" aria-hidden="true" />
-          Create Campaign
-        </button>
+          Make a Campaign from this clip
+        </Button>
       )}
 
       <p aria-live="polite" role="status" className="min-h-6 max-w-full font-mono text-sm text-ink text-pretty">

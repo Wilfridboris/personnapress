@@ -60,6 +60,7 @@ from app.schemas.clip import (
     ClipCropRequest,
     ClipListResponse,
     ClipRangeRequest,
+    ClipRestoreRequest,
     ClipResponse,
     ClipStatusValue,
     ClipTextRequest,
@@ -461,9 +462,20 @@ async def restore_recording_clip(
     clip_id: uuid.UUID,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
+    body: Optional[ClipRestoreRequest] = None,
 ) -> ClipResponse:
-    """Restore a discarded clip as accepted (a restored suggestion is kept, never replaced by a new run)."""
-    return await _change_status(client_id, recording_id, clip_id, current_user, db, clip_review.restore_clip)
+    """Restore a discarded clip.
+
+    No body, or ``{"to": "accepted"}``: kept (a restored suggestion is never
+    replaced by a new run). ``{"to": "suggested"}``: the Undo of a discard made
+    from "To review", back to review only for an untouched suggestion; a clip
+    holding any user work (or a manual clip) comes back accepted. A clip that
+    is not discarded is returned unchanged.
+    """
+    to = body.to if body is not None else ClipStatus.accepted.value
+    return await _change_status(
+        client_id, recording_id, clip_id, current_user, db, lambda clip: clip_review.restore_clip(clip, to)
+    )
 
 
 @router.put("/{recording_id}/clips/{clip_id}/range", response_model=ClipResponse)

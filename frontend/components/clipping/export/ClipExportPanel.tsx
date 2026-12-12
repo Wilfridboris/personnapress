@@ -7,8 +7,9 @@ import type { Clip } from "@/lib/clipping/clipsApi";
 import type { ClipQuality } from "@/lib/clipping/outputSpec";
 import type { TranscriptSegment, TranscriptWord } from "@/lib/clipping/transcriptionApi";
 import { clipExportApi, type ClipExportApi, type ClipExportFit } from "@/lib/clipping/export/exportApi";
-import type { ClipCampaignApi } from "@/lib/clipping/campaignApi";
-import { ClipCampaignAction } from "./ClipCampaignAction";
+import { exportDisplayStatus } from "@/lib/status";
+import { Button } from "@/components/ui/Button";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import {
   ClipExportRunError,
   PHASE_LABELS,
@@ -29,10 +30,9 @@ import {
 } from "@/lib/clipping/export/target";
 
 const PANEL = "border-[1.5px] border-ink bg-white p-4 sm:p-6";
-const BUTTON =
-  "inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
-const PRIMARY = `${BUTTON} bg-ink text-white hover:bg-ink/85`;
-const SECONDARY = `${BUTTON} bg-white text-ink hover:bg-ink/5`;
+/** s41: the reason under Export when the recording file is not loaded (the banner above offers it). */
+export const EXPORT_NEEDS_FILE = "Export needs the recording file. Choose it in the banner above.";
+export const EXPORT_DISCARDED = "Discarded clips cannot be exported. Restore the clip first.";
 
 export interface ClipExportPanelProps {
   clientId: string;
@@ -45,8 +45,6 @@ export interface ClipExportPanelProps {
   /** From `ClippingCapabilityGate`; null when not known (Local at 1080p). */
   support?: ClippingSupport | null;
   api?: ClipExportApi;
-  /** Clip to Campaign routes (Story 31.10); injected in tests. */
-  campaignApi?: ClipCampaignApi;
   /** The shared media worker of the workspace. */
   loadWorker: () => Promise<ExportWorker>;
   /** Injected in tests. */
@@ -93,7 +91,6 @@ export function ClipExportPanel({
   onClipChange,
   support = null,
   api = clipExportApi,
-  campaignApi,
   loadWorker,
   upload,
   createObjectUrl = (b) => URL.createObjectURL(b),
@@ -229,23 +226,40 @@ export function ClipExportPanel({
   };
 
   const qualities = localQualities(support);
-  const canExport = !!file && choice.target === "local" && !discarded && !running;
   const failedMessage =
     run.kind === "error" ? run.message : clip.export_state === "failed" ? String(record.error_message ?? "The export did not finish.") : null;
   const orphanExport = clip.export_state === "exporting" && !running;
   const fileName = downloadName(clip.title);
   const downloadHref = download ?? (exported && exportedUrl ? publicDownloadUrl(exportedUrl, fileName) : null);
+  const badge = exportDisplayStatus(clip, running, run.kind === "error");
+  // One line under a disabled Export says why (s41); the banner above offers the file.
+  const exportReason = discarded
+    ? EXPORT_DISCARDED
+    : !file
+      ? EXPORT_NEEDS_FILE
+      : choice.target !== "local"
+        ? targetAvailability("local", support, cloud).available
+          ? "Choose On this computer to export."
+          : "This computer cannot export this clip."
+        : undefined;
 
   return (
     <section aria-labelledby={headingId} className={PANEL + " space-y-4"}>
-      <h3 id={headingId} className="font-display text-lg text-ink text-balance">
-        Export clip
-      </h3>
-
-      {discarded && <p className="text-sm text-ink">This clip was discarded. Restore it to export it.</p>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h3 id={headingId} className="font-display text-lg text-ink text-balance">
+          Export clip
+        </h3>
+        {badge && <StatusBadge domain="export" status={badge.key} />}
+      </div>
 
       <fieldset disabled={discarded || running} className="space-y-2">
         <legend className="text-sm font-medium text-ink">Where to create the video</legend>
+        {discarded && (
+          // Read with each disabled choice; the same line shows under Export.
+          <p id={`${groupName}-discarded`} className="sr-only">
+            {EXPORT_DISCARDED}
+          </p>
+        )}
         {EXPORT_TARGETS.map((t) => {
           const availability = targetAvailability(t.id, support, cloud);
           const id = `${groupName}-${t.id}`;
@@ -259,7 +273,7 @@ export function ClipExportPanel({
                 checked={choice.target === t.id}
                 disabled={!availability.available}
                 onChange={() => choose(t.id, t.id === "local" && !qualities.includes(choice.quality) ? qualities[0] : choice.quality)}
-                aria-describedby={`${id}-desc`}
+                aria-describedby={discarded ? `${id}-desc ${groupName}-discarded` : `${id}-desc`}
                 className="mt-1 size-5 accent-ink"
               />
               <label htmlFor={id} className="text-sm text-ink">
@@ -281,6 +295,7 @@ export function ClipExportPanel({
           id={`${groupName}-quality`}
           value={choice.quality}
           disabled={discarded || running}
+          aria-describedby={discarded ? `${groupName}-discarded` : undefined}
           onChange={(e) => choose(choice.target ?? "local", e.target.value as ClipQuality)}
           className="min-h-11 border-[1.5px] border-ink bg-white px-3 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
         >
@@ -293,31 +308,34 @@ export function ClipExportPanel({
       </div>
 
       {choice.note && <p className="text-sm text-ink/80 text-pretty">{choice.note}</p>}
-      {!file && !discarded && <p className="text-sm text-ink/80">Select the recording file to export this clip.</p>}
 
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         {running ? (
-          <button type="button" className={SECONDARY} onClick={() => abortRef.current?.abort()}>
-            <X className="size-4" aria-hidden="true" />
+          <Button variant="secondary" iconStart={X} onClick={() => abortRef.current?.abort()}>
             Cancel export
-          </button>
+          </Button>
         ) : (
-          <button type="button" className={PRIMARY} disabled={!canExport} onClick={() => void start()}>
-            <Upload className="size-4" aria-hidden="true" />
+          <Button
+            // Exporting is the step's main action until there is an export; then "Next: Post" leads on.
+            variant={exported ? "secondary" : "primary"}
+            iconStart={Upload}
+            disabledReason={exportReason}
+            onClick={() => void start()}
+          >
             {exported ? "Export again" : "Export"}
-          </button>
+          </Button>
         )}
         {downloadHref && !running && (
-          <a
+          <Button
             href={downloadHref}
-            download={fileName}
+            variant="secondary"
+            iconStart={Download}
             target={download ? undefined : "_blank"}
             rel="noreferrer"
-            className={SECONDARY}
+            {...{ download: fileName }}
           >
-            <Download className="size-4" aria-hidden="true" />
             Download
-          </a>
+          </Button>
         )}
       </div>
 
@@ -333,28 +351,27 @@ export function ClipExportPanel({
       {run.kind === "done" && run.slow && choice.quality === "1080p" && qualities.includes("720p") && (
         <div className="space-y-2 text-sm text-ink">
           <p>This export was slower than the clip plays. A 720p export is faster on this computer.</p>
-          <button type="button" className={SECONDARY} onClick={() => void start("720p")}>
+          <Button variant="secondary" disabledReason={exportReason} onClick={() => void start("720p")}>
             Export at 720p
-          </button>
+          </Button>
         </div>
       )}
 
       {orphanExport && (
         <div className="space-y-2 text-sm text-ink">
           <p>An export of this clip did not finish, or is running in another tab.</p>
-          <button type="button" className={SECONDARY} onClick={() => void cancelStale()}>
+          <Button variant="secondary" onClick={() => void cancelStale()}>
             Cancel the unfinished export
-          </button>
+          </Button>
         </div>
       )}
 
       {exported && clip.export_stale && !running && (
         <div role="note" className="space-y-2 border-[1.5px] border-ink p-3 text-sm text-ink">
           <p>This clip changed after it was exported. Export it again to include the changes.</p>
-          <button type="button" className={SECONDARY} disabled={!canExport} onClick={() => void start()}>
-            <RotateCcw className="size-4" aria-hidden="true" />
+          <Button variant="secondary" iconStart={RotateCcw} disabledReason={exportReason} onClick={() => void start()}>
             Re-export
-          </button>
+          </Button>
         </div>
       )}
 
@@ -364,10 +381,9 @@ export function ClipExportPanel({
             <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>{failedMessage}</span>
           </p>
-          <button type="button" className={SECONDARY} disabled={!canExport} onClick={() => void start()}>
-            <RotateCcw className="size-4" aria-hidden="true" />
+          <Button variant="secondary" iconStart={RotateCcw} disabledReason={exportReason} onClick={() => void start()}>
             Retry
-          </button>
+          </Button>
         </div>
       )}
 
@@ -393,15 +409,6 @@ export function ClipExportPanel({
         </div>
       )}
 
-      {exported && !running && (
-        <ClipCampaignAction
-          clientId={clientId}
-          recordingId={recordingId}
-          clip={clip}
-          onClipChange={onClipChange}
-          api={campaignApi}
-        />
-      )}
     </section>
   );
 }

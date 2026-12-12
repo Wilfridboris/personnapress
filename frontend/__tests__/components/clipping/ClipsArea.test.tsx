@@ -67,6 +67,13 @@ vi.mock("@/components/clipping/OpenRecording", () => ({
   },
 }));
 
+// Only forgetting is watched; the rest of the handle store stays real.
+vi.mock("@/lib/clipping/fileHandles", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/clipping/fileHandles")>()),
+  forgetFileHandle: vi.fn(async () => undefined),
+}));
+
+import { forgetFileHandle } from "@/lib/clipping/fileHandles";
 import { ClipsLibrary } from "@/components/clipping/library/ClipsLibrary";
 import { RecordingPage } from "@/components/clipping/library/RecordingPage";
 
@@ -471,6 +478,7 @@ describe("ClipsLibrary", () => {
   });
 
   it("deletes only after confirmation, and Keep it or Escape cancels", async () => {
+    vi.mocked(forgetFileHandle).mockClear();
     const api = fakeApi();
     setSessionFile("r1", new File(["a"], "a.mp4"));
     wrap(<ClipsLibrary {...props} api={api} />);
@@ -479,6 +487,7 @@ describe("ClipsLibrary", () => {
     expect(within(item).getByText(/cannot be undone/)).toBeTruthy();
     fireEvent.click(within(item).getByRole("button", { name: "Keep it" }));
     expect(api.remove).not.toHaveBeenCalled();
+    expect(forgetFileHandle).not.toHaveBeenCalled();
     fireEvent.click(within(item).getByRole("button", { name: /Delete/ }));
     fireEvent.keyDown(within(item).getByRole("button", { name: "Keep it" }), { key: "Escape" });
     expect(within(item).queryByText(/cannot be undone/)).toBeNull();
@@ -488,6 +497,8 @@ describe("ClipsLibrary", () => {
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith("c1", "r1"));
     expect(await screen.findByText("No recordings yet.")).toBeTruthy();
     expect(getSessionFile("r1")).toBeNull();
+    // The remembered file handle goes with the recording.
+    expect(forgetFileHandle).toHaveBeenCalledWith("r1");
     // Focus stays in the list and the deletion is announced.
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Recordings" }));
     expect(screen.getByText("Episode 12 pricing.mp4 deleted.")).toBeTruthy();
@@ -522,19 +533,29 @@ describe("ClipsLibrary", () => {
 });
 
 describe("RecordingPage", () => {
-  const props = { clientId: "c1", recordingId: "r1", detect: async () => full, usageApi, retries: 0 };
+  // Step 2's suggestion status reads a fake (a run already made).
+  const suggestionsApi = {
+    startSuggestions: vi.fn(),
+    suggestionStatus: vi.fn(async () => ({
+      recording_id: "r1", transcript_available: true, suggestions_available: true, job_id: "j", job_status: "complete" as const,
+      windows_done: 1, windows_total: 1, suggested_count: 0, failure_code: null, failure_message: null, runs_used: 1, runs_limit: 10,
+    })),
+    listClips: vi.fn(),
+    getClip: vi.fn(),
+  };
+  const props = { clientId: "c1", recordingId: "r1", detect: async () => full, usageApi, retries: 0, suggestionsApi };
 
   it("asks to prepare the sound first and resumes it through OpenRecording", async () => {
     const api = fakeApi({ get: vi.fn(async () => recording({ status: "audio_uploading" })) });
     wrap(<RecordingPage {...props} api={api} />);
     expect(await screen.findByRole("heading", { level: 2, name: "Prepare the sound" })).toBeTruthy();
-    expect(screen.getByRole("listitem", { current: "step" }).textContent).toMatch(/Prepare the sound/);
+    expect(screen.getByRole("listitem", { current: "step" }).textContent).toMatch(/Step 1: Prepare/);
     await screen.findByText("open recording");
     const f = new File(["v"], "Episode 12 pricing.mp4");
     (api.get as ReturnType<typeof vi.fn>).mockResolvedValue(recording({ status: "audio_ready" }));
     act(() => opened!({ recording: recording({ status: "audio_ready" }) }, f));
     expect(getSessionFile("r1")).toBe(f);
-    expect(await screen.findByRole("heading", { level: 2, name: "Transcribe the recording" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 2, name: "Transcribe and find clips" })).toBeTruthy();
     expect(screen.getByText("transcription status")).toBeTruthy();
   });
 
@@ -548,8 +569,12 @@ describe("RecordingPage", () => {
     act(() => transcribed!());
     expect(await screen.findByTestId("studio")).toBeTruthy();
     expect(screen.getByTestId("studio").textContent).toMatch(/studio file: Episode 12 pricing.mp4/);
+    // The step waits for the clips (no flicker), then shows Pick clips.
+    expect(screen.getByRole("heading", { level: 2, name: "Clips" })).toBeTruthy();
+    const report = workspaceProps[workspaceProps.length - 1].onReviewChange as (s: { clipCount: number; selected: null }) => void;
+    act(() => report({ clipCount: 2, selected: null }));
     await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Find and edit clips" })),
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Pick clips" })),
     );
     const last = workspaceProps[workspaceProps.length - 1];
     expect(last.support).toEqual(full);

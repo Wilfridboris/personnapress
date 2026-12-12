@@ -111,6 +111,20 @@ class ClipTextRequest(BaseModel):
     hook: Optional[str] = Field(default=None, max_length=2000)
 
 
+class ClipRestoreRequest(BaseModel):
+    """Optional body of restore (batch 14): the status a discarded clip returns to.
+
+    ``accepted`` (default) is Restore, which keeps the clip. ``suggested`` is the
+    Undo of a discard made from "To review"; it applies to an untouched
+    suggestion only (``clip_review.is_untouched_suggestion``), any other clip
+    comes back accepted.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    to: Literal["suggested", "accepted"] = "accepted"
+
+
 class ManualClipRequest(BaseModel):
     """A clip made from the transcript (Story 31.5): a word index range or a time range."""
 

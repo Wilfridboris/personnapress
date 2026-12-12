@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Save } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 
@@ -9,17 +10,22 @@ import type { Clip } from "@/lib/clipping/clipsApi";
 export const TITLE_MAX = 80;
 export const HOOK_MAX = 160;
 
+/** The reason shown next to an edit control of a discarded clip. */
+export const DISCARDED_REASON = "Discarded clips cannot be edited.";
+
 interface ClipDetailsFormProps {
   clip: Clip;
   onSave: (text: { title: string; hook: string }) => Promise<Clip>;
   disabled?: boolean;
+  /** Why editing is off; defaults to the discarded-clip reason. */
+  disabledReason?: string;
 }
 
 const FIELD =
   "mt-1 block w-full border-[1.5px] border-ink bg-white px-3 py-2 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:opacity-50";
 
 /** Title and hook of the selected clip (Story 31.5). The server cleans the text and its answer is shown. */
-export function ClipDetailsForm({ clip, onSave, disabled = false }: ClipDetailsFormProps) {
+export function ClipDetailsForm({ clip, onSave, disabled = false, disabledReason }: ClipDetailsFormProps) {
   const titleId = useId();
   const hookId = useId();
   const [title, setTitle] = useState(clip.title);
@@ -39,10 +45,17 @@ export function ClipDetailsForm({ clip, onSave, disabled = false }: ClipDetailsF
     clipIdRef.current = clip.id;
   }, [clip.id]);
   const changed = title !== clip.title || hook !== (clip.hook ?? "");
+  const saveReason = disabled
+    ? (disabledReason ?? DISCARDED_REASON)
+    : !changed
+      ? "Save is off until you change the title or hook."
+      : title.trim() === ""
+        ? "Add a title to save."
+        : undefined;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!changed || saving) return;
+    if (!changed || saving || disabled || title.trim() === "") return;
     const savingFor = clip.id;
     setSaving(true);
     setMessage(null);
@@ -91,15 +104,17 @@ export function ClipDetailsForm({ clip, onSave, disabled = false }: ClipDetailsF
           className={FIELD}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <button
+      <div className="flex flex-wrap items-start gap-3">
+        <Button
           type="submit"
-          disabled={disabled || saving || !changed || title.trim() === ""}
-          className="inline-flex min-h-11 items-center gap-2 border-[1.5px] border-ink bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50"
+          variant="secondary"
+          iconStart={Save}
+          loading={saving}
+          loadingLabel="Saving"
+          disabledReason={saveReason}
         >
-          <Save className="size-4" aria-hidden="true" />
-          {saving ? "Saving" : "Save title and hook"}
-        </button>
+          Save title and hook
+        </Button>
         <p role="status" aria-live="polite" className="font-mono text-sm text-graphite">
           {message ?? ""}
         </p>
