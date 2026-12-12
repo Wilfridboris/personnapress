@@ -27,6 +27,7 @@ from app.db.connection import get_session
 from app.db.repositories.campaign_posts import MediaInPublishedPostError
 from app.db.repositories.models import Campaign
 from app.routers.campaign_media import _EDITABLE_STATUSES, _get_owned_campaign, _status_value
+from app.routers.plan_post_guard import plan_post_decision, refuse_if_plan_post_locked
 from app.schemas.video_assets import (
     VideoAsset,
     VideoAssetListResponse,
@@ -107,6 +108,11 @@ async def start_campaign_video_upload(
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
+    # Batch 13 s40: a week plan post takes a new video only while its plan is
+    # in review or it was left unscheduled. The plan lock is held until
+    # ``sign_video_upload`` commits its pending row, which it does before it
+    # calls Storage, so the decision is taken first and Storage signs after.
+    await refuse_if_plan_post_locked(db, campaign)
     # Read before the pending row is created, so a failure here leaves nothing behind.
     keys = await video_assets.connected_video_formats(db, campaign)
     try:
@@ -147,6 +153,15 @@ async def confirm_campaign_video_upload(
             await video_assets.delete_video_asset(db, campaign, item)
         _require_editable(campaign)
     try:
+        # Batch 13 s40: decide under the plan lock, then probe Storage
+        # without holding it. A locked week plan post drops the unconfirmed
+        # upload like a locked campaign does.
+        await plan_post_decision(db, campaign)
+    except HTTPException:
+        if video_assets.is_pending(item):
+            await video_assets.delete_video_asset(db, campaign, item)
+        raise
+    try:
         item = await video_assets.confirm_video_upload(db, campaign, item)
     except VideoUploadRefused as exc:
         raise _refused(exc)
@@ -170,6 +185,10 @@ async def delete_campaign_video(
     # video needs an editable campaign.
     if not video_assets.is_pending(item):
         _require_editable(campaign)
+        # Batch 13 s40: a scheduled week plan post keeps its video. The
+        # Storage delete runs after ``delete_video_asset`` commits (and
+        # releases the plan lock).
+        await refuse_if_plan_post_locked(db, campaign)
     try:
         # Epic 29 retro FN-3: pending versus ready and the in-flight guard
         # are checked again inside the campaign media lock.

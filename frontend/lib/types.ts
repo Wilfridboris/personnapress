@@ -466,6 +466,52 @@ export interface RoadmapCampaignSummary {
   angle?: string | null;
   /** Approve would schedule this post now (a waiting post of a ready plan). */
   schedulable?: boolean;
+  /** The lane this post is written for (batch 13 s40); null for a post with no known lane (Post only). */
+  platform?: RoadmapPostPlatform | null;
+  /** The active format of the post's leg; "feed" when it has none. */
+  post_format?: string;
+  /** The selected video when the format takes one, else null. */
+  video?: RoadmapPostVideo | null;
+  /** The backend fit of the selected video in its format (ready videos only), else null. */
+  fit?: RoadmapPostVideoFit | null;
+  /** The formats this lane may switch to, "feed" first. */
+  video_formats?: string[];
+}
+
+export type RoadmapPostPlatform = "linkedin" | "x" | "facebook_page" | "instagram" | "blog";
+
+export interface RoadmapPostVideo {
+  id: string;
+  url: string;
+  thumbnail_url?: string | null;
+  /** "pending" while the upload is checked, "ready" once verified. */
+  status: string;
+  duration_seconds?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface RoadmapPostVideoFit {
+  fits: boolean;
+  /** The backend's plain reasons when the video does not fit; empty when it fits. */
+  messages: string[];
+  /** Why the format cannot take videos yet, else null. */
+  blocker: string | null;
+}
+
+export interface RoadmapUnscheduledPost {
+  campaign_id: string;
+  /** The backend's plain sentence, e.g. "Reels need a vertical video (9:16)." */
+  reason: string;
+}
+
+export interface RoadmapApproveResponse {
+  scheduled_count: number;
+  excluded_count: number;
+  /** Posts approved without a job: no connected account or blog, or no slot left in the week. */
+  unscheduled_count: number;
+  /** Posts left out for their video (missing, not ready or unfit); they stay in Needs review. Never overlaps unscheduled_count. */
+  unscheduled: RoadmapUnscheduledPost[];
 }
 
 export interface RoadmapStatusResponse {

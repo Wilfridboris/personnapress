@@ -2204,14 +2204,17 @@ async def _call(action, campaign, client, user_id, db):
         )
 
 
-@pytest.mark.parametrize("action,start", [("reject", "pending_approval"), ("restore", "rejected")])
 @pytest.mark.parametrize(
-    "plan_status,message",
+    "action,start,plan_status,message",
     [
-        ("approved", "This week plan is already scheduled."),
-        ("pending", "This week plan is not ready yet."),
-        ("generating", "This week plan is not ready yet."),
-        ("failed", "This week plan is not ready yet."),
+        # Batch 13: one PLAN_NOT_EDITABLE body for every week plan refusal.
+        ("reject", "pending_approval", "approved", "This post is already scheduled with its week plan."),
+        ("restore", "rejected", "approved", "This post was removed from its week plan."),
+        ("reject", "pending_approval", "pending", "This week plan is not ready yet."),
+        ("reject", "pending_approval", "generating", "This week plan is not ready yet."),
+        ("reject", "pending_approval", "failed", "This week plan did not finish."),
+        ("restore", "rejected", "pending", "This week plan is not ready yet."),
+        ("restore", "rejected", "failed", "This week plan did not finish."),
     ],
 )
 async def test_plan_post_refused_with_409_when_plan_not_ready(action, start, plan_status, message):

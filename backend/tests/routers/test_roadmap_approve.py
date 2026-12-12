@@ -6,6 +6,7 @@ to blog destinations only, X never to Threads), no slot in the past, and the
 review preview equal to the scheduled times.
 """
 import uuid
+from contextlib import ExitStack
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -100,11 +101,18 @@ def _client(zone=None):
 
 async def _approve(
     roadmap, campaigns, *, connected=(), now=None, excluded=(), claim_rowcount=1, live=(), zone=None,
+    video_states=None, video_reasons=None, video_results=None,
 ):
-    """Run approve_roadmap; return (response, jobs, scheduler mock)."""
+    """Run approve_roadmap; return (response, jobs, scheduler mock, db).
+
+    By default the post legs and videos (batch 13) are mocked away:
+    ``video_states`` and ``video_reasons`` stand in for the loader and the
+    reasons. ``video_results`` (the loader's query results, legs then media
+    items) runs the real loader and reasons on mocked queries instead.
+    """
     from app.routers.roadmaps import RoadmapApproveRequest, approve_roadmap
 
-    db = _db(_scalar(roadmap), _claim(claim_rowcount), _rows(campaigns))
+    db = _db(_scalar(roadmap), _claim(claim_rowcount), _rows(campaigns), *(video_results or ()))
     jobs: list = []
 
     async def _create_job(db, **kwargs):
@@ -114,6 +122,7 @@ async def _approve(
 
     mock_scheduler = MagicMock()
     with (
+        ExitStack() as stack,
         # Batch 12: the blocked-plan gate runs first; callers from other modules use this helper too.
         patch("app.routers.roadmaps.check_trial_not_expired", AsyncMock()),
         patch("app.routers.roadmaps.utcnow", return_value=now or datetime(2026, 12, 1, 12, 0)),
@@ -123,6 +132,14 @@ async def _approve(
         patch("app.db.repositories.jobs.create_job", side_effect=_create_job),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
+        if video_results is None:
+            # Batch 13: the post legs and videos are read in their own queries.
+            stack.enter_context(
+                patch("app.routers.roadmaps.load_post_video_states", AsyncMock(return_value=dict(video_states or {})))
+            )
+            stack.enter_context(
+                patch("app.routers.roadmaps.approval_video_reasons", return_value=dict(video_reasons or {}))
+            )
         response = await approve_roadmap(
             roadmap_id=roadmap.id,
             body=RoadmapApproveRequest(excluded_campaign_ids=list(excluded)),
@@ -304,7 +321,7 @@ async def test_approve_after_the_week_moves_the_plan_to_the_coming_monday():
 _ALL = ("wordpress", "linkedin", "x", "instagram", "facebook_page")
 
 
-async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None):
+async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None, video_states=None):
     from app.routers.roadmaps import get_roadmap_status
 
     db = _db(_scalar(roadmap), _rows(campaigns))
@@ -313,6 +330,7 @@ async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None):
         patch("app.routers.roadmaps.get_client", AsyncMock(return_value=_client(zone))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=_connections(*connected))),
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set(live))),
+        patch("app.routers.roadmaps.load_post_video_states", AsyncMock(return_value=dict(video_states or {}))),
     ):
         response = await get_roadmap_status(
             roadmap_id=roadmap.id,

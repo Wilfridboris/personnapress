@@ -747,6 +747,8 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
         patch("app.routers.roadmaps.get_client", AsyncMock(return_value=MagicMock(roadmap_config=None))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=[MagicMock(platform="linkedin")])),
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set())),
+        # Batch 13: the post legs and videos are read in their own query (a feed post here).
+        patch("app.routers.roadmaps.load_post_video_states", AsyncMock(return_value={})),
         patch("app.db.repositories.jobs.create_job", AsyncMock(return_value=job)),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):

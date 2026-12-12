@@ -90,10 +90,13 @@ import { resetStickyFootersForTest } from "@/hooks/useStickyFooter";
 import { APIError } from "@/lib/api";
 import { markClientNavigation, resetNavigationFocus } from "@/lib/navigation-focus";
 import {
+  approveResult,
+  notScheduledTitle,
   scheduleSummary,
   scheduledSummary,
   unscheduledMessage,
 } from "@/components/roadmap/StickyApproveFooter";
+import { planCountLine } from "@/components/roadmap/RoadmapReviewClient";
 
 function campaign(id: string, overrides: Partial<RoadmapCampaignSummary> = {}): RoadmapCampaignSummary {
   return {
@@ -248,6 +251,81 @@ describe("RoadmapReviewClient", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("lists each post approve left unscheduled with its platform, day and reason, and stays", async () => {
+    const ig = waiting("ig", {
+      platform_hint: "instagram",
+      linkedin_post: null,
+      instagram_caption: "Hi",
+      // Wednesday.
+      scheduled_for: "2026-12-09T09:00:00",
+    });
+    getRoadmap.mockResolvedValueOnce(roadmap("ready", [waiting("c1"), ig])).mockResolvedValue(roadmap("approved"));
+    renderReview();
+    const button = await screen.findByRole("button", { name: "Schedule 2 posts" });
+    approve.mockResolvedValueOnce({
+      scheduled_count: 1,
+      excluded_count: 0,
+      unscheduled_count: 0,
+      unscheduled: [{ campaign_id: "ig", reason: "Reels need a vertical video (9:16)." }],
+    });
+    fireEvent.click(button);
+    const title = await screen.findByText("1 post was not scheduled.");
+    const alert = title.closest("[role='status']") as HTMLElement;
+    expect(alert).not.toBeNull();
+    expect(alert).toHaveTextContent("Instagram, Wed: Reels need a vertical video (9:16).");
+    expect(screen.getByRole("link", { name: "Open Instagram, Wed post" })).toHaveAttribute("href", "/campaigns/ig");
+    expect(screen.getByText("1 post scheduled.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open calendar" })).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("shows the plan status badge in the header", async () => {
+    getRoadmap.mockResolvedValue(roadmap("ready"));
+    renderReview();
+    await screen.findByRole("button", { name: "Schedule 2 posts" });
+    expect(screen.getByText("Needs review")).toBeInTheDocument();
+    expect(screen.queryByText(/posts scheduled,/)).not.toBeInTheDocument();
+  });
+
+  it("shows Approved and the count line next to an approved plan", async () => {
+    getRoadmap.mockResolvedValue(
+      roadmap("approved", [
+        campaign("c1"),
+        campaign("c2"),
+        campaign("p1", { status: "published", scheduled_for: "2026-12-07T09:00:00" }),
+      ])
+    );
+    renderReview();
+    await waitFor(() => expect(screen.getAllByTestId("post")).toHaveLength(3));
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+    expect(screen.getByText("2 posts scheduled, 1 published")).toBeInTheDocument();
+  });
+
+  it("lets the loaded review page fill the content area with no width of its own", async () => {
+    getRoadmap.mockResolvedValue(roadmap("ready"));
+    renderReview();
+    await screen.findByRole("button", { name: "Schedule 2 posts" });
+    const page = screen.getByTestId("grid").parentElement!;
+    expect(page.className).toContain("min-w-0");
+    // No max width (the app shell already sets it) and no fixed width.
+    expect(page.className).not.toMatch(/(^|\s)(max-w-|min-w-\[|w-\[|w-[1-9])/);
+  });
+
+  it("leaves posts whose video is not ready out of Schedule N posts and says so", async () => {
+    const reel = waiting("r1", {
+      platform_hint: "instagram",
+      linkedin_post: null,
+      post_format: "reel",
+      video: null,
+      fit: null,
+    });
+    getRoadmap.mockResolvedValue(roadmap("ready", [waiting("c1"), waiting("c2"), reel]));
+    renderReview();
+    expect(await screen.findByRole("button", { name: "Schedule 2 posts" })).toBeInTheDocument();
+    expect(screen.getByText("1 post is not ready and will not be scheduled.")).toBeInTheDocument();
+    expect(screen.getByText(/^2 posts: 2 LinkedIn, Tue, 9:00 AM/)).toBeInTheDocument();
+  });
+
   it("redirects to the calendar when every post was scheduled, excluding nothing", async () => {
     getRoadmap.mockResolvedValue(roadmap("ready"));
     const { queryClient } = renderReview();
@@ -316,7 +394,7 @@ describe("RoadmapReviewClient", () => {
     expect(await screen.findByRole("button", { name: "Schedule 2 posts" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Review your week" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to Plan My Week" })).toHaveAttribute("href", "/roadmap");
-    expect(screen.getByText("2 posts: 2 LinkedIn. Tue 8 Dec, first at 9:00 AM.")).toBeInTheDocument();
+    expect(screen.getByText("2 posts: 2 LinkedIn, Tue, 9:00 AM")).toBeInTheDocument();
   });
 
   it("shows the empty plan copy", async () => {
@@ -348,7 +426,7 @@ describe("RoadmapReviewClient", () => {
     // A keyboard press of a button is a click with detail 0.
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }), { detail: 0 });
     await waitFor(() => expect(reject).toHaveBeenCalledWith("c1"));
-    expect(await screen.findByText("Post removed")).toBeInTheDocument();
+    expect(await screen.findByText("Removed from this week plan.")).toBeInTheDocument();
     // The preview and the summary come from the refetch.
     await waitFor(() => expect(screen.getByRole("button", { name: "Schedule 1 post" })).toBeInTheDocument());
     const undo = screen.getByRole("button", { name: "Undo" });
@@ -358,7 +436,7 @@ describe("RoadmapReviewClient", () => {
     await waitFor(() => expect(restore).toHaveBeenCalledWith("c1"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Schedule 2 posts" })).toBeInTheDocument());
     await waitFor(() => expect(card("c1")).toHaveFocus());
-    expect(screen.queryByText("Post removed")).not.toBeInTheDocument();
+    expect(screen.queryByText("Removed from this week plan.")).not.toBeInTheDocument();
   });
 
   it("leaves focus on the removed card after a mouse remove", async () => {
@@ -368,7 +446,7 @@ describe("RoadmapReviewClient", () => {
     reject.mockResolvedValue({ id: "c1", status: "rejected", rejection_reason: null });
     renderReview();
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }), { detail: 1 });
-    expect(await screen.findByText("Post removed")).toBeInTheDocument();
+    expect(await screen.findByText("Removed from this week plan.")).toBeInTheDocument();
     await waitFor(() => expect(card("c1")).toHaveFocus());
     expect(screen.getByRole("button", { name: "Undo" })).not.toHaveFocus();
   });
@@ -394,16 +472,16 @@ describe("RoadmapReviewClient", () => {
     renderReview();
     // A mouse click: focus stays off the toast, so its timer runs.
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }), { detail: 1 });
-    expect(await screen.findByText("Post removed")).toBeInTheDocument();
+    expect(await screen.findByText("Removed from this week plan.")).toBeInTheDocument();
     // An Undo toast stays 10 s.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(9000);
     });
-    expect(screen.getByText("Post removed")).toBeInTheDocument();
+    expect(screen.getByText("Removed from this week plan.")).toBeInTheDocument();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
-    expect(screen.queryByText("Post removed")).not.toBeInTheDocument();
+    expect(screen.queryByText("Removed from this week plan.")).not.toBeInTheDocument();
     expect(restore).not.toHaveBeenCalled();
     expect(card("c1")).toHaveAttribute("data-status", "rejected");
   });
@@ -417,9 +495,9 @@ describe("RoadmapReviewClient", () => {
     restore.mockResolvedValue({ id: "c1", status: "pending_approval" });
     renderReview();
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }));
-    expect(await screen.findByText("Post removed")).toBeInTheDocument();
+    expect(await screen.findByText("Removed from this week plan.")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Restore c1" }));
-    expect(screen.queryByText("Post removed")).not.toBeInTheDocument();
+    expect(screen.queryByText("Removed from this week plan.")).not.toBeInTheDocument();
     await waitFor(() => expect(restore).toHaveBeenCalledWith("c1"));
   });
 
@@ -436,13 +514,13 @@ describe("RoadmapReviewClient", () => {
       </QueryClientProvider>
     );
     fireEvent.click(await screen.findByRole("button", { name: "Remove c1" }));
-    expect(await screen.findByText("Post removed")).toBeInTheDocument();
+    expect(await screen.findByText("Removed from this week plan.")).toBeInTheDocument();
     rerender(
       <QueryClientProvider client={queryClient}>
         <ToastContainer />
       </QueryClientProvider>
     );
-    expect(screen.queryByText("Post removed")).not.toBeInTheDocument();
+    expect(screen.queryByText("Removed from this week plan.")).not.toBeInTheDocument();
   });
 
   it("moves focus to the post's Restore when Undo fails", async () => {
@@ -494,7 +572,7 @@ describe("RoadmapReviewClient", () => {
     renderReview();
     expect(await screen.findByRole("button", { name: "Restore c1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Schedule 1 post" })).toBeInTheDocument();
-    expect(screen.getByText("1 post: 1 LinkedIn. Tue 8 Dec at 9:00 AM.")).toBeInTheDocument();
+    expect(screen.getByText("1 post: 1 LinkedIn, Tue, 9:00 AM")).toBeInTheDocument();
   });
 
   it("shows progress lines from this plan's client settings while writing", async () => {
@@ -520,6 +598,27 @@ describe("RoadmapReviewClient", () => {
     expect(screen.queryByText(/X post/)).not.toBeInTheDocument();
     expect(screen.queryByText(/image/i)).not.toBeInTheDocument();
     expect(screen.getByRole("status", { name: "" }).getAttribute("aria-atomic")).toBe("false");
+  });
+
+  it("names only Instagram and LinkedIn when the plan writes only for them", async () => {
+    getClient.mockResolvedValue({
+      id: "plan-client",
+      roadmap_config: {
+        linkedin_count: 2,
+        twitter_count: 0,
+        facebook_count: 0,
+        instagram_count: 3,
+        blog_enabled: false,
+        images_enabled: true,
+      },
+    });
+    getRoadmap.mockResolvedValue({ ...roadmap("generating", []), skip_blog: true, generate_images: true });
+    renderReview();
+    expect(await screen.findByText("Writing 2 LinkedIn posts")).toBeInTheDocument();
+    expect(screen.getByText("Writing 3 Instagram posts")).toBeInTheDocument();
+    expect(screen.getByText("Making images")).toBeInTheDocument();
+    expect(screen.queryByText(/X post|Facebook|blog article/)).not.toBeInTheDocument();
+    expect(screen.getByText("Writing")).toBeInTheDocument();
   });
 
   it("offers Retry when the plan cannot be loaded while writing", async () => {
@@ -623,15 +722,70 @@ describe("schedule summary", () => {
 
   it("summarises 5 LinkedIn and 7 X posts", () => {
     expect(scheduleSummary(twelve)).toEqual({
-      text: "12 posts: 5 LinkedIn, 7 X. Mon 7 Dec to Fri 11 Dec, first at 10:00 AM.",
+      text: "12 posts: 5 LinkedIn, 7 X, Mon to Fri, 10:00 AM to 3:00 PM",
       count: 12,
+      notReady: null,
     });
+  });
+
+  it("gives one time when every post shares it", () => {
+    const nine = [
+      ...["07", "08", "09", "10", "11"].map((d, i) => li(`l${i}`, `2026-12-${d}T09:00:00`)),
+      ...["07", "08", "09", "10", "11", "07", "08"].map((d, i) => x(`x${i}`, `2026-12-${d}T09:00:00`)),
+    ];
+    expect(scheduleSummary(nine).text).toBe("12 posts: 5 LinkedIn, 7 X, Mon to Fri, 9:00 AM");
+  });
+
+  it("gives the time range for mixed times", () => {
+    expect(
+      scheduleSummary([li("a", "2026-12-08T09:00:00"), li("b", "2026-12-08T17:00:00")]).text
+    ).toBe("2 posts: 2 LinkedIn, Tue, 9:00 AM to 5:00 PM");
+  });
+
+  it("names a single day, and first to last for days that are not contiguous", () => {
+    expect(scheduleSummary([li("a", "2026-12-09T09:00:00")]).text).toBe("1 post: 1 LinkedIn, Wed, 9:00 AM");
+    expect(
+      scheduleSummary([li("a", "2026-12-07T09:00:00"), x("b", "2026-12-09T09:00:00"), li("c", "2026-12-11T09:00:00")])
+        .text
+    ).toBe("3 posts: 2 LinkedIn, 1 X, Mon to Fri, 9:00 AM");
+  });
+
+  it("shows dates when the days span more than 6 days or share a weekday", () => {
+    expect(scheduleSummary([li("a", "2026-12-14T09:00:00"), li("b", "2026-12-21T09:00:00")]).text).toBe(
+      "2 posts: 2 LinkedIn, Mon 14 Dec to Mon 21 Dec, 9:00 AM"
+    );
+    expect(scheduleSummary([li("a", "2026-12-07T09:00:00"), li("b", "2026-12-15T09:00:00")]).text).toBe(
+      "2 posts: 2 LinkedIn, Mon 7 Dec to Tue 15 Dec, 9:00 AM"
+    );
+  });
+
+  it("counts a timed post whose video is not ready apart", () => {
+    const reel = li("r", "2026-12-08T09:00:00");
+    const summary = scheduleSummary([
+      li("a", "2026-12-07T09:00:00"),
+      { ...reel, platform_hint: "instagram", post_format: "reel", video: null },
+      { ...reel, id: "r2", platform_hint: "instagram", post_format: "reel", video: null },
+    ]);
+    expect(summary).toEqual({
+      text: "1 post: 1 LinkedIn, Mon, 9:00 AM",
+      count: 1,
+      notReady: "2 posts are not ready and will not be scheduled.",
+    });
+  });
+
+  it("orders platforms by lane: blog, LinkedIn, X, Facebook, Instagram", () => {
+    const ig = waiting("ig", { platform_hint: "instagram", linkedin_post: null, scheduled_for: "2026-12-07T09:00:00" });
+    const fb = waiting("fb", { platform_hint: "facebook_page", linkedin_post: null, scheduled_for: "2026-12-07T09:00:00" });
+    const blog = waiting("bl", { platform_hint: "blog_full", linkedin_post: null, scheduled_for: "2026-12-07T09:00:00" });
+    expect(scheduleSummary([ig, fb, x("x", "2026-12-07T09:00:00"), li("l", "2026-12-07T09:00:00"), blog]).text).toBe(
+      "5 posts: 1 blog article, 1 LinkedIn, 1 X, 1 Facebook, 1 Instagram, Mon, 9:00 AM"
+    );
   });
 
   it("adds the posts with no time", () => {
     const summary = scheduleSummary([...twelve, li("n1", null), x("n2", null)]);
     expect(summary.text).toBe(
-      "12 posts: 5 LinkedIn, 7 X. Mon 7 Dec to Fri 11 Dec, first at 10:00 AM. 2 not scheduled."
+      "12 posts: 5 LinkedIn, 7 X, Mon to Fri, 10:00 AM to 3:00 PM. 2 not scheduled."
     );
     expect(summary.count).toBe(12);
   });
@@ -645,13 +799,14 @@ describe("schedule summary", () => {
       campaign("p", { status: "published" }),
       campaign("f", { status: "failed" }),
     ]);
-    expect(summary).toEqual({ text: "1 post: 1 LinkedIn. Mon 7 Dec at 10:00 AM.", count: 1 });
+    expect(summary).toEqual({ text: "1 post: 1 LinkedIn, Mon, 10:00 AM", count: 1, notReady: null });
   });
 
   it("asks for a connection when no schedulable post has a time", () => {
     expect(scheduleSummary([li("a", null)])).toEqual({
       text: "Connect an account or blog to schedule these posts.",
       count: 0,
+      notReady: null,
     });
   });
 
@@ -682,5 +837,67 @@ describe("unscheduledMessage", () => {
     expect(unscheduledMessage(1, 1)).toBe(
       "1 post scheduled. 1 post was not scheduled because its account or blog is not connected."
     );
+  });
+});
+
+describe("approveResult", () => {
+  const ig = waiting("ig", { platform_hint: "instagram", linkedin_post: null, scheduled_for: "2026-12-09T09:00:00" });
+
+  it("is null when nothing was left out", () => {
+    expect(approveResult({ scheduled_count: 2, unscheduled_count: 0 }, [ig])).toBeNull();
+    expect(approveResult({ scheduled_count: 2, unscheduled_count: 0, unscheduled: [] }, [ig])).toBeNull();
+  });
+
+  it("lists posts with a reason and adds the posts with no connection", () => {
+    expect(
+      approveResult(
+        {
+          scheduled_count: 4,
+          unscheduled_count: 2,
+          unscheduled: [{ campaign_id: "ig", reason: "Reels need a vertical video (9:16)." }],
+        },
+        [ig]
+      )
+    ).toEqual({
+      scheduled: 4,
+      items: [{ id: "ig", where: "Instagram, Wed", text: "Instagram, Wed: Reels need a vertical video (9:16)." }],
+      unconnected: 2,
+    });
+  });
+
+  it("reads a list without a count and a post with no time", () => {
+    const noTime = waiting("n", { scheduled_for: null });
+    expect(
+      approveResult(
+        { scheduled_count: 0, unscheduled_count: 0, unscheduled: [{ campaign_id: "n", reason: "Add a video." }] },
+        [noTime]
+      )
+    ).toEqual({ scheduled: 0, items: [{ id: "n", where: "LinkedIn", text: "LinkedIn: Add a video." }], unconnected: 0 });
+  });
+
+  it("titles the alert in the singular and plural", () => {
+    expect(notScheduledTitle(1)).toBe("1 post was not scheduled.");
+    expect(notScheduledTitle(3)).toBe("3 posts were not scheduled.");
+  });
+});
+
+describe("planCountLine", () => {
+  it("counts scheduled and published posts", () => {
+    expect(planCountLine([campaign("a"), campaign("b"), campaign("p", { status: "published" })])).toBe(
+      "2 posts scheduled, 1 published"
+    );
+    expect(planCountLine([campaign("a")])).toBe("1 post scheduled");
+    expect(planCountLine([campaign("p", { status: "published" })])).toBe("1 post published");
+    expect(planCountLine([campaign("d", { status: "rejected" })])).toBeNull();
+    expect(
+      planCountLine([
+        campaign("a"),
+        campaign("p", { status: "published" }),
+        campaign("w1", { status: "pending_approval" }),
+        campaign("w2", { status: "pending_approval" }),
+        campaign("f", { status: "failed" }),
+      ])
+    ).toBe("1 post scheduled, 1 published, 2 need review, 1 failed");
+    expect(planCountLine([campaign("w", { status: "pending_approval" })])).toBe("1 post needs review");
   });
 });

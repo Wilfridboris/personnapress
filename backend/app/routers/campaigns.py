@@ -60,6 +60,11 @@ from app.db.repositories.dashboard import WRITING_JOB_STATUSES
 from app.services.video_constraints import video_limits_payload
 from app.services.video_publish import leg_publish_in_flight, publish_activity
 from app.routers.leg_guard import platform_legs, refuse_if_leg_in_flight
+from app.routers.plan_post_guard import (
+    plan_not_editable,
+    refuse_if_format_outside_plan,
+    refuse_if_plan_post_locked,
+)
 from app.services.document_pdf import content_fingerprint
 from app.services.document_render import (
     RENDER_FAILED,
@@ -843,14 +848,10 @@ _INVALID_RESTORE = {"error": {"code": "INVALID_STATUS_TRANSITION", "message": "O
 _INVALID_RESTORE_NOT_PLAN = {"error": {"code": "INVALID_STATUS_TRANSITION", "message": "Only a post of a plan can be restored.", "detail": {}}}
 
 
-def _plan_not_editable(roadmap_status: str) -> dict:
-    """409 detail for a plan post that can no longer be removed or restored."""
-    message = (
-        "This week plan is already scheduled."
-        if roadmap_status == RoadmapStatus.approved.value
-        else "This week plan is not ready yet."
-    )
-    return {"error": {"code": "PLAN_NOT_EDITABLE", "message": message, "detail": {"plan_status": roadmap_status}}}
+def _plan_not_editable(roadmap_status: str, campaign_status: Optional[str] = None) -> dict:
+    """409 detail for a plan post that can no longer be removed or restored
+    (the one ``PLAN_NOT_EDITABLE`` body, batch 13)."""
+    return plan_not_editable(roadmap_status, campaign_status)
 
 
 @router.post("/{campaign_id}/approve", response_model=ApproveResponse)
@@ -970,7 +971,10 @@ async def _refuse_if_plan_not_editable(db: AsyncSession, campaign: Campaign) -> 
         return
     status = roadmap.status.value if hasattr(roadmap.status, "value") else str(roadmap.status)
     if status != RoadmapStatus.ready.value:
-        raise HTTPException(status_code=409, detail=_plan_not_editable(status))
+        # A plan still writing (or that failed) explains itself; once it is
+        # scheduled, the post's own state does (removed, or scheduled).
+        post_status = _status_text(campaign) if status == RoadmapStatus.approved.value else None
+        raise HTTPException(status_code=409, detail=_plan_not_editable(status, post_status))
 
 
 @router.post("/{campaign_id}/restore", response_model=RestoreResponse)
@@ -1603,6 +1607,12 @@ async def set_campaign_post_format(
                 }
             },
         )
+
+    # Batch 13 s40: a week plan post offers Post plus its lane's Reel or
+    # Video, and changes only while its plan is in review or it was left
+    # unscheduled.
+    refuse_if_format_outside_plan(campaign, platform, body.post_format)
+    await refuse_if_plan_post_locked(db, campaign)
 
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
     platform_posts = [p for p in posts if p.platform == platform]

@@ -50,7 +50,13 @@ vi.mock("@/components/roadmap/PostCard", async (importOriginal) => {
   };
 });
 
-import { WeekGrid } from "@/components/roadmap/WeekGrid";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { WeekGrid, editorTitle } from "@/components/roadmap/WeekGrid";
+
+const weekGridSource = readFileSync(resolve(__dirname, "../../../components/roadmap/WeekGrid.tsx"), "utf8");
+// A fixed pixel or rem width (w-[208px], min-w-[30rem]) can outgrow the column.
+const FIXED_WIDTH = /(^|\s|:)(min-)?w-\[\d+(\.\d+)?(px|rem)\]/;
 
 const originalMatchMedia = window.matchMedia;
 
@@ -112,11 +118,6 @@ function row(label: string): HTMLElement {
   return screen.getByRole("region", { name: label });
 }
 
-function setViewport(width: number) {
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-  window.dispatchEvent(new Event("resize"));
-}
-
 describe("WeekGrid", () => {
   beforeEach(() => {
     document.body.style.overflow = "";
@@ -162,13 +163,13 @@ describe("WeekGrid", () => {
       }
     });
 
-    it("lists removed posts under Removed (N) with Restore", () => {
+    it("lists removed posts under Not included (N) with Restore", () => {
       const onRestore = vi.fn();
       renderGrid([makeCampaign(), makeCampaign({ id: "c2", status: "rejected" })], {
         onRemove: vi.fn(),
         onRestore,
       });
-      const group = row("Removed (1)");
+      const group = row("Not included (1)");
       expect(within(group).getByTestId("card-c2")).toBeInTheDocument();
       expect(within(group).queryByRole("button", { name: "Remove c2" })).not.toBeInTheDocument();
       fireEvent.click(within(group).getByRole("button", { name: "Restore c2" }));
@@ -197,8 +198,7 @@ describe("WeekGrid", () => {
       expect(screen.queryByRole("button", { name: /Restore/ })).not.toBeInTheDocument();
     });
 
-    it.each([375, 1280])("at %ipx lays out wrapping rows with no fixed width or scroller", (width) => {
-      setViewport(width);
+    it("lays the posts of a day out in a responsive grid of cards that fill their column", () => {
       const { container } = renderGrid([
         makeCampaign(),
         makeCampaign({ id: "c2" }),
@@ -206,66 +206,140 @@ describe("WeekGrid", () => {
         makeCampaign({ id: "c4" }),
         makeCampaign({ id: "c5" }),
       ]);
-      expect(container.querySelector('[style*="min-width"]')).toBeNull();
-      expect(container.querySelector(".overflow-x-auto")).toBeNull();
-      // Cards wrap inside each row; below 640px the label stacks above them.
       const wed = row("Wed 8 Jul");
-      expect(wed.className).toContain("max-sm:flex-col");
-      expect(wed.querySelector("ul")?.className).toContain("flex-wrap");
-      expect(wed.querySelectorAll("li")).toHaveLength(5);
+      const grid = within(wed).getByTestId("day-grid");
+      expect(grid.className).toContain("grid-cols-1");
+      expect(grid.className).toContain("sm:grid-cols-2");
+      expect(grid.className).toContain("xl:grid-cols-3");
+      expect(grid.querySelectorAll("li")).toHaveLength(5);
+      // The day label sits above the posts below lg, beside them from lg.
+      expect(wed.className).toContain("flex-col");
+      expect(wed.className).toContain("lg:flex-row");
+      expect(screen.queryByTestId("day-list")).not.toBeInTheDocument();
+      // Nothing can push the page wider than the content area.
+      expect(container.querySelector('[style*="width"]')).toBeNull();
+      expect(container.querySelector(".overflow-x-auto")).toBeNull();
+      for (const el of container.querySelectorAll<HTMLElement>("[class]")) {
+        expect(el.className).not.toMatch(FIXED_WIDTH);
+      }
+    });
+
+    it("sets no fixed width wider than its container anywhere in its source", () => {
+      expect(weekGridSource).not.toMatch(FIXED_WIDTH);
+      expect(weekGridSource).not.toContain("w-[208px]");
     });
   });
 
-  describe("desktop (>= md)", () => {
+  describe("narrow screens (< sm)", () => {
+    beforeEach(() => mockViewport(true));
+
+    it("renders a plain list per day", () => {
+      renderGrid([makeCampaign(), makeCampaign({ id: "c2" })]);
+      const list = within(row("Wed 8 Jul")).getByTestId("day-list");
+      expect(list.tagName).toBe("UL");
+      expect(list.className).toContain("flex-col");
+      expect(list.className).not.toContain("grid");
+      expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+      expect(screen.queryByTestId("day-grid")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("editor sheet", () => {
     beforeEach(() => mockViewport(false));
 
-    it("opens the editor drawer as a labelled dialog without locking scroll; Esc closes it", async () => {
+    it("opens the kit Dialog sheet titled by the platform; Esc closes it and focus returns", async () => {
       renderGrid();
       const trigger = screen.getByRole("button", { name: "Edit c1" });
       trigger.focus();
       fireEvent.click(trigger);
 
-      const dialog = screen.getByRole("dialog", { name: /Editing X post/i });
+      const dialog = screen.getByRole("dialog", { name: "Edit X post" });
       expect(dialog).toHaveAttribute("aria-modal", "true");
-      expect(dialog.className).toContain("w-[480px]");
-      expect(document.body.style.overflow).toBe("");
-      expect(screen.getByRole("button", { name: "Close editor" })).toHaveFocus();
+      expect(within(dialog).getByRole("heading", { level: 2, name: "Edit X post" })).toBeInTheDocument();
+      const panel = dialog.querySelector<HTMLElement>("[data-dialog-panel]")!;
+      // Sheet variant: full height on the right, full screen below md.
+      expect(panel.className).toContain("h-full");
+      expect(panel.className).toContain("max-md:inset-0");
+      expect(document.body.style.overflow).toBe("hidden");
+      expect(within(dialog).getByRole("button", { name: "Close dialog" })).toHaveFocus();
 
       fireEvent.keyDown(document, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(document.body.style.overflow).toBe("");
       expect(trigger).toHaveFocus();
+    });
+
+    it("titles a published post without Edit and shows Close", () => {
+      renderGrid([makeCampaign({ status: "published" })]);
+      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
+      const dialog = screen.getByRole("dialog", { name: "X post" });
+      const bar = dialog.querySelector<HTMLElement>("[data-post-edit-actions]")!;
+      expect(within(bar).getByRole("button", { name: "Close" })).toBeInTheDocument();
+    });
+
+    it("closes from the close button and returns focus to the card", async () => {
+      renderGrid();
+      const trigger = screen.getByRole("button", { name: "Edit c1" });
+      trigger.focus();
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(trigger).toHaveFocus();
+    });
+
+    it("keeps Tab inside the editor", () => {
+      renderGrid();
+      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
+      const dialog = screen.getByRole("dialog");
+      const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+      cancel.focus();
+      fireEvent.keyDown(document, { key: "Tab" });
+      expect(within(dialog).getByRole("button", { name: "Close dialog" })).toHaveFocus();
+    });
+
+    it("ignores an Escape typed during IME composition", () => {
+      renderGrid();
+      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
+      fireEvent.keyDown(document, { key: "Escape", isComposing: true });
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("reads the open post from the live plan and closes when it leaves", () => {
+      const { rerender } = renderGrid();
+      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
+      expect(screen.getByRole("dialog", { name: "Edit X post" })).toBeInTheDocument();
+      const props = { weekStartDate: "2026-07-06", onUpdateCampaign: vi.fn() };
+      rerender(<WeekGrid campaigns={[makeCampaign({ status: "published" })]} {...props} />);
+      expect(screen.getByRole("dialog", { name: "X post" })).toBeInTheDocument();
+      rerender(<WeekGrid campaigns={[]} {...props} />);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      rerender(<WeekGrid campaigns={[makeCampaign()]} {...props} />);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("ignores Escape, the backdrop and the close button while a save is in flight", async () => {
+      const { campaignsApi } = await import("@/lib/api");
+      vi.mocked(campaignsApi.patch).mockReturnValue(new Promise(() => {}));
+      renderGrid();
+      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
+      fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));
+      await waitFor(() => expect(screen.getByRole("button", { name: /Saving/i })).toBeInTheDocument());
+      fireEvent.keyDown(document, { key: "Escape" });
+      fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
   });
 
   describe("mobile (< md)", () => {
     beforeEach(() => mockViewport(true));
 
-    it("ignores Escape while a save is in flight", async () => {
-      const { campaignsApi } = await import("@/lib/api");
-      vi.mocked(campaignsApi.patch).mockReturnValue(new Promise(() => {}));
+    it("keeps the Save and Cancel bar sticky with 44px targets", () => {
       renderGrid();
       fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
-      fireEvent.click(screen.getByRole("button", { name: /Save changes/i }));
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: /Saving/i })).toBeInTheDocument()
-      );
-      fireEvent.keyDown(document, { key: "Escape" });
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-    });
-
-    it("opens a full-screen editor with a 44px close and a Save/Cancel bar, locks scroll, Esc restores focus", async () => {
-      renderGrid();
-      const trigger = screen.getByRole("button", { name: "Edit c1" });
-      trigger.focus();
-      fireEvent.click(trigger);
-
-      const dialog = screen.getByRole("dialog", { name: /Editing X post/i });
-      expect(dialog.className).toContain("max-md:inset-0");
-      expect(dialog.className).toContain("max-md:z-[60]");
-      expect(dialog.className).toContain("max-md:bg-[#FFFFFF]");
-      expect(document.body.style.overflow).toBe("hidden");
-
-      const close = within(dialog).getByRole("button", { name: "Close editor" });
+      const dialog = screen.getByRole("dialog", { name: "Edit X post" });
+      const close = within(dialog).getByRole("button", { name: "Close dialog" });
       expect(close.className).toContain("max-md:min-h-[44px]");
       expect(close.className).toContain("max-md:min-w-[44px]");
 
@@ -278,29 +352,13 @@ describe("WeekGrid", () => {
       expect(save.className).toContain("max-md:flex-1");
       expect(cancel.className).toContain("max-md:min-h-[44px]");
       expect(within(dialog).getByRole("textbox").className).toContain("max-md:text-base");
-
-      fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      expect(document.body.style.overflow).toBe("");
-      expect(trigger).toHaveFocus();
     });
+  });
+});
 
-    it("keeps Tab inside the editor", () => {
-      renderGrid();
-      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
-      const dialog = screen.getByRole("dialog");
-      const cancel = within(dialog).getByRole("button", { name: "Cancel" });
-      cancel.focus();
-      fireEvent.keyDown(document, { key: "Tab" });
-      expect(within(dialog).getByRole("button", { name: "Close editor" })).toHaveFocus();
-    });
-
-    it("shows Close for a published post in the sticky bar", () => {
-      renderGrid([makeCampaign({ status: "published" })]);
-      fireEvent.click(screen.getByRole("button", { name: "Edit c1" }));
-      const dialog = screen.getByRole("dialog", { name: /Published X post/i });
-      const bar = dialog.querySelector<HTMLElement>("[data-post-edit-actions]")!;
-      expect(within(bar).getByRole("button", { name: "Close" })).toBeInTheDocument();
-    });
+describe("editorTitle", () => {
+  it("names the platform, without Edit once published", () => {
+    expect(editorTitle(makeCampaign({ platform_hint: "linkedin", linkedin_post: "Hi" }))).toBe("Edit LinkedIn post");
+    expect(editorTitle(makeCampaign({ platform_hint: "instagram", status: "published" }))).toBe("Instagram post");
   });
 });

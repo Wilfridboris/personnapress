@@ -3,6 +3,7 @@
 POST /api/v1/roadmaps      — create roadmap and kick off generation
 GET  /api/v1/roadmaps      — list roadmaps for current user (optional client_id filter)
 GET  /api/v1/roadmaps/{id} — poll status and list child campaigns
+POST /api/v1/roadmaps/{id}/approve — schedule the waiting posts
 """
 
 import uuid
@@ -36,6 +37,13 @@ from app.services.roadmap import (
 )
 from app.services.subscription_service import check_roadmap_limit, check_trial_not_expired
 from app.services.post_formats import is_platform_included
+from app.services.roadmap_video import (
+    PostVideoState,
+    approval_video_reasons,
+    lane_formats,
+    lane_platform,
+    load_post_video_states,
+)
 
 router = APIRouter(prefix="/roadmaps", tags=["roadmaps"])
 
@@ -62,11 +70,27 @@ class RoadmapApproveRequest(BaseModel):
     excluded_campaign_ids: list[uuid.UUID] = []
 
 
+class UnscheduledPost(BaseModel):
+    campaign_id: uuid.UUID
+    # The backend's plain sentence, e.g. "Reels need a vertical video (9:16)."
+    reason: str
+
+
 class RoadmapApproveResponse(BaseModel):
+    """What approve did. The two "not scheduled" fields never overlap:
+
+    - ``unscheduled_count`` counts posts approved without a job because no
+      connected account or blog can publish them, or the week had no slot
+      left for them;
+    - ``unscheduled`` (batch 13 s40) lists, with the backend's reason, the
+      posts left out for their video: the format takes one and it is missing,
+      not ready or does not fit. They stay in Needs review (never approved).
+    """
+
     scheduled_count: int
     excluded_count: int
-    # Posts left without a job because their account or blog is not connected.
     unscheduled_count: int = 0
+    unscheduled: list[UnscheduledPost] = Field(default_factory=list)
 
 
 def _next_monday(ref: date) -> date:
@@ -107,6 +131,22 @@ class RoadmapCreateResponse(BaseModel):
     job_id: str
 
 
+class PostVideo(BaseModel):
+    id: str
+    url: str
+    thumbnail_url: Optional[str] = None
+    status: str
+    duration_seconds: Optional[float] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+
+class PostVideoFit(BaseModel):
+    fits: bool
+    messages: list[str]
+    blocker: Optional[str] = None
+
+
 class CampaignSummary(BaseModel):
     id: uuid.UUID
     campaign_type: str
@@ -123,6 +163,13 @@ class CampaignSummary(BaseModel):
     angle: Optional[str] = None
     # Approve would schedule this post now (a waiting post of a ready plan).
     schedulable: bool = False
+    # Batch 13 s40: the lane, the active format, its video and fit. The
+    # platform is None only for a post with no known lane (Post only).
+    platform: Optional[str] = None
+    post_format: str = "feed"
+    video: Optional[PostVideo] = None
+    fit: Optional[PostVideoFit] = None
+    video_formats: list[str] = Field(default_factory=lambda: ["feed"])
 
 
 class RoadmapStatusResponse(BaseModel):
@@ -408,8 +455,19 @@ async def get_roadmap_status(
             return plan.schedule.get(c.id)
         return c.scheduled_at
 
-    campaign_summaries = [
-        CampaignSummary(
+    video_states = await load_post_video_states(db, campaigns)
+
+    def _video_state(c: Campaign) -> PostVideoState:
+        state = video_states.get(c.id)
+        if state is None:
+            platform = lane_platform(c)
+            state = PostVideoState(platform=platform, video_formats=lane_formats(platform))
+        return state
+
+    campaign_summaries: list[CampaignSummary] = []
+    for c in campaigns:
+        video_state = _video_state(c)
+        campaign_summaries.append(CampaignSummary(
             id=c.id,
             campaign_type=_platform_hint(c),
             platform_hint=_platform_hint(c),
@@ -424,9 +482,12 @@ async def get_roadmap_status(
             scheduled_for=_scheduled_for(c),
             angle=c.angle,
             schedulable=c.id in waiting,
-        )
-        for c in campaigns
-    ]
+            platform=video_state.platform,
+            post_format=video_state.post_format,
+            video=video_state.video,
+            fit=video_state.fit,
+            video_formats=video_state.video_formats,
+        ))
 
     return RoadmapStatusResponse(
         id=roadmap.id,
@@ -499,13 +560,31 @@ async def approve_roadmap(
         campaign.updated_at = now
         db.add(campaign)
 
+    # Batch 13 s40: a post whose format takes a video is scheduled only with a
+    # ready video that fits; otherwise it stays in Needs review with the reason
+    # and the rest of the week goes ahead.
+    # Every waiting post is checked, with or without a slot or a connection,
+    # and the reasons come from items loaded in one query.
+    video_reasons = approval_video_reasons(await load_post_video_states(db, plan.eligible))
+    unscheduled: list[UnscheduledPost] = []
+
     pending_jobs: list[tuple[str, str, object, list[str]]] = []
     scheduled_count = 0
     for campaign in plan.eligible:
-        campaign.status = CampaignStatus.approved.value
-        campaign.updated_at = now
+        reason = video_reasons.get(campaign.id)
+        if reason:
+            # Never approved and no job: the post stays in Needs review, to
+            # be fixed and scheduled later from its Campaign.
+            if _status_value(campaign.status) != CampaignStatus.pending_approval.value:
+                campaign.status = CampaignStatus.pending_approval.value
+                campaign.updated_at = now
+                db.add(campaign)
+            unscheduled.append(UnscheduledPost(campaign_id=campaign.id, reason=reason))
+            continue
         scheduled_at = plan.schedule.get(campaign.id)
         targets = plan.targets.get(campaign.id) or []
+        campaign.status = CampaignStatus.approved.value
+        campaign.updated_at = now
         if not (scheduled_at and targets):
             # No connected destination, or no room left in the week: the post
             # stays approved without a job, for scheduling by hand.
@@ -543,5 +622,6 @@ async def approve_roadmap(
     return RoadmapApproveResponse(
         scheduled_count=scheduled_count,
         excluded_count=len(plan.excluded),
-        unscheduled_count=len(plan.unscheduled),
+        unscheduled_count=len([c for c in plan.unscheduled if c.id not in video_reasons]),
+        unscheduled=unscheduled,
     )

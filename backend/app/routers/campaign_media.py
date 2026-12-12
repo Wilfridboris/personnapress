@@ -82,6 +82,7 @@ from app.services.pre_publish_validation import (
     video_selection_violations,
 )
 from app.routers.leg_guard import refuse_if_leg_in_flight, refuse_if_media_in_flight
+from app.routers.plan_post_guard import plan_id, plan_post_decision, refuse_if_plan_post_locked
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,9 @@ async def upload_campaign_media_item(
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
+    # Batch 13 s40: decide under the plan lock, then upload to Storage
+    # without holding it (an image only joins the tray here, never a post).
+    await plan_post_decision(db, campaign)
 
     if await count_media_items(db, campaign.id) >= MEDIA_POOL_MAX_ITEMS:
         raise HTTPException(
@@ -313,6 +317,8 @@ async def delete_campaign_media_item(
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
+    # Batch 13 s40: removing an image can change a scheduled week plan post.
+    await refuse_if_plan_post_locked(db, campaign)
 
     await lock_campaign_media(db, campaign.id)
     item = await get_media_item(db, campaign.id, media_item_id)
@@ -382,6 +388,9 @@ async def set_post_media_selection(
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
+    # Batch 13 s40: a week plan post's media changes only while its plan is
+    # in review or it was left unscheduled.
+    await refuse_if_plan_post_locked(db, campaign)
 
     options = available_formats(platform)
     if not options:
@@ -488,6 +497,14 @@ async def set_post_media_selection(
                 status_code=409,
                 detail=_error("SCHEDULED_CHANGE_DOES_NOT_FIT", f"{SCHEDULED_CHANGE_MESSAGE} {' '.join(fit)}"),
             )
+    elif plan_id(campaign) is not None and any(
+        (found_by_id[media_id].media_type or "image") == "video" for media_id in ids
+    ):
+        # Batch 13 s40: a week plan post is scheduled with the plan, so an
+        # unfit video is refused with the backend's reason and not selected.
+        fit = await video_selection_violations(db, campaign.id, platform, active, ids)
+        if fit:
+            raise HTTPException(status_code=422, detail=_error("VIDEO_DOES_NOT_FIT", " ".join(fit)))
 
     existing = None
     if leg.content:

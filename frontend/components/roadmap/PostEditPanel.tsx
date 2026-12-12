@@ -10,7 +10,18 @@ import { campaignsApi, roadmapsApi, APIError } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useStickyFooter } from "@/hooks/useStickyFooter";
 import { cn } from "@/lib/utils";
-import type { RoadmapCampaignSummary } from "@/lib/types";
+import type { RoadmapCampaignSummary, RoadmapStatus } from "@/lib/types";
+import { postImageAlt } from "./PostCard";
+import { KEEP_OPEN, PostVideoSection } from "./PostVideoSection";
+import {
+  activeFormat,
+  canChangeMedia,
+  lanePlatform,
+  mediaLockedReason,
+  takesVideo,
+  videoFormatsOf,
+  type RoadmapPost,
+} from "./postFormat";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
@@ -34,6 +45,14 @@ interface PostEditPanelProps {
   postText: string | null;
   platformLabel: string;
   readOnly?: boolean;
+  /**
+   * The week plan's status. With it, the format and video follow the backend
+   * rule exactly: any post while the plan is `ready`; after approve, only a
+   * post left unscheduled. Without it, only a post with no time may change.
+   */
+  planStatus?: RoadmapStatus | string | null;
+  /** Overrides the rule above when given. */
+  mediaEditable?: boolean;
   onClose: () => void;
   onUpdate: (updates: Partial<RoadmapCampaignSummary>) => void;
 }
@@ -44,9 +63,12 @@ export function PostEditPanel({
   postText,
   platformLabel,
   readOnly = false,
+  planStatus,
+  mediaEditable,
   onClose,
   onUpdate,
 }: PostEditPanelProps) {
+  const post: RoadmapPost = campaign;
   const { activeClientId } = useClientStore();
   // Below md the actions bar sticks to the bottom: keep toasts above it.
   const stickyFooterRef = useStickyFooter();
@@ -55,6 +77,10 @@ export function PostEditPanel({
   // State is initialized from props on mount (parent uses AnimatePresence to remount on each open)
   const [text, setText] = useState(postText ?? "");
   const [imagePreview, setImagePreview] = useState<string | null>(campaign.image_url);
+  // A new upload drops the stored alt: it described the old image.
+  const [imageAlt, setImageAlt] = useState(() => postImageAlt(campaign));
+  const [format, setFormat] = useState(() => activeFormat(post));
+  const [videoBusy, setVideoBusy] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   // Errors that belong to one control sit under it; anything else is a save failure.
@@ -69,6 +95,9 @@ export function PostEditPanel({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const imageButtonRef = useRef<HTMLButtonElement>(null);
   const isBlog = campaign.platform_hint === "blog_full";
+  const offersFormats = !isBlog && lanePlatform(post) !== "blog" && videoFormatsOf(post).length > 1;
+  const canEditMedia = mediaEditable ?? (!readOnly && canChangeMedia(post, planStatus));
+  const showImage = !readOnly && !takesVideo(format);
   const titleInputId = `post-edit-title-${campaign.id}`;
   const bodyInputId = `post-edit-body-${campaign.id}`;
   const imageErrorId = `post-edit-image-error-${campaign.id}`;
@@ -202,7 +231,9 @@ export function PostEditPanel({
         file
       );
       setImagePreview(image_url);
-      onUpdate({ image_url });
+      setImageAlt(postImageAlt({ ...campaign, image_alt: null }));
+      // The upload replaces the image: the old (generated) alt no longer fits.
+      onUpdate({ image_url, image_alt: null });
     } catch (err: unknown) {
       setImagePreview(campaign.image_url);
       setImageError(
@@ -221,9 +252,9 @@ export function PostEditPanel({
       className="px-6 py-6 flex flex-col gap-5 max-md:flex-1"
       role="region"
       aria-label={`${readOnly ? "View" : "Edit"} ${platformLabel} post`}
-      aria-busy={isSaving || isUploading}
+      aria-busy={isSaving || isUploading || videoBusy}
     >
-      {/* Published note — shown for all platforms in read-only mode */}
+      {/* Published note: shown for all platforms in read-only mode */}
       {readOnly && (
         <p className="font-body text-xs text-graphite">This post has already been published.</p>
       )}
@@ -279,8 +310,22 @@ export function PostEditPanel({
         </Field>
       )}
 
-      {/* Image section — hidden in read-only mode */}
-      {!readOnly && (
+      {/* Format and video: Post, Reel or Video for the lanes that take a video */}
+      {offersFormats && (
+        <PostVideoSection
+          campaign={post}
+          platformLabel={platformLabel}
+          format={format}
+          onFormatSaved={setFormat}
+          editable={canEditMedia}
+          lockedReason={mediaLockedReason(post, planStatus)}
+          onUpdate={onUpdate}
+          onBusyChange={setVideoBusy}
+        />
+      )}
+
+      {/* Image section: hidden in read-only mode and for a Reel or Video */}
+      {showImage && (
         <div>
           {imagePreview ? (
             <div className="flex flex-col gap-2">
@@ -288,7 +333,7 @@ export function PostEditPanel({
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={imagePreview}
-                  alt=""
+                  alt={imageAlt}
                   width={240}
                   className="w-full max-w-[240px] h-auto object-cover"
                   style={{ objectFit: "cover" }}
@@ -296,7 +341,7 @@ export function PostEditPanel({
               ) : (
                 <Image
                   src={imagePreview}
-                  alt=""
+                  alt={imageAlt}
                   width={240}
                   height={135}
                   className="w-full max-w-[240px] h-auto object-cover"
@@ -373,7 +418,8 @@ export function PostEditPanel({
               type="button"
               variant="primary"
               onClick={handleSave}
-              disabled={isSaving || isUploading}
+              disabled={isSaving || isUploading || videoBusy}
+              disabledReason={videoBusy && !isSaving && !isUploading ? KEEP_OPEN : undefined}
               className="text-xs max-md:flex-1 max-md:min-h-[44px]"
             >
               {isSaving ? "Saving..." : "Save changes"}
@@ -382,7 +428,8 @@ export function PostEditPanel({
               type="button"
               variant="secondary"
               onClick={onClose}
-              disabled={isSaving || isUploading}
+              disabled={isSaving || isUploading || videoBusy}
+              disabledReason={videoBusy && !isSaving && !isUploading ? KEEP_OPEN : undefined}
               className="text-xs max-md:flex-1 max-md:min-h-[44px]"
             >
               Cancel

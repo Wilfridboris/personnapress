@@ -47,7 +47,7 @@ describe("plan days in New York", () => {
     expect(wed.posts).toHaveLength(0);
   });
 
-  it("summarises it on Tue 7 Jul at 10:30 PM", () => {
-    expect(scheduleSummary([post()]).text).toBe("1 post: 1 X. Tue 7 Jul at 10:30 PM.");
+  it("summarises it on Tue at 10:30 PM", () => {
+    expect(scheduleSummary([post()]).text).toBe("1 post: 1 X, Tue, 10:30 PM");
   });
 });

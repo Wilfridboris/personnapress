@@ -2,14 +2,14 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 
-// Every dialog goes through components/ui/Dialog.tsx (Kit 4.4). The sheet and
-// drawers listed here move onto it in later stories (s39).
+// Every dialog goes through components/ui/Dialog.tsx (Kit 4.4). The week plan
+// editor moved onto its sheet variant in s39; the mobile navigation drawer is
+// the one drawer still built by hand.
 const root = resolve(__dirname, "../../..");
 const SCANNED_DIRS = ["app", "components", "hooks", "lib"];
 const DIALOG_ROLE_ALLOWED = new Set([
   "components/ui/Dialog.tsx",
   "components/layout/MobileDrawer.tsx",
-  "components/roadmap/WeekGrid.tsx",
 ]);
 
 // Searched strings are built from parts so this file never matches itself.

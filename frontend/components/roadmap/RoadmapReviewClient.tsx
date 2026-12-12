@@ -9,6 +9,8 @@ import { removeToast, useUIStore } from "@/lib/stores/useUIStore";
 import { Button } from "@/components/ui/Button";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { planDisplayStatus } from "@/lib/status";
 import { WeekGrid } from "./WeekGrid";
 import { StickyApproveFooter } from "./StickyApproveFooter";
 import type {
@@ -33,6 +35,7 @@ const PLAN_NOT_READY_COPY = "This week plan is not ready yet.";
 const REMOVE_ERROR_COPY = "We could not remove this post. Try again.";
 const RESTORE_ERROR_COPY = "We could not restore this post. Try again.";
 const LOAD_ERROR_COPY = "We could not load your week plan. Try again.";
+export const REMOVED_TOAST_COPY = "Removed from this week plan.";
 
 /** The copy of a PLAN_NOT_EDITABLE refusal: the server message, or by plan state. */
 function planNotEditableCopy(err: APIError): string {
@@ -102,18 +105,49 @@ export function buildProgressLines(
   return lines;
 }
 
+/**
+ * The count line next to an Approved week plan: "12 posts scheduled, 3
+ * published, 2 need review, 1 failed". Parts with no posts are left out;
+ * null when every part is 0.
+ */
+export function planCountLine(campaigns: RoadmapCampaignSummary[]): string | null {
+  const count = (test: (c: RoadmapCampaignSummary) => boolean) => campaigns.filter(test).length;
+  const parts: [number, string, string][] = [
+    [count((c) => c.status === "approved" && !!c.scheduled_for), "scheduled", "scheduled"],
+    [count((c) => c.status === "published"), "published", "published"],
+    [count((c) => c.status === "pending_approval"), "needs review", "need review"],
+    [count((c) => c.status === "failed"), "failed", "failed"],
+  ];
+  const shown = parts.filter(([n]) => n > 0);
+  if (shown.length === 0) return null;
+  return shown
+    .map(([n, one, many], i) =>
+      i === 0 ? `${n} ${n === 1 ? "post" : "posts"} ${n === 1 ? one : many}` : `${n} ${n === 1 ? one : many}`
+    )
+    .join(", ");
+}
+
 const HEADING_ID = "review-week-heading";
 
 // Every state (writing, failed, loaded) renders ReviewHeader as the first child
 // of its top-level div, so React keeps the same H1 element across states and
 // the focus it takes after a navigation stays on it when the plan loads.
-function ReviewHeader() {
+function ReviewHeader({ roadmap }: { roadmap?: RoadmapStatusResponse }) {
+  const countLine = roadmap?.status === "approved" ? planCountLine(roadmap.campaigns) : null;
   // The H1 also takes focus when a post it was on goes away.
   return (
     <PageHeader
       title="Review your week"
       titleId={HEADING_ID}
       back={{ href: "/roadmap", label: "Back to Plan My Week" }}
+      status={
+        roadmap ? (
+          <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+            <StatusBadge domain="plan" status={planDisplayStatus(roadmap.status).key} size="md" />
+            {countLine && <span className="font-body text-sm text-graphite">{countLine}</span>}
+          </span>
+        ) : undefined
+      }
     />
   );
 }
@@ -273,7 +307,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
     setPostPending(id, null);
     dismissUndo(id);
     // kind "undo": the toast store keeps it 10 s.
-    const toastId = addToast("Post removed", "info", {
+    const toastId = addToast(REMOVED_TOAST_COPY, "info", {
       action: { label: "Undo", kind: "undo", onClick: () => void handleRestore(id, true) },
     });
     undoToastsRef.current.set(id, toastId);
@@ -305,7 +339,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
       : [{ label: "Getting your week plan ready", done: false }];
     return (
       <div className="max-w-3xl mx-auto">
-        <ReviewHeader />
+        <ReviewHeader roadmap={roadmap} />
         {loadFailed ? (
           <div className="border border-danger px-6 py-5" role="alert">
             <p className="font-body text-sm text-danger mb-3">{LOAD_ERROR_COPY}</p>
@@ -330,7 +364,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
   if (roadmap.status === "failed") {
     return (
       <div className="max-w-3xl mx-auto">
-        <ReviewHeader />
+        <ReviewHeader roadmap={roadmap} />
         <div className="border border-danger px-6 py-5" role="alert">
           <p className="font-body text-sm text-danger font-medium mb-2">
             We could not write this week plan.
@@ -353,8 +387,8 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
 
   return (
     <>
-      <div className="max-w-7xl mx-auto pb-24 max-md:pb-[calc(12rem+env(safe-area-inset-bottom))]">
-        <ReviewHeader />
+      <div className="min-w-0 pb-24 max-md:pb-[calc(12rem+env(safe-area-inset-bottom))]">
+        <ReviewHeader roadmap={roadmap} />
 
         {campaigns.length === 0 ? (
           <EmptyState
@@ -369,6 +403,7 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
             onRestore={editable ? (id) => void handleRestore(id) : undefined}
             pending={pending}
             onUpdateCampaign={handleUpdateCampaign}
+            planStatus={roadmap.status}
           />
         )}
       </div>

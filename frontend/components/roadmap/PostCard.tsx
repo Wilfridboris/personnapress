@@ -1,18 +1,28 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Image from "next/image";
 import Link from "next/link";
-import { ExternalLink, Loader2, UploadCloud } from "lucide-react";
+import { CircleAlert, ExternalLink, Loader2, UploadCloud } from "lucide-react";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
+import { MediaThumb } from "@/components/ui/MediaThumb";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 import { roadmapsApi, APIError } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { campaignDisplayStatus, postDisplayStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { getAngleLabel } from "@/lib/angles";
 import { asUtcDate } from "@/lib/utcDate";
 import { postDescriptor } from "./planDates";
+import {
+  activeFormat,
+  notReadyReason,
+  postHeader,
+  takesVideo,
+  videoAlt,
+  type RoadmapPost,
+} from "./postFormat";
 import type { RoadmapCampaignSummary } from "@/lib/types";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -55,6 +65,24 @@ export function postImageAlt(campaign: RoadmapCampaignSummary): string {
   return stored || `Image for the ${getPlatformInfo(campaign).label} post`;
 }
 
+/**
+ * The post's badge key (kit 2.3, the Campaign mapping with `scheduled_for` as
+ * the scheduled time). A post removed from the week plan reads "Not included":
+ * it was left out, not refused.
+ */
+export function postCardStatus(post: RoadmapPost, now: Date = new Date()): string {
+  if (post.status === "rejected") return "not_included";
+  const campaign = campaignDisplayStatus({ status: post.status, scheduled_at: post.scheduled_for }, now);
+  const video = takesVideo(activeFormat(post)) ? post.video : null;
+  return postDisplayStatus({
+    status: post.status === "published" || post.status === "failed" ? post.status : "pending",
+    included: true,
+    // Only a video still being checked reads "Processing video"; a dead one is a reason line.
+    videoReady: video?.status === "pending" ? false : undefined,
+    campaign,
+  }).key;
+}
+
 interface PostCardProps {
   campaign: RoadmapCampaignSummary;
   scheduledFor: string | null;
@@ -80,31 +108,37 @@ export function PostCard({
   onEdit,
   onUpdate,
 }: PostCardProps) {
+  const post: RoadmapPost = campaign;
   const isRemoved = campaign.status === "rejected";
+  const isPublished = campaign.status === "published";
   const { activeClientId } = useClientStore();
-  const [pendingPreview, setPendingPreview] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  // The picked file, shown while it uploads; revoked once the upload settles.
+  const [pendingPreview, setPendingPreview] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const { label: platformLabel, postText, platformKey } = getPlatformInfo(campaign);
+  const format = activeFormat(post);
+  const videoFormat = takesVideo(format);
+  const header = postHeader(post, platformLabel);
   const timeLabel = formatScheduledTime(scheduledFor);
   const angleLabel = getAngleLabel(campaign.angle);
   const imageAlt = postImageAlt(campaign);
   // ", Tue 8 Dec 9:00 AM" or ": Three lessons from..." so names tell posts apart.
   const descriptor = postDescriptor(campaign, postText);
+  const reason = notReadyReason(post);
 
-  // Instagram cannot publish without an image. Flag Instagram cards missing one
-  // so the user can add an image before the post is scheduled.
+  // Instagram cannot publish a Post without an image. Flag Instagram cards
+  // missing one so the user can add an image before the post is scheduled.
   const needsImageToPublish =
     campaign.platform_hint === "instagram" &&
+    !videoFormat &&
     !campaign.image_url &&
     !isRemoved &&
-    campaign.status !== "published";
+    !isPublished;
 
-  // Transient blob preview overrides persisted image only during upload
-  const displayedImage = pendingPreview ?? campaign.image_url;
-  const canEditImage = !isRemoved && campaign.status !== "published";
+  const canEditImage = !isRemoved && !isPublished && !videoFormat;
 
   async function handleImageSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -139,6 +173,8 @@ export function PostCard({
     }
   }
 
+  const video = videoFormat ? post.video : null;
+
   return (
     <Card
       as="div"
@@ -148,155 +184,123 @@ export function PostCard({
       aria-label={`${platformLabel} post${descriptor}`}
       role="group"
       className={cn(
-        "flex flex-col gap-2",
+        "flex min-w-0 flex-col gap-2",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink",
         isRemoved && "opacity-50"
       )}
     >
-        {/* Platform, angle and status: one row that wraps rather than cutting a label short */}
+        {/* Platform and format, angle and status: one row that wraps rather than cutting a label short */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="post-card-labels">
           <span className="flex items-center gap-1.5 whitespace-nowrap">
             <PlatformIcon platform={platformKey} className="size-3.5 text-graphite shrink-0" color="mono" aria-hidden="true" />
-            <span className="font-body text-xs text-graphite uppercase tracking-[0.08em]">
-              {platformLabel}
-            </span>
+            <span className="font-body text-xs font-medium text-ink">{header}</span>
           </span>
           {angleLabel && platformLabel !== "Blog" && (
-            <span className="font-body text-xs uppercase tracking-[0.08em] text-graphite border border-[#E5E5E5] px-1.5 py-0.5 whitespace-nowrap">
+            <span className="font-body text-xs text-graphite border border-border px-1.5 py-0.5 whitespace-nowrap">
               {angleLabel}
             </span>
           )}
-          {isRemoved ? (
-            <span className="ml-auto font-body text-xs text-graphite uppercase tracking-[0.08em] bg-[#E5E5E5] px-2 py-0.5 whitespace-nowrap">
-              Removed
-            </span>
-          ) : campaign.status === "published" ? (
-            <span className="ml-auto font-body text-xs uppercase tracking-[0.08em] bg-success-muted text-success px-2 py-0.5 whitespace-nowrap">
-              PUBLISHED
-            </span>
-          ) : campaign.status === "failed" ? (
-            <span className="ml-auto font-body text-xs uppercase tracking-[0.08em] bg-danger-muted text-danger px-2 py-0.5 whitespace-nowrap">
-              FAILED
-            </span>
-          ) : null}
+          <StatusBadge domain="post" status={postCardStatus(post)} className="ml-auto" />
         </div>
 
-        {/* Scheduled time chip */}
-        {timeLabel && (
-          <p className="font-body text-xs text-graphite uppercase tracking-[0.08em]">
-            {timeLabel}
-          </p>
-        )}
+        {/* Scheduled time */}
+        {timeLabel && <p className="font-body text-xs text-graphite">{timeLabel}</p>}
 
         {/* Instagram publish-safety cue */}
         {needsImageToPublish && (
-          <div className="bg-[#FFF1B8] border border-[#111111] px-2 py-1">
-            <p className="font-body text-xs text-ink">
-              Needs an image to publish
-            </p>
+          <div className="bg-highlighter border border-ink px-2 py-1">
+            <p className="font-body text-xs text-ink">Needs an image to publish</p>
           </div>
+        )}
+
+        {/* A Reel or Video post without a fitting, ready video: the backend's reason */}
+        {reason && (
+          <p className="flex items-start gap-1.5 font-body text-xs text-ink" data-testid="post-card-not-ready" data-kind={reason.kind}>
+            {reason.kind === "processing" ? (
+              <Loader2 className="mt-0.5 size-3.5 shrink-0 motion-safe:animate-spin text-graphite" aria-hidden="true" />
+            ) : (
+              <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden="true" />
+            )}
+            <span>{reason.text}</span>
+          </p>
         )}
 
         {/* Post preview */}
         <p
           className={cn(
-            "font-body text-[15px] text-ink line-clamp-2",
+            "font-body text-[15px] text-ink line-clamp-2 break-words",
             isRemoved && "line-through"
           )}
         >
           {postText ?? "(No content)"}
         </p>
 
-        {/* Image area */}
-        {canEditImage ? (
-          displayedImage ? (
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
-              aria-label={`Replace the image of the ${platformLabel} post`}
-              className={cn(
-                "group relative block h-20 w-full overflow-hidden border border-[#E5E5E5]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1",
-                "disabled:cursor-wait"
-              )}
-            >
-              {displayedImage.startsWith("blob:") ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={displayedImage}
-                  alt={imageAlt}
-                  className="size-full object-cover"
-                />
-              ) : (
-                <Image
-                  src={displayedImage}
-                  alt={imageAlt}
-                  width={240}
-                  height={80}
-                  className="size-full object-cover"
-                  style={{ objectFit: "cover" }}
-                />
-              )}
-              <span
-                className={cn(
-                  "absolute inset-0 flex items-center justify-center gap-1.5 bg-ink/60",
-                  "opacity-0 transition-opacity duration-150",
-                  "group-hover:opacity-100 group-focus-visible:opacity-100",
-                  isUploading && "opacity-100"
-                )}
+        {/* Media: the video of a Reel or Video post, otherwise the image */}
+        {video ? (
+          <MediaThumb
+            kind="video"
+            alt={videoAlt(post, platformLabel)}
+            index={1}
+            total={1}
+            size="md"
+            state={video.status === "ready" ? "ready" : "processing"}
+            durationSeconds={video.duration_seconds ?? null}
+          />
+        ) : videoFormat ? null : canEditImage ? (
+          campaign.image_url || isUploading ? (
+            <div className="flex flex-wrap items-end gap-2">
+              {/* While uploading, the picked file shows here; the button carries "Uploading". */}
+              <MediaThumb
+                kind="image"
+                src={pendingPreview ?? campaign.image_url}
+                alt={imageAlt}
+                index={1}
+                total={1}
+                size="md"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                iconStart={UploadCloud}
+                onClick={() => fileInputRef.current?.click()}
+                loading={isUploading}
+                loadingLabel="Uploading"
+                aria-label={`Replace the image of the ${platformLabel} post`}
               >
-                {isUploading ? (
-                  <Loader2 className="size-4 animate-spin text-white" aria-hidden="true" />
-                ) : (
-                  <UploadCloud className="size-4 text-white" aria-hidden="true" />
-                )}
-                <span className="font-mono text-xs uppercase tracking-[0.08em] text-white">
-                  {isUploading ? "Uploading" : "Replace"}
-                </span>
-              </span>
-            </button>
+                Replace image
+              </Button>
+            </div>
           ) : (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
               aria-label={`Add your own image to the ${platformLabel} post`}
               className={cn(
                 "group relative flex h-20 w-full items-center justify-center",
-                "border border-dashed border-[#E5E5E5] bg-white",
-                "transition-colors duration-150 hover:border-ink hover:bg-[#F9F9F6]",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1",
-                "disabled:cursor-wait disabled:opacity-60"
+                "border border-dashed border-border bg-white",
+                "transition-colors duration-150 hover:border-ink hover:bg-paper",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
               )}
             >
-              <div className="flex flex-col items-center gap-1">
+              <span className="flex flex-col items-center gap-1">
                 <UploadCloud className="size-4 text-graphite transition-colors group-hover:text-ink" aria-hidden="true" />
                 <span className="font-body text-xs text-graphite transition-colors group-hover:text-ink">
-                  {isUploading ? "Uploading..." : "Add your own image"}
+                  Add your own image
                 </span>
-              </div>
+              </span>
             </button>
           )
-        ) : (
-          <div className="h-20 w-full overflow-hidden flex items-center justify-center border border-dashed border-[#E5E5E5]">
-            {campaign.image_url ? (
-              <Image
-                src={campaign.image_url}
-                alt={imageAlt}
-                width={240}
-                height={80}
-                className="size-full object-cover"
-                style={{ objectFit: "cover" }}
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-1">
-                <UploadCloud className="size-4 text-graphite" aria-hidden="true" />
-                <span className="font-body text-xs text-graphite">Add your own image</span>
-              </div>
-            )}
-          </div>
-        )}
+        ) : campaign.image_url ? (
+          <MediaThumb
+            kind="image"
+            src={campaign.image_url}
+            alt={imageAlt}
+            index={1}
+            total={1}
+            size="md"
+          />
+        ) : null}
 
         {/* Hidden file input */}
         <input
@@ -341,9 +345,9 @@ export function PostCard({
               variant="secondary"
               size="sm"
               onClick={onEdit}
-              aria-label={campaign.status === "published" ? `View ${platformLabel} post` : `Edit ${platformLabel} post`}
+              aria-label={isPublished ? `View ${platformLabel} post` : `Edit ${platformLabel} post`}
             >
-              {campaign.status === "published" ? "View" : "Edit"}
+              {isPublished ? "View" : "Edit"}
             </Button>
             {onRemove && (
               <Button

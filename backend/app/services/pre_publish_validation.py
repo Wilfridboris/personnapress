@@ -576,21 +576,47 @@ async def video_selection_violations(
     reported by ``validate_post``.
     """
     fmt = post_format.value if hasattr(post_format, "value") else post_format
-    single = is_single_video_format(platform, fmt)
-    if len(media_refs or []) != 1 and (single or is_video_or_image_format(platform, fmt)):
-        # The count message comes from validate_post; per-item messages
-        # next to it would only repeat the problem (a Reel, or a Story that
-        # takes one image or one video, Story 29.5).
+    if _skips_item_check(platform, fmt, media_refs):
         return []
+    known = [item_id for item_id in _ref_ids(media_refs) if item_id is not None]
+    items = await get_media_items_by_ids(db, campaign_id, known) if known else []
+    return video_item_violations(
+        platform, fmt, media_refs, {item.id: item for item in items}, fire_time=fire_time
+    )
+
+
+def _skips_item_check(platform: str, fmt: str, media_refs) -> bool:
+    """A Reel, or a Story that takes one image or one video (Story 29.5), with
+    a wrong count: the count message comes from validate_post; per-item
+    messages next to it would only repeat the problem."""
+    single = is_single_video_format(platform, fmt)
+    return len(media_refs or []) != 1 and (single or is_video_or_image_format(platform, fmt))
+
+
+def _ref_ids(media_refs) -> list[uuid.UUID | None]:
     ids: list[uuid.UUID | None] = []
     for ref in media_refs or []:
         try:
             ids.append(uuid.UUID(str(ref)))
         except (TypeError, ValueError):
             ids.append(None)
-    known = [item_id for item_id in ids if item_id is not None]
-    items = await get_media_items_by_ids(db, campaign_id, known) if known else []
-    by_id = {item.id: item for item in items}
+    return ids
+
+
+def video_item_violations(
+    platform: str, post_format, media_refs, by_id: dict, *, fire_time: bool = False
+) -> list[str]:
+    """``video_selection_violations`` on items the caller already loaded.
+
+    ``by_id`` maps media item ids (UUID) to the Campaign's own items; a ref
+    with no entry reads as gone. Lets a caller that checks many posts (week
+    plan approve, batch 13) load their items in one query.
+    """
+    fmt = post_format.value if hasattr(post_format, "value") else post_format
+    if _skips_item_check(platform, fmt, media_refs):
+        return []
+    single = is_single_video_format(platform, fmt)
+    ids = _ref_ids(media_refs)
     subject = _video_subject(platform, fmt)
     # A carousel that mixes images and videos (Threads, Story 29.10) names the
     # item each message is about, in selection order.

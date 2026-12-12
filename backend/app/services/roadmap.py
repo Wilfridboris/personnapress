@@ -313,7 +313,9 @@ _BASE_HOURS = {
 }
 
 
-def _campaign_platform(c) -> str:
+def campaign_lane(c) -> str:
+    """The week plan lane a post was written for: blog_full, linkedin,
+    instagram, facebook, or x (the fallback when no other text is set)."""
     if getattr(c, "blog_html", None) is not None:
         return "blog_full"
     if getattr(c, "linkedin_post", None) is not None:
@@ -323,6 +325,9 @@ def _campaign_platform(c) -> str:
     if getattr(c, "facebook_post", None) is not None:
         return "facebook"
     return "x"
+
+
+_campaign_platform = campaign_lane
 
 
 # Plan My Week fixes (amended rule): a slot is never earlier than this long

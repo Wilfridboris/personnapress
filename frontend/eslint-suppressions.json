@@ -94,21 +94,6 @@
       "count": 13
     }
   },
-  "components/roadmap/PostCard.tsx": {
-    "no-restricted-syntax": {
-      "count": 7
-    }
-  },
-  "components/roadmap/StickyApproveFooter.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "components/roadmap/WeekGrid.tsx": {
-    "no-restricted-syntax": {
-      "count": 5
-    }
-  },
   "components/ui/StatusBadge.tsx": {
     "no-restricted-syntax": {
       "count": 1

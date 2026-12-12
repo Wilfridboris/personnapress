@@ -1,15 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { X } from "lucide-react";
-import clsx from "clsx";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { clsx } from "clsx";
 import { PostCard, getPlatformInfo } from "./PostCard";
 import { PostEditPanel } from "./PostEditPanel";
-import { useIsMobile } from "@/hooks/useIsMobile";
-import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
-import { getFocusableElements, trapTabKey } from "@/lib/focus";
-import { MODAL_CLOSE_BUTTON_CLASSES } from "@/components/ui/Modal";
+import { Dialog } from "@/components/ui/Dialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import {
   dateFromKey,
@@ -19,7 +14,7 @@ import {
   postTime,
   weekDays,
 } from "./planDates";
-import type { RoadmapCampaignSummary } from "@/lib/types";
+import type { RoadmapCampaignSummary, RoadmapStatus } from "@/lib/types";
 
 interface WeekGridProps {
   campaigns: RoadmapCampaignSummary[];
@@ -31,6 +26,8 @@ interface WeekGridProps {
   /** Posts with a remove or restore in flight. */
   pending?: ReadonlyMap<string, "removing" | "restoring">;
   onUpdateCampaign: (id: string, updates: Partial<RoadmapCampaignSummary>) => void;
+  /** The week plan's status, for what the edit panel lets change. */
+  planStatus?: RoadmapStatus;
 }
 
 interface DayRow {
@@ -38,6 +35,33 @@ interface DayRow {
   label: string;
   posts: RoadmapCampaignSummary[];
 }
+
+/** Below Tailwind's `sm` (640px) each day is a plain list. */
+export const DAY_LIST_MEDIA_QUERY = "(max-width: 639.98px)";
+
+function subscribeDayList(onChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const mq = window.matchMedia(DAY_LIST_MEDIA_QUERY);
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+}
+
+function isDayListViewport(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia(DAY_LIST_MEDIA_QUERY).matches;
+}
+
+/** True below `sm`. Always false during SSR and hydration (one column either way). */
+function useDayList(): boolean {
+  return useSyncExternalStore(subscribeDayList, isDayListViewport, () => false);
+}
+
+/**
+ * Columns of the posts in a day. Cards fill their column (no fixed width), so
+ * the grid always fits the content area: one column below sm, then by the
+ * room left beside the sidebar and, from lg, beside the day label.
+ */
+export const POST_GRID_CLASSES =
+  "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-3";
 
 /**
  * One row per local day: the plan's 7 days always, then any later (or
@@ -80,6 +104,12 @@ export function groupPostsByDay(
   return { rows, notScheduled, removed };
 }
 
+/** The editor's title: "Edit LinkedIn post", or "LinkedIn post" once published. */
+export function editorTitle(campaign: RoadmapCampaignSummary): string {
+  const label = getPlatformInfo(campaign).label;
+  return campaign.status === "published" ? `${label} post` : `Edit ${label} post`;
+}
+
 function PlanRow({
   headingId,
   label,
@@ -91,14 +121,15 @@ function PlanRow({
   note?: string;
   children: ReactNode;
 }) {
+  // The day label sits above the posts below lg, beside them from lg.
   return (
     <section
       aria-labelledby={headingId}
       data-testid="day-row"
-      className="flex gap-4 py-4 border-b border-[#E5E5E5] max-sm:flex-col max-sm:gap-2"
+      className="flex flex-col gap-2 py-4 border-b border-border lg:flex-row lg:gap-4"
     >
-      <div className="w-24 shrink-0 max-sm:w-auto">
-        <h2 id={headingId} className="m-0 pt-1 font-mono text-xs text-ink uppercase tracking-[0.08em]">
+      <div className="shrink-0 lg:w-24">
+        <h2 id={headingId} className="m-0 lg:pt-1 font-body text-sm font-semibold text-ink">
           {label}
         </h2>
         {note && <p className="font-body text-xs text-graphite mt-1">{note}</p>}
@@ -110,6 +141,7 @@ function PlanRow({
 
 function PostList({
   posts,
+  asDayList,
   onRemove,
   onRestore,
   pending,
@@ -117,6 +149,7 @@ function PostList({
   onUpdateCampaign,
 }: {
   posts: RoadmapCampaignSummary[];
+  asDayList: boolean;
   onRemove?: (id: string, fromKeyboard: boolean) => void;
   onRestore?: (id: string) => void;
   pending?: ReadonlyMap<string, "removing" | "restoring">;
@@ -124,9 +157,15 @@ function PostList({
   onUpdateCampaign: (id: string, updates: Partial<RoadmapCampaignSummary>) => void;
 }) {
   return (
-    <ul className="flex flex-wrap gap-3 min-w-0 flex-1 list-none m-0 p-0">
+    <ul
+      data-testid={asDayList ? "day-list" : "day-grid"}
+      className={clsx(
+        "min-w-0 flex-1 list-none m-0 p-0",
+        asDayList ? "flex flex-col gap-3" : POST_GRID_CLASSES
+      )}
+    >
       {posts.map((campaign) => (
-        <li key={campaign.id} className="w-[208px] max-w-full">
+        <li key={campaign.id} className="min-w-0">
           <PostCard
             campaign={campaign}
             scheduledFor={campaign.scheduled_for}
@@ -155,166 +194,108 @@ export function WeekGrid({
   onRestore,
   pending,
   onUpdateCampaign,
+  planStatus,
 }: WeekGridProps) {
-  const [editingCampaign, setEditingCampaign] = useState<RoadmapCampaignSummary | null>(null);
-  const isMobile = useIsMobile();
-  const prefersReducedMotion = useReducedMotion();
-  const keyboardOffset = useKeyboardOffset(editingCampaign !== null && isMobile);
+  // The open post is read from the live plan by id, so a refetched video and
+  // fit reach the panel; it closes if the post leaves the plan.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editingCampaign = editingId ? (campaigns.find((c) => c.id === editingId) ?? null) : null;
+  const asDayList = useDayList();
   const baseId = useId();
-  const editorTitleId = `${baseId}-editor-title`;
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
+  // Wraps the edit panel: its region is aria-busy while a save, an image
+  // upload or a video upload or processing runs.
+  const editorRef = useRef<HTMLDivElement>(null);
+  // The Esc being handled was typed during IME composition.
+  const composingEscRef = useRef(false);
+
+  const isEditorOpen = editingCampaign !== null;
+  // A post that left the plan (a refetch) does not reopen the editor if it
+  // returns: forget it during render, the documented way to adjust state.
+  if (editingId && !editingCampaign) setEditingId(null);
+  useEffect(() => {
+    if (!isEditorOpen) return;
+    // Capture phase: runs before the Dialog's own Esc handler for the same key.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") composingEscRef.current = e.isComposing;
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [isEditorOpen]);
 
   const { rows, notScheduled, removed } = groupPostsByDay(campaigns, weekStartDate);
   const notScheduledWaiting = notScheduled.some(isSchedulable);
 
-  function openEditor(campaign: RoadmapCampaignSummary) {
-    const active = document.activeElement;
-    openerRef.current = active instanceof HTMLElement ? active : null;
-    setEditingCampaign(campaign);
+  /** Esc, the backdrop and the close button: never mid-save, mid-upload or during IME composition. */
+  function requestClose() {
+    const composing = composingEscRef.current;
+    composingEscRef.current = false;
+    if (composing) return;
+    if (editorRef.current?.querySelector('[aria-busy="true"]')) return;
+    setEditingId(null);
   }
 
-  function closeEditor() {
-    setEditingCampaign(null);
-  }
-
-  const isEditorOpen = editingCampaign !== null;
-
-  // Dialog behavior on both breakpoints: focus moves in, Esc closes, Tab stays
-  // inside, focus returns to the element that opened the editor.
-  useEffect(() => {
-    if (!isEditorOpen) return;
-    const panel = drawerRef.current;
-    if (panel) getFocusableElements(panel)[0]?.focus();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        // Ignore IME composition, and never close mid-save or mid-upload
-        // (Cancel is disabled then too, and errors must stay visible).
-        if (e.isComposing) return;
-        if (drawerRef.current?.querySelector('[aria-busy="true"]')) return;
-        e.preventDefault();
-        setEditingCampaign(null);
-        return;
-      }
-      if (drawerRef.current) trapTabKey(e, drawerRef.current);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      const opener = openerRef.current;
-      openerRef.current = null;
-      if (opener && opener.isConnected) opener.focus();
-    };
-  }, [isEditorOpen]);
-
-  // Below md the editor is a full-screen takeover: lock page scroll behind it.
-  useEffect(() => {
-    if (!isEditorOpen || !isMobile) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [isEditorOpen, isMobile]);
-
-  const listProps = { onRemove, onRestore, pending, onEdit: openEditor, onUpdateCampaign };
+  const listProps = {
+    asDayList,
+    onRemove,
+    onRestore,
+    pending,
+    onEdit: (campaign: RoadmapCampaignSummary) => setEditingId(campaign.id),
+    onUpdateCampaign,
+  };
 
   return (
     <>
-    <div className="border-t border-[#E5E5E5] min-w-0" data-testid="week-grid">
-      {rows.map((row) => (
-        <PlanRow key={row.key} headingId={`${baseId}-row-${row.key}`} label={row.label}>
-          {row.posts.length === 0 ? (
-            <EmptyState variant="inline" title="No posts." className="pt-1 min-w-0 flex-1" />
-          ) : (
-            <PostList posts={row.posts} {...listProps} />
-          )}
-        </PlanRow>
-      ))}
-      {notScheduled.length > 0 && (
-        <PlanRow
-          headingId={`${baseId}-row-not-scheduled`}
-          label="Not scheduled"
-          note={notScheduledWaiting ? "Connect an account or blog to schedule these." : undefined}
-        >
-          <PostList posts={notScheduled} {...listProps} />
-        </PlanRow>
-      )}
-      {removed.length > 0 && (
-        <PlanRow headingId={`${baseId}-row-removed`} label={`Removed (${removed.length})`}>
-          <PostList posts={removed} {...listProps} />
-        </PlanRow>
-      )}
-    </div>
+      <div className="border-t border-border min-w-0" data-testid="week-grid">
+        {rows.map((row) => (
+          <PlanRow key={row.key} headingId={`${baseId}-row-${row.key}`} label={row.label}>
+            {row.posts.length === 0 ? (
+              <EmptyState variant="inline" title="No posts." className="lg:pt-1 min-w-0 flex-1" />
+            ) : (
+              <PostList posts={row.posts} {...listProps} />
+            )}
+          </PlanRow>
+        ))}
+        {notScheduled.length > 0 && (
+          <PlanRow
+            headingId={`${baseId}-row-not-scheduled`}
+            label="Not scheduled"
+            note={notScheduledWaiting ? "Connect an account or blog to schedule these." : undefined}
+          >
+            <PostList posts={notScheduled} {...listProps} />
+          </PlanRow>
+        )}
+        {removed.length > 0 && (
+          <PlanRow headingId={`${baseId}-row-removed`} label={`Not included (${removed.length})`}>
+            <PostList posts={removed} {...listProps} />
+          </PlanRow>
+        )}
+      </div>
 
-    <AnimatePresence>
-      {editingCampaign && (
-        <motion.div
-          key="backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: prefersReducedMotion ? 0 : 0.15 }}
-          className="fixed inset-0 z-40 bg-black/20 max-md:z-[60]"
-          onClick={closeEditor}
-          aria-hidden="true"
-        />
-      )}
-      {editingCampaign && (
-        <motion.div
-          key={`drawer-${editingCampaign.id}`}
-          ref={drawerRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={editorTitleId}
-          initial={{ x: "100%" }}
-          animate={{ x: 0 }}
-          exit={{ x: "100%" }}
-          transition={
-            prefersReducedMotion
-              ? { duration: 0 }
-              : { type: "spring", stiffness: 300, damping: 30 }
-          }
-          style={{ "--kb-offset": `${keyboardOffset}px` } as CSSProperties}
-          className={clsx(
-            "fixed inset-y-0 right-0 z-50 w-[480px] max-w-full bg-[#F9F9F6] border-l border-[#111111] shadow-[-4px_0px_0px_#111111] overflow-y-auto flex flex-col",
-            "max-md:inset-0 max-md:z-[60] max-md:w-full max-md:bg-[#FFFFFF] max-md:border-l-0 max-md:shadow-none max-md:overscroll-contain"
-          )}
-        >
-          <div className="flex items-center justify-between px-6 py-4 border-b border-[#E5E5E5] max-md:py-2">
-            <p
-              id={editorTitleId}
-              className="font-body text-xs text-graphite uppercase tracking-[0.08em]"
-            >
-              {editingCampaign.status === "published"
-                ? `Published ${getPlatformInfo(editingCampaign).label} post`
-                : `Editing ${getPlatformInfo(editingCampaign).label} post`}
-            </p>
-            <button
-              type="button"
-              aria-label="Close editor"
-              onClick={closeEditor}
-              className={MODAL_CLOSE_BUTTON_CLASSES}
-            >
-              <X className="w-4 h-4 max-md:w-5 max-md:h-5" aria-hidden="true" />
-            </button>
+      {/* Kit Dialog sheet: focus moves in, Tab stays inside, Esc closes and
+          focus returns to the card that opened it. */}
+      <Dialog
+        isOpen={editingCampaign !== null}
+        onClose={requestClose}
+        title={editingCampaign ? editorTitle(editingCampaign) : ""}
+        variant="sheet"
+      >
+        {editingCampaign && (
+          // The panel pads itself and bleeds its mobile action bar to the edges.
+          <div ref={editorRef} className="-mx-6 -mb-6 -mt-4 flex flex-col max-md:flex-1">
+            <PostEditPanel
+              key={editingCampaign.id}
+              campaign={editingCampaign}
+              charLimit={getPlatformInfo(editingCampaign).charLimit}
+              postText={getPlatformInfo(editingCampaign).postText}
+              platformLabel={getPlatformInfo(editingCampaign).label}
+              readOnly={editingCampaign.status === "published"}
+              planStatus={planStatus}
+              onClose={() => setEditingId(null)}
+              onUpdate={(updates) => onUpdateCampaign(editingCampaign.id, updates)}
+            />
           </div>
-          <PostEditPanel
-            campaign={editingCampaign}
-            charLimit={getPlatformInfo(editingCampaign).charLimit}
-            postText={getPlatformInfo(editingCampaign).postText}
-            platformLabel={getPlatformInfo(editingCampaign).label}
-            readOnly={editingCampaign.status === "published"}
-            onClose={closeEditor}
-            onUpdate={(updates) => {
-              onUpdateCampaign(editingCampaign.id, updates);
-              setEditingCampaign((prev) => prev ? { ...prev, ...updates } : null);
-            }}
-          />
-        </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </Dialog>
     </>
   );
 }
