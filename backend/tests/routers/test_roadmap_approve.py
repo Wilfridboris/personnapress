@@ -18,6 +18,13 @@ from app.db.repositories.models import RoadmapStatus
 MONDAY = date(2026, 12, 7)  # a Monday
 
 
+@pytest.fixture(autouse=True)
+def _plan_not_blocked():
+    """Batch 12: approve runs the blocked-plan gate first; these tests cover what follows it."""
+    with patch("app.routers.roadmaps.check_trial_not_expired", AsyncMock()) as gate:
+        yield gate
+
+
 def _campaign(kind: str, status: str = "pending_approval", created_offset: int = 0):
     fields = dict(blog_html=None, linkedin_post=None, x_post=None, instagram_caption=None, facebook_post=None)
     if kind == "blog":
@@ -107,6 +114,8 @@ async def _approve(
 
     mock_scheduler = MagicMock()
     with (
+        # Batch 12: the blocked-plan gate runs first; callers from other modules use this helper too.
+        patch("app.routers.roadmaps.check_trial_not_expired", AsyncMock()),
         patch("app.routers.roadmaps.utcnow", return_value=now or datetime(2026, 12, 1, 12, 0)),
         patch("app.routers.roadmaps.get_client", AsyncMock(return_value=_client(zone))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=_connections(*connected))),
@@ -547,3 +556,26 @@ def test_unscheduled_counts_a_waiting_post_with_targets_but_no_slot():
     li = _campaign("linkedin")
     plan = _Plan(week_start=MONDAY, eligible=[li], targets={li.id: ["linkedin"]}, schedule={})
     assert plan.unscheduled == [li]
+
+
+async def test_approve_is_refused_for_a_blocked_plan_before_any_claim(_plan_not_blocked):
+    """Batch 12 s37: a past_due, unpaid or canceled plan cannot schedule a week plan."""
+    from app.routers.roadmaps import RoadmapApproveRequest, approve_roadmap
+
+    user_id = uuid.uuid4()
+    roadmap = SimpleNamespace(id=uuid.uuid4(), user_id=user_id, status=RoadmapStatus.ready)
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = roadmap
+    db.execute = AsyncMock(return_value=result)
+    _plan_not_blocked.side_effect = HTTPException(
+        status_code=403, detail={"error": {"code": "PAYMENT_DUE", "message": "m", "detail": {"status": "past_due"}}}
+    )
+    body = RoadmapApproveRequest.model_construct()
+    with pytest.raises(HTTPException) as exc:
+        await approve_roadmap(roadmap.id, body, {"user_id": str(user_id)}, db)
+    assert exc.value.status_code == 403
+    assert _plan_not_blocked.await_args.args[0] == user_id
+    # Only the ownership read ran: no claim update, no jobs.
+    assert db.execute.await_count == 1
+    db.commit.assert_not_awaited()

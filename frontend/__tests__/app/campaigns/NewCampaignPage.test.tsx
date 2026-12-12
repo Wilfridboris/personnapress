@@ -27,9 +27,10 @@ vi.mock("@/lib/stores/useClientStore", () => ({
   }),
 }));
 
+const mockShowUpgradePrompt = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/stores/useUIStore", () => ({
-  useUIStore: (selector: (s: { showUpgradePrompt: () => void }) => unknown) =>
-    selector({ showUpgradePrompt: vi.fn() }),
+  useUIStore: (selector: (s: { showUpgradePrompt: (message: string) => void }) => unknown) =>
+    selector({ showUpgradePrompt: mockShowUpgradePrompt }),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -178,6 +179,30 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
       "/account#choose-plan",
     );
   });
+
+  it.each([["TRIAL_EXPIRED"], ["PAYMENT_DUE"], ["PLAN_CANCELED"]])(
+    "shows the server's message and refetches the plan on a %s refusal",
+    async (code) => {
+      const { APIError } = await import("@/lib/api");
+      const msg = "Your plan is canceled. To create campaigns, choose a plan.";
+      mockCreate.mockRejectedValueOnce(new APIError(msg, code, 403));
+      mockShowUpgradePrompt.mockClear();
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const invalidate = vi.spyOn(qc, "invalidateQueries");
+      render(
+        <QueryClientProvider client={qc}>
+          <NewCampaignPage />
+        </QueryClientProvider>,
+      );
+      const textarea = document.querySelector("textarea")!;
+      fireEvent.change(textarea, { target: { value: "D".repeat(25) } });
+      fireEvent.click(screen.getByRole("button", { name: /generate campaign/i }));
+
+      await waitFor(() => expect(mockShowUpgradePrompt).toHaveBeenCalledWith(msg));
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["subscription"] });
+      expect(mockPush).not.toHaveBeenCalled();
+    },
+  );
 
   it("makes the article-only block inert when posts only is selected", () => {
     const { container } = render(<NewCampaignPage />, { wrapper });

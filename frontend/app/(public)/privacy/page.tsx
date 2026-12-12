@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { PROFILE_HREF } from "@/lib/plans/links";
+
 export const metadata: Metadata = {
   title: "Privacy Policy",
   description: "PersonnaPress Privacy Policy",
@@ -215,13 +217,13 @@ export default function PrivacyPage() {
           Meta may notify us when you remove PersonnaPress from your Facebook
           app settings. To fully remove all associated data, delete your
           PersonnaPress account from the{" "}
-          <Link href="/account">Account page</Link>.
+          <Link href={PROFILE_HREF}>Account page</Link>.
         </li>
       </ul>
       <p>
         To delete all data PersonnaPress holds from your Meta platform
         connections, delete your PersonnaPress account from the{" "}
-        <Link href="/account">Account page</Link>.
+        <Link href={PROFILE_HREF}>Account page</Link>.
       </p>
 
       <h2>6. Your Rights</h2>
@@ -237,14 +239,14 @@ export default function PrivacyPage() {
         <li>
           <strong>Deletion</strong>: request that we delete your personal data.
           You can do this at any time by deleting your account on the{" "}
-          <Link href="/account">Account page</Link>, or by contacting us.
+          <Link href={PROFILE_HREF}>Account page</Link>, or by contacting us.
         </li>
         <li>
           <strong>Correction</strong>: request correction of inaccurate data
         </li>
         <li>
           <strong>Portability</strong>: download a machine-readable copy of
-          your data from the <Link href="/account">Account page</Link>, or ask
+          your data from the <Link href={PROFILE_HREF}>Account page</Link>, or ask
           us for one
         </li>
         <li>
@@ -259,7 +261,7 @@ export default function PrivacyPage() {
       </p>
       <p>
         You can also delete your account at any time from the{" "}
-        <Link href="/account">Account page</Link>. Deleting your account
+        <Link href={PROFILE_HREF}>Account page</Link>. Deleting your account
         removes your content, connections and files and cannot be undone. We
         keep an anonymized record that the account existed.
       </p>

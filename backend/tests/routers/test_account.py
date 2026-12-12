@@ -82,6 +82,7 @@ def _client(test_app):
 
 
 BODY = {"email": "owner@example.com", "password": "secret-password"}
+PASSWORD_BODY = {"current_password": "old-password", "new_password": "new-password"}
 
 
 # ── GET /account/me ──────────────────────────────────────────────────────────
@@ -114,7 +115,9 @@ async def test_me_requires_a_session():
         resp = await client.get("/api/v1/account/me")
         resp_delete = await client.post("/api/v1/account/delete", json=BODY)
         resp_export = await client.get("/api/v1/account/export")
+        resp_password = await client.post("/api/v1/account/password", json=PASSWORD_BODY)
     assert resp.status_code == 401
+    assert resp_password.status_code == 401
     assert resp_delete.status_code == 401
     assert resp_export.status_code == 401
 
@@ -242,6 +245,7 @@ def test_routes_are_registered():
     assert ("/api/v1/account/me", frozenset({"GET"})) in routes
     assert ("/api/v1/account/delete", frozenset({"POST"})) in routes
     assert ("/api/v1/account/export", frozenset({"GET"})) in routes
+    assert ("/api/v1/account/password", frozenset({"POST"})) in routes
 
 
 def _request(cookie: str | None = None, ip: str = "203.0.113.7") -> Request:
@@ -282,4 +286,106 @@ async def test_delete_limit_follows_the_session_not_the_ip(account_app):
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 client.cookies.set("session", token)
                 statuses.append((await client.post("/api/v1/account/delete", json=BODY)).status_code)
+    assert statuses == [400] * 5 + [429]
+
+
+# ── POST /account/password ───────────────────────────────────────────────────
+
+async def test_password_change_reissues_the_session_cookie(account_app):
+    with patch.object(account_app.mod, "change_password", AsyncMock(return_value="new-session-token")) as svc:
+        async with _client(account_app.app) as client:
+            client.cookies.set("session", "old-token")
+            resp = await client.post("/api/v1/account/password", json=PASSWORD_BODY)
+    assert resp.status_code == 200
+    assert resp.json() == {"message": "Password changed."}
+    svc.assert_awaited_once_with(USER_ID, "old-password", "new-password", account_app.db)
+    cookie = resp.headers["set-cookie"]
+    assert cookie.startswith("session=new-session-token")
+    assert "httponly" in cookie.lower()
+
+
+@pytest.mark.parametrize(
+    "code", ["CURRENT_PASSWORD_INCORRECT", "PASSWORD_NOT_SET", "PASSWORD_UNCHANGED"]
+)
+async def test_password_errors_pass_through_without_a_cookie(account_app, code):
+    error = HTTPException(status_code=400, detail={"error": {"code": code, "message": "m", "detail": {}}})
+    with patch.object(account_app.mod, "change_password", AsyncMock(side_effect=error)):
+        async with _client(account_app.app) as client:
+            resp = await client.post("/api/v1/account/password", json=PASSWORD_BODY)
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["error"]["code"] == code
+    assert "set-cookie" not in resp.headers
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"current_password": "", "new_password": "new-password"},
+        {"current_password": "x" * 129, "new_password": "new-password"},
+        {"current_password": "old-password", "new_password": "short"},
+        {"current_password": "old-password", "new_password": "y" * 129},
+        {"current_password": "old-password"},
+    ],
+)
+async def test_password_body_limits_are_422(account_app, body):
+    with patch.object(account_app.mod, "change_password", AsyncMock()) as svc:
+        async with _client(account_app.app) as client:
+            resp = await client.post("/api/v1/account/password", json=body)
+    assert resp.status_code == 422
+    svc.assert_not_awaited()
+
+
+async def test_password_new_of_exactly_8_and_72_bytes_is_accepted(account_app):
+    with patch.object(account_app.mod, "change_password", AsyncMock(return_value="t")) as svc:
+        async with _client(account_app.app) as client:
+            r8 = await client.post("/api/v1/account/password", json={"current_password": "a", "new_password": "b" * 8})
+            r72 = await client.post(
+                "/api/v1/account/password", json={"current_password": "a" * 128, "new_password": "é" * 36}
+            )
+    assert r8.status_code == 200
+    assert r72.status_code == 200
+    assert svc.await_count == 2
+
+
+@pytest.mark.parametrize("new_password", ["b" * 73, "é" * 37, "密" * 25])
+async def test_password_new_over_72_bytes_is_422(account_app, new_password):
+    """Same bcrypt rule as reset: over 72 UTF-8 bytes is refused before the service runs."""
+    with patch.object(account_app.mod, "change_password", AsyncMock()) as svc:
+        async with _client(account_app.app) as client:
+            resp = await client.post(
+                "/api/v1/account/password", json={"current_password": "a", "new_password": new_password}
+            )
+    assert resp.status_code == 422
+    svc.assert_not_awaited()
+
+
+async def test_password_sixth_attempt_in_a_minute_is_429(account_app):
+    error = HTTPException(
+        status_code=400, detail={"error": {"code": "CURRENT_PASSWORD_INCORRECT", "message": "m", "detail": {}}}
+    )
+    statuses = []
+    with patch.object(account_app.mod, "change_password", AsyncMock(side_effect=error)):
+        async with _client(account_app.app) as client:
+            for _ in range(6):
+                last = await client.post("/api/v1/account/password", json=PASSWORD_BODY)
+                statuses.append(last.status_code)
+    assert statuses == [400] * 5 + [429]
+    assert last.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+
+async def test_password_limit_follows_the_session_not_the_ip(account_app):
+    from app.core.security import create_session_token
+
+    token = create_session_token(USER_ID, "owner@example.com", "growth", verified=True,
+                                 onboarding_completed=True, onboarding_step=None)
+    error = HTTPException(
+        status_code=400, detail={"error": {"code": "CURRENT_PASSWORD_INCORRECT", "message": "m", "detail": {}}}
+    )
+    statuses = []
+    with patch.object(account_app.mod, "change_password", AsyncMock(side_effect=error)):
+        for i in range(6):
+            transport = ASGITransport(app=account_app.app, client=(f"198.51.100.{i + 1}", 1234))
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                client.cookies.set("session", token)
+                statuses.append((await client.post("/api/v1/account/password", json=PASSWORD_BODY)).status_code)
     assert statuses == [400] * 5 + [429]

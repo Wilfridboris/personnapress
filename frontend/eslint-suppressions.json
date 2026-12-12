@@ -1,9 +1,4 @@
 {
-  "app/(app)/account/PlanPickerClient.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
   "app/(app)/account/support/page.tsx": {
     "no-restricted-syntax": {
       "count": 4
@@ -69,11 +64,6 @@
       "count": 4
     }
   },
-  "components/clients/VoiceQuestionnaire.tsx": {
-    "no-restricted-syntax": {
-      "count": 13
-    }
-  },
   "components/clients/VoiceSetupPage.tsx": {
     "no-restricted-syntax": {
       "count": 14
@@ -92,26 +82,6 @@
   "components/layout/TrialBanner.tsx": {
     "no-restricted-syntax": {
       "count": 2
-    }
-  },
-  "components/onboarding/OnboardingFlow.tsx": {
-    "no-restricted-syntax": {
-      "count": 42
-    }
-  },
-  "components/onboarding/OnboardingPlatformStep.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "components/onboarding/ProgressIndicator.tsx": {
-    "no-restricted-syntax": {
-      "count": 4
-    }
-  },
-  "components/onboarding/SkipLink.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "components/publishing/PlatformConnectionCard.tsx": {

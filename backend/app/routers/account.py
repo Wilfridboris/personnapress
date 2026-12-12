@@ -10,11 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.dependencies import get_current_user
 from app.core.rate_limit import limiter
+from app.core.security import set_session_cookie
 from app.db.connection import get_session
 from app.db.repositories.models import User
-from app.schemas.account import AccountMeResponse, DeleteAccountRequest, DeleteAccountResponse
+from app.schemas.account import (
+    AccountMeResponse,
+    ChangePasswordRequest,
+    ChangePasswordResponse,
+    DeleteAccountRequest,
+    DeleteAccountResponse,
+)
 from app.services.account_export import export_account, export_filename, render_export
-from app.services.account_service import delete_account
+from app.services.account_service import change_password, delete_account
 from app.services.auth_service import clear_session_cookie
 
 router = APIRouter(prefix="/account", tags=["account"])
@@ -60,6 +67,22 @@ async def get_account_me(
     if user is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     return AccountMeResponse(email=user.email, has_password=bool(user.hashed_password))
+
+
+@router.post("/password", response_model=ChangePasswordResponse)
+@limiter.limit("5/minute", key_func=session_rate_limit_key)
+async def change_password_endpoint(
+    request: Request,
+    body: ChangePasswordRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> JSONResponse:
+    """Change the signed-in user's password and re-issue this browser's session cookie."""
+    user_id = _user_id(current_user)
+    token = await change_password(user_id, body.current_password, body.new_password, db)
+    response = JSONResponse(ChangePasswordResponse(message="Password changed.").model_dump())
+    set_session_cookie(response, token)
+    return response
 
 
 @router.post("/delete", response_model=DeleteAccountResponse)

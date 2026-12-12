@@ -2,10 +2,10 @@
 
 import { useState } from "react";
 import { CheckCircle2 } from "lucide-react";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { subscriptionsApi } from "@/lib/api";
 import type { PlanTier } from "@/lib/types";
 import { clippingFeatureLines } from "@/lib/plans/clippingAllowances";
-import { CHOOSE_PLAN_ID } from "@/lib/plans/links";
 
 const PLANS = [
   {
@@ -80,25 +80,19 @@ export function PlanPickerClient({ currentTier, trialEnded = false }: PlanPicker
   }
 
   return (
-    <section
-      id={CHOOSE_PLAN_ID}
-      aria-labelledby="plan-picker-heading"
-      className="scroll-mt-16 md:scroll-mt-0"
-    >
-      <p
-        id="plan-picker-heading"
-        className="font-body text-xs font-medium uppercase tracking-[0.08em] text-graphite mb-4"
-      >
+    // The #choose-plan anchor is the Account page's "Plan and usage" section around this picker.
+    <section aria-labelledby="plan-picker-heading">
+      <h3 id="plan-picker-heading" className="mb-4 font-body text-base font-semibold text-ink">
         Choose your plan
-      </p>
+      </h3>
 
       {error && (
-        <p role="alert" className="font-body text-sm text-danger mb-4">
+        <InlineAlert tone="danger" className="mb-4">
           {error}
-        </p>
+        </InlineAlert>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-px border border-[#E5E5E5] bg-[#E5E5E5]">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-px border border-border bg-border">
         {PLANS.map((plan) => {
           const isCurrent = plan.key === currentTier;
           const isLoading = loadingPlan === plan.key;
@@ -117,9 +111,9 @@ export function PlanPickerClient({ currentTier, trialEnded = false }: PlanPicker
                 </p>
               )}
 
-              <h3 className="font-display text-xl font-bold text-ink mb-1">
+              <h4 className="font-display text-xl font-bold text-ink mb-1">
                 {plan.name}
-              </h3>
+              </h4>
               <p className="font-display text-3xl font-bold text-ink mb-1">
                 {plan.price}
                 <span className="font-mono text-xs text-graphite">/mo</span>

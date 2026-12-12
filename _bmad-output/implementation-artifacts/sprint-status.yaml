@@ -73,7 +73,9 @@
 # - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
 
 generated: 2026-06-14
-last_updated: 2026-12-11 # batch 11 Clients and connections (34-31, 34-32, 34-33) built, reviewed, verified; awaiting Boris browser sign-off
+last_updated: 2026-12-12 # batch 12 Account and onboarding (34-34 to 34-37) built, reviewed, verified; awaiting Boris browser sign-off
+# last_updated: 2026-12-11 # batch 12 (34-34 to 34-37) backlog -> in-progress (spec ux-rollout/stories/b12-account-and-onboarding.md)
+# last_updated: 2026-12-11 # batch 11 Clients and connections (34-31, 34-32, 34-33) built, reviewed, verified; awaiting Boris browser sign-off
 # last_updated: 2026-12-11 # batch 11 (34-31, 34-32, 34-33) backlog -> in-progress (spec ux-rollout/stories/b11-clients-and-connections.md)
 # last_updated: 2026-12-11 # batch 10 (34-29, 34-30) in-progress -> review (spec ux-rollout/stories/b10-post-my-media.md)
 # last_updated: 2026-12-11 # batch 10 (34-29, 34-30) backlog -> in-progress (spec ux-rollout/stories/b10-post-my-media.md)
@@ -567,10 +569,10 @@ development_status:
   34-31-client-area-with-profile-brand-voice-and-connections-tabs-all-clients: review
   34-32-one-connection-card-pattern-with-clean-oauth-returns: review
   34-33-connection-health-with-reconnect-needed-and-missing-permission: review
-  34-34-check-your-inbox-page-after-sign-up: backlog
-  34-35-onboarding-with-one-progress-indicator-headings-back-skip-this-step-an: backlog
-  34-36-account-with-profile-plan-and-usage-and-billing: backlog
-  34-37-plan-state-before-actions-with-usage-lines-and-a-banner-for-every-bloc: backlog
+  34-34-check-your-inbox-page-after-sign-up: review
+  34-35-onboarding-with-one-progress-indicator-headings-back-skip-this-step-an: review
+  34-36-account-with-profile-plan-and-usage-and-billing: review
+  34-37-plan-state-before-actions-with-usage-lines-and-a-banner-for-every-bloc: review
   34-38-plan-my-week-honest-progress-lines-and-a-week-grid-that-fits-the-page: backlog
   34-39-plan-my-week-removals-saved-with-undo-and-a-summary-before-scheduling: backlog
   34-40-plan-my-week-format-on-each-planned-post-and-add-a-video-for-reel-and: backlog

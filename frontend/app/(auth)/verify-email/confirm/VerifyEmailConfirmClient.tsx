@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { clearSignupEmail } from "@/lib/signupEmail";
 
 const ALLOWED_REDIRECT_PATHS = new Set(["/onboarding", "/dashboard"]);
 
@@ -33,6 +34,7 @@ export function VerifyEmailConfirmClient() {
           setError(data?.detail?.error?.message ?? "Verification failed.");
           return;
         }
+        clearSignupEmail();
         router.replace(safeRedirectPath(data.redirect_url));
       } catch {
         setError("Unable to reach the server. Please try again.");

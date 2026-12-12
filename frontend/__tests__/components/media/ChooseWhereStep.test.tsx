@@ -261,7 +261,39 @@ describe("ChooseWhereStep", () => {
       fireEvent.click(screen.getByRole("button", { name: "Write posts" }));
     });
     expect(screen.getByText("Your trial has ended.")).toBeInTheDocument();
+    expect(screen.getByText("Subscribe to create campaigns. Nothing was created.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "See plans" })).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "PAYMENT_DUE",
+      "Payment due.",
+      "Your last payment did not go through. Update your payment details to create campaigns.",
+      "Update payment",
+      "/account#billing",
+    ],
+    [
+      "PLAN_CANCELED",
+      "Your plan is canceled.",
+      "Your plan is canceled. To create campaigns, choose a plan.",
+      "See plans",
+      "/account#choose-plan",
+    ],
+  ])("says what a %s refusal means with its action", async (code, title, message, label, href) => {
+    setup({
+      create: async () => {
+        throw new APIError(message, code, 403);
+      },
+    });
+    await screen.findByRole("group", { name: "Platforms" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Write posts" }));
+    });
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByText(`${message} Nothing was created.`)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
+    expect(push).not.toHaveBeenCalled();
   });
 
   it("drops exactly the files a 410 names on create and offers the way back", async () => {

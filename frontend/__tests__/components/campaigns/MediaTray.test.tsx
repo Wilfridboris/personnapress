@@ -199,6 +199,27 @@ describe("MediaTray (kit 6.2, Story 34-18)", () => {
     expect(campaignsApi.regenerateImage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["past_due", "Payment due."],
+    ["canceled", "Your plan is canceled."],
+    ["trial_expired", "Your trial has ended."],
+  ])("disables Generate image with the reason when the plan is %s, keeping the usage line", async (planStatus, reason) => {
+    vi.mocked(subscriptionsApi.getMe).mockResolvedValue({
+      status: planStatus,
+      plan_limits: { image_gens: 10 },
+      image_gen_used: 3,
+    } as never);
+    renderTray();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Generate image" })).toHaveAccessibleDescription(reason),
+    );
+    const generate = screen.getByRole("button", { name: "Generate image" });
+    expect(generate).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("7 of 10 left")).toBeInTheDocument();
+    fireEvent.click(generate);
+    expect(campaignsApi.regenerateImage).not.toHaveBeenCalled();
+  });
+
   it("disables Generate image when the Campaign used its 3 generations", async () => {
     renderTray({ imageRegenCount: 3 });
     await screen.findByText("7 of 10 left this month, 0 of 3 for this Campaign");

@@ -14,6 +14,9 @@ vi.mock("next/navigation", () => ({
 const list = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api", () => ({ clientsApi: { list } }));
 
+const plan = vi.hoisted(() => ({ blocked: null as string | null }));
+vi.mock("@/hooks/useSubscription", () => ({ usePlanBlockedReason: () => plan.blocked }));
+
 const BANNED = /[—–!]|--|please|successfully/i;
 
 function item(overrides: Partial<ClientListItem> = {}): ClientListItem {
@@ -55,6 +58,7 @@ describe("AllClientsClient", () => {
     // The refresh never lands unless a test resolves it.
     list.mockReturnValue(new Promise(() => {}));
     setStore();
+    plan.blocked = null;
   });
 
   it("is the All clients page with New client, and never redirects", () => {
@@ -108,9 +112,42 @@ describe("AllClientsClient", () => {
   it("offers See plans instead of New client at the client limit", () => {
     setStore({ planAtLimit: true, clientLimit: 2 });
     render(<AllClientsClient />);
-    expect(screen.getByText("2 of 2 clients on your plan.")).toBeInTheDocument();
+    expect(screen.getByText("2 of 2 Clients used.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/account#choose-plan");
     expect(screen.queryByRole("link", { name: "New client" })).not.toBeInTheDocument();
+  });
+
+  it("shows the Clients usage in the header below the limit too", () => {
+    render(<AllClientsClient />);
+    expect(screen.getByText("2 of 3 Clients used.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "New client" })).toHaveAttribute("href", "/clients/new");
+  });
+
+  it("shows no usage line on an unlimited plan", () => {
+    setStore({ clientLimit: 999_999 });
+    render(<AllClientsClient />);
+    expect(screen.queryByText(/Clients used/)).toBeNull();
+  });
+
+  it("disables New client with the reason when the plan is blocked", () => {
+    plan.blocked = "Payment due.";
+    setStore({ planAtLimit: true });
+    render(<AllClientsClient />);
+    const newClient = screen.getByRole("link", { name: "New client" });
+    expect(newClient).toHaveAttribute("aria-disabled", "true");
+    expect(newClient).toHaveAccessibleDescription("Payment due.");
+  });
+
+  it("disables the empty-state New client with the reason when the plan is blocked", () => {
+    plan.blocked = "Your trial has ended.";
+    setStore({ clients: [], activeClientId: null });
+    render(<AllClientsClient />);
+    const links = screen.getAllByRole("link", { name: "New client" });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link).toHaveAttribute("aria-disabled", "true");
+      expect(link).toHaveAccessibleDescription("Your trial has ended.");
+    }
   });
 
   it("invites a first Client when there are none", () => {

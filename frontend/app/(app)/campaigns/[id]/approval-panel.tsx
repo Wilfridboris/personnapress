@@ -20,6 +20,8 @@ import { useSaveTracker } from "@/lib/saveTracker";
 import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import { useUIStore } from "@/lib/stores/useUIStore";
+import { usePlanBlockedReason } from "@/hooks/useSubscription";
+import { isPlanBlockedError } from "@/lib/plans/blocked";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { PublishBar, type PublishChipData, type PublishChipState } from "@/components/campaigns/PublishBar";
@@ -407,7 +409,19 @@ export function ApprovalPanel({
     void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaign.id) });
   }, [queryClient, campaign.id]);
   const addToast = useUIStore((s) => s.addToast);
-  const showUpgradePrompt = useUIStore((s) => s.showUpgradePrompt);
+  const showUpgradePromptModal = useUIStore((s) => s.showUpgradePrompt);
+  // A trial that ended, a payment due or a canceled plan (s37): approve and
+  // publish are disabled with this reason; the upgrade banner explains more.
+  const planBlocked = usePlanBlockedReason();
+  // A refusal the cached subscription did not foresee: show the upgrade
+  // prompt and refetch the subscription so the banner and reasons appear.
+  const showUpgradePrompt = useCallback(
+    (message: string) => {
+      showUpgradePromptModal(message);
+      void queryClient.invalidateQueries({ queryKey: ["subscription"] });
+    },
+    [showUpgradePromptModal, queryClient],
+  );
   // The page's autosave: Approve waits for it.
   const tracker = useSaveTracker();
   const saveSummary = useSyncExternalStore(tracker.subscribe, tracker.getSummary, tracker.getSummary);
@@ -724,7 +738,7 @@ export function ApprovalPanel({
       const result = await campaignsApi.regenerate(campaign.id);
       router.push(`/campaigns/${result.campaign_id}?job_id=${result.job_id}`);
     } catch (err) {
-      if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
+      if (isPlanBlockedError(err)) {
         showUpgradePrompt(err.message);
       } else {
         addToast(err instanceof APIError ? err.message : "Regeneration failed.", "error");
@@ -778,7 +792,7 @@ export function ApprovalPanel({
         }
       }
     } catch (err) {
-      if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
+      if (isPlanBlockedError(err)) {
         showUpgradePrompt(err.message);
       } else {
         addToast(err instanceof APIError ? err.message : "Publish failed.", "error");
@@ -805,7 +819,7 @@ export function ApprovalPanel({
       });
       setActiveGitHubJobId(job_id);
     } catch (err) {
-      if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
+      if (isPlanBlockedError(err)) {
         showUpgradePrompt(err.message);
       } else {
         addToast(err instanceof APIError ? err.message : "GitHub publish failed.", "error");
@@ -818,7 +832,7 @@ export function ApprovalPanel({
   // Every platform was removed from the Campaign: nothing is left to publish.
   const noneIncluded = availablePlatforms.length > 0 && destinations.length === 0 && excludedPlatforms.size > 0;
   // The one reason Publish now and Schedule cannot run now, if any.
-  const publishBlockedReason = noneIncluded
+  const readinessBlockedReason = noneIncluded
     ? NONE_INCLUDED_REASON
     : legsPending
       ? legsFailed
@@ -829,6 +843,8 @@ export function ApprovalPanel({
         : nothingSelected
           ? CHOOSE_A_POST
           : undefined;
+  // A blocked plan comes first: nothing else on the page can lift it.
+  const publishBlockedReason = planBlocked ?? readinessBlockedReason;
   const targetName =
     selectedReady.length === 1 ? sentenceName(selectedReady[0]) : `${selectedReady.length} platforms`;
   // "Schedule the Blog" reads oddly: what is scheduled for the Blog is the article.
@@ -870,7 +886,7 @@ export function ApprovalPanel({
       }
       settle();
     } catch (err) {
-      if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
+      if (isPlanBlockedError(err)) {
         showUpgradePrompt(err.message);
       } else {
         addToast(err instanceof APIError ? err.message : "Scheduling failed.", "error");
@@ -1246,6 +1262,7 @@ export function ApprovalPanel({
             setShowGitHubPanel((v) => !v);
           }}
           disabled={mode === "approved" && (isPublishing || isGitHubPublishing)}
+          disabledReason={planBlocked ?? undefined}
         >
           Publish to GitHub
         </Button>
@@ -1596,11 +1613,12 @@ export function ApprovalPanel({
   const savingChanges = saveSummary.unsaved && saveSummary.status !== "error";
   const approveBlockedReason = jobIsActive
     ? undefined
-    : savingChanges
-      ? "Saving changes"
-      : saveSummary.status === "error"
-        ? "Some changes are not saved. Retry them first."
-        : undefined;
+    : (planBlocked ??
+      (savingChanges
+        ? "Saving changes"
+        : saveSummary.status === "error"
+          ? "Some changes are not saved. Retry them first."
+          : undefined));
   return (
     <>
       <PublishBar

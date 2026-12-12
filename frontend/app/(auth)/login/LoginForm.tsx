@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchAPI, APIError } from "@/lib/api";
+import { clearSignupEmail } from "@/lib/signupEmail";
 
 interface LoginFormProps {
   /** True after an account delete (`/login?deleted=1`). */
@@ -42,6 +43,7 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
+      clearSignupEmail();
       router.refresh();
       router.push("/dashboard");
     } catch (err: unknown) {

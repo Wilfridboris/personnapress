@@ -40,22 +40,47 @@ async def check_and_expire_trial(user_id: uuid.UUID, db: AsyncSession) -> str | 
     return sub.status
 
 
+#: Statuses that block creating, generating and publishing (batch 12, s37).
+#: Each maps to the 403 error code the frontend checks. ``unpaid`` is the Stripe
+#: status after failed retries; it reads as "Payment due" like ``past_due``.
+PLAN_BLOCKED_CODES: dict[str, str] = {
+    "trial_expired": "TRIAL_EXPIRED",
+    "past_due": "PAYMENT_DUE",
+    "unpaid": "PAYMENT_DUE",
+    "canceled": "PLAN_CANCELED",
+    "incomplete_expired": "PLAN_CANCELED",
+    "paused": "PLAN_CANCELED",
+}
+
+
+def _plan_blocked_message(code: str, action: str) -> str:
+    if code == "PAYMENT_DUE":
+        return f"Your last payment did not go through. Update your payment details to {action}."
+    if code == "PLAN_CANCELED":
+        return f"Your plan is canceled. Choose a plan to {action}."
+    return f"Subscribe to {action}."
+
+
 async def check_trial_not_expired(user_id: uuid.UUID, db: AsyncSession, action: str = "perform this action") -> None:
     """
-    Raises HTTP 403 if user's subscription status is 'trial_expired'.
+    Raises HTTP 403 when the subscription blocks new work: an ended trial
+    (``TRIAL_EXPIRED``), a failed payment (``past_due`` or ``unpaid``:
+    ``PAYMENT_DUE``) or a canceled plan (``PLAN_CANCELED``). ``detail.status``
+    carries the subscription status. Reading data is never gated by this.
     Calls check_and_expire_trial first so stale 'trialing' rows are transitioned atomically
-    before the gate check — prevents bypass by users who never hit /subscriptions/status.
+    before the gate check, which prevents bypass by users who never hit /subscriptions/status.
     Call this BEFORE check_client_limit / check_campaign_limit / check_image_limit.
     """
     status = await check_and_expire_trial(user_id, db)
-    if status == "trial_expired":
+    code = PLAN_BLOCKED_CODES.get(status or "")
+    if code is not None:
         raise HTTPException(
             status_code=403,
             detail={
                 "error": {
-                    "code": "TRIAL_EXPIRED",
-                    "message": f"Subscribe to {action}.",
-                    "detail": {"status": "trial_expired"},
+                    "code": code,
+                    "message": _plan_blocked_message(code, action),
+                    "detail": {"status": status},
                 }
             },
         )
@@ -334,9 +359,10 @@ async def get_user_plan_info(user_id: uuid.UUID, db: AsyncSession) -> tuple[str,
 #: Statuses that end paid access to metered clipping work (transcription and
 #: suggestion runs cost real money per use, so these do not fall back to the
 #: starter allowance the way client and campaign limits do).
-#: ``incomplete`` (first payment not made yet) and ``paused`` are included too.
+#: ``incomplete`` (first payment not made yet) and ``paused`` are included too,
+#: and (batch 12, s37) ``past_due`` like every other blocked status.
 CLIPPING_LAPSED_STATUSES = frozenset(
-    {"canceled", "expired", "trial_expired", "unpaid", "incomplete", "incomplete_expired", "paused"}
+    {"canceled", "expired", "trial_expired", "past_due", "unpaid", "incomplete", "incomplete_expired", "paused"}
 )
 
 
@@ -347,8 +373,8 @@ def resolve_clipping_tier(sub: Subscription | None, *, now: datetime | None = No
     * ``trialing``: ``trial``, or ``lapsed`` once the trial end has passed
       (the row may not have been flipped to ``trial_expired`` yet) or when the
       row has no end date (fail closed: a trial must end);
-    * cancelled, expired, unpaid or an ended trial: ``lapsed``;
-    * ``past_due``: ``starter`` (matches the other plan limits);
+    * cancelled, expired, past due, unpaid or an ended trial: ``lapsed``
+      (batch 12: the blocked statuses refuse new work everywhere);
     * otherwise the row's ``plan_tier``; an unknown tier is ``starter``.
     """
     if sub is None:
@@ -364,8 +390,6 @@ def resolve_clipping_tier(sub: Subscription | None, *, now: datetime | None = No
         return "lapsed" if now > end_aware else "trial"
     if status in CLIPPING_LAPSED_STATUSES:
         return "lapsed"
-    if status == "past_due":
-        return "starter"
     tier = (sub.plan_tier or "").lower()
     if tier in PLAN_LIMITS:
         return tier

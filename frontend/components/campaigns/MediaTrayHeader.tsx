@@ -2,6 +2,7 @@
 
 import { Sparkles, Upload } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { usePlanBlockedReason } from "@/hooks/useSubscription";
 
 interface MediaTrayHeaderProps {
   headingId: string;
@@ -56,6 +57,8 @@ export function MediaTrayHeader({
   videoGuidance,
 }: MediaTrayHeaderProps) {
   const left = generationsLine(monthlyLeft, monthlyTotal, campaignLeft, campaignTotal);
+  // A trial that ended, a payment due or a canceled plan cannot generate (s37).
+  const planBlocked = usePlanBlockedReason();
   return (
     <>
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -78,7 +81,7 @@ export function MediaTrayHeader({
               onClick={onGenerate}
               loading={isGenerating}
               loadingLabel="Generating"
-              disabledReason={generateBlocked}
+              disabledReason={planBlocked ?? generateBlocked}
             >
               Generate image
             </Button>

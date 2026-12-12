@@ -5,6 +5,8 @@ import { Check, CircleCheck, Loader2, Plus } from "lucide-react";
 import { clientsApi } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
+import { allowanceUsageLine } from "@/lib/plans/blocked";
+import { usePlanBlockedReason } from "@/hooks/useSubscription";
 import { cn } from "@/lib/utils";
 import type { BrandVoiceProfileStatus, ClientListItem } from "@/lib/types";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -78,27 +80,33 @@ export function AllClientsClient({ connectionError = false }: AllClientsClientPr
     if (mountedRef.current) setReloading(false);
   }
 
+  // A trial that ended, a payment due or a canceled plan cannot add a Client (s37).
+  const planBlocked = usePlanBlockedReason();
+  // "2 of 5 Clients used." whenever a limit applies, not only at the limit.
+  const clientUsage = isInitialized
+    ? allowanceUsageLine(clients.length, clientLimit > 0 ? clientLimit : null, "Clients", "")
+    : null;
+
   const activeHref = activeClientId ? clientTabHref(activeClientId, "connections") : null;
 
   return (
     <div>
       <PageHeader
         title="All clients"
-        subtitle={
-          planAtLimit && clientLimit > 0
-            ? `${clients.length} of ${clientLimit} clients on your plan.`
-            : "Every brand you publish for. Open one to make it your active Client."
-        }
+        subtitle="Every brand you publish for. Open one to make it your active Client."
         actions={
-          planAtLimit ? (
-            <Button href={CHOOSE_PLAN_HREF} variant="secondary">
-              See plans
-            </Button>
-          ) : (
-            <Button href="/clients/new" iconStart={Plus}>
-              New client
-            </Button>
-          )
+          <>
+            {clientUsage && <p className="text-sm text-graphite">{clientUsage}</p>}
+            {planAtLimit && !planBlocked ? (
+              <Button href={CHOOSE_PLAN_HREF} variant="secondary">
+                See plans
+              </Button>
+            ) : (
+              <Button href="/clients/new" iconStart={Plus} disabledReason={planBlocked ?? undefined}>
+                New client
+              </Button>
+            )}
+          </>
         }
       />
 
@@ -138,7 +146,12 @@ export function AllClientsClient({ connectionError = false }: AllClientsClientPr
         <EmptyState
           title="No clients yet."
           body="Add a Client to write in its brand voice and post to its accounts."
-          action={{ href: "/clients/new", iconStart: Plus, children: "New client" }}
+          action={{
+            href: "/clients/new",
+            iconStart: Plus,
+            children: "New client",
+            disabledReason: planBlocked ?? undefined,
+          }}
         />
       ) : (
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Clients">

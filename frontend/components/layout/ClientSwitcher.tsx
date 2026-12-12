@@ -7,6 +7,8 @@ import Link from "next/link";
 import { ChevronDown, Check, LayoutList, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
+import { allowanceUsageLine } from "@/lib/plans/blocked";
+import { usePlanBlockedReason } from "@/hooks/useSubscription";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { Dialog } from "@/components/ui/Dialog";
@@ -58,7 +60,9 @@ const ITEM_CLASSES = [
 /**
  * The client switcher (kit 4.4 and section 7): a `menu` of clients as
  * `menuitemradio`, then "All clients" (when there is a Client) and "New
- * client" or, at the client limit, a "See plans" row. Up, Down, Home and End move focus and wrap; Enter and Space choose;
+ * client" or, at the client limit, a "See plans" row; the foot row carries the
+ * Clients usage ("2 of 5 Clients used.") and, on a blocked plan, a disabled
+ * "New client" with the reason. Up, Down, Home and End move focus and wrap; Enter and Space choose;
  * Esc closes and returns focus to the trigger. Below md (drawer instance) the
  * menu sits in a kit `Dialog` sheet above toasts, marked `data-client-sheet`
  * so the drawer's own focus trap steps aside.
@@ -90,6 +94,14 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
   const planAtLimit = useClientStore((s) => s.planAtLimit);
   const clientLimit = useClientStore((s) => s.clientLimit);
   const setActiveClientId = useClientStore((s) => s.setActiveClientId);
+  // A trial that ended, a payment due or a canceled plan cannot add a Client (s37).
+  const planBlocked = usePlanBlockedReason();
+  // "2 of 5 Clients used." whenever a limit applies, not only at the limit.
+  const clientUsage = isInitialized
+    ? allowanceUsageLine(clients.length, clientLimit > 0 ? clientLimit : null, "Clients", "")
+    : null;
+  const footLabelId = `${menuId}-foot-label`;
+  const footDescId = `${menuId}-foot-desc`;
 
   const activeClient = clients.find((c) => c.id === activeClientId);
   const initial = activeClient ? activeClient.name[0].toUpperCase() : "C";
@@ -263,21 +275,51 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
           <span>All clients</span>
         </Link>
       )}
-      {planAtLimit ? (
+      {planBlocked ? (
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          aria-disabled="true"
+          aria-labelledby={footLabelId}
+          aria-describedby={footDescId}
+          className={cn(ITEM_CLASSES, sheetMode && "px-6 text-base", "border-transparent cursor-not-allowed")}
+        >
+          <Plus className="size-4 shrink-0 self-start mt-0.5 text-graphite" aria-hidden="true" />
+          <span className="flex flex-col">
+            <span id={footLabelId} className="text-graphite">
+              New client
+            </span>
+            <span id={footDescId} className="text-sm text-ink">
+              <span className="block">{planBlocked}</span>
+              {clientUsage && " "}
+              {clientUsage && <span className="block text-graphite">{clientUsage}</span>}
+            </span>
+          </span>
+        </button>
+      ) : planAtLimit ? (
         <Link
           href={CHOOSE_PLAN_HREF}
           role="menuitem"
           tabIndex={-1}
           onClick={closeMenu}
+          aria-labelledby={footLabelId}
+          aria-describedby={clientUsage ? footDescId : undefined}
           className={cn(
             ITEM_CLASSES,
             sheetMode && "px-6 text-base",
             "border-transparent text-graphite hover:bg-highlighter hover:text-ink"
           )}
         >
-          <span>
-            {clients.length} of {clientLimit} clients.{" "}
-            <span className="text-ink underline underline-offset-4">See plans</span>
+          <span className="flex flex-col">
+            <span id={footLabelId} className="text-ink underline underline-offset-4">
+              See plans
+            </span>
+            {clientUsage && (
+              <span id={footDescId} className="text-sm text-graphite">
+                {clientUsage}
+              </span>
+            )}
           </span>
         </Link>
       ) : (
@@ -286,14 +328,23 @@ export function ClientSwitcher({ mobileSheet = false }: ClientSwitcherProps = {}
           role="menuitem"
           tabIndex={-1}
           onClick={closeMenu}
+          aria-labelledby={footLabelId}
+          aria-describedby={clientUsage ? footDescId : undefined}
           className={cn(
             ITEM_CLASSES,
             sheetMode && "px-6 text-base",
             "border-transparent text-graphite hover:bg-highlighter hover:text-ink"
           )}
         >
-          <Plus className="size-4 shrink-0" aria-hidden="true" />
-          <span>New client</span>
+          <Plus className={cn("size-4 shrink-0", clientUsage && "self-start mt-0.5")} aria-hidden="true" />
+          <span className="flex flex-col">
+            <span id={footLabelId}>New client</span>
+            {clientUsage && (
+              <span id={footDescId} className="text-sm text-graphite">
+                {clientUsage}
+              </span>
+            )}
+          </span>
         </Link>
       )}
     </div>

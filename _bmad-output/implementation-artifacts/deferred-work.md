@@ -2000,3 +2000,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b09-lists.md`
   summary: The 6 real-Postgres Campaign list filter tests have not run; they skip without TEST_POSTGRES_URL.
   evidence: backend/tests/db/test_campaign_list_postgres.py (jsonpath, guarded jsonb cast, string-value search, active-row rule).
+
+- source_spec: `ux-rollout/stories/b12-account-and-onboarding.md`
+  summary: Password changed email (b12): needs a new email template; Boris to approve.
+  evidence: `POST /account/password` changes the password without telling the account owner by email; email templates are Ask First in the spec.

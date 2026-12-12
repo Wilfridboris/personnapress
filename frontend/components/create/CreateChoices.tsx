@@ -8,8 +8,8 @@ import { InlineAlert } from "@/components/ui/InlineAlert";
 import { SkeletonGroup, Skeleton } from "@/components/ui/Skeleton";
 import { useSubscription } from "@/hooks/useSubscription";
 import { useClientStore } from "@/lib/stores/useClientStore";
-import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
 import { isUnlimited } from "@/lib/plans/limits";
+import { allowanceUsageLine, planBlockedAction, planBlockedReason } from "@/lib/plans/blocked";
 import { cn } from "@/lib/utils";
 import type { SubscriptionInfo } from "@/lib/types";
 
@@ -25,6 +25,8 @@ interface Choice {
   reason?: string;
   /** Disabled with no reason of its own (the alert above explains). */
   blocked?: boolean;
+  /** A quiet usage line under the description ("1 of 4 week plans used this month."). */
+  usage?: string | null;
 }
 
 // UTC so the day matches the billing cycle date the backend stores.
@@ -41,18 +43,13 @@ export function formatResetDate(value: string | null | undefined, now: number = 
   return RESET_DATE.format(date);
 }
 
-/** The alert for an account that cannot create anything, or null. */
+/**
+ * The alert for an account that cannot create anything, or null: the upgrade
+ * banner's sentence for a trial that ended, a payment that is due or a
+ * canceled plan (s37), so the dialog and the banner say the same thing.
+ */
 export function blockedMessage(status: string | undefined): string | null {
-  switch (status) {
-    case "trial_expired":
-      return "Your trial has ended. Your work is still here; subscribe to create more.";
-    case "canceled":
-      return "Your subscription has ended. Your work is still here; subscribe to create more.";
-    case "past_due":
-      return "Your last payment did not go through. Your work is still here; update your payment to create more.";
-    default:
-      return null;
-  }
+  return planBlockedReason(status, "long");
 }
 
 function campaignLimitReason(sub: SubscriptionInfo): string | undefined {
@@ -70,9 +67,11 @@ function roadmapLimitReason(sub: SubscriptionInfo): string | undefined {
 }
 
 function usageLine(sub: SubscriptionInfo): string | null {
-  const limit = sub.plan_limits?.campaigns;
-  if (typeof limit !== "number" || isUnlimited(limit)) return null;
-  return `${sub.campaigns_used} of ${limit} Campaigns used this month.`;
+  return allowanceUsageLine(sub.campaigns_used, sub.plan_limits?.campaigns, "Campaigns");
+}
+
+function weekPlanUsageLine(sub: SubscriptionInfo): string | null {
+  return allowanceUsageLine(sub.roadmaps_used, sub.plan_limits?.roadmaps, "week plans");
 }
 
 export interface CreateChoicesProps {
@@ -130,6 +129,8 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
 
   const clientName = clients.find((c) => c.id === activeClientId)?.name;
   const blocked = blockedMessage(subscription?.status);
+  // "Update payment" to Billing when a payment is due, otherwise "See plans".
+  const blockedAction = planBlockedAction(subscription?.status);
 
   const choices: Choice[] = ([
     {
@@ -164,6 +165,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
       description: "A week of posts from one brief, scheduled across your platforms.",
       href: "/roadmap/new",
       reason: subscription && !blocked ? roadmapLimitReason(subscription) : undefined,
+      usage: subscription && !blocked ? weekPlanUsageLine(subscription) : null,
     },
   ] satisfies Choice[]).map((choice) => ({ ...choice, blocked: !!blocked }));
 
@@ -172,7 +174,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
   return (
     <div className={cn("space-y-4", className)}>
       {blocked && (
-        <InlineAlert tone="act" action={{ href: CHOOSE_PLAN_HREF, onClick: onChoose, children: "See plans" }}>
+        <InlineAlert tone="act" action={{ href: blockedAction.href, onClick: onChoose, children: blockedAction.label }}>
           <span id={alertId}>{blocked}</span>
         </InlineAlert>
       )}
@@ -182,6 +184,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
           const disabled = choice.blocked || !!choice.reason;
           const descId = `${baseId}-${choice.key}-desc`;
           const reasonId = `${baseId}-${choice.key}-reason`;
+          const usageId = `${baseId}-${choice.key}-usage`;
           return (
             <Card
               key={choice.key}
@@ -200,7 +203,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
                     href={choice.href}
                     disabled={disabled}
                     onClick={onChoose}
-                    aria-describedby={[descId, choice.reason && reasonId, choice.blocked && alertId]
+                    aria-describedby={[descId, choice.usage && usageId, choice.reason && reasonId, choice.blocked && alertId]
                       .filter(Boolean)
                       .join(" ")}
                   >
@@ -210,6 +213,11 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
                 <p id={descId} className={cn("mt-1 text-sm text-graphite text-pretty", disabled && "opacity-40")}>
                   {choice.description}
                 </p>
+                {choice.usage && (
+                  <p id={usageId} className={cn("mt-1 text-sm text-graphite", disabled && "opacity-40")}>
+                    {choice.usage}
+                  </p>
+                )}
                 {choice.reason && (
                   <p id={reasonId} className="mt-2 text-sm text-ink text-pretty">
                     {choice.reason}

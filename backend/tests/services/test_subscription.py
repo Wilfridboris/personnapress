@@ -193,6 +193,68 @@ async def test_check_trial_not_expired_passes_for_active():
     await check_trial_not_expired(uuid.uuid4(), db)
 
 
+@pytest.mark.parametrize(
+    "status, code, message",
+    [
+        ("trial_expired", "TRIAL_EXPIRED", "Subscribe to publish."),
+        (
+            "past_due",
+            "PAYMENT_DUE",
+            "Your last payment did not go through. Update your payment details to publish.",
+        ),
+        (
+            "unpaid",
+            "PAYMENT_DUE",
+            "Your last payment did not go through. Update your payment details to publish.",
+        ),
+        ("canceled", "PLAN_CANCELED", "Your plan is canceled. Choose a plan to publish."),
+        ("incomplete_expired", "PLAN_CANCELED", "Your plan is canceled. Choose a plan to publish."),
+        ("paused", "PLAN_CANCELED", "Your plan is canceled. Choose a plan to publish."),
+    ],
+)
+async def test_check_trial_not_expired_blocks_every_blocked_status(status, code, message):
+    """Batch 12 s37: past_due, unpaid and canceled are refused like an ended trial."""
+    db = _db_with_status(status)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await check_trial_not_expired(uuid.uuid4(), db, "publish")
+
+    assert exc_info.value.status_code == 403
+    error = exc_info.value.detail["error"]
+    assert error == {"code": code, "message": message, "detail": {"status": status}}
+
+
+@pytest.mark.parametrize("status", ["trialing", "active", "incomplete"])
+async def test_check_trial_not_expired_lets_other_statuses_through(status):
+    db = _db_with_status(status)
+    if status == "trialing":
+        db.execute.return_value.scalars.return_value.first.return_value.billing_cycle_end = (
+            datetime.now(timezone.utc) + timedelta(days=3)
+        ).replace(tzinfo=None)
+    await check_trial_not_expired(uuid.uuid4(), db)
+
+
+async def test_check_trial_not_expired_passes_without_a_subscription():
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = None
+    db.execute = AsyncMock(return_value=result)
+    await check_trial_not_expired(uuid.uuid4(), db)
+
+
+async def test_check_trial_not_expired_blocks_a_trial_that_just_ended():
+    """A stale trialing row is flipped first, then refused with TRIAL_EXPIRED."""
+    db = _db_with_status("trialing")
+    sub = db.execute.return_value.scalars.return_value.first.return_value
+    sub.billing_cycle_end = (datetime.now(timezone.utc) - timedelta(minutes=1)).replace(tzinfo=None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await check_trial_not_expired(uuid.uuid4(), db, "create campaigns")
+
+    assert exc_info.value.detail["error"]["code"] == "TRIAL_EXPIRED"
+    assert exc_info.value.detail["error"]["detail"] == {"status": "trial_expired"}
+
+
 # ---------------------------------------------------------------------------
 # _handle_subscription_updated clears deletion_scheduled_at on active status
 # ---------------------------------------------------------------------------

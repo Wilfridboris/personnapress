@@ -7,6 +7,7 @@ import { useUIStore } from "@/lib/stores/useUIStore";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { clientsApi, subscriptionsApi } from "@/lib/api";
 import { markClientNavigation } from "@/lib/navigation-focus";
+import { isPlanBlockedStatus } from "@/lib/plans/blocked";
 import { Sidebar } from "./sidebar";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileDrawer } from "./MobileDrawer";
@@ -54,11 +55,13 @@ export function AppShell({ children }: AppShellProps) {
     subscriptionsApi
       .getStatus()
       .then(({ status }) => {
-        if (status === "trial_expired") {
+        // The light status check can see a blocked plan before the cached
+        // subscription does: refetch it so the banner and reasons show.
+        if (isPlanBlockedStatus(status)) {
           queryClient.invalidateQueries({ queryKey: ["subscription"] });
         }
       })
-      .catch(() => {/* silent — banner updates on next query refetch */});
+      .catch(() => {/* silent: the banner updates on the next subscription refetch */});
   }, [queryClient]);
 
   useEffect(() => {

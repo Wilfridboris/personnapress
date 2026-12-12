@@ -10,6 +10,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/clients",
 }));
 vi.mock("@/lib/api", () => ({ clientsApi: { list: () => new Promise(() => {}) } }));
+vi.mock("@/hooks/useSubscription", () => ({ usePlanBlockedReason: () => null }));
 
 beforeEach(() => {
   replace.mockClear();

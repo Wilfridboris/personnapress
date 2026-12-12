@@ -742,6 +742,7 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
     job.result = None
     mock_scheduler = MagicMock()
     with (
+        patch("app.routers.roadmaps.check_trial_not_expired", AsyncMock()),
         patch("app.routers.roadmaps.distribute_schedule", return_value={campaign.id: _future_dt()}),
         patch("app.routers.roadmaps.get_client", AsyncMock(return_value=MagicMock(roadmap_config=None))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=[MagicMock(platform="linkedin")])),

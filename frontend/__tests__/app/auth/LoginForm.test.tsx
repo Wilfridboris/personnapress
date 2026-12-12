@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
+import { fetchAPI } from "@/lib/api";
+import { SIGNUP_EMAIL_KEY } from "@/lib/signupEmail";
 import { LoginForm } from "@/app/(auth)/login/LoginForm";
 
 vi.mock("next/navigation", () => ({
@@ -61,5 +63,17 @@ describe("LoginForm", () => {
     render(<LoginForm />);
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it("forgets the sign-up address after a successful login", async () => {
+    window.sessionStorage.setItem(SIGNUP_EMAIL_KEY, "new@example.com");
+    vi.mocked(fetchAPI).mockResolvedValueOnce({} as never);
+    render(<LoginForm />);
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: "new@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "longenough" } });
+    await act(async () => {
+      fireEvent.submit(screen.getByLabelText("Password").closest("form")!);
+    });
+    expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBeNull();
   });
 });

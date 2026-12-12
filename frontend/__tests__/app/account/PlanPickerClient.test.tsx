@@ -8,13 +8,17 @@ vi.mock("@/lib/api", () => ({
 import { PlanPickerClient } from "@/app/(app)/account/PlanPickerClient";
 
 describe("PlanPickerClient", () => {
-  it("is the #choose-plan target every upgrade link points to", () => {
+  it("is a labelled section under the Account page's #choose-plan anchor, not a second anchor", () => {
     const { container } = render(<PlanPickerClient currentTier="growth" />);
-    const section = container.querySelector("section#choose-plan");
-    expect(section).not.toBeNull();
-    expect(section!.className).toContain("scroll-mt-16");
-    expect(section!.className).toContain("md:scroll-mt-0");
+    expect(container.querySelector("#choose-plan")).toBeNull();
+    expect(screen.getByRole("region", { name: "Choose your plan" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Choose your plan" })).toBeInTheDocument();
     expect(screen.getByText("Current trial")).toBeInTheDocument();
+  });
+
+  it("uses token classes, not raw hex", () => {
+    const { container } = render(<PlanPickerClient currentTier="growth" />);
+    expect(container.innerHTML).not.toMatch(/\[#[0-9A-Fa-f]{6}\]/);
   });
 
   it("marks no plan as the current trial when there is none", () => {

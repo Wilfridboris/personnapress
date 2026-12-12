@@ -132,11 +132,12 @@ async def _new_subscription(user_id: uuid.UUID, db: AsyncSession) -> None:
     db.add(sub)
 
 
-async def _issue_session(user: User, db: AsyncSession) -> JSONResponse:
+async def session_token_for(user: User, db: AsyncSession) -> str:
+    """A fresh session JWT for this user, carrying the current plan and onboarding state."""
     result_sub = await db.execute(select(Subscription).where(Subscription.user_id == user.id))
     sub = result_sub.scalar_one_or_none()
     plan_tier = sub.plan_tier if sub else "growth"
-    token = create_session_token(
+    return create_session_token(
         user.id,
         user.email,
         plan_tier,
@@ -144,6 +145,10 @@ async def _issue_session(user: User, db: AsyncSession) -> JSONResponse:
         onboarding_completed=bool(user.onboarding_completed),
         onboarding_step=user.onboarding_step,
     )
+
+
+async def _issue_session(user: User, db: AsyncSession) -> JSONResponse:
+    token = await session_token_for(user, db)
     redirect = "/dashboard" if user.onboarding_completed else "/onboarding"
     response = JSONResponse({"redirect_url": redirect})
     set_session_cookie(response, token)

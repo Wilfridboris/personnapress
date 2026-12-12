@@ -8,6 +8,11 @@ import { BrainDumpInput, Input } from "@/components/ui/Input";
 interface Props {
   clientId: string;
   onJobStarted: (jobId: string) => void;
+  /**
+   * Shows "Step N of 3". Onboarding hides it, because its own indicator
+   * already says where the user is; the Brand voice page keeps it.
+   */
+  showStepCounter?: boolean;
 }
 
 type Step = 1 | 2 | 3;
@@ -21,7 +26,7 @@ interface SliderValues {
 // ── Section label ──────────────────────────────────────────────────────────────
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
-    <p className="font-sans text-xs uppercase tracking-[0.06em] text-[#111111] mb-3">
+    <p className="mb-3 font-body text-label text-ink">
       {children}
     </p>
   );
@@ -39,8 +44,8 @@ function SliderPair({ leftLabel, rightLabel, value, onChange }: SliderPairProps)
   return (
     <div className="mb-6">
       <div className="flex justify-between mb-1">
-        <span className="text-xs text-[#555555] font-sans">{leftLabel}</span>
-        <span className="text-xs text-[#555555] font-sans">{rightLabel}</span>
+        <span className="text-xs text-graphite font-sans">{leftLabel}</span>
+        <span className="text-xs text-graphite font-sans">{rightLabel}</span>
       </div>
       <input
         type="range"
@@ -49,8 +54,8 @@ function SliderPair({ leftLabel, rightLabel, value, onChange }: SliderPairProps)
         step={1}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full accent-[#111111]"
-        aria-label={`${leftLabel} to ${rightLabel} tone — currently ${value}`}
+        className="w-full accent-ink"
+        aria-label={`${leftLabel} to ${rightLabel} tone, currently ${value}`}
         aria-valuenow={value}
         aria-valuemin={1}
         aria-valuemax={5}
@@ -60,7 +65,7 @@ function SliderPair({ leftLabel, rightLabel, value, onChange }: SliderPairProps)
         {[1, 2, 3, 4, 5].map((n) => (
           <span
             key={n}
-            className={`text-xs font-mono ${n === value ? "text-[#111111] font-bold" : "text-[#555555]"}`}
+            className={`text-xs font-mono ${n === value ? "text-ink font-bold" : "text-graphite"}`}
           >
             {n}
           </span>
@@ -112,14 +117,14 @@ function Step2({ samples, onChange }: Step2Props) {
   return (
     <div>
       <SectionLabel>Sample writing</SectionLabel>
-      <p className="text-sm text-[#555555] mb-4">
+      <p className="text-sm text-graphite mb-4">
         All three fields are optional. Leave blank if you prefer.
       </p>
       {[0, 1, 2].map((i) => (
         <div key={i} className="mb-6">
           <label
             htmlFor={`sample-${i}`}
-            className="block text-xs uppercase tracking-[0.06em] text-[#555555] mb-1"
+            className="mb-1 block font-body text-label text-graphite"
           >
             Paste a piece of writing that sounds like you.
           </label>
@@ -148,12 +153,12 @@ function Step3({ urls, onChange, onSkip, disabled }: Step3Props) {
   return (
     <div>
       <SectionLabel>Reference writers</SectionLabel>
-      <p className="text-sm text-[#555555] mb-4">Optional.</p>
+      <p className="text-sm text-graphite mb-4">Optional.</p>
       {[0, 1, 2].map((i) => (
         <div key={i} className="mb-4">
           <label
             htmlFor={`ref-url-${i}`}
-            className="block text-xs uppercase tracking-[0.06em] text-[#555555] mb-1"
+            className="mb-1 block font-body text-label text-graphite"
           >
             A writer whose style you admire.
           </label>
@@ -170,7 +175,7 @@ function Step3({ urls, onChange, onSkip, disabled }: Step3Props) {
         type="button"
         onClick={onSkip}
         disabled={disabled}
-        className="disabled:opacity-50 text-sm text-[#555555] underline underline-offset-2 hover:text-[#111111] mt-2"
+        className="mt-2 min-h-11 text-sm text-graphite underline underline-offset-2 hover:text-ink disabled:opacity-50 md:min-h-8"
       >
         Skip links and submit
       </button>
@@ -179,7 +184,7 @@ function Step3({ urls, onChange, onSkip, disabled }: Step3Props) {
 }
 
 // ── Main wizard component ──────────────────────────────────────────────────────
-export function VoiceQuestionnaire({ clientId, onJobStarted }: Props) {
+export function VoiceQuestionnaire({ clientId, onJobStarted, showStepCounter = true }: Props) {
   const [step, setStep] = useState<Step>(1);
   const [sliders, setSliders] = useState<SliderValues>({
     formal_casual: 3,
@@ -231,10 +236,11 @@ export function VoiceQuestionnaire({ clientId, onJobStarted }: Props) {
 
   return (
     <div className="max-w-md">
-      {/* Progress indicator */}
-      <p className="font-sans text-xs uppercase tracking-[0.06em] text-[#555555] mb-8">
-        Step {step} of 3
-      </p>
+      {showStepCounter && (
+        <p className="mb-8 font-body text-label text-graphite">
+          Step {step} of 3
+        </p>
+      )}
 
       {step === 1 && (
         <Step1 sliders={sliders} onChange={updateSlider} />
@@ -247,7 +253,7 @@ export function VoiceQuestionnaire({ clientId, onJobStarted }: Props) {
       )}
 
       {error && (
-        <p role="alert" className="text-sm text-[#8B0000] mb-4">
+        <p role="alert" className="mb-4 text-sm text-danger">
           {error}
         </p>
       )}

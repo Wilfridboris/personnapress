@@ -371,17 +371,44 @@ describe("Mobile navigation (Story 22.1)", () => {
       expect(main.className).not.toContain("lg:pt-0");
     });
 
-    it("renders the expired-trial banner inside main, above the page content", async () => {
+    it("renders the upgrade banner inside main, above the page content", async () => {
       vi.mocked(subscriptionsApi.getMe).mockResolvedValueOnce({
         status: "trial_expired",
       } as Awaited<ReturnType<typeof subscriptionsApi.getMe>>);
       renderShell();
-      const banner = await screen.findByRole("region", { name: "Trial expired, upgrade required" });
+      const banner = await screen.findByRole("region", { name: "Plan" });
+      expect(banner).toHaveTextContent("Your trial has ended.");
+      expect(banner).not.toHaveAttribute("role", "status");
       const main = screen.getByRole("main");
       expect(main).toContainElement(banner);
       const content = screen.getByText("content");
       expect(banner.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("refetches a cached plan when the status check sees a payment due, then shows the banner", async () => {
+      vi.mocked(subscriptionsApi.getStatus).mockResolvedValueOnce({
+        status: "past_due",
+      } as Awaited<ReturnType<typeof subscriptionsApi.getStatus>>);
+      vi.mocked(subscriptionsApi.getMe).mockResolvedValueOnce({
+        status: "past_due",
+      } as Awaited<ReturnType<typeof subscriptionsApi.getMe>>);
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      // A fresh cached copy from before the payment failed: no fetch on mount.
+      qc.setQueryData(["subscription"], { status: "active" });
+      render(
+        <QueryClientProvider client={qc}>
+          <AppShell>
+            <p>content</p>
+          </AppShell>
+        </QueryClientProvider>
+      );
+      const text = await screen.findByText(
+        "Your last payment did not go through. Update your payment details to keep creating and publishing."
+      );
+      const banner = text.closest("section[aria-label='Plan']") as HTMLElement;
+      expect(banner).not.toBeNull();
+      expect(banner.querySelector("a[href='/account#billing']")).toHaveTextContent("Update payment");
     });
 
     it("renders the drawer after main so its backdrop paints above page-level z-40 bars", () => {

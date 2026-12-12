@@ -116,7 +116,7 @@ def test_limits_for_tier_converts_and_fails_closed_for_unknown_keys():
         (_sub("incomplete_expired", "agency"), "lapsed"),
         (_sub("incomplete", "agency"), "lapsed"),
         (_sub("paused", "growth"), "lapsed"),
-        (_sub("past_due", "agency"), "starter"),
+        (_sub("past_due", "agency"), "lapsed"),  # batch 12: blocked like unpaid
     ],
 )
 def test_resolve_clipping_tier(sub, expected):

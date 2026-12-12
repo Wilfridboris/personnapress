@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { PROFILE_HREF } from "@/lib/plans/links";
+
 export const metadata: Metadata = {
   title: "Terms of Service",
   description: "PersonnaPress Terms of Service",
@@ -108,7 +110,7 @@ export default function TermsPage() {
       <h2>8. Termination</h2>
       <p>
         You may delete your account at any time from the{" "}
-        <Link href="/account">Account page</Link>. We may suspend or
+        <Link href={PROFILE_HREF}>Account page</Link>. We may suspend or
         terminate accounts that violate these terms, with or without prior
         notice. Upon termination, your data will be deleted in accordance with
         our <Link href="/privacy">Privacy Policy</Link>.

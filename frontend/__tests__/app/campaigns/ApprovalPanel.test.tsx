@@ -77,6 +77,13 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
+// s37: the plan's blocked reason; null (not blocked) unless a test sets it.
+const plan = vi.hoisted(() => ({ blocked: null as string | null }));
+vi.mock("@/hooks/useSubscription", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useSubscription")>()),
+  usePlanBlockedReason: () => plan.blocked,
+}));
+
 const mockAddToast = vi.fn();
 const mockShowUpgradePrompt = vi.fn();
 
@@ -1739,4 +1746,87 @@ describe("ApprovalPanel — toasts sit above the publish bar", () => {
     unmount();
     expect(toastBottom()).toBe("");
   });
+});
+
+describe("ApprovalPanel, blocked plan (s37)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    plan.blocked = null;
+  });
+
+  it("disables Approve with the plan's reason", () => {
+    plan.blocked = "Payment due.";
+    try {
+      render(<ApprovalPanel campaign={makeCampaign()} />, { wrapper });
+      const approve = screen.getByRole("button", { name: "Approve" });
+      expect(approve).toHaveAttribute("aria-disabled", "true");
+      expect(approve).toHaveAccessibleDescription("Payment due.");
+      fireEvent.click(approve);
+      expect(mockApprove).not.toHaveBeenCalled();
+    } finally {
+      plan.blocked = null;
+    }
+  });
+
+  it("disables Publish now and Schedule with the plan's reason", async () => {
+    plan.blocked = "Your plan is canceled.";
+    try {
+      render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+      await screen.findByRole("button", { name: PUBLISH });
+      // The reason wrapper remounts the button, so look it up again.
+      await waitFor(() => expect(screen.getByRole("button", { name: PUBLISH })).toHaveAccessibleDescription("Your plan is canceled."));
+      expect(screen.getByRole("button", { name: PUBLISH })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("button", { name: "Schedule" })).toHaveAccessibleDescription("Your plan is canceled.");
+      fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
+      expect(mockPublishNow).not.toHaveBeenCalled();
+      expect(mockPublishHeadless).not.toHaveBeenCalled();
+    } finally {
+      plan.blocked = null;
+    }
+  });
+
+  it("disables Publish to GitHub with the plan's reason", async () => {
+    const { fetchAPI } = await import("@/lib/api");
+    vi.mocked(fetchAPI).mockResolvedValueOnce({
+      items: [
+        { platform: "wordpress", connected: true },
+        {
+          platform: "github_pages",
+          connected: true,
+          account_identifier: "acme/blog",
+          github_detection: { detected_framework: "astro" },
+        },
+      ],
+    });
+    plan.blocked = "Your trial has ended.";
+    try {
+      render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Publish to GitHub" })).toHaveAccessibleDescription(
+          "Your trial has ended.",
+        ),
+      );
+      const github = screen.getByRole("button", { name: "Publish to GitHub" });
+      expect(github).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(github);
+      expect(screen.queryByRole("button", { name: /publish to github now|open pull request/i })).toBeNull();
+    } finally {
+      plan.blocked = null;
+    }
+  });
+
+  it.each([["TRIAL_EXPIRED"], ["PAYMENT_DUE"], ["PLAN_CANCELED"]])(
+    "shows the upgrade prompt and refetches the plan when publish is refused with %s",
+    async (code) => {
+      const { APIError } = await import("@/lib/api");
+      mockPublishHeadless.mockRejectedValueOnce(new APIError("Choose a plan to publish.", code));
+      const { Spied, invalidate } = spiedWrapper();
+      render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper: Spied });
+      await waitFor(() => expect(screen.getByRole("button", { name: PUBLISH })).not.toHaveAttribute("aria-disabled"));
+      fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
+      await waitFor(() => expect(mockShowUpgradePrompt).toHaveBeenCalledWith("Choose a plan to publish."));
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["subscription"] });
+      expect(mockAddToast).not.toHaveBeenCalledWith("Choose a plan to publish.", "error");
+    },
+  );
 });

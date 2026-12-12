@@ -1,26 +1,33 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Download, RotateCw, Trash2 } from "lucide-react";
+import { CreditCard, Download, LogOut, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
-import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { Field } from "@/components/ui/Field";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { StatusBadge } from "@/components/ui/StatusBadge";
 import { accountApi, fetchAPI, subscriptionsApi, APIError } from "@/lib/api";
 import { logout } from "@/lib/auth";
-import { CHOOSE_PLAN_ID } from "@/lib/plans/links";
-import { isUnlimited } from "@/lib/plans/limits";
-import { subscriptionDisplayStatus } from "@/lib/status";
-import type { SubscriptionInfo } from "@/lib/types";
+import { BILLING_ID, CHOOSE_PLAN_HREF, CHOOSE_PLAN_ID, PROFILE_ID } from "@/lib/plans/links";
+import type { SubscriptionInfo, SubscriptionStatus } from "@/lib/types";
+import { ChangePasswordForm } from "./ChangePasswordForm";
 import { PlanPickerClient } from "./PlanPickerClient";
-
-const fmtLimit = (n: number) => (isUnlimited(n) ? "Unlimited" : String(n));
+import { PlanUsage } from "./PlanUsage";
 
 export const DELETE_ACCOUNT_DESCRIPTION =
   "Delete your account and everything in it: clients, content, connections, files and scheduled posts. Posts already published on other platforms stay there. Any paid subscription is cancelled now with no refund. This cannot be undone.";
@@ -54,58 +61,102 @@ function exportErrorMessage(err: unknown): string {
   return EXPORT_FAILED_MESSAGE;
 }
 
-function sameEmail(typed: string, actual: string | undefined): boolean {
-  return Boolean(actual) && typed.trim().toLowerCase() === actual!.trim().toLowerCase();
-}
-
 function errorMessage(err: unknown): string {
   if (err instanceof APIError && err.status === 429) return RATE_LIMITED_MESSAGE;
   if (err instanceof Error && err.message) return err.message;
   return "Something went wrong.";
 }
 
-const SECTION_LABEL = "font-body text-xs font-medium uppercase tracking-[0.08em] text-graphite";
+export const GOOGLE_ONLY_MESSAGE = "You sign in with Google.";
+export const DELETE_DATA_CONSEQUENCE = "Every Client, Campaign and connection";
+export const DELETE_STRIPE_CONSEQUENCE = "Your plan is canceled in Stripe";
+export const SET_PASSWORD_HREF = "/forgot-password";
+const DELETE_DIALOG_DESCRIPTION = "Posts already published on other platforms stay there.";
+export const NO_BILLING_MESSAGE = "No billing yet. You add a payment method when you choose a plan.";
+export const PORTAL_FAILED_MESSAGE = "The billing page did not open. Try again.";
 
-function PlanDetails({ subscription }: { subscription: SubscriptionInfo }) {
-  const cycleEnd = subscription.billing_cycle_end ? new Date(subscription.billing_cycle_end) : null;
-  const renewalDate =
-    cycleEnd && !Number.isNaN(cycleEnd.getTime())
-      ? new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric", year: "numeric" }).format(cycleEnd)
-      : null;
-  const tierLabel = subscription.plan_tier.charAt(0).toUpperCase() + subscription.plan_tier.slice(1);
-  const status = subscriptionDisplayStatus(subscription);
+/**
+ * Where each status sends the user. Every status is listed once, so the plan
+ * picker and Billing always agree. Statuses with a Stripe subscription get
+ * "Manage billing"; the rest have no payment method yet. Unknown statuses fall
+ * back to the picker and the portal (it may still open).
+ */
+const STATUS_PLACES: Record<SubscriptionStatus, { picker: boolean; billing: boolean; paid: boolean }> = {
+  trialing: { picker: true, billing: false, paid: false },
+  trial_expired: { picker: true, billing: false, paid: false },
+  active: { picker: false, billing: true, paid: true },
+  past_due: { picker: false, billing: true, paid: true },
+  unpaid: { picker: false, billing: true, paid: true },
+  canceled: { picker: true, billing: true, paid: true },
+  incomplete: { picker: true, billing: true, paid: false },
+  incomplete_expired: { picker: true, billing: true, paid: false },
+  paused: { picker: true, billing: true, paid: false },
+};
 
+export function statusPlaces(status: string | undefined): { picker: boolean; billing: boolean; paid: boolean } {
+  if (status && status in STATUS_PLACES) return STATUS_PLACES[status as SubscriptionStatus];
+  return { picker: true, billing: true, paid: false };
+}
+
+function sameEmail(typed: string, actual: string | undefined): boolean {
+  return Boolean(actual) && typed.trim().toLowerCase() === actual!.trim().toLowerCase();
+}
+
+const SECTION_IDS = [PROFILE_ID, CHOOSE_PLAN_ID, BILLING_ID] as const;
+type SectionId = (typeof SECTION_IDS)[number];
+
+function isSectionId(value: string): value is SectionId {
+  return (SECTION_IDS as readonly string[]).includes(value);
+}
+
+function subscribeHash(onChange: () => void): () => void {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
+const readHash = () => window.location.hash;
+const readServerHash = () => "";
+
+function headingId(id: SectionId): string {
+  return `${id}-heading`;
+}
+
+/** Scroll a section into view and focus its H2. False when it is not rendered yet. */
+function focusSection(id: SectionId): boolean {
+  const target = document.getElementById(id);
+  if (!target) return false;
+  target.scrollIntoView();
+  document.getElementById(headingId(id))?.focus({ preventScroll: true });
+  return true;
+}
+
+interface AccountSectionProps {
+  id: SectionId;
+  title: string;
+  children: ReactNode;
+}
+
+/** One Account section: an anchor target with an H2 that takes focus when the URL points at it. */
+function AccountSection({ id, title, children }: AccountSectionProps) {
   return (
-    <>
-      <section>
-        <p className={`${SECTION_LABEL} mb-2`}>Current plan</p>
-        <div className="flex items-center gap-3">
-          <span className="font-body font-medium text-ink">{tierLabel}</span>
-          <StatusBadge domain="subscription" status={status.key} detail={status.detail} />
-        </div>
-      </section>
+    <section id={id} aria-labelledby={headingId(id)} className="scroll-mt-16 md:scroll-mt-0">
+      <h2
+        id={headingId(id)}
+        tabIndex={-1}
+        className="mb-6 font-display text-2xl font-bold leading-[1.2] text-ink"
+      >
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
 
-      <hr className="border-border my-6" />
-
-      <section>
-        <p className={`${SECTION_LABEL} mb-3`}>This billing cycle</p>
-        <div className="space-y-1">
-          <p className="font-body text-sm text-graphite">
-            Campaigns: {subscription.campaigns_used} / {fmtLimit(subscription.plan_limits.campaigns)}
-          </p>
-          <p className="font-body text-sm text-graphite">
-            Week plans: {subscription.roadmaps_used} / {fmtLimit(subscription.plan_limits.roadmaps)}
-          </p>
-          <p className="font-body text-sm text-graphite">
-            Clients: {subscription.clients_count} / {fmtLimit(subscription.plan_limits.clients)}
-          </p>
-          <p className="font-body text-sm text-graphite">
-            Image generations: {subscription.image_gen_used} / {fmtLimit(subscription.plan_limits.image_gens)}
-          </p>
-        </div>
-        {renewalDate && <p className="font-body text-sm text-graphite mt-3">Renews {renewalDate}</p>}
-      </section>
-    </>
+function SubHeading({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <h3 id={id} className="mb-2 font-body text-base font-semibold text-ink">
+      {children}
+    </h3>
   );
 }
 
@@ -121,19 +172,19 @@ export function AccountClient({
 }: AccountClientProps = {}) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const [portalLoading, setPortalLoading] = useState(false);
+  const [portalOpening, setPortalOpening] = useState<"plan" | "billing" | null>(null);
+  const [portalError, setPortalError] = useState<{ source: "plan" | "billing"; message: string } | null>(null);
+  const portalInFlight = useRef(false);
   const [logoutLoading, setLogoutLoading] = useState(false);
-  const [error, setError] = useState("");
 
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [confirmEmail, setConfirmEmail] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [confirmEmail, setConfirmEmail] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   // Enter plus a click must send one request only.
   const deleteInFlight = useRef(false);
-  const emailInputRef = useRef<HTMLInputElement>(null);
 
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -155,40 +206,57 @@ export function AccountClient({
 
   const subscription = planQuery.data;
   const me = meQuery.data;
-  const showPlanPicker =
-    subscription?.status === "trialing" ||
-    subscription?.status === "trial_expired" ||
-    subscription?.status === "canceled";
-  // Mirrors the render below: the #choose-plan block exists only in this state.
-  const planBlockShown = !planQuery.isPending && !planQuery.isError && Boolean(subscription);
-  const emailMatches = sameEmail(confirmEmail, me?.email);
+  // The plan section is rendered (plan or its error) once the request settles.
+  const planSettled = !planQuery.isPending;
+  const places = statusPlaces(subscription?.status);
+  const showPlanPicker = Boolean(subscription) && places.picker;
+  // Unknown plan (the request failed): offer the portal anyway, it may open.
+  const showBilling = !subscription || places.billing;
+  // Without a known plan, say it may be canceled rather than leave it out.
+  const deleteConsequences =
+    !subscription || places.paid
+      ? [DELETE_DATA_CONSEQUENCE, DELETE_STRIPE_CONSEQUENCE]
+      : [DELETE_DATA_CONSEQUENCE];
   const needsPassword = Boolean(me?.has_password);
-  const canConfirm = emailMatches && (!needsPassword || confirmPassword.length > 0);
+  const canConfirm =
+    sameEmail(confirmEmail, me?.email) && (!needsPassword || confirmPassword.length > 0);
 
-  // Upgrade links land on #choose-plan, which only renders once the plan loads,
-  // so the browser's own jump to the hash finds nothing. Scroll to it then.
-  const scrolledToPlan = useRef(false);
+  // Links to /account#profile, #choose-plan or #billing land before the
+  // sections have their data, so the browser's own jump finds the wrong
+  // place. Once the section is ready, scroll to it and focus its H2.
+  const hash = useSyncExternalStore(subscribeHash, readHash, readServerHash);
+  const handledHash = useRef<string | null>(null);
+  const profileReady = !meQuery.isPending;
   useEffect(() => {
-    if (!planBlockShown || scrolledToPlan.current) return;
-    if (window.location.hash !== `#${CHOOSE_PLAN_ID}`) return;
-    const target = document.getElementById(CHOOSE_PLAN_ID);
-    if (!target) return;
-    scrolledToPlan.current = true;
-    target.scrollIntoView();
-  }, [planBlockShown]);
+    const id = hash.slice(1);
+    if (!isSectionId(id) || handledHash.current === hash) return;
+    const ready = id === PROFILE_ID ? profileReady : planSettled;
+    if (!ready) return;
+    if (focusSection(id)) handledHash.current = hash;
+  }, [hash, profileReady, planSettled]);
 
-  async function handleManageSubscription() {
-    setPortalLoading(true);
-    setError("");
+  /** In-page "See plans": Next's Link does not fire hashchange, so move there here. */
+  function goToSection(e: MouseEvent<HTMLElement>, id: SectionId) {
+    e.preventDefault();
+    window.history.pushState(null, "", `#${id}`);
+    handledHash.current = `#${id}`;
+    focusSection(id);
+  }
+
+  async function openPortal(source: "plan" | "billing") {
+    if (portalInFlight.current) return;
+    portalInFlight.current = true;
+    setPortalOpening(source);
+    setPortalError(null);
     try {
-      const data = await fetchAPI<{ portal_url: string }>("/subscriptions/portal", {
-        method: "POST",
-      });
+      const data = await fetchAPI<{ portal_url: string }>("/subscriptions/portal", { method: "POST" });
       window.location.href = data.portal_url;
     } catch (err) {
-      setError(errorMessage(err));
+      const message = err instanceof APIError && err.status === 429 ? RATE_LIMITED_MESSAGE : PORTAL_FAILED_MESSAGE;
+      setPortalError({ source, message });
     } finally {
-      setPortalLoading(false);
+      setPortalOpening(null);
+      portalInFlight.current = false;
     }
   }
 
@@ -238,8 +306,8 @@ export function AccountClient({
   }
 
   function openDelete() {
-    setConfirmEmail("");
     setConfirmPassword("");
+    setConfirmEmail("");
     setDeleteError(null);
     setDeleteOpen(true);
   }
@@ -249,13 +317,19 @@ export function AccountClient({
     setDeleteOpen(false);
   }
 
+  function submitDelete(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void handleDelete();
+  }
+
   async function handleDelete() {
-    if (!canConfirm || deleteInFlight.current) return;
+    // The dialog keeps Delete disabled until the email is typed.
+    if (!me || !canConfirm || deleteInFlight.current) return;
     deleteInFlight.current = true;
     setDeleting(true);
     setDeleteError(null);
     try {
-      const data = await accountApi.deleteAccount(confirmEmail.trim(), needsPassword ? confirmPassword : null);
+      const data = await accountApi.deleteAccount(me.email, needsPassword ? confirmPassword : null);
       // Navigate first: cleared queries could refetch with no cookie, and a
       // 401 redirect would drop the notice.
       router.replace(safeDeletedRedirect(data?.redirect_url));
@@ -267,189 +341,228 @@ export function AccountClient({
     }
   }
 
+  function portalAlert(source: "plan" | "billing") {
+    if (portalError?.source !== source) return null;
+    return (
+      <InlineAlert tone="danger" className="mb-4">
+        {portalError.message}
+      </InlineAlert>
+    );
+  }
+
   return (
     <>
-      <PageHeader
-        title="Account"
-        className="mb-0"
-        meta={
-          me ? (
-            <p className="font-body text-sm">
-              Signed in as <span className="text-ink">{me.email}</span>
-            </p>
-          ) : undefined
-        }
-      />
+      <PageHeader title="Account" />
 
-      <hr className="border-border my-6" />
+      <div className="space-y-12">
+        <AccountSection id={PROFILE_ID} title="Profile">
+          {meQuery.isPending ? (
+            <div aria-busy="true" aria-label="Loading your profile" className="space-y-3">
+              <Skeleton className="h-4 w-48" />
+              <Skeleton className="h-4 w-32" />
+            </div>
+          ) : meQuery.isError || !me ? (
+            <InlineAlert
+              tone="danger"
+              action={{ children: "Try again", onClick: () => void meQuery.refetch(), loading: meQuery.isFetching }}
+            >
+              We could not load your account.
+            </InlineAlert>
+          ) : (
+            <div className="space-y-8">
+              <dl>
+                <dt className="font-body text-label text-graphite">Email</dt>
+                <dd className="mt-1 font-body text-base text-ink [overflow-wrap:anywhere]">{me.email}</dd>
+              </dl>
 
-      {planQuery.isPending ? (
-        <div aria-busy="true" aria-label="Loading your plan" className="space-y-3">
-          <Skeleton className="h-4 w-32" />
-          <Skeleton className="h-4 w-48" />
-          <Skeleton className="h-4 w-40" />
-        </div>
-      ) : planQuery.isError || !subscription ? (
-        <section className="flex flex-wrap items-center gap-3" role="alert">
-          <AlertTriangle className="size-4 text-danger shrink-0" aria-hidden="true" />
-          <p className="font-body text-sm text-ink">We could not load your plan.</p>
-          <Button
-            variant="secondary"
-            onClick={() => planQuery.refetch()}
-            disabled={planQuery.isFetching}
-          >
-            <RotateCw className="size-4" aria-hidden="true" />
-            {planQuery.isFetching ? "Loading..." : "Try again"}
-          </Button>
-        </section>
-      ) : (
-        <>
-          <PlanDetails subscription={subscription} />
-
-          <hr className="border-border my-6" />
-
-          {!showPlanPicker && error && (
-            <p role="alert" className="font-body text-sm text-danger mb-4">
-              {error}
-            </p>
+              {me.has_password ? (
+                <ChangePasswordForm />
+              ) : (
+                <div>
+                  <SubHeading id="change-password-heading">Password</SubHeading>
+                  <p className="font-body text-sm text-graphite">
+                    {GOOGLE_ONLY_MESSAGE}{" "}
+                    <Link
+                      href={SET_PASSWORD_HREF}
+                      className="text-ink underline underline-offset-2 hover:no-underline"
+                    >
+                      Set a password
+                    </Link>
+                  </p>
+                </div>
+              )}
+            </div>
           )}
 
-          {showPlanPicker ? (
-            <PlanPickerClient
-              currentTier={subscription.status === "canceled" ? null : subscription.plan_tier}
-              trialEnded={subscription.status === "trial_expired"}
-            />
-          ) : (
-            <div id={CHOOSE_PLAN_ID} className="scroll-mt-16 md:scroll-mt-0">
+          <div className="mt-8 space-y-8">
+            <section aria-labelledby="export-data-heading">
+              <SubHeading id="export-data-heading">Export data</SubHeading>
+              <p className="mb-4 max-w-prose font-body text-sm text-graphite text-pretty">{EXPORT_DESCRIPTION}</p>
+              {exportError && (
+                <InlineAlert tone="danger" className="mb-4">
+                  {exportError}
+                </InlineAlert>
+              )}
+              {/* Always rendered so screen readers announce the text when it appears. */}
+              <p role="status" className={exportStarted ? "mb-4 font-body text-sm text-graphite" : undefined}>
+                {exportStarted ? EXPORT_STARTED_MESSAGE : ""}
+              </p>
               <Button
-                variant="primary"
-                onClick={handleManageSubscription}
-                disabled={portalLoading}
-                className="w-full"
+                variant="secondary"
+                onClick={handleExport}
+                loading={exporting}
+                loadingLabel="Preparing"
+                iconStart={Download}
               >
-                {portalLoading ? "Loading..." : "Change plan"}
+                Export my data
+              </Button>
+            </section>
+
+            <section aria-labelledby="delete-account-heading">
+              <SubHeading id="delete-account-heading">Delete account</SubHeading>
+              <p className="mb-4 max-w-prose font-body text-sm text-graphite text-pretty">
+                {DELETE_ACCOUNT_DESCRIPTION}
+              </p>
+              <Button
+                ref={deleteTriggerRef}
+                variant="danger"
+                onClick={openDelete}
+                disabled={!me}
+                iconStart={Trash2}
+              >
+                Delete account
+              </Button>
+            </section>
+
+            <div>
+              <Button variant="secondary" onClick={handleLogout} loading={logoutLoading} iconStart={LogOut}>
+                Log out
+              </Button>
+            </div>
+          </div>
+        </AccountSection>
+
+        <hr className="border-border" />
+
+        <AccountSection id={CHOOSE_PLAN_ID} title="Plan and usage">
+          {planQuery.isPending ? (
+            <div aria-busy="true" aria-label="Loading your plan" className="space-y-3">
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="h-4 w-48" />
+              <Skeleton className="h-4 w-40" />
+            </div>
+          ) : planQuery.isError || !subscription ? (
+            <InlineAlert
+              tone="danger"
+              action={{
+                children: "Try again",
+                onClick: () => void planQuery.refetch(),
+                loading: planQuery.isFetching,
+              }}
+            >
+              We could not load your plan.
+            </InlineAlert>
+          ) : (
+            <div className="space-y-8">
+              <PlanUsage subscription={subscription} />
+              {showPlanPicker ? (
+                <PlanPickerClient
+                  // Only a trial marks its tier ("Current trial" or "Trial ended").
+                  currentTier={
+                    subscription.status === "trialing" || subscription.status === "trial_expired"
+                      ? subscription.plan_tier
+                      : null
+                  }
+                  trialEnded={subscription.status === "trial_expired"}
+                />
+              ) : (
+                <div>
+                  {portalAlert("plan")}
+                  <Button
+                    variant="primary"
+                    onClick={() => void openPortal("plan")}
+                    loading={portalOpening === "plan"}
+                    loadingLabel="Opening"
+                    disabled={portalOpening !== null && portalOpening !== "plan"}
+                  >
+                    Change plan
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </AccountSection>
+
+        <hr className="border-border" />
+
+        <AccountSection id={BILLING_ID} title="Billing">
+          {planQuery.isPending ? (
+            <div aria-busy="true" aria-label="Loading billing" className="space-y-3">
+              <Skeleton className="h-4 w-48" />
+            </div>
+          ) : showBilling ? (
+            <div>
+              <p className="mb-4 max-w-prose font-body text-sm text-graphite">
+                Payment details and invoices open in Stripe.
+              </p>
+              {portalAlert("billing")}
+              <Button
+                variant="secondary"
+                onClick={() => void openPortal("billing")}
+                loading={portalOpening === "billing"}
+                loadingLabel="Opening"
+                disabled={portalOpening !== null && portalOpening !== "billing"}
+                iconStart={CreditCard}
+              >
+                Manage billing
+              </Button>
+            </div>
+          ) : (
+            <div>
+              <p className="mb-4 font-body text-sm text-graphite">{NO_BILLING_MESSAGE}</p>
+              <Button
+                variant="secondary"
+                href={CHOOSE_PLAN_HREF}
+                onClick={(e) => goToSection(e, CHOOSE_PLAN_ID)}
+              >
+                See plans
               </Button>
             </div>
           )}
-        </>
-      )}
+        </AccountSection>
+      </div>
 
-      <hr className="border-border my-6" />
-
-      <Button
-        variant="secondary"
-        onClick={handleLogout}
-        disabled={logoutLoading}
-        className="w-full"
-      >
-        {logoutLoading ? "Logging out..." : "Log out"}
-      </Button>
-
-      <hr className="border-border my-6" />
-
-      <Link
-        href="/account/support"
-        className="font-body text-sm text-graphite underline underline-offset-2 hover:text-ink transition-colors"
-      >
-        Help
-      </Link>
-
-      <hr className="border-border my-6" />
-
-      <section aria-labelledby="export-data-heading">
-        <h2 id="export-data-heading" className={`${SECTION_LABEL} mb-2`}>
-          Your data
-        </h2>
-        <p className="font-body text-sm text-graphite mb-4 text-pretty">{EXPORT_DESCRIPTION}</p>
-        {exportError && (
-          <p role="alert" className="font-body text-sm text-danger mb-4">
-            {exportError}
-          </p>
-        )}
-        {/* Always rendered so screen readers announce the text when it appears. */}
-        <p role="status" className={exportStarted ? "font-body text-sm text-graphite mb-4" : undefined}>
-          {exportStarted ? EXPORT_STARTED_MESSAGE : ""}
-        </p>
-        <Button variant="secondary" onClick={handleExport} disabled={exporting} aria-busy={exporting}>
-          <Download className="size-4" aria-hidden="true" />
-          {exporting ? "Preparing..." : "Export my data"}
-        </Button>
-      </section>
-
-      <hr className="border-border my-6" />
-
-      <section aria-labelledby="delete-account-heading">
-        <h2 id="delete-account-heading" className={`${SECTION_LABEL} mb-2`}>
-          Delete account
-        </h2>
-        <p className="font-body text-sm text-graphite mb-4 text-pretty">{DELETE_ACCOUNT_DESCRIPTION}</p>
-        {meQuery.isError && (
-          <p role="alert" className="font-body text-sm text-danger mb-4">
-            We could not load your account.{" "}
-            <button
-              type="button"
-              onClick={() => meQuery.refetch()}
-              className="underline underline-offset-2 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
-            >
-              Try again
-            </button>
-          </p>
-        )}
-        <Button
-          ref={deleteTriggerRef}
-          variant="danger"
-          onClick={openDelete}
-          disabled={!me}
-        >
-          <Trash2 className="size-4" aria-hidden="true" />
-          Delete account
-        </Button>
-      </section>
-
-      <ConfirmModal
+      <ConfirmDialog
         isOpen={deleteOpen}
         onClose={closeDelete}
-        onConfirm={handleDelete}
+        onConfirm={() => void handleDelete()}
         title="Delete your account?"
-        description={DELETE_ACCOUNT_DESCRIPTION}
+        description={DELETE_DIALOG_DESCRIPTION}
+        consequences={deleteConsequences}
+        irreversible
+        tone="danger"
         confirmLabel="Delete account"
-        loadingLabel="Deleting..."
-        confirmVariant="danger"
+        loadingLabel="Deleting"
         isLoading={deleting}
         confirmDisabled={!canConfirm}
         triggerRef={deleteTriggerRef}
-        initialFocusRef={emailInputRef}
         error={deleteError}
       >
-        <form
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleDelete();
-          }}
-          className="space-y-5 mb-6"
-        >
-          <div>
-            <label htmlFor="delete-confirm-email" className="block text-sm text-ink mb-1">
-              Type your email to confirm
-            </label>
+        {/* Enter confirms once the email (any case) and password are given. */}
+        <form noValidate onSubmit={submitDelete} className="mb-6 space-y-5">
+          <Field id="delete-confirm-email" label="Type your email to confirm" hint={me?.email}>
             <Input
-              ref={emailInputRef}
-              id="delete-confirm-email"
               type="email"
               autoComplete="off"
+              spellCheck={false}
               value={confirmEmail}
               onChange={(e) => setConfirmEmail(e.target.value)}
               disabled={deleting}
             />
-          </div>
+          </Field>
           {needsPassword && (
-            <div>
-              <label htmlFor="delete-confirm-password" className="block text-sm text-ink mb-1">
-                Password
-              </label>
+            <Field id="delete-confirm-password" label="Password">
               <Input
-                id="delete-confirm-password"
                 type="password"
                 autoComplete="current-password"
                 value={confirmPassword}
@@ -457,12 +570,11 @@ export function AccountClient({
                 disabled={deleting}
                 maxLength={128}
               />
-            </div>
+            </Field>
           )}
-          {/* Enter submits; the visible buttons live in the dialog's action bar. */}
           <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
         </form>
-      </ConfirmModal>
+      </ConfirmDialog>
     </>
   );
 }

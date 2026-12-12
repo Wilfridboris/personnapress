@@ -879,6 +879,9 @@ async def approve_campaign(
     if campaign.status != "pending_approval":
         raise HTTPException(status_code=400, detail=_INVALID_TRANSITION)
 
+    # Batch 12 s37: approving leads to publishing, so a blocked plan cannot approve.
+    await check_trial_not_expired(user_id, db, "approve Campaigns")
+
     campaign.status = "approved"
     campaign.rejection_reason = None
     dropped_job_id = None

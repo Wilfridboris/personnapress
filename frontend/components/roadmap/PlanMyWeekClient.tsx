@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useClientStore } from "@/lib/stores/useClientStore";
-import { APIError, clientsApi, subscriptionsApi, roadmapsApi } from "@/lib/api";
+import { APIError, clientsApi, roadmapsApi } from "@/lib/api";
+import { useSubscription } from "@/hooks/useSubscription";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { Button } from "@/components/ui/Button";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -14,6 +15,7 @@ import { NumberStepper } from "@/components/ui/NumberStepper";
 import { DisclosureButton, DisclosurePanel } from "@/components/ui/Disclosure";
 import { cn } from "@/lib/utils";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
+import { allowanceUsageLine, isPlanBlockedError, planBlockedReason } from "@/lib/plans/blocked";
 import { browserTimeZone } from "@/lib/utcDate";
 import { VoiceBrainDump } from "@/components/campaigns/VoiceBrainDump";
 import type { ClientResponse, RoadmapConfig } from "@/lib/types";
@@ -152,11 +154,7 @@ export function PlanMyWeekClient() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const { data: subscription } = useQuery({
-    queryKey: ["subscription-me"],
-    queryFn: () => subscriptionsApi.getMe(),
-    staleTime: 60_000,
-  });
+  const { data: subscription } = useSubscription();
 
   const { data: clientData } = useQuery({
     queryKey: ["client", activeClientId],
@@ -258,12 +256,19 @@ export function PlanMyWeekClient() {
   const roadmapsUsed = subscription?.roadmaps_used ?? 0;
   const roadmapsLimit = subscription?.plan_limits.roadmaps ?? Infinity;
   const roadmapLimitHit = roadmapsUsed >= roadmapsLimit;
+  // A trial that ended, a payment due or a canceled plan (s37): the banner explains.
+  const planBlocked = planBlockedReason(subscription?.status);
+  const weekPlanUsage =
+    subscription && !planBlocked
+      ? allowanceUsageLine(subscription.roadmaps_used, subscription.plan_limits?.roadmaps, "week plans")
+      : null;
 
   const charCount = brainDump.length;
   const isDisabled =
     charCount < MIN_CHARS ||
     !activeClientId ||
     isSubmitting ||
+    !!planBlocked ||
     roadmapLimitHit ||
     totalPosts === 0;
 
@@ -307,6 +312,9 @@ export function PlanMyWeekClient() {
       void queryClient.invalidateQueries({ queryKey: ["client", activeClientId] });
       router.push(`/roadmap/${roadmap_id}/review`);
     } catch (err: unknown) {
+      // The server saw a blocked plan the cached subscription did not: refetch
+      // it so the banner and the disabled reason show.
+      if (isPlanBlockedError(err)) void queryClient.invalidateQueries({ queryKey: ["subscription"] });
       setError(
         err instanceof Error ? err.message : "Something went wrong. Try again."
       );
@@ -347,7 +355,7 @@ export function PlanMyWeekClient() {
     <div className="max-w-2xl mx-auto">
       <PageHeader title="Plan My Week" back={{ href: "/roadmap", label: "Back to Plan My Week" }} />
 
-      {roadmapLimitHit && (
+      {roadmapLimitHit && !planBlocked && (
         <InlineAlert
           tone="act"
           className="mb-6"
@@ -622,11 +630,14 @@ export function PlanMyWeekClient() {
         </InlineAlert>
       )}
 
+      {weekPlanUsage && <p className="mb-3 font-body text-sm text-graphite">{weekPlanUsage}</p>}
+
       <Button
         type="button"
         variant="primary"
         disabled={isDisabled}
         aria-disabled={isDisabled}
+        disabledReason={planBlocked ?? undefined}
         onClick={handleSubmit}
         className="w-full sm:w-auto"
       >

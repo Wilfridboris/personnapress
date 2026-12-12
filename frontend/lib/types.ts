@@ -3,7 +3,12 @@ export type SubscriptionStatus =
   | "active"
   | "canceled"
   | "past_due"
-  | "trial_expired";
+  | "trial_expired"
+  // Stripe statuses the webhook can store (batch 12).
+  | "unpaid"
+  | "incomplete"
+  | "incomplete_expired"
+  | "paused";
 
 export type CampaignStatus =
   | "pending_approval"

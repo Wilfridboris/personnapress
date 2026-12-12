@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { VerifyEmailClient } from "@/app/(auth)/verify-email/VerifyEmailClient";
+import { SIGNUP_EMAIL_KEY } from "@/lib/signupEmail";
 
-const SENT = "If that address is registered and unverified, a new email is on its way.";
-const RATE_LIMITED = "Too many requests. Wait a minute, then try again.";
-const FAILED = "We could not send the email. Try again.";
-const COOLDOWN = "Please wait a moment before requesting another email.";
+const SENT = "Sent. It can take a minute to arrive.";
+const RATE_LIMITED = "Too many requests. Try again in a minute.";
+const FAILED = "The email was not sent. Try again.";
 
 const fetchMock = vi.fn();
 
@@ -16,160 +16,189 @@ function response(status: number, body: unknown = {}) {
   });
 }
 
-function clickResend() {
-  fireEvent.click(screen.getByRole("button", { name: "Resend verification email" }));
+function resendButton() {
+  return screen.getByRole("button", { name: /^(Resend email|Resend in \d+s)$/ });
 }
 
-describe("VerifyEmailClient", () => {
+async function clickResend() {
+  await act(async () => {
+    fireEvent.click(resendButton());
+  });
+}
+
+describe("VerifyEmailClient (s34)", () => {
   beforeEach(() => {
     fetchMock.mockReset();
     vi.stubGlobal("fetch", fetchMock);
+    window.sessionStorage.clear();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+    window.sessionStorage.clear();
   });
 
-  it("posts the email and shows the non-committal sent message on 200", async () => {
+  it("shows the heading, the address from the link and the resend button", () => {
+    render(<VerifyEmailClient email="a@example.com" />);
+    expect(screen.getByRole("heading", { level: 1, name: "Check your inbox" })).toBeInTheDocument();
+    expect(screen.getByText(/We sent a link to/)).toHaveTextContent(
+      "We sent a link to a@example.com. Open it to finish signing up."
+    );
+    expect(screen.getByRole("button", { name: "Resend email" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Wrong email?" })).toHaveAttribute("href", "/register");
+  });
+
+  it("reads the address from sessionStorage when the link has none", () => {
+    window.sessionStorage.setItem(SIGNUP_EMAIL_KEY, "s@example.com");
+    render(<VerifyEmailClient />);
+    expect(screen.getByText(/We sent a link to/)).toHaveTextContent("s@example.com");
+  });
+
+  it("posts the address and says it was sent", async () => {
     fetchMock.mockResolvedValue(response(200, { message: "ok" }));
     render(<VerifyEmailClient email="a@example.com" />);
-    clickResend();
+    await clickResend();
 
-    expect(await screen.findByRole("status")).toHaveTextContent(SENT);
+    expect(await screen.findByText(SENT)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toMatch(/\/api\/v1\/auth\/resend-verification$/);
     expect(init).toMatchObject({ method: "POST", body: JSON.stringify({ email: "a@example.com" }) });
   });
 
-  it("starts the cooldown after a successful send, without disabling the button", async () => {
+  it("counts down for 60 seconds after a send, announces it once, then allows another", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
     fetchMock.mockResolvedValue(response(200));
     render(<VerifyEmailClient email="a@example.com" />);
-    clickResend();
-    await screen.findByText(SENT);
+    await clickResend();
 
-    clickResend();
-    expect(await screen.findByText(COOLDOWN)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resend in 60s" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("You can send another email in 60 seconds.")).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(18_000);
+    });
+    expect(screen.getByRole("button", { name: "Resend in 42s" })).toBeInTheDocument();
+
+    // A click inside the window sends nothing.
+    await clickResend();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Resend verification email" })).toBeEnabled();
 
-    // A further click inside the window still shows the message and sends nothing.
-    clickResend();
-    expect(screen.getByText(COOLDOWN)).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends again once the cooldown window has passed", async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
-    fetchMock.mockResolvedValue(response(200));
-    render(<VerifyEmailClient email="a@example.com" />);
-    clickResend();
-    await screen.findByText(SENT);
-
-    clickResend();
-    expect(await screen.findByText(COOLDOWN)).toBeInTheDocument();
-
-    now.mockReturnValue(1_000_000 + 60_001);
-    clickResend();
-    expect(await screen.findByText(SENT)).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(43_000);
+    });
+    expect(screen.getByRole("button", { name: "Resend email" })).not.toHaveAttribute("aria-disabled");
+    await clickResend();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    now.mockRestore();
   });
 
-  it("disables the button while sending and sends once for two quick clicks", async () => {
+  it("shows the button loading while sending and sends once for two quick clicks", async () => {
     fetchMock.mockReturnValue(new Promise(() => {}));
     render(<VerifyEmailClient email="a@example.com" />);
-    const button = screen.getByRole("button", { name: "Resend verification email" });
+    const button = screen.getByRole("button", { name: "Resend email" });
     fireEvent.click(button);
     fireEvent.click(button);
 
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-busy", "true");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("sends once when the form is submitted twice while sending", () => {
-    fetchMock.mockReturnValue(new Promise(() => {}));
-    render(<VerifyEmailClient />);
-    const input = screen.getByLabelText("Email address");
-    fireEvent.change(input, { target: { value: "b@example.com" } });
-    fireEvent.submit(input.closest("form")!);
-    fireEvent.submit(input.closest("form")!);
-
-    expect(screen.getByRole("button", { name: "Resend verification email" })).toBeDisabled();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends nothing for a whitespace-only address", () => {
-    render(<VerifyEmailClient email="   " />);
-    clickResend();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("sends nothing when the typed address is only whitespace", () => {
-    render(<VerifyEmailClient />);
-    const input = screen.getByLabelText("Email address");
-    fireEvent.change(input, { target: { value: "   " } });
-    expect(screen.getByRole("button", { name: "Resend verification email" })).toBeDisabled();
-    fireEvent.submit(input.closest("form")!);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("trims the address before sending", async () => {
-    fetchMock.mockResolvedValue(response(200));
-    render(<VerifyEmailClient />);
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "  b@example.com " } });
-    clickResend();
-
-    expect(await screen.findByText(SENT)).toBeInTheDocument();
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({ body: JSON.stringify({ email: "b@example.com" }) });
-  });
-
-  it("says too many requests on 429 and records no cooldown", async () => {
-    fetchMock.mockResolvedValueOnce(
-      response(429, { error: { code: "RATE_LIMIT_EXCEEDED" } }),
-    );
+  it("says too many requests on 429 and starts the cooldown", async () => {
+    fetchMock.mockResolvedValueOnce(response(429, { error: { code: "RATE_LIMIT_EXCEEDED" } }));
     render(<VerifyEmailClient email="a@example.com" />);
-    clickResend();
+    await clickResend();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(RATE_LIMITED);
     expect(screen.queryByText(SENT)).not.toBeInTheDocument();
-
-    fetchMock.mockResolvedValueOnce(response(200));
-    clickResend();
-    expect(await screen.findByText(SENT)).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(resendButton()).toHaveAccessibleName(/Resend in \d+s/);
   });
 
-  it("says the email could not be sent on another error status, with no cooldown", async () => {
+  it("says the email was not sent on another error, and the button works again", async () => {
     fetchMock.mockResolvedValueOnce(response(500));
     render(<VerifyEmailClient email="a@example.com" />);
-    clickResend();
+    await clickResend();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(FAILED);
-    expect(screen.queryByText(SENT)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resend email" })).not.toHaveAttribute("aria-disabled");
 
     fetchMock.mockResolvedValueOnce(response(200));
-    clickResend();
+    await clickResend();
     expect(await screen.findByText(SENT)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("says the email could not be sent on a network error", async () => {
+  it("says the email was not sent on a network error", async () => {
     fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     render(<VerifyEmailClient email="a@example.com" />);
-    clickResend();
+    await clickResend();
 
     expect(await screen.findByRole("alert")).toHaveTextContent(FAILED);
-    expect(screen.queryByText(SENT)).not.toBeInTheDocument();
   });
 
-  it("sends the typed address when no email was passed in", async () => {
+  it("without an address asks for it, sends the link and then shows it", async () => {
     fetchMock.mockResolvedValue(response(200));
     render(<VerifyEmailClient />);
-    fireEvent.change(screen.getByLabelText("Email address"), { target: { value: "b@example.com" } });
-    clickResend();
+    const input = screen.getByLabelText("Email");
+    fireEvent.change(input, { target: { value: "  b@example.com " } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send the link" }));
+    });
 
-    expect(await screen.findByText(SENT)).toBeInTheDocument();
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ body: JSON.stringify({ email: "b@example.com" }) });
+    expect(await screen.findByText(SENT)).toBeInTheDocument();
+    expect(screen.getByText(/We sent a link to/)).toHaveTextContent("b@example.com");
+    expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBe("b@example.com");
+  });
+
+  it("without an address sends nothing for an empty field and says why", async () => {
+    render(<VerifyEmailClient />);
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "   " } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send the link" }));
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Email")).toHaveAccessibleDescription(/Enter the email you signed up with\./);
+  });
+
+  it("Wrong email? keeps the address for the sign-up form", () => {
+    render(<VerifyEmailClient email="a@example.com" />);
+    fireEvent.click(screen.getByRole("link", { name: "Wrong email?" }));
+    expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBe("a@example.com");
+  });
+
+  it("never puts the address in a URL", () => {
+    window.sessionStorage.setItem(SIGNUP_EMAIL_KEY, "s@example.com");
+    render(<VerifyEmailClient />);
+    for (const link of screen.getAllByRole("link")) {
+      expect(link.getAttribute("href")).not.toContain("example.com");
+    }
+  });
+
+  it("falls back to sessionStorage when ?email= is empty", () => {
+    window.sessionStorage.setItem(SIGNUP_EMAIL_KEY, "s@example.com");
+    render(<VerifyEmailClient email="" />);
+    expect(screen.getByText(/We sent a link to/)).toHaveTextContent("s@example.com");
+  });
+
+  it("announces the wait when the typed-email form is sent again during the cooldown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    fetchMock.mockResolvedValue(response(429));
+    render(<VerifyEmailClient />);
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "b@example.com" } });
+    const form = screen.getByLabelText("Email").closest("form")!;
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(RATE_LIMITED);
+
+    await act(async () => {
+      vi.advanceTimersByTime(18_000);
+    });
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("You can send another email in 42 seconds.")).toBeInTheDocument();
   });
 });

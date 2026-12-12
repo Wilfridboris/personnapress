@@ -13,6 +13,8 @@ import { PlatformIcon } from "@/components/ui/PlatformIcon";
 import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { MEDIA_FLOW_PATH, type MediaStepTwoProps } from "@/components/media/MediaFlow";
 import { APIError } from "@/lib/api";
+import { isPaymentDueStatus, planBlockedReason, planBlockedStatusFromError } from "@/lib/plans/blocked";
+import { BILLING_HREF } from "@/lib/plans/links";
 import { mediaStagingApi, type MediaStagingApi } from "@/lib/mediaStagingApi";
 import {
   EMPTY_CHOICES,
@@ -153,7 +155,7 @@ interface Problem {
   tone: InlineAlertTone;
   title?: string;
   message: string;
-  action?: "back" | "plans" | "replan" | "retry";
+  action?: "back" | "plans" | "billing" | "replan" | "retry";
   /** A new key remounts the alert, so the same error is announced again. */
   seq: number;
 }
@@ -265,12 +267,16 @@ export function ChooseWhereStep({
 
   function showCreateError(err: unknown) {
     if (!(err instanceof APIError)) return show({ tone: "danger", message: GENERIC_CREATE_ERROR });
-    if (err.code === "TRIAL_EXPIRED") {
+    const blockedStatus = planBlockedStatusFromError(err);
+    if (blockedStatus) {
+      // Refetch the plan so the upgrade banner shows.
+      void queryClient.invalidateQueries({ queryKey: ["subscription"] });
       return show({
         tone: "act",
-        title: "Your trial has ended.",
-        message: "Your work is still here; subscribe to create more.",
-        action: "plans",
+        title: planBlockedReason(blockedStatus) ?? undefined,
+        message: `${err.message || planBlockedReason(blockedStatus, "long")} Nothing was created.`,
+        // A payment due is fixed in Billing, not by choosing a plan.
+        action: isPaymentDueStatus(blockedStatus) ? "billing" : "plans",
       });
     }
     if (err.code === "CAMPAIGN_LIMIT_EXCEEDED") {
@@ -389,6 +395,7 @@ export function ChooseWhereStep({
 
   const problemAction = (p: Problem): ButtonProps | undefined => {
     if (p.action === "plans") return { children: "See plans", href: PLANS_HREF };
+    if (p.action === "billing") return { children: "Update payment", href: BILLING_HREF };
     if (p.action === "back") return { children: "Back to Add media", onClick: onBack };
     return undefined;
   };

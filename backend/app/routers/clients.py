@@ -76,7 +76,7 @@ from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.integrations.generation_prompts import _build_voice_injection, _DEFAULT_VOICE
 from app.services.stylometry import COMPUTED_FIELD_NAMES
-from app.services.subscription_service import check_client_limit, get_user_plan_info
+from app.services.subscription_service import check_client_limit, check_trial_not_expired, get_user_plan_info
 from app.workers.ingest import ingest_worker, questionnaire_worker
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -164,6 +164,7 @@ async def create_new_client(
     except (ValueError, KeyError):
         raise HTTPException(status_code=401, detail=_INVALID_SESSION)
 
+    await check_trial_not_expired(user_id, db, "add Clients")
     await check_client_limit(user_id, db)
 
     client = await create_client(db, user_id, body.name, body.website_url)

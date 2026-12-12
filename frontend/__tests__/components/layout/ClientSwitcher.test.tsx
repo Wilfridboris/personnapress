@@ -9,6 +9,9 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push }),
 }));
 
+const plan = vi.hoisted(() => ({ blocked: null as string | null }));
+vi.mock("@/hooks/useSubscription", () => ({ usePlanBlockedReason: () => plan.blocked }));
+
 import { ClientSwitcher } from "@/components/layout/ClientSwitcher";
 import { useClientStore } from "@/lib/stores/useClientStore";
 
@@ -86,9 +89,14 @@ describe("ClientSwitcher menu (s13)", () => {
     expect(radios.map((r) => r.textContent)).toEqual(["Acme", "Beta Co", "Cedar"]);
     expect(screen.getByRole("menuitemradio", { name: "Beta Co" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemradio", { name: "Acme" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["All clients", "New client"]);
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "All clients",
+      "New client3 of 3 Clients used.",
+    ]);
     expect(screen.getByRole("menuitem", { name: "All clients" })).toHaveAttribute("href", "/clients");
-    expect(screen.getByRole("menuitem", { name: "New client" })).toHaveAttribute("href", "/clients/new");
+    const newClient = screen.getByRole("menuitem", { name: "New client" });
+    expect(newClient).toHaveAttribute("href", "/clients/new");
+    expect(newClient).toHaveAccessibleDescription("3 of 3 Clients used.");
     expect(screen.getByRole("menuitemradio", { name: "Beta Co" })).toHaveFocus();
     expect(getSheet()).toBeNull();
   });
@@ -203,10 +211,42 @@ describe("ClientSwitcher menu (s13)", () => {
     setStore({ planAtLimit: true });
     render(<ClientSwitcher />);
     fireEvent.click(getTrigger());
-    const row = screen.getByRole("menuitem", { name: "3 of 3 clients. See plans" });
+    const row = screen.getByRole("menuitem", { name: "See plans" });
     expect(row).toHaveAttribute("href", "/account#choose-plan");
+    expect(row).toHaveAccessibleDescription("3 of 3 Clients used.");
     expect(screen.queryByRole("menuitem", { name: "New client" })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "All clients" })).toHaveAttribute("href", "/clients");
+  });
+
+  it("shows the Clients usage below the limit and none on an unlimited plan", () => {
+    setStore({ clients: clients.slice(0, 2), clientLimit: 5 });
+    const { unmount } = render(<ClientSwitcher />);
+    fireEvent.click(getTrigger());
+    expect(screen.getByRole("menuitem", { name: "New client" })).toHaveAccessibleDescription("2 of 5 Clients used.");
+    unmount();
+    setStore({ clientLimit: 999_999 });
+    render(<ClientSwitcher />);
+    fireEvent.click(getTrigger());
+    expect(screen.getByRole("menuitem", { name: "New client" })).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByText(/Clients used/)).toBeNull();
+  });
+
+  it("disables New client with the reason on a blocked plan, even at the limit", () => {
+    plan.blocked = "Your plan is canceled.";
+    try {
+      setStore({ planAtLimit: true });
+      render(<ClientSwitcher />);
+      fireEvent.click(getTrigger());
+      const newClient = screen.getByRole("menuitem", { name: "New client" });
+      expect(newClient).toHaveAttribute("aria-disabled", "true");
+      expect(newClient).not.toHaveAttribute("href");
+      expect(newClient).toHaveAccessibleDescription("Your plan is canceled. 3 of 3 Clients used.");
+      fireEvent.click(newClient);
+      expect(push).not.toHaveBeenCalled();
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+    } finally {
+      plan.blocked = null;
+    }
   });
 
   it("offers only New client when there are no clients", () => {

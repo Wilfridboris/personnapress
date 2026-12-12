@@ -13,56 +13,52 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-// Since story 7-4 the banner no longer opens the Stripe billing portal: the
-// See plans call to action is a plain link to the in-app plan picker. The old
-// portal tests (createPortal call, "Opening..." state) covered removed behaviour.
+const TRIAL = "Your trial has ended. To keep creating and publishing, choose a plan.";
+const PAYMENT = "Your last payment did not go through. Update your payment details to keep creating and publishing.";
+const CANCELED = "Your plan is canceled. To keep creating and publishing, choose a plan.";
+
+// s37: one upgrade banner for every blocked plan state.
 describe("TrialBanner", () => {
-  it("renders when status is trial_expired", () => {
-    vi.mocked(useSubscriptionStatus).mockReturnValue("trial_expired");
+  it.each([
+    ["trial_expired", TRIAL, "See plans", "/account#choose-plan"],
+    ["past_due", PAYMENT, "Update payment", "/account#billing"],
+    ["unpaid", PAYMENT, "Update payment", "/account#billing"],
+    ["canceled", CANCELED, "See plans", "/account#choose-plan"],
+    ["incomplete_expired", CANCELED, "See plans", "/account#choose-plan"],
+    ["paused", CANCELED, "See plans", "/account#choose-plan"],
+  ])("for %s, shows its sentence and its action", (status, sentence, label, href) => {
+    vi.mocked(useSubscriptionStatus).mockReturnValue(status);
     render(<TrialBanner />);
 
-    expect(
-      screen.getByText("Your trial has ended. Subscribe to continue publishing."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "See plans" })).toBeInTheDocument();
+    expect(screen.getByText(sentence)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", href);
   });
 
-  it("does not render when status is trialing", () => {
-    vi.mocked(useSubscriptionStatus).mockReturnValue("trialing");
+  it.each([["trialing"], ["active"], [null]])("does not render for %s", (status) => {
+    vi.mocked(useSubscriptionStatus).mockReturnValue(status);
     const { container } = render(<TrialBanner />);
     expect(container.firstChild).toBeNull();
   });
 
-  it("does not render when status is active", () => {
-    vi.mocked(useSubscriptionStatus).mockReturnValue("active");
-    const { container } = render(<TrialBanner />);
-    expect(container.firstChild).toBeNull();
-  });
-
-  it("does not render when status is null", () => {
-    vi.mocked(useSubscriptionStatus).mockReturnValue(null);
-    const { container } = render(<TrialBanner />);
-    expect(container.firstChild).toBeNull();
-  });
-
-  it("subscribe link points to the in-app plan picker", () => {
-    vi.mocked(useSubscriptionStatus).mockReturnValue("trial_expired");
+  it("is a labelled landmark, not a live region, with no dismiss control", () => {
+    vi.mocked(useSubscriptionStatus).mockReturnValue("past_due");
     render(<TrialBanner />);
 
-    expect(screen.getByRole("link", { name: "See plans" })).toHaveAttribute(
-      "href",
-      "/account#choose-plan",
-    );
-  });
-
-  it("is a labelled region that is not announced as an alert", () => {
-    vi.mocked(useSubscriptionStatus).mockReturnValue("trial_expired");
-    render(<TrialBanner />);
-
-    const banner = screen.getByRole("region", { name: "Trial expired, upgrade required" });
+    const banner = screen.getByRole("region", { name: "Plan" });
     expect(banner.tagName).toBe("SECTION");
     expect(banner).not.toHaveAttribute("aria-live");
-    expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("uses the act family (highlighter fill, ink border) and no raw hex", () => {
+    vi.mocked(useSubscriptionStatus).mockReturnValue("canceled");
+    render(<TrialBanner />);
+
+    const banner = screen.getByRole("region", { name: "Plan" });
+    expect(banner.className).toContain("bg-highlighter");
+    expect(banner.className).toContain("border-ink");
+    expect(banner.className).not.toMatch(/#[0-9a-f]{3,6}/i);
   });
 });

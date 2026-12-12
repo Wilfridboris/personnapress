@@ -361,6 +361,12 @@ export const accountApi = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  /** Change the password; the server re-issues this browser's session cookie. */
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<{ message: string }>("/account/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
   /**
    * Download the signed-in user's data export (one JSON file) as a Blob.
    *

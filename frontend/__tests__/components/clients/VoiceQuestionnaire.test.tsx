@@ -87,4 +87,18 @@ describe("VoiceQuestionnaire", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not start the analysis.");
     expect(onJobStarted).not.toHaveBeenCalled();
   });
+
+  it("shows its own step counter by default (Brand voice page)", () => {
+    render(<VoiceQuestionnaire clientId="client-1" onJobStarted={onJobStarted} />);
+    expect(screen.getByText("Step 1 of 3")).toBeInTheDocument();
+  });
+
+  it("hides the counter inside onboarding and keeps Back and Next", () => {
+    render(<VoiceQuestionnaire clientId="client-1" onJobStarted={onJobStarted} showStepCounter={false} />);
+    expect(screen.queryByText(/Step \d of 3/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.queryByText(/Step \d of 3/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next" })).toBeInTheDocument();
+  });
 });

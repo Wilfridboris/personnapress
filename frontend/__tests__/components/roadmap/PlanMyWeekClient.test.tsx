@@ -7,7 +7,7 @@ const patchConfig = vi.fn();
 const createRoadmap = vi.fn();
 // The browser zone the component reads (undefined: the browser reports none).
 const zone = vi.hoisted(() => ({ value: "America/New_York" as string | undefined }));
-const quota = vi.hoisted(() => ({ limit: 10, used: 0, roadmapsUsed: 0 }));
+const quota = vi.hoisted(() => ({ limit: 10, used: 0, roadmapsUsed: 0, status: "active" }));
 // What the server stores: a save changes it, a refetch returns it.
 const stored = vi.hoisted(() => ({
   config: {
@@ -51,6 +51,7 @@ vi.mock("@/lib/api", () => {
     },
     subscriptionsApi: {
       getMe: vi.fn(async () => ({
+        status: quota.status,
         plan_limits: { image_gens: quota.limit, roadmaps: 5 },
         image_gen_used: quota.used,
         roadmaps_used: quota.roadmapsUsed,
@@ -86,6 +87,7 @@ describe("PlanMyWeekClient Save settings", () => {
     quota.limit = 10;
     quota.used = 0;
     quota.roadmapsUsed = 0;
+    quota.status = "active";
     stored.config = { ...stored.config, linkedin_count: 2, twitter_count: 0, instagram_count: 0, blog_enabled: true, images_enabled: true };
   });
 
@@ -351,5 +353,44 @@ describe("PlanMyWeekClient Save settings", () => {
       linkedin_count: 2,
       timezone: "America/New_York",
     });
+  });
+
+  it("shows the week plans usage next to the start button", async () => {
+    quota.roadmapsUsed = 1;
+    renderClient();
+    expect(await screen.findByText("1 of 5 week plans used this month.")).toBeInTheDocument();
+  });
+
+  it("shows no usage line on an unlimited plan", async () => {
+    const api = await import("@/lib/api");
+    vi.mocked(api.subscriptionsApi.getMe).mockResolvedValueOnce({
+      status: "active",
+      plan_limits: { image_gens: 10, roadmaps: 999_999 },
+      image_gen_used: 0,
+      roadmaps_used: 3,
+    } as unknown as Awaited<ReturnType<typeof api.subscriptionsApi.getMe>>);
+    renderClient();
+    await waitForConfigLoaded();
+    await waitFor(() => expect(api.subscriptionsApi.getMe).toHaveBeenCalled());
+    expect(screen.queryByText(/week plans used this month/)).toBeNull();
+  });
+
+  it.each([
+    ["past_due", "Payment due."],
+    ["canceled", "Your plan is canceled."],
+    ["trial_expired", "Your trial has ended."],
+  ])("disables the start with the reason when the plan is %s", async (status, reason) => {
+    quota.status = status;
+    renderClient();
+    await waitForConfigLoaded();
+    fireEvent.change(screen.getByRole("textbox", { name: "What's on your mind this week?" }), {
+      target: { value: "A week of posts about our spring launch and the new pricing page." },
+    });
+    const submit = screen.getByRole("button", { name: "Plan My Week" });
+    await waitFor(() => expect(submit).toHaveAccessibleDescription(reason));
+    expect(submit).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(submit);
+    expect(createRoadmap).not.toHaveBeenCalled();
+    expect(screen.queryByText(/week plans used this month/)).toBeNull();
   });
 });

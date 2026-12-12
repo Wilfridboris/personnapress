@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { publishingApi } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "@/components/publishing/PlatformConnectionCard";
 import { SkipLink } from "./SkipLink";
 
@@ -10,7 +11,8 @@ interface Props {
   clientId: string;
   oauthError?: string | null;
   onContinue: () => void;
-  onSkip: () => void;
+  /** When given, a "Finish later" action renders here; the onboarding flow draws its own. */
+  onSkip?: () => void;
   /** Campaign context for post-onboarding navigation (persisted through OAuth round-trip). */
   campaignId?: string | null;
   campaignJobId?: string | null;
@@ -37,10 +39,8 @@ export function OnboardingPlatformStep({ clientId, oauthError, onContinue, onSki
   if (isError) {
     return (
       <div>
-        <div role="alert" className="border border-danger/30 bg-danger/5 p-4 mb-4">
-          <p className="text-sm font-mono text-danger">Could not load platform connections. Please refresh and try again.</p>
-        </div>
-        <SkipLink onClick={onSkip}>I&apos;ll connect a platform later.</SkipLink>
+        <InlineAlert tone="danger">The connections did not load. Refresh the page to try again.</InlineAlert>
+        {onSkip && <SkipLink onClick={onSkip}>Finish later</SkipLink>}
       </div>
     );
   }
@@ -48,9 +48,9 @@ export function OnboardingPlatformStep({ clientId, oauthError, onContinue, onSki
   return (
     <div>
       {oauthError && (
-        <div role="alert" className="border border-[#8B0000]/30 bg-[#8B0000]/5 p-4 mb-4">
-          <p className="text-sm font-mono text-[#8B0000]">{oauthError}</p>
-        </div>
+        <InlineAlert tone="danger" className="mb-4">
+          {oauthError}
+        </InlineAlert>
       )}
 
       <div className="space-y-4">
@@ -93,7 +93,7 @@ export function OnboardingPlatformStep({ clientId, oauthError, onContinue, onSki
         </Button>
       )}
 
-      <SkipLink onClick={onSkip}>I&apos;ll connect a platform later.</SkipLink>
+      {onSkip && <SkipLink onClick={onSkip}>Finish later</SkipLink>}
     </div>
   );
 }

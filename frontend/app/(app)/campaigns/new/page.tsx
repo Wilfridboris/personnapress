@@ -14,6 +14,7 @@ import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
+import { isPlanBlockedError } from "@/lib/plans/blocked";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { LengthSelector, type TargetLength } from "@/components/campaigns/LengthSelector";
 import { TemplateSelector, type ArticleTemplate } from "@/components/campaigns/TemplateSelector";
@@ -353,8 +354,10 @@ export default function NewCampaignPage() {
       router.push(`/campaigns/${data.campaign_id}?job_id=${data.job_id}`);
       queryClient.invalidateQueries({ queryKey: ["campaigns"] });
     } catch (err: unknown) {
-      if (err instanceof APIError && err.code === "TRIAL_EXPIRED") {
+      if (isPlanBlockedError(err)) {
         showUpgradePrompt(err.message);
+        // Refetch the plan so the upgrade banner shows.
+        void queryClient.invalidateQueries({ queryKey: ["subscription"] });
       } else if (err instanceof APIError && err.code === "CAMPAIGN_LIMIT_EXCEEDED") {
         setLimitExceeded({ message: err.message, nextTier: "" });
       } else {

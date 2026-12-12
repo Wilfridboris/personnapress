@@ -336,7 +336,7 @@ async def create_roadmap(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail={"error": {"code": "CLIENT_NOT_FOUND", "message": "Client not found.", "detail": {}}})
 
-    await check_trial_not_expired(user_id, db, "create roadmaps")
+    await check_trial_not_expired(user_id, db, "create week plans")
     await check_roadmap_limit(db, user_id)
 
     # Upsert roadmap_config on the client; a request without a zone keeps
@@ -463,6 +463,9 @@ async def approve_roadmap(
     roadmap = result.scalar_one_or_none()
     if not roadmap:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
+
+    # Batch 12 s37: approving a week plan schedules its posts.
+    await check_trial_not_expired(user_id, db, "approve week plans")
 
     # One conditional update claims the plan before any job exists: a second
     # (concurrent) approve, or an approve of an unfinished plan, changes no row.

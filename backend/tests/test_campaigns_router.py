@@ -553,6 +553,34 @@ async def test_approve_campaign_transitions_status_to_approved():
     assert result.client_id == campaign.client_id
 
 
+async def test_approve_campaign_is_refused_for_a_blocked_plan():
+    """Batch 12 s37: approving leads to publishing, so it goes through the blocked-plan gate."""
+    from app.routers.campaigns import approve_campaign
+
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _make_campaign(client_id=client.id)
+    campaign.status = "pending_approval"
+    db = AsyncMock()
+    blocked = HTTPException(
+        status_code=403,
+        detail={"error": {"code": "PLAN_CANCELED", "message": "m", "detail": {"status": "canceled"}}},
+    )
+
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.campaigns.check_trial_not_expired", AsyncMock(side_effect=blocked)) as gate,
+    ):
+        with pytest.raises(HTTPException) as exc_info:
+            await approve_campaign(campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db)
+
+    assert exc_info.value.status_code == 403
+    assert gate.await_args.args[:2] == (user_id, db)
+    assert campaign.status == "pending_approval"
+    db.commit.assert_not_awaited()
+
+
 async def test_approve_campaign_returns_400_for_wrong_status():
     from app.routers.campaigns import approve_campaign
 

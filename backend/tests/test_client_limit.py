@@ -111,3 +111,32 @@ async def test_client_create_schema_treats_empty_url_as_none():
 
     obj = ClientCreate(name="Acme", website_url="  ")
     assert obj.website_url is None
+
+
+async def test_create_client_is_refused_for_a_blocked_plan_before_the_limit():
+    """Batch 12 s37: adding a Client goes through the one blocked-status gate."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import pytest
+    from fastapi import HTTPException
+
+    from app.routers import clients as clients_router
+    from app.schemas.client import ClientCreate
+
+    blocked = HTTPException(
+        status_code=403,
+        detail={"error": {"code": "PAYMENT_DUE", "message": "m", "detail": {"status": "past_due"}}},
+    )
+    user_id = uuid.uuid4()
+    with patch.object(clients_router, "check_trial_not_expired", AsyncMock(side_effect=blocked)) as gate, \
+         patch.object(clients_router, "check_client_limit", AsyncMock()) as limit, \
+         patch.object(clients_router, "create_client", AsyncMock()) as create:
+        with pytest.raises(HTTPException) as exc:
+            await clients_router.create_new_client(
+                ClientCreate(name="Acme"), MagicMock(), {"user_id": str(user_id)}, AsyncMock()
+            )
+    assert exc.value.status_code == 403
+    gate.assert_awaited_once()
+    assert gate.await_args.args[0] == user_id
+    limit.assert_not_awaited()
+    create.assert_not_awaited()

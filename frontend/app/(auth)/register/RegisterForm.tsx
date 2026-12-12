@@ -1,57 +1,76 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/Button";
+import { Field } from "@/components/ui/Field";
+import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
+import { readSignupEmail, serverSignupEmail, storeSignupEmail, subscribeSignupEmail } from "@/lib/signupEmail";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const MIN_PASSWORD = 8;
+const PASSWORD_HINT = "At least 8 characters.";
 
 export function RegisterForm() {
-  const [email, setEmail] = useState("");
+  const router = useRouter();
+  // "Wrong email?" on the inbox page comes back here with the address kept in
+  // sessionStorage, so the form starts with it. Typing replaces it.
+  const storedEmail = useSyncExternalStore(subscribeSignupEmail, readSignupEmail, serverSignupEmail);
+  const [typedEmail, setTypedEmail] = useState<string | null>(null);
+  const email = typedEmail ?? storedEmail;
   const [password, setPassword] = useState("");
-  const [passwordError, setPasswordError] = useState("");
-  const [formError, setFormError] = useState("");
-  const [success, setSuccess] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  function validatePassword(value: string): boolean {
-    if (value.length > 0 && value.length < 8) {
-      setPasswordError("Minimum 8 characters");
-      return false;
-    }
-    setPasswordError("");
-    return true;
-  }
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  // Two quick submits run before a re-render, so the guard cannot read state.
+  const submittingRef = useRef(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setFormError("");
+    if (submittingRef.current) return;
+    setFormError(null);
 
-    if (password.length < 8) {
-      setPasswordError("Minimum 8 characters");
+    const address = email.trim();
+    const nextEmailError = address ? null : "Enter your email address.";
+    const nextPasswordError = password.length < MIN_PASSWORD ? PASSWORD_HINT : null;
+    setEmailError(nextEmailError);
+    setPasswordError(nextPasswordError);
+    if (nextEmailError) {
+      emailRef.current?.focus();
+      return;
+    }
+    if (nextPasswordError) {
+      passwordRef.current?.focus();
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: address, password }),
       });
 
-      const data = await res.json();
-
       if (!res.ok) {
-        setFormError(data?.detail?.error?.message ?? "Something went wrong.");
+        const data = await res.json().catch(() => null);
+        setFormError(data?.detail?.error?.message ?? "The account was not created. Try again.");
+        submittingRef.current = false;
+        setLoading(false);
         return;
       }
 
-      setSuccess(true);
+      storeSignupEmail(address);
+      router.push("/verify-email");
     } catch {
-      setFormError("Unable to reach the server. Please try again.");
-    } finally {
+      setFormError("PersonnaPress could not be reached. Check your connection and try again.");
+      submittingRef.current = false;
       setLoading(false);
     }
   }
@@ -60,92 +79,62 @@ export function RegisterForm() {
     window.location.href = "/api/auth/google/initiate";
   }
 
-  if (success) {
-    return (
-      <p className="text-sm text-ink text-center" role="status">
-        Check your email to verify your account.
-      </p>
-    );
-  }
-
   return (
     <form onSubmit={handleSubmit} noValidate>
-      <div className="mb-5">
-        <label htmlFor="email" className="block text-sm text-ink mb-1">
-          Email address
-        </label>
+      {formError && (
+        <InlineAlert tone="danger" className="mb-5">
+          {formError}
+        </InlineAlert>
+      )}
+
+      <Field id="email" label="Email address" error={emailError} className="mb-5">
         <Input
-          id="email"
+          ref={emailRef}
           type="email"
           autoComplete="email"
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-          aria-describedby={formError ? "form-error" : undefined}
+          onChange={(e) => {
+            setTypedEmail(e.target.value);
+            if (emailError) setEmailError(null);
+          }}
         />
-      </div>
+      </Field>
 
-      <div className="mb-6">
-        <label htmlFor="password" className="block text-sm text-ink mb-1">
-          Password
-        </label>
+      <Field id="password" label="Password" hint={PASSWORD_HINT} error={passwordError} className="mb-6">
         <Input
-          id="password"
+          ref={passwordRef}
           type="password"
           autoComplete="new-password"
           value={password}
           onChange={(e) => {
             setPassword(e.target.value);
-            validatePassword(e.target.value);
+            if (passwordError && e.target.value.length >= MIN_PASSWORD) setPasswordError(null);
           }}
-          required
-          aria-describedby={passwordError ? "password-error" : "password-hint"}
         />
-        {passwordError ? (
-          <p id="password-error" role="alert" className="text-xs text-danger mt-1">
-            {passwordError}
-          </p>
-        ) : (
-          <p id="password-hint" className="text-xs text-graphite mt-1">
-            Minimum 8 characters
-          </p>
-        )}
-      </div>
+      </Field>
 
-      {formError && (
-        <p id="form-error" role="alert" className="text-sm text-danger mt-2 mb-4">
-          {formError}
-        </p>
-      )}
-
-      <Button type="submit" variant="primary" className="w-full mb-4" disabled={loading}>
-        {loading ? "Creating account..." : "Create account"}
+      <Button type="submit" variant="primary" fullWidth loading={loading} loadingLabel="Creating account" className="mb-4">
+        Create account
       </Button>
 
-      <div className="flex items-center gap-3 mb-4">
-        <span className="flex-1 h-px bg-border" aria-hidden="true" />
+      <div className="mb-4 flex items-center gap-3">
+        <span className="h-px flex-1 bg-border" aria-hidden="true" />
         <span className="text-xs text-graphite">or</span>
-        <span className="flex-1 h-px bg-border" aria-hidden="true" />
+        <span className="h-px flex-1 bg-border" aria-hidden="true" />
       </div>
 
-      <Button
-        type="button"
-        variant="secondary"
-        className="w-full mb-6"
-        onClick={handleGoogleSignUp}
-        aria-label="Sign up with Google"
-      >
+      <Button type="button" variant="secondary" fullWidth className="mb-6" onClick={handleGoogleSignUp}>
         Sign up with Google
       </Button>
 
-      <p className="text-xs text-graphite text-center mt-4">
+      <p className="mt-4 text-center text-xs text-graphite">
         By registering you agree to our{" "}
         <Link href="/terms" className="underline underline-offset-2">Terms of Service</Link>
         {" "}and{" "}
         <Link href="/privacy" className="underline underline-offset-2">Privacy Policy</Link>.
       </p>
 
-      <p className="text-sm text-graphite text-center">
+      <p className="text-center text-sm text-graphite">
         Already have an account?{" "}
         <Link href="/login" className="text-ink underline underline-offset-2 hover:no-underline">
           Log in.

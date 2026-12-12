@@ -139,9 +139,12 @@ describe("CreateDialog", () => {
     );
     expect(describedText(links[1])).toBe("Start from a video or images. Pick where it goes, then review the text.");
     expect(describedText(links[2])).toBe("Open a long video, find the best moments and post them as clips.");
-    expect(describedText(links[3])).toBe("A week of posts from one brief, scheduled across your platforms.");
+    expect(describedText(links[3])).toBe(
+      "A week of posts from one brief, scheduled across your platforms. 0 of 1 week plans used this month."
+    );
     for (const link of links) expect(link).not.toHaveAttribute("aria-disabled");
     expect(within(dialog).getByText("7 of 10 Campaigns used this month.")).toBeInTheDocument();
+    expect(within(dialog).getByText("0 of 1 week plans used this month.")).toBeInTheDocument();
     expect(dialog.textContent).not.toMatch(BANNED);
   });
 
@@ -199,7 +202,7 @@ describe("CreateDialog", () => {
     mockSubscription = { data: subscription({ status: "trial_expired" }) };
     const dialog = openDialog();
     const alert = within(dialog).getByText(
-      "Your trial has ended. Your work is still here; subscribe to create more."
+      "Your trial has ended. To keep creating and publishing, choose a plan."
     );
     expect(alert).toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/account#choose-plan");
@@ -215,19 +218,28 @@ describe("CreateDialog", () => {
     }
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(within(dialog).queryByText(/Campaigns used this month/)).toBeNull();
+    expect(within(dialog).queryByText(/used this month/)).toBeNull();
   });
 
   it.each([
-    ["canceled", "Your subscription has ended. Your work is still here; subscribe to create more."],
+    ["canceled", "Your plan is canceled. To keep creating and publishing, choose a plan.", "See plans", "/account#choose-plan"],
     [
       "past_due",
-      "Your last payment did not go through. Your work is still here; update your payment to create more.",
+      "Your last payment did not go through. Update your payment details to keep creating and publishing.",
+      "Update payment",
+      "/account#billing",
     ],
-  ])("disables every card when the subscription is %s", (status, message) => {
+    [
+      "unpaid",
+      "Your last payment did not go through. Update your payment details to keep creating and publishing.",
+      "Update payment",
+      "/account#billing",
+    ],
+  ])("disables every card when the subscription is %s", (status, message, label, href) => {
     mockSubscription = { data: subscription({ status }) };
     const dialog = openDialog();
     expect(within(dialog).getByText(message)).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: label })).toHaveAttribute("href", href);
     expect(within(dialog).getByRole("link", { name: "Write from my notes" })).toHaveAttribute("aria-disabled", "true");
     expect(within(dialog).getByRole("link", { name: "Plan my week" })).toHaveAttribute("aria-disabled", "true");
   });
@@ -292,7 +304,17 @@ describe("CreateDialog", () => {
       }),
     };
     const dialog = openDialog();
-    expect(within(dialog).queryByText(/Campaigns used this month/)).toBeNull();
+    expect(within(dialog).queryByText(/used this month/)).toBeNull();
+  });
+
+  it("shows the week plans usage under Plan my week on a limited plan", () => {
+    mockSubscription = {
+      data: subscription({ plan_limits: { clients: 2, campaigns: 10, image_gens: 10, roadmaps: 4 }, roadmaps_used: 1 }),
+    };
+    const dialog = openDialog();
+    const plan = within(dialog).getByRole("link", { name: "Plan my week" });
+    expect(plan).not.toHaveAttribute("aria-disabled");
+    expect(describedText(plan)).toContain("1 of 4 week plans used this month.");
   });
 
   it("enables every card and shows no line while the subscription is unknown", () => {

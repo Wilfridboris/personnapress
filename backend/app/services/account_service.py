@@ -43,7 +43,7 @@ from app.db.repositories.models import (
 from app.integrations import supabase_storage
 from app.integrations.email import send_account_deleted_email
 from app.scheduler.job_ids import headless_job_id
-from app.services.auth_service import _dummy_verify, _verify_password
+from app.services.auth_service import _dummy_verify, _hash_password, _verify_password, session_token_for
 from app.services.clipping.clip_export import delete_recording_exports
 from app.services.document_render import delete_campaign_documents
 from app.services.recordings import delete_audio_objects
@@ -64,6 +64,15 @@ CONFIRMATION_FAILED_MESSAGE = "The email or password does not match this account
 BILLING_CANCEL_FAILED_MESSAGE = (
     "We could not cancel your subscription, so nothing was deleted. Try again or contact support."
 )
+
+
+CURRENT_PASSWORD_INCORRECT_MESSAGE = "The current password is not right."
+PASSWORD_NOT_SET_MESSAGE = (
+    "This account signs in with Google. Use Forgot password on the sign-in page to set one."
+)
+PASSWORD_UNCHANGED_MESSAGE = "Choose a password that is different from your current one."
+PASSWORD_TOO_LONG_MESSAGE = "Use at most 72 bytes."
+_BCRYPT_MAX_BYTES = 72
 
 
 def _err(code: str, message: str) -> dict:
@@ -367,3 +376,66 @@ async def delete_account(
     _schedule_account_deleted_email(user_id, address)
     sentry_sdk.capture_message(f"Account deleted by user (audit): user_id={user_id}", level="info")
     logger.info("Account deleted by user %s", str(user_id))
+
+
+# ── Change password (batch 12, s36) ──────────────────────────────────────────
+
+
+def _check_password(password: str, hashed: str) -> bool:
+    """bcrypt check (constant time); input bcrypt refuses (over 72 bytes) never matches."""
+    try:
+        return _verify_password(password, hashed)
+    except ValueError:
+        return False
+
+
+async def change_password(
+    user_id: uuid.UUID,
+    current_password: str,
+    new_password: str,
+    db: AsyncSession,
+) -> str:
+    """Replace the signed-in user's password and return a fresh session token for this browser.
+
+    The new bcrypt hash changes the reset fingerprint, so outstanding reset
+    links stop working at once. Other browsers keep their session cookie until
+    it expires (stateless JWT sessions, no token version column).
+    """
+    result = await db.execute(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    user = result.scalar_one_or_none()
+    if user is None:
+        await asyncio.to_thread(_dummy_verify)
+        await db.rollback()
+        raise HTTPException(status_code=404, detail=_err("USER_NOT_FOUND", "User not found."))
+    if not user.hashed_password:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=_err("PASSWORD_NOT_SET", PASSWORD_NOT_SET_MESSAGE))
+
+    hashed = user.hashed_password
+    if not await asyncio.to_thread(_check_password, current_password, hashed):
+        await db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail=_err("CURRENT_PASSWORD_INCORRECT", CURRENT_PASSWORD_INCORRECT_MESSAGE),
+        )
+    if new_password == current_password:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=_err("PASSWORD_UNCHANGED", PASSWORD_UNCHANGED_MESSAGE))
+    if len(new_password.encode("utf-8")) > _BCRYPT_MAX_BYTES:
+        # The schema refuses this first; kept so a direct caller never gets a 500.
+        await db.rollback()
+        raise HTTPException(status_code=422, detail=_err("PASSWORD_TOO_LONG", PASSWORD_TOO_LONG_MESSAGE))
+
+    new_hash = await asyncio.to_thread(_hash_password, new_password)
+    # Built before the commit: once the new hash is saved the change is done,
+    # so nothing after it may turn the response into a failure.
+    user.hashed_password = new_hash
+    token = await session_token_for(user, db)
+    await db.commit()
+    logger.info("password changed for user %s", user_id)
+    return token
