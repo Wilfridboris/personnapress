@@ -20,7 +20,17 @@ function publicMediaPatterns(origin: string | undefined) {
 const nextConfig: NextConfig = {
   // Settings was a placeholder; Account holds the account controls now.
   async redirects() {
-    return [{ source: "/settings", destination: "/account", permanent: true }];
+    return [
+      // The site moved to www.personpress.com; the old domain keeps every
+      // path and query and sends it to the same place on the new one (308).
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "(www\\.)?personnapress\\.com" }],
+        destination: "https://www.personpress.com/:path*",
+        permanent: true,
+      },
+      { source: "/settings", destination: "/account", permanent: true },
+    ];
   },
   // Story 31.7: self-hosted face detector files (WASM about 14.7 MB). The
   // folder name carries the library version, so a day of caching is safe.
