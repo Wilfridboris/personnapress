@@ -115,6 +115,28 @@ const FEED_FIELDS: Record<DestinationPlatform, { field: FeedField; id: string }>
   threads: { field: "threads_post", id: "threads-post" },
 };
 
+/**
+ * The text a Post publishes when its own is empty, as the publisher's fallback
+ * chain does (`resolve_platform_text`): Instagram and Facebook use the LinkedIn
+ * text, Threads the X text.
+ */
+const FEED_FALLBACKS: Partial<Record<DestinationPlatform, { field: FeedField; name: string }>> = {
+  instagram: { field: "linkedin_post", name: "LinkedIn" },
+  facebook_page: { field: "linkedin_post", name: "LinkedIn" },
+  threads: { field: "x_post", name: "X" },
+};
+
+/** "Empty, so the LinkedIn post text is published." while an empty Post falls back to other text. */
+export function feedFallbackHint(
+  platform: DestinationPlatform,
+  texts: Readonly<Record<FeedField, string>>,
+): string | undefined {
+  const fallback = FEED_FALLBACKS[platform];
+  if (!fallback || texts[FEED_FIELDS[platform].field].trim()) return undefined;
+  if (!texts[fallback.field].trim()) return undefined;
+  return `Empty, so the ${fallback.name} post text is published.`;
+}
+
 /** Each platform's string result on the last publish job; anything unreadable is empty. */
 function parseJobResults(raw: string | null | undefined): Record<string, string> {
   if (!raw) return {};
@@ -619,6 +641,7 @@ export const SocialPostEditors = forwardRef<
                   value: texts[field],
                   onChange: (value) => setText(field, value),
                   error: feedErrors[field],
+                  hint: feedFallbackHint(platform, texts),
                 }}
                 needsFeaturedImage={platform === "instagram" && !isFormatsLoading && !hasFeaturedImage}
                 draft={drafts.drafts[platform]}

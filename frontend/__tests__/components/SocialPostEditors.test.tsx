@@ -377,6 +377,26 @@ describe("SocialPostEditors", () => {
     expect(getPostText("Facebook")).toBeInTheDocument();
   });
 
+  it("says an empty Facebook or Threads Post publishes the fallback text, and drops the line once it has its own", () => {
+    // Batch 15 browser pass: the publisher falls back to the LinkedIn (or X) text,
+    // so an empty field that reads "Ready: Post." names what goes out.
+    renderEditors({
+      metaContext: { facebook_page: true, threads: true },
+      initialLinkedInPost: "LinkedIn text",
+      initialXPost: "",
+    });
+    const facebook = getPostText("Facebook");
+    expect(facebook).toHaveAccessibleDescription(expect.stringContaining("Empty, so the LinkedIn post text is published."));
+    // X has no text either, so Threads has nothing to fall back to and says nothing.
+    expect(within(screen.getByRole("region", { name: "Threads" })).queryByText(/Empty, so the/)).toBeNull();
+
+    fireEvent.change(facebook, { target: { value: "Own Facebook text" } });
+    expect(within(screen.getByRole("region", { name: "Facebook" })).queryByText(/Empty, so the/)).toBeNull();
+
+    fireEvent.change(getPostText("X"), { target: { value: "X text" } });
+    expect(getPostText("Threads")).toHaveAccessibleDescription(expect.stringContaining("Empty, so the X post text is published."));
+  });
+
   it("hides Facebook section when facebook_page not connected", () => {
     renderEditors({ metaContext: { facebook_page: false } });
     expect(queryPostText("Facebook")).not.toBeInTheDocument();

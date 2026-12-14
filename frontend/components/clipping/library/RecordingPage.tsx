@@ -102,6 +102,15 @@ function isMissing(err: unknown): boolean {
   return err instanceof APIError && (err.status === 404 || err.status === 422);
 }
 
+/** Tells the page the clip editor is unavailable while the gate shows its unsupported message. */
+function ReportEditorUnsupported({ onChange }: { onChange: (unsupported: boolean) => void }) {
+  useEffect(() => {
+    onChange(true);
+    return () => onChange(false);
+  }, [onChange]);
+  return null;
+}
+
 function suggestionState(status: SuggestionStatus | null, failedToLoad: boolean): StudioSuggestionState | null {
   // A status that cannot be read counts as no run yet: step 2 shows the reason and Try again.
   if (!status) return failedToLoad ? { running: false, hasRun: false, failed: true } : null;
@@ -192,6 +201,8 @@ export function RecordingPage({
   const [initialClipId] = useState(readClipParam);
   const [clipsReloadKey, setClipsReloadKey] = useState(0);
   const [chosenStep, setChosenStep] = useState<StudioStep | null>(null);
+  /** The capability gate found no clip editor here (a phone or an unsupported browser). */
+  const [editorUnsupported, setEditorUnsupported] = useState(false);
 
   const autoStep = recording
     ? currentStudioStep({
@@ -209,8 +220,12 @@ export function RecordingPage({
     const kept = keepChosenStep(chosenStep, seenAuto, autoStep);
     if (kept !== chosenStep) setChosenStep(kept);
   }
-  /** Null while a transcribed recording's clips and suggestion status are loading. */
-  const step: StudioStep | null = chosenStep ?? autoStep;
+  /**
+   * Null while a transcribed recording's clips and suggestion status are loading.
+   * Without the editor the clip count never arrives (the workspace reports it), so
+   * step 3 shows why the editor is missing and the transcript instead of loading forever.
+   */
+  const step: StudioStep | null = chosenStep ?? (autoStep === null && editorUnsupported ? 3 : autoStep);
 
   // Keep the chosen clip in the address once the clips are loaded.
   const selectedClipId = review.selected?.id ?? null;
@@ -475,6 +490,7 @@ export function RecordingPage({
               detect={detect}
               renderUnsupported={() => (
                 <div className="mt-6 min-w-0">
+                  <ReportEditorUnsupported onChange={setEditorUnsupported} />
                   <TranscriptView clientId={clientId} recordingId={recordingId} api={transcriptionApi} />
                 </div>
               )}

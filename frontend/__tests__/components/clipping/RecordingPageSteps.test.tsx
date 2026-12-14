@@ -24,6 +24,7 @@ vi.mock("@/components/clipping/ClipStudioWorkspace", () => ({
   },
 }));
 vi.mock("@/components/clipping/OpenRecording", () => ({ OpenRecording: () => <p>open recording</p> }));
+vi.mock("@/components/clipping/TranscriptView", () => ({ TranscriptView: () => <p>transcript</p> }));
 
 import { RecordingPage } from "@/components/clipping/library/RecordingPage";
 
@@ -221,6 +222,25 @@ describe("RecordingPage steps", () => {
     fireEvent.click(screen.getByRole("button", { name: /Step 3: Pick clips/ }));
     expect(currentStep()).toMatch(/Pick clips/);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Pick clips" })));
+  });
+
+  it("on a phone, a transcribed recording shows why the editor is missing and the transcript, not Loading the clips", async () => {
+    // Batch 15 browser pass: without the editor no workspace reports the clip
+    // count, so the step must not wait for it.
+    wrap(
+      <RecordingPage
+        {...base}
+        detect={async () => decideClippingSupport({ ...CAPS, mobile: true })}
+        api={recordingsApi(vi.fn(async () => recording()))}
+        suggestionsApi={suggestionsApi(() => suggestion({ job_status: "failed", suggested_count: 0, failure_code: "no_valid_candidates" }))}
+      />,
+    );
+    const message = await screen.findByText(/The clip editor works on a computer, not on a phone or tablet/);
+    await waitFor(() => expect(screen.queryByText("Loading the clips.")).toBeNull());
+    expect(currentStep()).toMatch(/Pick clips/);
+    expect(message.closest("[hidden]")).toBeNull();
+    expect(screen.getByText("transcript").closest("[hidden]")).toBeNull();
+    expect(screen.queryByTestId("studio")).toBeNull();
   });
 
   it("Post is visible from the start, and before a transcript points at the step actually needed", async () => {

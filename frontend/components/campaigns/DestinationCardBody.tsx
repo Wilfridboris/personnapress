@@ -32,7 +32,14 @@ export interface DestinationCardBodyProps {
   /** The Campaign cannot change now. */
   readOnly: boolean;
   /** The Campaign's own text for a Post, saved to the Campaign columns. */
-  feed: { id: string; value: string; onChange: (value: string) => void; error?: string | null };
+  feed: {
+    id: string;
+    value: string;
+    onChange: (value: string) => void;
+    error?: string | null;
+    /** Shown under the field, e.g. which text an empty Post publishes instead. */
+    hint?: string;
+  };
   /** Instagram Post only: true when the Campaign has no featured image (and the formats loaded). */
   needsFeaturedImage?: boolean;
   /** Format text edits not saved yet. */
@@ -98,6 +105,7 @@ export function DestinationCardBody({
           onChange={feed.onChange}
           readOnly={readOnly}
           error={feed.error}
+          hint={feed.hint}
         />
       </div>
     );

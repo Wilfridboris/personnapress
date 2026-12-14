@@ -46,15 +46,18 @@ export interface PostTextFieldProps {
   onChange: (value: string) => void;
   readOnly?: boolean;
   error?: string | null;
+  /** A line under the field, linked to it for assistive technology. */
+  hint?: string;
 }
 
 /** Kit 6.3 "Post text": the platform counter from lib/platformLimits.ts. */
-export function PostTextField({ id, platform, value, onChange, readOnly = false, error }: PostTextFieldProps) {
+export function PostTextField({ id, platform, value, onChange, readOnly = false, error, hint }: PostTextFieldProps) {
   const max = HARD_LIMITS[platform];
   return (
     <Field
       id={id}
       label="Post text"
+      hint={hint}
       error={error}
       counter={!readOnly && max !== undefined ? { value: countChars(platform, value), max } : undefined}
     >
