@@ -6,6 +6,8 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
 import { isJobTerminal, useJobStatus } from "@/hooks/useJobStatus";
+import { useStickyBar } from "@/hooks/useStickyFooter";
+import { useMeasuredHeightVar } from "@/components/ui/useMeasuredHeightVar";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
 import { BlogHtmlRenderer } from "@/components/ui/BlogHtmlRenderer";
 import { MediaTray } from "@/components/campaigns/MediaTray";
@@ -313,15 +315,12 @@ export function ApprovalGateClient({
     }
   }
 
-  // The bar's height, so a field scrolled into view is never under it.
-  useEffect(() => {
-    const root = document.documentElement;
-    const previous = root.style.scrollPaddingBottom;
-    root.style.scrollPaddingBottom = "var(--toast-bottom, 0px)";
-    return () => {
-      root.style.scrollPaddingBottom = previous;
-    };
-  }, []);
+  // The sticky mobile tab list sets --sticky-top; the publish bar sets
+  // --sticky-bottom. The page's scroll padding (globals.css) reads both, so a
+  // focused field is never under either bar (WCAG 2.4.11).
+  const mobileTabsBarRef = useStickyBar("top");
+  // The bounded mobile scroll box around the blog editor (rendered below).
+  const blogScrollRef = useRef<HTMLDivElement>(null);
 
   // The detail response carries no generation status; an active job means
   // Writing, unless the Campaign already failed (a job id left in the URL).
@@ -393,6 +392,8 @@ export function ApprovalGateClient({
     !POST_EDITABLE_STATUSES.has(campaign.status) ||
     writingFailed ||
     badgeStatus.key === "publishing";
+  const showBlogScroll = !!rawBlogHtml && !socialReadOnly && !campaign.article_id;
+  useMeasuredHeightVar(blogScrollRef, "[data-editor-toolbar]", "--editor-toolbar-height", showBlogScroll);
   // The tray changes media wherever the server accepts media writes, Approved
   // and Scheduled included (an edit there sends the Campaign back to review);
   // it is read-only only while publishing, and once published or rejected.
@@ -608,14 +609,15 @@ export function ApprovalGateClient({
 
       {/* Mobile tab list (below md), kept in reach under the 56px top bar. */}
       {mobileTabs.length > 0 && activeMobileTab && (
-        <Tabs
-          label="Campaign sections"
-          idBase={MOBILE_TABS_ID}
-          tabs={mobileTabs}
-          value={activeMobileTab}
-          onChange={setMobileTab}
-          className="sticky top-14 z-30 mb-6 bg-paper md:hidden"
-        />
+        <div ref={mobileTabsBarRef} data-sticky-bar="top" className="sticky top-[var(--app-header-height)] z-30 mb-6 bg-paper md:hidden">
+          <Tabs
+            label="Campaign sections"
+            idBase={MOBILE_TABS_ID}
+            tabs={mobileTabs}
+            value={activeMobileTab}
+            onChange={setMobileTab}
+          />
+        </div>
       )}
 
       {/* Media slot: full width above the tabs on desktop, the Media tab on mobile. */}
@@ -693,7 +695,13 @@ export function ApprovalGateClient({
               </div>
               {rawBlogHtml ? (
                 (!socialReadOnly && !campaign.article_id) ? (
-                  <div className="max-md:max-h-[60dvh] max-md:overflow-y-auto">
+                  <div
+                    ref={blogScrollRef}
+                    data-blog-scroll=""
+                    // scroll-pt: the editor's sticky mobile toolbar, measured into
+                    // --editor-toolbar-height, so focus is never under it (WCAG 2.4.11).
+                    className="max-md:max-h-[60dvh] max-md:overflow-y-auto max-md:scroll-pt-[var(--editor-toolbar-height,0px)]"
+                  >
                     <BlogEditor
                       initialHtml={rawBlogHtml}
                       campaignId={campaign.id}

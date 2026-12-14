@@ -111,8 +111,9 @@ export interface PublishBarProps {
  * The Campaign page's sticky publish bar (kit 6.3, s22): one bar for every
  * status. Chips name each included post ("Instagram Reel") with its first
  * media item and its state; the actions sit on the right. It keeps toasts
- * above itself through `useStickyFooter`, which also sets the page's
- * `--toast-bottom` that the page uses as its scroll padding.
+ * above itself through `useStickyFooter`, which sets `--toast-bottom` and
+ * `--sticky-bottom`; the page's scroll padding (globals.css) reads the latter
+ * so a focused field is never under the bar (WCAG 2.4.11).
  */
 export function PublishBar({
   chips = [],

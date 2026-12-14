@@ -42,6 +42,16 @@ function relativeDate(iso: string): string {
   return `${days}d ago`;
 }
 
+/** How a revision came about, in words: "Revision 5, edited". */
+export function revisionSourceLabel(source: string): string {
+  return { initial: "first version", edit: "edited", restore: "restored" }[source] ?? source;
+}
+
+/** "Revision 5, edited". */
+export function revisionTitle(revisionNumber: number, source: string): string {
+  return `Revision ${revisionNumber}, ${revisionSourceLabel(source)}`;
+}
+
 function sourceBadge(source: string) {
   const cls = {
     initial: "bg-transparent border border-[#E5E5E5] text-[#555555]",
@@ -50,7 +60,7 @@ function sourceBadge(source: string) {
   }[source] ?? "bg-transparent border border-[#E5E5E5] text-[#555555]";
   return (
     <span className={cn("px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.06em]", cls)}>
-      {source}
+      {revisionSourceLabel(source)}
     </span>
   );
 }
@@ -474,7 +484,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
               onChange={(e) => setTitle(e.target.value)}
               aria-label="Article title"
               placeholder="Article title"
-              className="w-full text-2xl font-semibold text-[#111111] bg-transparent border-0 border-b border-transparent focus:border-b focus:border-[#111111] focus:outline-none py-2 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+              className="w-full text-2xl font-semibold text-[#111111] bg-transparent border-0 border-b border-transparent focus:border-b focus:border-[#111111] focus:outline-none py-2 transition-[border-color] duration-150 placeholder:text-graphite"
             />
           </div>
 
@@ -521,7 +531,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
             ) : (
               <div className="w-full aspect-video border border-[#E5E5E5] flex flex-col items-center justify-center gap-2">
                 <ImageOff className="size-6 text-[#BBBBBB]" aria-hidden="true" />
-                <span className="text-[11px] text-[#BBBBBB]">No featured image</span>
+                <span className="text-[11px] text-graphite">No featured image</span>
               </div>
             )}
             {/* Alt text input */}
@@ -541,7 +551,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                   setImageJustReplaced(false);
                 }}
                 placeholder="Describe what the image shows…"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
                 maxLength={500}
               />
               {imageJustReplaced && (
@@ -589,7 +599,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 onChange={(e) => setSlug(e.target.value.toLowerCase())}
                 onBlur={handleSlugBlur}
                 placeholder="article-slug"
-                className="w-full font-mono text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full font-mono text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
               />
             </div>
 
@@ -604,7 +614,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 value={excerpt}
                 onChange={(e) => setExcerpt(e.target.value)}
                 placeholder="Short summary…"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 resize-none transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 resize-none transition-[border-color] duration-150 placeholder:text-graphite"
               />
             </div>
 
@@ -632,7 +642,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 onChange={(e) => setMetaDescription(e.target.value)}
                 aria-describedby="article-meta-counter"
                 placeholder="The summary search engines show…"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 resize-none transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 resize-none transition-[border-color] duration-150 placeholder:text-graphite"
               />
             </div>
 
@@ -640,7 +650,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
             <div className="space-y-1.5">
               <label htmlFor="article-tags" className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555]">
                 Tags
-                <span className="ml-1 normal-case font-normal text-[#999999]">comma-separated</span>
+                <span className="ml-1 normal-case font-normal text-graphite">comma-separated</span>
               </label>
               <input
                 id="article-tags"
@@ -648,7 +658,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 value={tagsInput}
                 onChange={(e) => setTagsInput(e.target.value)}
                 placeholder="seo, marketing, tips"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
               />
               {tagsInput && (
                 <div className="flex flex-wrap gap-1.5 mt-1.5">
@@ -672,7 +682,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 placeholder="e.g. Marketing"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
               />
             </div>
 
@@ -687,7 +697,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
                 placeholder="e.g. Jane Smith"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
               />
             </div>
 
@@ -874,7 +884,7 @@ export function ArticleEditor({ articleId }: ArticleEditorProps) {
       <Modal
         isOpen={previewRevNum !== null}
         onClose={() => { setPreviewRevNum(null); setPreviewData(null); }}
-        title={previewData ? `Revision ${previewData.revision_number} — ${previewData.source}` : "Loading revision…"}
+        title={previewData ? revisionTitle(previewData.revision_number, previewData.source) : "Loading revision"}
         className="max-w-3xl"
       >
         {isLoadingPreview && (

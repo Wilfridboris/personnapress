@@ -358,7 +358,12 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
 
         {!readOnly && editor && (
           <div
-            className="flex items-center gap-1 px-4 py-2 border-b border-border max-md:overflow-x-auto max-md:[&>*]:shrink-0 max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-paper"
+            // data-editor-toolbar: a mobile scroll box around the editor measures
+            // this bar into --editor-toolbar-height for its scroll padding. The
+            // toolbar's own buttons are moved out of that band by the same amount,
+            // so focusing one never scrolls the box (WCAG 2.4.11).
+            data-editor-toolbar=""
+            className="flex items-center gap-1 px-4 py-2 border-b border-border max-md:overflow-x-auto max-md:[&>*]:shrink-0 max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-paper max-md:[&_*]:scroll-mt-[calc(var(--editor-toolbar-height,0px)*-1)] max-md:[&_*]:scroll-mb-[var(--editor-toolbar-height,0px)]"
             role="toolbar"
             aria-label="Text formatting"
           >
@@ -522,15 +527,15 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
                 value={dialog.altText}
                 onChange={(e) => setDialog((d) => ({ ...d, altText: e.target.value }))}
                 placeholder="Describes the image for screen readers and search engines."
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
               />
-              <p className="text-[11px] text-[#999999]">Describes the image for screen readers and search engines.</p>
+              <p className="text-[11px] text-graphite">Describes the image for screen readers and search engines.</p>
             </div>
 
             {dialog.mode === "insert" && (
               <div className="space-y-1.5">
                 <label htmlFor="image-caption" className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#555555]">
-                  Caption <span className="normal-case font-normal text-[#999999]">optional</span>
+                  Caption <span className="normal-case font-normal text-graphite">optional</span>
                 </label>
                 <input
                   id="image-caption"
@@ -538,7 +543,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
                   value={dialog.caption}
                   onChange={(e) => setDialog((d) => ({ ...d, caption: e.target.value }))}
                   placeholder="Image caption…"
-                  className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                  className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
                 />
               </div>
             )}
@@ -596,7 +601,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
                   if (e.key === "Enter" && isValidLinkUrl(e.currentTarget.value)) handleLinkConfirm();
                 }}
                 placeholder="https://example.com"
-                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-[#BBBBBB]"
+                className="w-full text-sm text-[#111111] bg-transparent border-b border-[#E5E5E5] focus:border-[#111111] focus:outline-none py-1.5 transition-[border-color] duration-150 placeholder:text-graphite"
               />
             </div>
 
@@ -632,7 +637,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
                   Dofollow
                 </button>
               </div>
-              <p className="text-[11px] text-[#999999]">
+              <p className="text-[11px] text-graphite">
                 {linkDialog.nofollow
                   ? "Does not pass SEO ranking authority to the linked page."
                   : "Passes SEO ranking authority to the linked page."}

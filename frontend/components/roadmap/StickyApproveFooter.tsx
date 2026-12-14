@@ -323,6 +323,7 @@ export function StickyApproveFooter({
   return (
     <div
       ref={barRef}
+      data-sticky-bar="bottom"
       className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-border md:left-14 lg:left-60 pb-[env(safe-area-inset-bottom)]"
     >
       <div className="max-w-7xl mx-auto px-8 lg:px-12 py-3 flex items-center justify-between gap-4 max-md:flex-col max-md:items-stretch max-md:gap-2 max-md:px-4">

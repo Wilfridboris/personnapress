@@ -8,10 +8,10 @@ export const metadata: Metadata = {
 };
 
 const QUICK_ACTIONS = [
-  { label: "Request Beta Access", subject: "Beta%20Access%20Request%20-%20PersonnaPress" },
-  { label: "Report a Bug", subject: "Bug%20Report%20-%20PersonnaPress" },
-  { label: "Feature Request", subject: "Feature%20Request%20-%20PersonnaPress" },
-  { label: "Billing Question", subject: "Billing%20Question%20-%20PersonnaPress" },
+  { label: "Request beta access", subject: "Beta access request, PersonnaPress" },
+  { label: "Report a bug", subject: "Bug report, PersonnaPress" },
+  { label: "Feature request", subject: "Feature request, PersonnaPress" },
+  { label: "Billing question", subject: "Billing question, PersonnaPress" },
 ] as const;
 
 export default function SupportPage() {
@@ -21,10 +21,11 @@ export default function SupportPage() {
 
       <hr className="border-border my-6" />
 
-      <section>
-        <p className="font-body text-xs font-medium uppercase tracking-[0.08em] text-graphite mb-2">
+      <section aria-labelledby="help-contact">
+        {/* Real headings under the H1, so the two parts are in the page outline (1.3.1). */}
+        <h2 id="help-contact" className="font-body text-label text-graphite mb-2">
           Contact
-        </p>
+        </h2>
         <a
           href="mailto:support@personnapress.com"
           className="font-body text-sm text-ink underline underline-offset-2 hover:text-graphite transition-colors"
@@ -36,25 +37,25 @@ export default function SupportPage() {
         </p>
       </section>
 
-      <hr className="border-[#E5E5E5] my-6" />
+      <hr className="border-border my-6" />
 
-      <section>
-        <p className="font-body text-xs font-medium uppercase tracking-[0.08em] text-graphite mb-3">
+      <section aria-labelledby="help-requests">
+        <h2 id="help-requests" className="font-body text-label text-graphite mb-3">
           Quick requests
-        </p>
+        </h2>
         <p className="font-body text-sm text-graphite mb-4">
-          Tap to open a pre-filled email for common requests.
+          Opens a pre-filled email for common requests.
         </p>
         <div className="space-y-2">
           {QUICK_ACTIONS.map(({ label, subject }) => (
             <a
               key={subject}
-              href={`mailto:support@personnapress.com?subject=${subject}`}
-              className="flex items-center gap-3 w-full px-4 min-h-[44px] border border-[#E5E5E5] bg-white text-[#111111] text-sm hover:bg-[#F9F9F6] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
+              href={`mailto:support@personnapress.com?subject=${encodeURIComponent(subject)}`}
+              className="flex items-center gap-3 w-full px-4 min-h-[44px] border border-border bg-white text-ink text-sm hover:bg-paper transition-colors"
             >
-              <Mail className="size-4 shrink-0 text-[#555555]" aria-hidden="true" />
+              <Mail className="size-4 shrink-0 text-graphite" aria-hidden="true" />
               <span className="flex-1">{label}</span>
-              <ArrowUpRight className="size-3.5 shrink-0 text-[#555555]" aria-hidden="true" />
+              <ArrowUpRight className="size-3.5 shrink-0 text-graphite" aria-hidden="true" />
             </a>
           ))}
         </div>

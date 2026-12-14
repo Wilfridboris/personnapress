@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { StrictMode } from "react";
 import { render, act, cleanup } from "@testing-library/react";
-import { resetStickyFootersForTest, useStickyFooter } from "@/hooks/useStickyFooter";
+import { resetStickyFootersForTest, useStickyBar, useStickyFooter } from "@/hooks/useStickyFooter";
 
 const observers: { callback: ResizeObserverCallback; targets: Element[]; disconnected: boolean }[] = [];
 
@@ -159,5 +159,186 @@ describe("useStickyFooter", () => {
     expect(toastBottom()).toBe("88px");
     unmount();
     expect(toastBottom()).toBe("");
+  });
+});
+
+function stickyVar(name: "--sticky-top" | "--sticky-bottom"): string {
+  return document.documentElement.style.getPropertyValue(name);
+}
+
+function TopBar({ height, hidden = false, testId }: { height: number; hidden?: boolean; testId?: string }) {
+  const ref = useStickyBar("top");
+  return (
+    <div
+      data-testid={testId}
+      style={hidden ? { display: "none" } : undefined}
+      ref={(el) => {
+        if (el) setHeight(el, height);
+        ref(el);
+      }}
+    />
+  );
+}
+
+/** A controllable IntersectionObserver: each test says where a bar sits. */
+const positions: {
+  callback: IntersectionObserverCallback;
+  options?: IntersectionObserverInit;
+  target: Element | null;
+  disconnected: boolean;
+}[] = [];
+
+class FakeIntersectionObserver {
+  private entry: (typeof positions)[number];
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    this.entry = { callback, options, target: null, disconnected: false };
+    positions.push(this.entry);
+  }
+  observe(target: Element) {
+    this.entry.target = target;
+  }
+  unobserve() {}
+  disconnect() {
+    this.entry.disconnected = true;
+  }
+  takeRecords() {
+    return [];
+  }
+}
+
+/**
+ * Reports a bar's box against the viewport shrunk by its edge line (top 57px,
+ * as for a bar stuck under the 56px header plus the 1px probe).
+ */
+function report(target: Element, box: { top: number; bottom: number }, intersecting = true) {
+  const observer = positions.find((p) => p.target === target && !p.disconnected)!;
+  const record = {
+    target,
+    isIntersecting: intersecting,
+    boundingClientRect: { top: box.top, bottom: box.bottom } as DOMRectReadOnly,
+    rootBounds: { top: 57, bottom: 800 } as DOMRectReadOnly,
+  } as IntersectionObserverEntry;
+  act(() => observer.callback([record], observer as unknown as IntersectionObserver));
+}
+
+// s43, WCAG 2.4.11: the page's scroll padding reads one variable per edge.
+describe("sticky edge variables", () => {
+  beforeEach(() => {
+    positions.length = 0;
+  });
+
+  it("a footer sets --sticky-bottom to its height and clears it on unmount", () => {
+    const { unmount } = render(<Page state="approved" />);
+    expect(stickyVar("--sticky-bottom")).toBe("72px");
+    expect(stickyVar("--sticky-top")).toBe("");
+    unmount();
+    expect(stickyVar("--sticky-bottom")).toBe("");
+  });
+
+  it("sums every bar on the same edge, while the toast offset follows the newest", () => {
+    const { rerender } = render(<TwoBars first second />);
+    expect(stickyVar("--sticky-bottom")).toBe("192px");
+    expect(toastBottom()).toBe("136px");
+    rerender(<TwoBars first second={false} />);
+    expect(stickyVar("--sticky-bottom")).toBe("72px");
+  });
+
+  it("sums two top bars", () => {
+    render(
+      <>
+        <TopBar height={48} />
+        <TopBar height={40} />
+      </>,
+    );
+    expect(stickyVar("--sticky-top")).toBe("88px");
+  });
+
+  it("skips a hidden bar and a zero-height bar (md:hidden tabs on desktop)", () => {
+    render(
+      <>
+        <TopBar height={48} hidden />
+        <TopBar height={0} />
+        <TopBar height={40} />
+      </>,
+    );
+    expect(stickyVar("--sticky-top")).toBe("40px");
+  });
+
+  it("counts a bar again when it shows after a resize", () => {
+    const { getByTestId } = render(<TopBar height={48} hidden testId="tabs" />);
+    expect(stickyVar("--sticky-top")).toBe("");
+    getByTestId("tabs").style.display = "";
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(stickyVar("--sticky-top")).toBe("48px");
+  });
+
+  it("a top bar counts only while it is stuck at its offset", () => {
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    const { getByTestId } = render(<TopBar height={48} testId="tabs" />);
+    const bar = getByTestId("tabs");
+    // Probes the line 1px under its sticky offset (jsdom: top is auto, so 0).
+    expect(positions[0].options?.rootMargin).toBe("-1px 0px 0px 0px");
+
+    // Still in the page flow, below the edge: not stuck.
+    report(bar, { top: 300, bottom: 348 });
+    expect(stickyVar("--sticky-top")).toBe("");
+
+    // Scrolled up to its offset: stuck.
+    report(bar, { top: 56, bottom: 104 });
+    expect(stickyVar("--sticky-top")).toBe("48px");
+
+    // Scrolled off screen.
+    report(bar, { top: -500, bottom: -452 }, false);
+    expect(stickyVar("--sticky-top")).toBe("");
+  });
+
+  it("a bottom bar counts only while it sits on the bottom edge", () => {
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    const { getByTestId } = render(<Page state="approved" />);
+    const bar = getByTestId("approved");
+    expect(positions[0].options?.rootMargin).toBe("0px 0px -1px 0px");
+    // In the flow mid-page (a static bar on desktop).
+    report(bar, { top: 400, bottom: 472 });
+    expect(stickyVar("--sticky-bottom")).toBe("");
+    // At the bottom edge.
+    report(bar, { top: 728, bottom: 801 });
+    expect(stickyVar("--sticky-bottom")).toBe("72px");
+  });
+
+  it("disconnects the position observer on unmount", () => {
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    const { unmount } = render(<TopBar height={48} />);
+    unmount();
+    expect(positions.every((p) => p.disconnected)).toBe(true);
+    expect(stickyVar("--sticky-top")).toBe("");
+  });
+
+  it("a top bar sets --sticky-top only, and leaves the toast offset alone", () => {
+    const { unmount } = render(<TopBar height={48} />);
+    expect(stickyVar("--sticky-top")).toBe("48px");
+    expect(stickyVar("--sticky-bottom")).toBe("");
+    expect(toastBottom()).toBe("");
+    unmount();
+    expect(stickyVar("--sticky-top")).toBe("");
+  });
+
+  it("marks each bar with data-sticky-bar for the scroll-margin rule, and unmarks it", () => {
+    const { getByTestId, unmount } = render(<TopBar height={48} testId="tabs" />);
+    const bar = getByTestId("tabs");
+    expect(bar).toHaveAttribute("data-sticky-bar", "top");
+    unmount();
+    expect(bar).not.toHaveAttribute("data-sticky-bar");
+  });
+
+  it("keeps each edge's bars apart", () => {
+    const top = render(<TopBar height={48} />);
+    const bottom = render(<Page state="scheduled" />);
+    top.unmount();
+    expect(stickyVar("--sticky-top")).toBe("");
+    expect(stickyVar("--sticky-bottom")).toBe("120px");
+    bottom.unmount();
+    expect(stickyVar("--sticky-bottom")).toBe("");
   });
 });

@@ -65,9 +65,10 @@ export function ConnectionCardShell({
           />
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <h3 id={titleId} className="text-base font-semibold leading-snug text-ink break-words">
+              {/* h2: the cards sit directly under the page H1 (or the Client page tabs). */}
+              <h2 id={titleId} className="text-base font-semibold leading-snug text-ink break-words">
                 {title}
-              </h3>
+              </h2>
               <StatusBadge domain="connection" status={status} />
               {badge}
             </div>

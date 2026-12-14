@@ -2004,3 +2004,7 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 - source_spec: `ux-rollout/stories/b12-account-and-onboarding.md`
   summary: Password changed email (b12): needs a new email template; Boris to approve.
   evidence: `POST /account/password` changes the password without telling the account owner by email; email templates are Ask First in the spec.
+
+## Batch 15 browser pass (s43), Boris sign-off
+
+Not run in the session (local stack not started): axe with colour contrast and a keyboard-only walk of Dashboard, Content, Campaign page, Create, Blog, article editor, Clips, Plan My Week, Client tabs and Account at 1280 and 375 px; skip link; focus never under a sticky bar; target size 24px; trim and crop dragging alternatives; reflow at 320px; NVDA or VoiceOver walk. Spec: `ux-rollout/stories/b15-wcag-pass.md`.

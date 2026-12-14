@@ -36,6 +36,23 @@ function SampleRow({ sample, onDelete }: { sample: VoiceSample; onDelete: () => 
   const [expanded, setExpanded] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const deleteRef = useRef<HTMLButtonElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  // The button pressed is replaced: focus moves to the safe choice, then back (2.4.3).
+  const focusAfter = useRef<"keep" | "delete" | null>(null);
+  useEffect(() => {
+    if (focusAfter.current === "keep") keepRef.current?.focus();
+    if (focusAfter.current === "delete") deleteRef.current?.focus();
+    focusAfter.current = null;
+  }, [confirming]);
+  const openConfirm = () => {
+    focusAfter.current = "keep";
+    setConfirming(true);
+  };
+  const closeConfirm = () => {
+    focusAfter.current = "delete";
+    setConfirming(false);
+  };
   const handleDelete = async () => {
     setDeleting(true);
     try { await onDelete(); } finally { setDeleting(false); setConfirming(false); }
@@ -49,29 +66,66 @@ function SampleRow({ sample, onDelete }: { sample: VoiceSample; onDelete: () => 
         <p className={`text-sm text-ink leading-relaxed whitespace-pre-line break-words ${expanded ? "" : "line-clamp-3"}`}>
           {sample.text}
         </p>
-        <button type="button" onClick={() => setExpanded(v => !v)} aria-expanded={expanded}
-          className="mt-1 text-xs text-graphite hover:text-ink underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ink transition-colors duration-300">
+        <Button
+          type="button"
+          variant="quiet"
+          size="sm"
+          onClick={() => setExpanded(v => !v)}
+          aria-expanded={expanded}
+          className="mt-1 -ml-3 text-graphite underline underline-offset-2 hover:text-ink"
+        >
           {expanded ? "Show less" : "Show more"}
-        </button>
+        </Button>
       </div>
       <div className="shrink-0 flex items-center gap-2">
         {confirming ? (
-          <>
-            <span className="text-xs text-ink">Delete?</span>
-            <button type="button" onClick={handleDelete} disabled={deleting} aria-busy={deleting}
-              className="text-xs text-danger underline underline-offset-2 hover:opacity-80 focus-visible:ring-2 focus-visible:ring-danger">
-              {deleting ? "Deleting..." : "Yes"}
-            </button>
-            <button type="button" onClick={() => setConfirming(false)}
-              className="text-xs text-graphite underline underline-offset-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-ink">
+          <div
+            role="group"
+            aria-label="Delete this writing sample?"
+            className="flex items-center gap-1"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !deleting) {
+                e.stopPropagation();
+                closeConfirm();
+              }
+            }}
+          >
+            <span className="text-xs text-ink" aria-hidden="true">Delete?</span>
+            <Button
+              type="button"
+              variant="quiet"
+              size="sm"
+              onClick={handleDelete}
+              loading={deleting}
+              loadingLabel="Deleting"
+              className="text-danger underline underline-offset-2"
+            >
+              Yes
+            </Button>
+            <Button
+              ref={keepRef}
+              type="button"
+              variant="quiet"
+              size="sm"
+              onClick={closeConfirm}
+              disabled={deleting}
+              className="text-graphite underline underline-offset-2 hover:text-ink"
+            >
               No
-            </button>
-          </>
+            </Button>
+          </div>
         ) : (
-          <button type="button" onClick={() => setConfirming(true)} aria-label="Delete this writing sample"
-            className="p-2.5 text-graphite hover:text-danger transition-colors duration-300 focus-visible:ring-2 focus-visible:ring-ink">
-            <Trash2 className="size-4" aria-hidden="true" />
-          </button>
+          <Button
+            ref={deleteRef}
+            type="button"
+            variant="quiet"
+            iconOnly
+            iconStart={Trash2}
+            onClick={openConfirm}
+            aria-label="Delete this writing sample"
+            data-sample-delete=""
+            className="text-graphite hover:text-danger"
+          />
         )}
       </div>
     </div>
@@ -250,6 +304,26 @@ export function ClientDetail({ client }: Props) {
 
   const [voiceSamples, setVoiceSamples] = useState<VoiceSample[]>(client.voice_samples ?? []);
   const [sampleError, setSampleError] = useState<string | null>(null);
+  // Where focus goes once a sample delete settles: a row's delete button, or the heading.
+  const samplesListRef = useRef<HTMLDivElement>(null);
+  const samplesHeadingRef = useRef<HTMLHeadingElement>(null);
+  const sampleFocusRef = useRef<number | "heading" | null>(null);
+  const [sampleFocusTick, setSampleFocusTick] = useState(0);
+  useEffect(() => {
+    const target = sampleFocusRef.current;
+    if (target === null) return;
+    sampleFocusRef.current = null;
+    if (target === "heading") {
+      samplesHeadingRef.current?.focus();
+      return;
+    }
+    const buttons = samplesListRef.current?.querySelectorAll<HTMLElement>("[data-sample-delete]");
+    (buttons?.[target] ?? samplesHeadingRef.current)?.focus();
+  }, [sampleFocusTick]);
+  const focusSampleAfter = (target: number | "heading") => {
+    sampleFocusRef.current = target;
+    setSampleFocusTick((n) => n + 1);
+  };
   // router.refresh() re-renders the server page with a fresh client but keeps
   // useState, so re-seed the local list whenever the server copy changes.
   // Otherwise a rescan leaves stale rows whose indexes no longer match the server.
@@ -269,8 +343,13 @@ export function ClientDetail({ client }: Props) {
       // index changed since the page loaded, instead of deleting another one.
       await clientsApi.deleteSample(client.id, index, target.text);
       queryClient.invalidateQueries({ queryKey: ["client", client.id] });
+      // The row is gone: the next row's delete, else the previous one, else the heading (2.4.3).
+      const left = prev.length - 1;
+      focusSampleAfter(left === 0 ? "heading" : index < left ? index : index - 1);
     } catch {
       setVoiceSamples(prev);
+      // The row is back: focus returns to its delete button.
+      focusSampleAfter(index);
       setSampleError("This sample could not be deleted. The list was refreshed, please try again.");
       router.refresh();
     }
@@ -554,7 +633,12 @@ export function ClientDetail({ client }: Props) {
 
       {/* ── Writing samples ─────────────────────────────────────────────── */}
       <section aria-labelledby="samples-heading" className="mb-10">
-        <h2 id="samples-heading" className="font-display text-2xl font-bold text-ink mb-4">
+        <h2
+          id="samples-heading"
+          ref={samplesHeadingRef}
+          tabIndex={-1}
+          className="font-display text-2xl font-bold text-ink mb-4"
+        >
           Writing samples
         </h2>
         {sampleError && (
@@ -567,7 +651,7 @@ export function ClientDetail({ client }: Props) {
             No writing samples stored yet. Update brand voice from your website or add questionnaire samples to collect some.
           </p>
         ) : (
-          <div className="border border-border divide-y divide-border">
+          <div ref={samplesListRef} className="border border-border divide-y divide-border">
             {voiceSamples.map((sample, i) => (
               <SampleRow key={`${sample.source}-${i}-${sample.added_at}`} sample={sample} onDelete={() => handleDeleteSample(i)} />
             ))}

@@ -1,12 +1,7 @@
 {
-  "app/(app)/account/support/page.tsx": {
-    "no-restricted-syntax": {
-      "count": 4
-    }
-  },
   "app/(app)/blog/[id]/article-editor.tsx": {
     "no-restricted-syntax": {
-      "count": 64
+      "count": 62
     }
   },
   "app/(app)/campaigns/new/page.tsx": {
@@ -36,17 +31,7 @@
   },
   "components/campaigns/BlogEditor.tsx": {
     "no-restricted-syntax": {
-      "count": 25
-    }
-  },
-  "components/clients/ClientDetail.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "components/clients/CreateClientForm.tsx": {
-    "no-restricted-syntax": {
-      "count": 4
+      "count": 22
     }
   },
   "components/clients/ExpandedProfileReview.tsx": {
@@ -70,26 +55,6 @@
     }
   },
   "components/layout/AppShell.tsx": {
-    "no-restricted-syntax": {
-      "count": 1
-    }
-  },
-  "components/layout/TrialBanner.tsx": {
-    "no-restricted-syntax": {
-      "count": 2
-    }
-  },
-  "components/publishing/PlatformConnectionCard.tsx": {
-    "no-restricted-syntax": {
-      "count": 46
-    }
-  },
-  "components/publishing/PlatformConnectionsClient.tsx": {
-    "no-restricted-syntax": {
-      "count": 13
-    }
-  },
-  "components/ui/StatusBadge.tsx": {
     "no-restricted-syntax": {
       "count": 1
     }

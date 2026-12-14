@@ -125,6 +125,19 @@ body {
   outline-offset: 2px;
 }
 
+/* Tabs and menu rows sit edge to edge, often in a scrolling box that would
+   clip an outset outline: draw theirs inset. data-focus-inset does the same
+   for any other element in a scrolling box. */
+:is([role="tab"], [role="menuitem"], [role="menuitemradio"], [data-focus-inset]):focus-visible {
+  outline-offset: -2px;
+}
+
+/* The skip link's target (AppShell <main>) is a container, not a control:
+   no outline around the whole page when the skip link moves focus there. */
+#main-content:focus-visible {
+  outline: none;
+}
+
 /* Ink surfaces: bg-ink, its opacity variants (bg-ink/90), the raw ink hex, or an explicit marker */
 /* White outline for elements inside an ink surface */
 :is(.bg-ink, [class^="bg-ink/"], [class*=" bg-ink/"], .bg-\[\#111111\], [data-surface="ink"]) :focus-visible {
@@ -139,6 +152,51 @@ body {
 /* An ink surface nested inside that light surface turns white again */
 [data-surface="light"] :is(.bg-ink, [class^="bg-ink/"], [class*=" bg-ink/"], .bg-\[\#111111\], [data-surface="ink"]) :focus-visible {
   outline-color: var(--color-white);
+}
+
+/* Focus never hidden by a sticky bar (WCAG 2.4.11).
+   App pages scroll on <html>; its scroll padding keeps a focused or
+   scrolled-to element clear of every bar that covers a page edge. Variables:
+   --app-header-height  the fixed mobile top bar (MobileTopBar). Set here: 56px below md, 0 from md.
+   --sticky-top         sticky content under the header: the Campaign page's mobile tabs,
+                        the Clips file-needed banner. Set with useStickyBar("top").
+   --sticky-bottom      fixed or sticky bottom bars: the Campaign publish bar, the notes
+                        page's mobile submit bar, the Plan My Week approve footer and edit
+                        footer. Set with useStickyFooter() or useStickyBar("bottom").
+   The hook (hooks/useStickyFooter.ts) sums the bars that cover each edge right
+   now (visible, and fixed or stuck), follows resizes and scrolling, and clears
+   the value when none does. A bar never sets these by hand. */
+:root {
+  --app-header-height: 0px;
+  --sticky-top: 0px;
+  --sticky-bottom: 0px;
+}
+
+@media (width < 48rem) {
+  :root {
+    --app-header-height: 3.5rem;
+  }
+}
+
+/* Only app pages (AppShell renders #main-content): public and auth pages keep their own. */
+html:has(#main-content) {
+  scroll-padding-top: calc(var(--app-header-height) + var(--sticky-top) + 0.5rem);
+  scroll-padding-bottom: calc(var(--sticky-bottom) + 0.5rem);
+}
+
+/* A control inside a sticky bar is already on screen: focusing it must not
+   scroll the page. The bar sits inside the padded band, so its scroll box is
+   moved out of that band by the same amount (a negative margin on one side,
+   the matching positive margin on the other keeps the box's size), and the
+   browser sees nothing to scroll. Bars carry data-sticky-bar (set by the hook). */
+:is([data-sticky-bar="top"], [data-sticky-bar="top"] *) {
+  scroll-margin-top: calc(-1 * (var(--sticky-top) + 0.5rem));
+  scroll-margin-bottom: calc(var(--sticky-top) + 0.5rem);
+}
+
+:is([data-sticky-bar="bottom"], [data-sticky-bar="bottom"] *) {
+  scroll-margin-top: calc(var(--sticky-bottom) + 0.5rem);
+  scroll-margin-bottom: calc(-1 * (var(--sticky-bottom) + 0.5rem));
 }
 
 /* Subtle dot paper texture */

@@ -16,6 +16,9 @@ import { TrialBanner } from "./TrialBanner";
 import { UpgradePromptModal } from "@/components/common/UpgradePromptModal";
 import { CreateDialog } from "@/components/create/CreateDialog";
 
+/** The skip link's target. */
+export const MAIN_CONTENT_ID = "main-content";
+
 // The Campaign page (not /campaigns/new) is 1080px wide at lg (Kit 6.1).
 const WIDE_CONTENT_PATH = /^\/campaigns\/(?!new$)[^/]+$/;
 
@@ -26,6 +29,49 @@ export function contentWidthClass(pathname: string | null): string {
     : "max-w-5xl";
 }
 
+/**
+ * WCAG 2.4.1: the first Tab stop skips the sidebar and top bar. It moves
+ * focus to <main> without changing the address (no hash, no history entry).
+ * While the mobile drawer is open <main> is inert, so the link is not offered.
+ */
+export function SkipLink() {
+  const isMobileDrawerOpen = useUIStore((s) => s.isMobileDrawerOpen);
+  if (isMobileDrawerOpen) return null;
+  return (
+    <a
+      href={`#${MAIN_CONTENT_ID}`}
+      onClick={(e) => {
+        e.preventDefault();
+        document.getElementById(MAIN_CONTENT_ID)?.focus();
+      }}
+      className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-[90] focus:inline-flex focus:min-h-11 focus:items-center focus:border focus:border-ink focus:bg-paper focus:px-4 focus:text-sm focus:font-medium focus:text-ink"
+    >
+      Skip to content
+    </a>
+  );
+}
+
+/**
+ * The app's <main>: the skip link's target, inert while the mobile drawer is
+ * open, clear of the fixed sidebar and top bar, with the content width for
+ * the current page. Pages render inside it.
+ */
+export function AppMain({ children, banner }: { children: React.ReactNode; banner?: React.ReactNode }) {
+  const pathname = usePathname();
+  const isMobileDrawerOpen = useUIStore((s) => s.isMobileDrawerOpen);
+  return (
+    <main
+      id={MAIN_CONTENT_ID}
+      tabIndex={-1}
+      inert={!!isMobileDrawerOpen}
+      className="md:ml-14 lg:ml-60 pt-14 md:pt-0 min-h-screen"
+    >
+      {banner}
+      <div className={`${contentWidthClass(pathname)} px-4 md:px-8 lg:px-12 py-8 mx-auto`}>{children}</div>
+    </main>
+  );
+}
+
 interface AppShellProps {
   children: React.ReactNode;
 }
@@ -33,7 +79,6 @@ interface AppShellProps {
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
   const closeMobileDrawer = useUIStore((s) => s.closeMobileDrawer);
-  const isMobileDrawerOpen = useUIStore((s) => s.isMobileDrawerOpen);
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -97,21 +142,14 @@ export function AppShell({ children }: AppShellProps) {
 
   return (
     <div className="min-h-screen bg-[#F9F9F6]">
+      <SkipLink />
       <Sidebar />
       <MobileTopBar />
       <TrialNudgeToast />
       <UpgradePromptModal />
       <CreateDialog />
-      <main
-        inert={isMobileDrawerOpen}
-        className="md:ml-14 lg:ml-60 pt-14 md:pt-0 min-h-screen"
-      >
-        {/* Inside <main> so the fixed sidebar and mobile top bar never cover it. */}
-        <TrialBanner />
-        <div className={`${contentWidthClass(pathname)} px-4 md:px-8 lg:px-12 py-8 mx-auto`}>
-          {children}
-        </div>
-      </main>
+      {/* The trial banner sits inside <main> so the fixed sidebar and top bar never cover it. */}
+      <AppMain banner={<TrialBanner />}>{children}</AppMain>
       <MobileDrawer />
     </div>
   );

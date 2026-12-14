@@ -320,6 +320,56 @@ describe("ClientDetail – Writing samples (Story 26.3)", () => {
     });
   });
 
+  it("moves focus to No when the delete is asked, and back to the delete button on No or Esc (s43)", () => {
+    render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete this writing sample" })[0]);
+    const group = screen.getByRole("group", { name: "Delete this writing sample?" });
+    expect(screen.getByRole("button", { name: "No" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "No" }));
+    expect(screen.getAllByRole("button", { name: "Delete this writing sample" })[0]).toHaveFocus();
+    expect(group).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete this writing sample" })[0]);
+    fireEvent.keyDown(screen.getByRole("button", { name: "No" }), { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "Delete this writing sample?" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Delete this writing sample" })[0]).toHaveFocus();
+  });
+
+  it("after a delete moves focus to the next row's delete, else the previous one, else the heading (s43)", async () => {
+    vi.mocked(clientsApi.deleteSample).mockResolvedValue(undefined);
+    const deletes = () => screen.getAllByRole("button", { name: "Delete this writing sample" });
+    const view = render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+    // Middle row: the next row (now in its place) takes focus.
+    fireEvent.click(deletes()[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(deletes()).toHaveLength(2));
+    await waitFor(() => expect(deletes()[1]).toHaveFocus());
+    expect(deletes()[1].closest("div.p-4")).toHaveTextContent("Third sample from a voice note.");
+    // Last row: the previous row takes focus.
+    fireEvent.click(deletes()[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(deletes()).toHaveLength(1));
+    await waitFor(() => expect(deletes()[0]).toHaveFocus());
+    // The only row: the heading takes focus.
+    fireEvent.click(deletes()[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    const heading = screen.getByRole("heading", { level: 2, name: "Writing samples" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(heading).toHaveAttribute("tabindex", "-1");
+    view.unmount();
+  });
+
+  it("returns focus to the row's delete button when the delete is refused (s43)", async () => {
+    vi.mocked(clientsApi.deleteSample).mockRejectedValue(new Error("SAMPLE_CHANGED"));
+    render(<ClientDetail client={makeClient({ voice_samples: samples })} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Delete this writing sample" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await screen.findByRole("alert");
+    const restored = screen.getAllByRole("button", { name: "Delete this writing sample" });
+    expect(restored).toHaveLength(3);
+    await waitFor(() => expect(restored[1]).toHaveFocus());
+  });
+
   it("restores the row, explains, and refreshes when the delete is refused", async () => {
     vi.mocked(clientsApi.deleteSample).mockRejectedValue(new Error("SAMPLE_CHANGED"));
     render(<ClientDetail client={makeClient({ voice_samples: samples })} />);

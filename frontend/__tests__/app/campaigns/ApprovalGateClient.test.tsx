@@ -511,8 +511,9 @@ describe("Campaign page tabs (s17, Kit 6.1)", () => {
 
   it("keeps the mobile tab list sticky under the top bar", () => {
     render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
-    const wrapperEl = mobileTab("Media").closest("[role=tablist]")!.parentElement!;
-    expect(wrapperEl).toHaveClass("sticky", "top-14", "z-30", "md:hidden");
+    const wrapperEl = mobileTab("Media").closest("[data-sticky-bar]")!;
+    expect(wrapperEl).toHaveClass("sticky", "top-[var(--app-header-height)]", "z-30", "md:hidden");
+    expect(wrapperEl).toHaveAttribute("data-sticky-bar", "top");
   });
 
   it("shows Media for a Plan My Week social post too, with the tray in it (s18)", () => {

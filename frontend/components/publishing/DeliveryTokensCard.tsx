@@ -116,12 +116,13 @@ export function DeliveryTokensCard({ clientId }: Props) {
     <div className="border border-ink rounded-none p-5">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
-          <KeyRound size={16} className="text-ink" />
-          <span className="font-medium text-sm text-ink">Blog API tokens</span>
+          <KeyRound size={16} className="text-ink" aria-hidden="true" />
+          <h2 className="font-medium text-sm text-ink">Blog API tokens</h2>
         </div>
         <Button
           ref={newTokenBtnRef}
           variant="secondary"
+          iconStart={Plus}
           onClick={() => {
             setNewTokenName("");
             setNewTokenScope("read");
@@ -129,7 +130,6 @@ export function DeliveryTokensCard({ clientId }: Props) {
             setShowCreateModal(true);
           }}
         >
-          <Plus size={14} className="mr-1" />
           New token
         </Button>
       </div>

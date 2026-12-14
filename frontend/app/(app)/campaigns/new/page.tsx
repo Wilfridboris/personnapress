@@ -21,6 +21,7 @@ import { TemplateSelector, type ArticleTemplate } from "@/components/campaigns/T
 import { GenerationModeSelector } from "@/components/campaigns/GenerationModeSelector";
 import type { CampaignGenerationMode } from "@/lib/types";
 import { VoiceBrainDump } from "@/components/campaigns/VoiceBrainDump";
+import { useStickyFooter } from "@/hooks/useStickyFooter";
 
 const VALID_ARTICLE_TEMPLATES: ArticleTemplate[] = ["standard", "how-to", "listicle", "thought-leadership"];
 
@@ -267,6 +268,9 @@ export default function NewCampaignPage() {
   // shrink when the keyboard opens. Track how much of the layout viewport the
   // keyboard covers and lift the sticky submit area by that amount.
   const [keyboardOffset, setKeyboardOffset] = useState(0);
+  // Below md the submit area sticks to the bottom: it sets --sticky-bottom
+  // while stuck, so focus scrolls clear of it (WCAG 2.4.11).
+  const submitBarRef = useStickyFooter();
   useEffect(() => {
     const vv = typeof window !== "undefined" ? window.visualViewport : null;
     if (!vv) return;
@@ -401,7 +405,7 @@ export default function NewCampaignPage() {
           <button
             type="button"
             onClick={handleDiscardDraft}
-            className="text-xs font-mono text-graphite/60 underline underline-offset-2 min-h-[44px] px-2 hover:text-graphite transition-colors duration-100"
+            className="text-xs font-mono text-graphite underline underline-offset-2 min-h-[44px] px-2 hover:text-ink transition-colors duration-100"
           >
             Discard
           </button>
@@ -477,7 +481,8 @@ export default function NewCampaignPage() {
       )}
 
       {error && (
-        <div className="mb-6 border border-danger/20 bg-danger/5 px-4 py-3">
+        // role="alert": the failure is announced when it appears (WCAG 4.1.3).
+        <div role="alert" className="mb-6 border border-danger/20 bg-danger/5 px-4 py-3">
           <p className="text-sm font-mono text-danger">{error}</p>
         </div>
       )}
@@ -531,7 +536,7 @@ export default function NewCampaignPage() {
             "w-full bg-transparent resize-none font-mono text-sm max-md:text-base text-ink leading-[1.7]",
             "border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink",
             "py-3 focus:outline-none transition-[border-width] duration-100 min-h-[200px]",
-            "placeholder:text-graphite/40"
+            "placeholder:text-graphite"
           )}
           rows={8}
         />
@@ -604,32 +609,35 @@ export default function NewCampaignPage() {
           )}
 
           <div className="space-y-1 mb-2">
-            <label className="font-mono text-xs text-graphite uppercase tracking-widest">
+            <label htmlFor="focus-keyword" className="font-mono text-xs text-graphite uppercase tracking-widest">
               Focus keyword <span className="normal-case">(optional)</span>
             </label>
             <input
               type="text"
+              id="focus-keyword"
               value={targetKeyword}
               onChange={(e) => { userHasTypedRef.current = true; setTargetKeyword(e.target.value); }}
               maxLength={200}
               placeholder="e.g. how to scale a subscription mobile app"
-              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
+              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite max-md:text-base"
             />
           </div>
 
           <div className="space-y-1 mb-2">
-            <label className="font-mono text-xs text-graphite/70 uppercase tracking-widest">
+            <label htmlFor="supporting-keywords" className="font-mono text-xs text-graphite uppercase tracking-widest">
               Supporting keywords <span className="normal-case">(optional)</span>
             </label>
             <input
               type="text"
+              id="supporting-keywords"
+              aria-describedby="supporting-keywords-hint"
               value={supportingKeywords}
               onChange={(e) => { userHasTypedRef.current = true; setSupportingKeywords(e.target.value); }}
               maxLength={500}
               placeholder="e.g. SaaS growth, bootstrapped startup, MRR expansion"
-              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
+              className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite max-md:text-base"
             />
-            <p className="font-mono text-xs text-graphite/50 normal-case tracking-normal">
+            <p id="supporting-keywords-hint" className="font-mono text-xs text-graphite normal-case tracking-normal">
               Comma-separated. Each mentioned once naturally within the first 500 words.
             </p>
           </div>
@@ -637,16 +645,17 @@ export default function NewCampaignPage() {
       </div>
 
       <div className="space-y-1 mb-6">
-        <label className="font-mono text-xs text-graphite uppercase tracking-widest">
+        <label htmlFor="target-audience" className="font-mono text-xs text-graphite uppercase tracking-widest">
           Target audience <span className="normal-case">(optional)</span>
         </label>
         <input
           type="text"
+          id="target-audience"
           value={targetAudience}
           onChange={(e) => { userHasTypedRef.current = true; setTargetAudience(e.target.value); }}
           maxLength={500}
           placeholder="e.g. indie app developers, solo founders building iOS apps"
-          className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite/40 max-md:text-base"
+          className="w-full bg-transparent font-mono text-sm text-ink border-0 border-b border-ink/20 focus:border-b-2 focus:border-ink py-2 focus:outline-none transition-all placeholder:text-graphite max-md:text-base"
         />
       </div>
 
@@ -678,6 +687,7 @@ export default function NewCampaignPage() {
       </div>
 
       <div
+        ref={submitBarRef}
         data-testid="brain-dump-submit-area"
         style={{ "--kb-offset": `${keyboardOffset}px` } as React.CSSProperties}
         className="max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto max-md:-mx-4 max-md:px-4 max-md:py-3 max-md:pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:bg-paper max-md:border-t max-md:border-[#E5E5E5]"

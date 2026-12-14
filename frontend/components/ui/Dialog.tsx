@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties, type Rea
 import { clsx } from "clsx";
 import { X } from "lucide-react";
 import { useKeyboardOffset } from "@/hooks/useKeyboardOffset";
+import { useMeasuredHeightVar } from "./useMeasuredHeightVar";
 import { getFocusableElements, trapTabKey } from "@/lib/focus";
 
 export type DialogSize = "sm" | "md" | "lg";
@@ -60,7 +61,8 @@ export interface DialogProps {
  * on-screen keyboard by the `--kb-offset` CSS variable (see
  * `useKeyboardOffset`). Its direct children stretch to equal widths. Because
  * the bar is sticky rather than viewport-fixed, a tall or wrapped bar never
- * covers content. Desktop rendering is untouched.
+ * covers content, and the panel's bottom scroll padding keeps a focused field
+ * clear of it. Desktop rendering is untouched.
  */
 const MOBILE_PANEL_BASE = [
   "max-md:fixed max-md:inset-0 max-md:overflow-y-auto max-md:overscroll-contain",
@@ -70,6 +72,10 @@ const MOBILE_PANEL_BASE = [
   // 16px form text on mobile so iOS does not zoom on focus.
   "max-md:[&_input]:text-base max-md:[&_textarea]:text-base max-md:[&_select]:text-base",
   "max-md:[&_[data-modal-actions]]:sticky max-md:[&_[data-modal-actions]]:bottom-[var(--kb-offset,0px)]",
+  // A field focused under the sticky action bar scrolls clear of it (WCAG 2.4.11).
+  // --modal-actions-height is the bar's measured height (Dialog measures it;
+  // a panel that does not leaves it at 0).
+  "max-md:scroll-pb-[calc(var(--kb-offset,0px)+var(--modal-actions-height,0px)+0.5rem)]",
   "max-md:[&_[data-modal-actions]]:mt-auto max-md:[&_[data-modal-actions]]:z-10",
   // A direct-child bar always ends the column, even if markup follows it.
   "max-md:[&>[data-modal-actions]]:order-last",
@@ -79,6 +85,9 @@ const MOBILE_PANEL_BASE = [
   "max-md:[&_[data-modal-actions]]:flex max-md:[&_[data-modal-actions]]:gap-3",
   "max-md:[&_[data-modal-actions]>*]:flex-1 max-md:[&_[data-modal-actions]>*]:justify-center",
 ].join(" ");
+
+/** The panel variable holding the measured height of its `[data-modal-actions]` bar. */
+export const MODAL_ACTIONS_HEIGHT_VAR = "--modal-actions-height";
 
 /** For panels with `p-6` (the shared `Dialog`): the bar bleeds to the edges. */
 export const MODAL_MOBILE_PANEL_CLASSES = [
@@ -241,6 +250,8 @@ export function Dialog({
   const initialFocusRefRef = useRef(initialFocusRef);
   const dismissibleRef = useRef(dismissible);
   const keyboardOffset = useKeyboardOffset(isOpen);
+  // The mobile action bar's height, for the panel's bottom scroll padding.
+  useMeasuredHeightVar(panelRef, "[data-modal-actions]", MODAL_ACTIONS_HEIGHT_VAR, isOpen);
 
   useEffect(() => {
     onCloseRef.current = onClose;

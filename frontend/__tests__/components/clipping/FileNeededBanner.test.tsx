@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FileNeededBanner } from "@/components/clipping/FileNeededBanner";
+import { resetStickyFootersForTest } from "@/hooks/useStickyFooter";
 import type { FileHandleStore, PickResult, ReopenResult } from "@/lib/clipping/fileHandles";
 
 const FILE = new File(["x"], "talk.mp4");
@@ -18,6 +19,37 @@ function store(over: Partial<FileHandleStore> = {}): FileHandleStore {
     reopen: vi.fn(async (): Promise<ReopenResult> => ({ status: "none" })),
     pick: vi.fn(async (): Promise<PickResult> => ({ status: "cancelled" })),
     ...over,
+  };
+}
+
+/**
+ * jsdom has no Tailwind: the banner is given its height, a stuck box at the
+ * top edge, and the computed `position: sticky; top: 0px` the page CSS gives it.
+ */
+function stickBanner(px: number) {
+  const isBanner = (el: Element) => el instanceof HTMLElement && el.hasAttribute("data-file-needed");
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return isBanner(this) ? px : 0;
+    });
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const h = isBanner(this) ? px : 0;
+    return { top: 0, left: 0, right: 800, bottom: h, width: 800, height: h, x: 0, y: 0, toJSON() {} } as DOMRect;
+  });
+  const realStyle = window.getComputedStyle.bind(window);
+  const style = vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element, pseudo?: string | null) => {
+    const computed = realStyle(el, pseudo);
+    if (!isBanner(el)) return computed;
+    return new Proxy(computed, {
+      get: (target, key) =>
+        key === "position" ? "sticky" : key === "top" ? "0px" : Reflect.get(target, key as string),
+    });
+  });
+  return () => {
+    height.mockRestore();
+    rect.mockRestore();
+    style.mockRestore();
   };
 }
 
@@ -41,6 +73,47 @@ describe("FileNeededBanner", () => {
   it("is sticky by default", () => {
     const { container } = render(<FileNeededBanner recordingId="r1" onFile={vi.fn()} store={store()} />);
     expect(container.querySelector("[data-file-needed]")!.className).toMatch(/sticky/);
+  });
+
+  it("sticks below the mobile top bar and sets --sticky-top so focus is never under it (WCAG 2.4.11)", () => {
+    const root = document.documentElement;
+    const restore = stickBanner(88);
+    try {
+      const { container, unmount } = render(<FileNeededBanner recordingId="r1" onFile={vi.fn()} store={store()} />);
+      const banner = container.querySelector<HTMLElement>("[data-file-needed]")!;
+      expect(banner.className).toContain("top-[var(--app-header-height)]");
+      expect(banner.className).not.toMatch(/(^|\s)top-0(\s|$)/);
+      expect(root.style.getPropertyValue("--sticky-top")).toBe("88px");
+      unmount();
+      expect(root.style.getPropertyValue("--sticky-top")).toBe("");
+    } finally {
+      restore();
+      resetStickyFootersForTest();
+    }
+  });
+
+  it("clears --sticky-top when it stops sticking while mounted", () => {
+    const root = document.documentElement;
+    // Only the banner has a height, and it sits stuck at the top edge.
+    const restore = stickBanner(64);
+    try {
+      const s = store();
+      const { rerender, unmount } = render(<FileNeededBanner recordingId="r1" onFile={vi.fn()} store={s} />);
+      expect(root.style.getPropertyValue("--sticky-top")).toBe("64px");
+      rerender(<FileNeededBanner recordingId="r1" onFile={vi.fn()} store={s} sticky={false} />);
+      expect(root.style.getPropertyValue("--sticky-top")).toBe("");
+      unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it("sets no sticky offset when it does not stick", () => {
+    const { container } = render(
+      <FileNeededBanner recordingId="r1" onFile={vi.fn()} store={store()} sticky={false} />,
+    );
+    expect(container.querySelector("[data-file-needed]")!.className).not.toMatch(/sticky/);
+    expect(document.documentElement.style.getPropertyValue("--sticky-top")).toBe("");
   });
 
   it("falls back to the picker when permission is denied", async () => {

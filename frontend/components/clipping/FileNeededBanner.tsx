@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { FileVideo, FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { useStickyBar } from "@/hooks/useStickyFooter";
 import { cn } from "@/lib/utils";
 import { fileHandleStore, type FileHandleStore } from "@/lib/clipping/fileHandles";
 
@@ -60,6 +61,9 @@ export function FileNeededBanner({
 }: FileNeededBannerProps) {
   const headingId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  // While it sticks, the banner sets --sticky-top: the page's scroll padding
+  // keeps a focused element clear of it (WCAG 2.4.11).
+  const stickyRef = useStickyBar("top");
   const [remembered, setRemembered] = useState<{ recordingId: string; name: string } | null>(null);
   const [working, setWorking] = useState<"reopen" | "choose" | null>(null);
   const [note, setNote] = useState<Note>(null);
@@ -171,12 +175,15 @@ export function FileNeededBanner({
 
   return (
     <section
+      ref={sticky ? stickyRef : undefined}
       id={id}
       aria-labelledby={headingId}
       data-file-needed=""
+      data-sticky-bar={sticky ? "top" : undefined}
       className={cn(
         "z-20 border-[1.5px] border-ink bg-highlighter px-4 py-3 text-ink sm:px-5",
-        sticky && "sticky top-0",
+        // Below the fixed mobile top bar (56px below md, 0 from md), never under it.
+        sticky && "sticky top-[var(--app-header-height)]",
         className,
       )}
     >

@@ -138,10 +138,10 @@ export function Tabs<T extends string>({ label, tabs, value, onChange, idBase, c
                 tabIndex={selected ? 0 : -1}
                 onClick={() => select(tab.value, false)}
                 onKeyDown={handleKeyDown}
+                // Inside a scrolling box an outset outline would be clipped:
+                // globals.css draws a tab's focus outline inset.
                 className={cn(
                   "relative min-h-11 shrink-0 whitespace-nowrap px-4 text-sm transition-colors",
-                  // Inside a scrolling box an outset outline would be clipped.
-                  "focus-visible:outline-offset-[-2px]",
                   selected ? "font-semibold text-ink" : "font-medium text-graphite hover:text-ink",
                 )}
               >
