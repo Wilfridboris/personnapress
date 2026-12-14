@@ -2007,4 +2007,4 @@ Deferred from the Story 31.12 build, browser check and review. Decisions are in 
 
 ## Batch 15 browser pass (s43), Boris sign-off
 
-Not run in the session (local stack not started): axe with colour contrast and a keyboard-only walk of Dashboard, Content, Campaign page, Create, Blog, article editor, Clips, Plan My Week, Client tabs and Account at 1280 and 375 px; skip link; focus never under a sticky bar; target size 24px; trim and crop dragging alternatives; reflow at 320px; NVDA or VoiceOver walk. Spec: `ux-rollout/stories/b15-wcag-pass.md`.
+Axe with contrast and the keyboard and sticky-focus walk ran on 2026-12-14 at 1280 and 375 px (results in `ux-rollout/stories/b15-wcag-pass.md`, section Browser Pass). Still open: the clip studio steps (the Clips recording page returned 404 in the dev server), an NVDA or VoiceOver walk, reflow at 320px, 200% zoom, and the trim and crop dragging alternatives. Also seen: public `/blog` index labels at 2.28:1 contrast (out of scope for s43), dev-only hydration warnings on the Campaign page, Plan My Week form and Account page.

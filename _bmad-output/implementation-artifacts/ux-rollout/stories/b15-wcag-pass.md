@@ -121,3 +121,14 @@ Three reviews. About 30 findings patched, 0 deferred, 3 rejected (best-practice 
 - Copy scan of added strings: clean.
 - Backend unchanged.
 - Not done, Boris sign-off: browser contrast and keyboard pass at 1280 and 375 px, NVDA or VoiceOver walk, and the browser-only criteria (1.4.3, 1.4.11, 2.4.7, 2.4.11 real layout, 2.4.1 skip link, 2.5.8 target size, 2.5.7 dragging, 1.4.10 reflow, 1.4.13, 4.1.3 announcements).
+
+## Browser Pass (2026-12-14)
+
+Run on the local stack (Supabase, API on 8000, Next dev on 3000) with axe-core 4.12.1 injected into the page, colour contrast on, tags wcag2a to wcag22aa, at 1280 and 375 px, plus a script that focuses every control and checks with `elementFromPoint` that no sticky or fixed bar covers it.
+
+- axe, contrast included: no violations on Dashboard, Content, Campaign page (needs review and published), Create, Blog list, article editor, Clips library, Plan My Week form and review, Client Profile and Connections tabs, Account, Help. Brand voice tab had one serious violation (below).
+- Fixed: Campaign page at 375 px. With five destinations the publish bar wraps to 289px, but the page kept a fixed 96px (`pb-24`) clearance, so the last controls (the X card's Connect) stayed under the bar at maximum scroll (2.4.11). The clearance now follows the measured bar: `pb-[max(6rem,calc(var(--sticky-bottom,0px)+2rem))]`. Same pattern on the Plan My Week review page for the approve footer (122px today, fixed 12rem clearance before). Tests in `ApprovalGateClient.test.tsx` and `RoadmapReviewClient.test.tsx`.
+- Fixed: Brand voice tab, `aria-hidden-focus` (serious). The hidden file input behind "Upload content files" could take focus; it now has `tabIndex={-1}`. Test in `FileUploadPanel.test.tsx`.
+- Keyboard: skip link shows on the first Tab, Enter moves focus to main with no hash, the next Tab lands on the first content control with a 2px outline. The delete account dialog takes focus on Cancel, keeps Tab inside, and Escape returns focus to the opener. Client tabs move with arrow keys and End, with the inset outline visible. The Create submit bar sets `--sticky-bottom` 69px only while stuck, 0 when in flow.
+- Not covered: the Clips recording page returned 404 in the dev server from a working list link (route matched, global not-found rendered, no API call), so the clip studio steps were not walked; logged as a separate bug. Screen reader walk, 320px reflow, 200% zoom and dragging alternatives remain on Boris's sign-off.
+- Out of scope, noted: the public `/blog` index has five `text-graphite/50` uppercase labels at 2.28:1 contrast (public pages are on this story's Never list). Dev-only hydration warnings on the Campaign page, Plan My Week form and Account page.

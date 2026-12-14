@@ -32,3 +32,14 @@ describe("FileUploadPanel triggerFileInput", () => {
     expect(section).toHaveAttribute("tabindex", "-1");
   });
 });
+
+describe("FileUploadPanel hidden file input", () => {
+  it("keeps the aria-hidden file input out of the tab order (axe aria-hidden-focus)", async () => {
+    const { expectNoSeriousViolations } = await import("../../a11y/axe");
+    const { container } = render(<FileUploadPanel clientId="client-abc" />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input).toHaveAttribute("aria-hidden", "true");
+    expect(input).toHaveAttribute("tabindex", "-1");
+    await expectNoSeriousViolations(container);
+  }, 20_000);
+});

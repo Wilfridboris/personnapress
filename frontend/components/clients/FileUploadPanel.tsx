@@ -376,6 +376,9 @@ export const FileUploadPanel = forwardRef<FileUploadPanelHandle, Props>(function
             accept=".txt,.md,.docx"
             className="sr-only"
             aria-hidden="true"
+            // The "Upload content files" button opens this input; it stays out of
+            // the tab order so a hidden control never takes focus (axe aria-hidden-focus).
+            tabIndex={-1}
             onChange={(e) => handleFilesSelected(e.target.files)}
           />
           <Button

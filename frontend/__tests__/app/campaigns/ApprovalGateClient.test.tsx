@@ -516,6 +516,15 @@ describe("Campaign page tabs (s17, Kit 6.1)", () => {
     expect(wrapperEl).toHaveAttribute("data-sticky-bar", "top");
   });
 
+  it("leaves room below the sections for the measured publish bar (WCAG 2.4.11)", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+    const sections = container.querySelector(".space-y-8")!;
+    // The clearance follows --sticky-bottom, so a publish bar that wraps on a phone
+    // (about 290px at 375px with five destinations) never covers the last controls.
+    expect(sections).toHaveClass("pb-[max(6rem,calc(var(--sticky-bottom,0px)+2rem))]");
+    expect(sections).not.toHaveClass("pb-24");
+  });
+
   it("shows Media for a Plan My Week social post too, with the tray in it (s18)", () => {
     const { container } = render(
       <ApprovalGateClient campaign={makeCampaign({ roadmap_id: "roadmap-abc", blog_html: null, linkedin_post: "li post" })} />,

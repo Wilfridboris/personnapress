@@ -656,7 +656,11 @@ export function ApprovalGateClient({
         />
       )}
 
-      <div className="space-y-8 pb-24">
+      {/* Room below the last section for the fixed publish bar: its measured height
+          (--sticky-bottom, which grows when the destination chips wrap on a phone)
+          plus a gap, never less than the old 6rem, so the last controls can always
+          scroll clear of the bar (WCAG 2.4.11). */}
+      <div className="space-y-8 pb-[max(6rem,calc(var(--sticky-bottom,0px)+2rem))]">
         {!hideBlogSection && (
           <section
             id={ARTICLE_PANE_ID}

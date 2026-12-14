@@ -387,7 +387,10 @@ export function RoadmapReviewClient({ roadmapId }: RoadmapReviewClientProps) {
 
   return (
     <>
-      <div className="min-w-0 pb-24 max-md:pb-[calc(12rem+env(safe-area-inset-bottom))]">
+      {/* Room for the fixed approve footer: its measured height (--sticky-bottom) plus
+          a gap, never less than the old minimums, so a wrapped footer cannot cover the
+          last cards (WCAG 2.4.11). */}
+      <div className="min-w-0 pb-[max(6rem,calc(var(--sticky-bottom,0px)+2rem))] max-md:pb-[max(calc(12rem+env(safe-area-inset-bottom)),calc(var(--sticky-bottom,0px)+2rem))]">
         <ReviewHeader roadmap={roadmap} />
 
         {campaigns.length === 0 ? (

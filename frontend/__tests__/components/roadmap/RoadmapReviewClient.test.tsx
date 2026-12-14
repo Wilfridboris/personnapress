@@ -193,6 +193,17 @@ describe("RoadmapReviewClient", () => {
     expect(getRoadmap).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves room for the measured approve footer (WCAG 2.4.11)", async () => {
+    getRoadmap.mockResolvedValue(roadmap("ready"));
+    renderReview();
+    await waitFor(() => expect(screen.getAllByTestId("post")).toHaveLength(2));
+    const page = screen.getAllByTestId("post")[0].closest(".min-w-0")!;
+    expect(page.className).toContain("pb-[max(6rem,calc(var(--sticky-bottom,0px)+2rem))]");
+    expect(page.className).toContain(
+      "max-md:pb-[max(calc(12rem+env(safe-area-inset-bottom)),calc(var(--sticky-bottom,0px)+2rem))]",
+    );
+  });
+
   it("keeps every post listed after an image upload on an approved plan", async () => {
     getRoadmap.mockResolvedValue(roadmap("approved"));
     renderReview();
