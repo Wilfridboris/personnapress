@@ -1,12 +1,12 @@
 import type { MetadataRoute } from "next";
 
-const BASE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const BASE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 async function getBlogSlugs(): Promise<string[]> {
   try {
     const token = process.env.PERSONNAPRESS_DELIVERY_TOKEN;
     if (!token) return [];
-    const res = await fetch("https://api.personnapress.com/public/v1/articles?page_size=50", {
+    const res = await fetch("https://api.personpress.com/public/v1/articles?page_size=50", {
       headers: { Authorization: `Bearer ${token}` },
       next: { revalidate: 86400 },
     });

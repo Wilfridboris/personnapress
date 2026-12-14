@@ -23,7 +23,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com"),
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com"),
   title: {
     default: "PersonnaPress - Publish in Your Voice, Not AI's",
     template: "%s | PersonnaPress",

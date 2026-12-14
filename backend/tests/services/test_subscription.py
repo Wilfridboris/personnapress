@@ -357,7 +357,7 @@ async def test_create_checkout_session_valid_plan():
     with patch("app.services.subscription_service.get_stripe_price_to_tier", return_value=PRICE_MAP), \
          patch("app.services.subscription_service.stripe_sdk.checkout.Session.create", return_value=mock_session) as mock_create, \
          patch("app.services.subscription_service.settings") as mock_settings:
-        mock_settings.APP_URL = "https://personnapress.com"
+        mock_settings.APP_URL = "https://www.personpress.com"
 
         result = await create_checkout_session(str(user.id), "growth", db)
 
@@ -365,8 +365,8 @@ async def test_create_checkout_session_valid_plan():
     call_kwargs = mock_create.call_args.kwargs
     assert call_kwargs["mode"] == "subscription"
     assert call_kwargs["line_items"][0]["price"] == "price_growth_test"
-    assert call_kwargs["success_url"] == "https://personnapress.com/account?checkout_success=1"
-    assert call_kwargs["cancel_url"] == "https://personnapress.com/pricing"
+    assert call_kwargs["success_url"] == "https://www.personpress.com/account?checkout_success=1"
+    assert call_kwargs["cancel_url"] == "https://www.personpress.com/pricing"
     assert call_kwargs["allow_promotion_codes"] is True
     assert call_kwargs["client_reference_id"] == str(user.id)
 
@@ -381,7 +381,7 @@ async def test_create_checkout_session_uses_existing_customer():
     with patch("app.services.subscription_service.get_stripe_price_to_tier", return_value=PRICE_MAP), \
          patch("app.services.subscription_service.stripe_sdk.checkout.Session.create", return_value=mock_session) as mock_create, \
          patch("app.services.subscription_service.settings") as mock_settings:
-        mock_settings.APP_URL = "https://personnapress.com"
+        mock_settings.APP_URL = "https://www.personpress.com"
 
         await create_checkout_session(str(user.id), "growth", db)
 
@@ -401,7 +401,7 @@ async def test_create_checkout_session_new_customer_uses_email():
     with patch("app.services.subscription_service.get_stripe_price_to_tier", return_value=PRICE_MAP), \
          patch("app.services.subscription_service.stripe_sdk.checkout.Session.create", return_value=mock_session) as mock_create, \
          patch("app.services.subscription_service.settings") as mock_settings:
-        mock_settings.APP_URL = "https://personnapress.com"
+        mock_settings.APP_URL = "https://www.personpress.com"
 
         await create_checkout_session(str(user.id), "starter", db)
 
@@ -417,7 +417,7 @@ async def test_create_checkout_session_invalid_plan():
 
     with patch("app.services.subscription_service.get_stripe_price_to_tier", return_value=PRICE_MAP), \
          patch("app.services.subscription_service.settings") as mock_settings:
-        mock_settings.APP_URL = "https://personnapress.com"
+        mock_settings.APP_URL = "https://www.personpress.com"
 
         with pytest.raises(HTTPException) as exc_info:
             await create_checkout_session(str(user.id), "enterprise", db)
@@ -442,7 +442,7 @@ async def test_create_checkout_session_blocks_active_subscriber():
 
     with patch("app.services.subscription_service.get_stripe_price_to_tier", return_value=PRICE_MAP), \
          patch("app.services.subscription_service.settings") as mock_settings:
-        mock_settings.APP_URL = "https://personnapress.com"
+        mock_settings.APP_URL = "https://www.personpress.com"
 
         with pytest.raises(HTTPException) as exc_info:
             await create_checkout_session(str(user.id), "growth", db)

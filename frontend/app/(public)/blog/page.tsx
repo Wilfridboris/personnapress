@@ -6,7 +6,7 @@ import { ArrowRight } from "lucide-react";
 
 export const revalidate = 3600;
 
-const API_BASE = "https://api.personnapress.com";
+const API_BASE = "https://api.personpress.com";
 
 interface ArticleListItem {
   slug: string;
@@ -91,7 +91,7 @@ export const metadata: Metadata = {
   },
 };
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 const schemaBlog = {
   "@context": "https://schema.org",

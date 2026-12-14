@@ -8,7 +8,7 @@ import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
 export const revalidate = 3600;
 export const dynamicParams = true;
 
-const API_BASE = "https://api.personnapress.com";
+const API_BASE = "https://api.personpress.com";
 
 interface ArticleSeo {
   reading_time_minutes: number;
@@ -144,7 +144,7 @@ export default async function BlogDetailPage({
   const article = await fetchArticle(slug);
   if (!article) notFound();
 
-  const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+  const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
   const articleAuthor = article.author || "Boris Kwayep";
   const schemaBlogPosting = article.seo?.json_ld ?? {
     "@context": "https://schema.org",

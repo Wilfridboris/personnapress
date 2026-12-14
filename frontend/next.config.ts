@@ -42,6 +42,7 @@ const nextConfig: NextConfig = {
       // DigitalOcean Droplet static image server (Nginx)
       { protocol: "http", hostname: "localhost" },
       { protocol: "https", hostname: "*.personnapress.com" },
+      { protocol: "https", hostname: "*.personpress.com" },
       ...publicMediaPatterns(process.env.SUPABASE_PUBLIC_URL),
     ],
   },

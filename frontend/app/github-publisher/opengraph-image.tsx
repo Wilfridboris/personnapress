@@ -67,7 +67,7 @@ export default function GitHubPublisherOgImage() {
             fontFamily: "sans-serif",
           }}
         >
-          personnapress.com/github-publisher
+          personpress.com/github-publisher
         </div>
       </div>
     ),

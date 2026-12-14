@@ -150,7 +150,7 @@ async def scrape_website(url: str) -> str:
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(60.0, connect=10.0),
         follow_redirects=True,
-        headers={"User-Agent": "PersonnaPress/1.0 (+https://personnapress.com/bot)"},
+        headers={"User-Agent": "PersonnaPress/1.0 (+https://www.personpress.com/bot)"},
     ) as client:
         # 1. Fetch root page
         try:

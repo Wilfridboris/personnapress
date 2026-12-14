@@ -7,7 +7,7 @@ import { PublicFooter } from "@/components/marketing/PublicFooter";
 
 export const dynamic = "force-static";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 export async function generateMetadata(): Promise<Metadata> {
   return {

@@ -4,7 +4,7 @@ import { ArrowLeft, ExternalLink } from "lucide-react";
 
 export const dynamic = "force-static";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
@@ -91,7 +91,7 @@ const LIST_ARTICLES_RESPONSE = `{
       "slug": "how-to-price-consulting-services",
       "title": "How to Price Consulting Services Without Guessing",
       "excerpt": "Most consultants underprice because they anchor to hourly rates.",
-      "featured_image_url": "https://cdn.personnapress.com/images/how-to-price-consulting.jpg",
+      "featured_image_url": "https://cdn.personpress.com/images/how-to-price-consulting.jpg",
       "featured_image_alt": "Chart showing value-based pricing vs hourly rates",
       "author": "Alex Morgan",
       "tags": ["consulting", "pricing"],
@@ -112,7 +112,7 @@ const GET_ARTICLE_RESPONSE = `{
   "slug": "how-to-price-consulting-services",
   "title": "How to Price Consulting Services Without Guessing",
   "excerpt": "Most consultants underprice because they anchor to hourly rates.",
-  "featured_image_url": "https://cdn.personnapress.com/images/how-to-price-consulting.jpg",
+  "featured_image_url": "https://cdn.personpress.com/images/how-to-price-consulting.jpg",
   "featured_image_alt": "Chart showing value-based pricing vs hourly rates",
   "author": "Alex Morgan",
   "tags": ["consulting", "pricing"],
@@ -134,7 +134,7 @@ const GET_ARTICLE_RESPONSE = `{
     "og": {
       "title": "How to Price Consulting Services Without Guessing",
       "description": "Learn how to price consulting services based on value.",
-      "image": "https://cdn.personnapress.com/images/how-to-price-consulting.jpg"
+      "image": "https://cdn.personpress.com/images/how-to-price-consulting.jpg"
     }
   }
 }`;
@@ -168,7 +168,7 @@ const CREATE_ARTICLE_RESPONSE = `{
   "id": "0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "slug": "cut-onboarding-time-in-half",
   "status": "hidden",
-  "edit_url": "https://app.personnapress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
+  "edit_url": "https://www.personpress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "created_at": "2026-09-20T14:02:11+00:00",
   "updated_at": "2026-09-20T14:02:11+00:00",
   "updated": false
@@ -176,7 +176,7 @@ const CREATE_ARTICLE_RESPONSE = `{
 
 const CREATE_CURL_SAMPLE = `# Create a hidden article from Markdown (Claude / terminal)
 curl --silent --fail-with-body \\
-  -X POST "https://api.personnapress.com/public/v1/articles" \\
+  -X POST "https://api.personpress.com/public/v1/articles" \\
   -H "Authorization: Bearer ppw_your_write_token_here" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -207,16 +207,16 @@ const CACHE_NEXTJS_TERMINAL = `const res = await fetch(\`\${API}/articles/\${slu
 
 const CURL_SAMPLE = `# List articles
 curl --silent --fail-with-body \\
-  "https://api.personnapress.com/public/v1/articles?page_size=20" \\
+  "https://api.personpress.com/public/v1/articles?page_size=20" \\
   -H "Authorization: Bearer ppd_your_token_here"
 
 # Get a single article
 curl --silent --fail-with-body \\
-  "https://api.personnapress.com/public/v1/articles/how-to-price-consulting-services" \\
+  "https://api.personpress.com/public/v1/articles/how-to-price-consulting-services" \\
   -H "Authorization: Bearer ppd_your_token_here"`;
 
 const PLAIN_FETCH_SAMPLE = `const TOKEN = "ppd_your_token_here";
-const API = "https://api.personnapress.com/public/v1";
+const API = "https://api.personpress.com/public/v1";
 
 // List articles (index page)
 const listRes = await fetch(\`\${API}/articles?page_size=20\`, {
@@ -239,7 +239,7 @@ document.querySelector("article").innerHTML = article.html;`;
 const NEXTJS_SAMPLE = `// app/blog/[slug]/page.tsx
 import type { Metadata } from "next";
 
-const API = "https://api.personnapress.com/public/v1";
+const API = "https://api.personpress.com/public/v1";
 const TOKEN = process.env.PERSONNAPRESS_DELIVERY_TOKEN!;
 
 async function getArticle(slug: string) {
@@ -294,7 +294,7 @@ const ASTRO_SAMPLE = `---
 // src/pages/blog/[slug].astro
 const { slug } = Astro.params;
 const res = await fetch(
-  \`https://api.personnapress.com/public/v1/articles/\${slug}\`,
+  \`https://api.personpress.com/public/v1/articles/\${slug}\`,
   {
     headers: {
       Authorization: \`Bearer \${import.meta.env.PERSONNAPRESS_TOKEN}\`,
@@ -338,7 +338,7 @@ import { error } from "@sveltejs/kit";
 
 export const load: PageServerLoad = async ({ params, fetch }) => {
   const res = await fetch(
-    \`https://api.personnapress.com/public/v1/articles/\${params.slug}\`,
+    \`https://api.personpress.com/public/v1/articles/\${params.slug}\`,
     {
       headers: {
         Authorization: \`Bearer \${import.meta.env.PERSONNAPRESS_TOKEN}\`,
@@ -642,7 +642,7 @@ const AUTHORED_LIST_RESPONSE = `{
       "published_at": "2026-09-20T14:02:11+00:00",
       "updated_at": "2026-09-20T14:02:11+00:00",
       "reading_time_minutes": 2,
-      "edit_url": "https://app.personnapress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
+      "edit_url": "https://www.personpress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
       "api_authored": true
     }
   ],
@@ -663,7 +663,7 @@ const AUTHORED_DETAIL_RESPONSE = `{
   "published_at": "2026-09-20T14:02:11+00:00",
   "updated_at": "2026-09-20T14:02:11+00:00",
   "reading_time_minutes": 2,
-  "edit_url": "https://app.personnapress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
+  "edit_url": "https://www.personpress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "api_authored": true,
   "html": "<h2>The problem</h2><p>New accounts took three days to activate.</p>",
   "meta_description": "How we cut onboarding time in half with two workflow changes.",
@@ -687,7 +687,7 @@ const AUTHORED_DETAIL_RESPONSE = `{
 
 const READ_BACK_CURL_SAMPLE = `# Step 1: create an article and capture the id
 RESPONSE=$(curl --silent --fail-with-body \\
-  -X POST "https://api.personnapress.com/public/v1/articles" \\
+  -X POST "https://api.personpress.com/public/v1/articles" \\
   -H "Authorization: Bearer ppw_your_write_token_here" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -700,7 +700,7 @@ ARTICLE_ID=$(echo "$RESPONSE" | jq -r '.id')
 
 # Step 2: read it back by id
 curl --silent --fail-with-body \\
-  "https://api.personnapress.com/public/v1/authored/articles/$ARTICLE_ID" \\
+  "https://api.personpress.com/public/v1/authored/articles/$ARTICLE_ID" \\
   -H "Authorization: Bearer ppw_your_write_token_here"`;
 
 const UPDATE_ARTICLE_REQUEST = `{
@@ -719,7 +719,7 @@ const UPDATE_ARTICLE_RESPONSE = `{
   "id": "0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "slug": "cut-onboarding-time-in-half",
   "status": "published",
-  "edit_url": "https://app.personnapress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
+  "edit_url": "https://www.personpress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "created_at": "2026-09-20T14:02:11+00:00",
   "updated_at": "2026-09-22T09:15:44+00:00",
   "updated": true
@@ -729,7 +729,7 @@ const UNPUBLISH_ARTICLE_RESPONSE = `{
   "id": "0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "slug": "cut-onboarding-time-in-half",
   "status": "hidden",
-  "edit_url": "https://app.personnapress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
+  "edit_url": "https://www.personpress.com/articles/0f9c1e7a-4b2d-4a11-9c3e-2a7f8b6d5c40",
   "created_at": "2026-09-20T14:02:11+00:00",
   "updated_at": "2026-09-22T09:20:03+00:00",
   "updated": true
@@ -737,7 +737,7 @@ const UNPUBLISH_ARTICLE_RESPONSE = `{
 
 const FULL_LOOP_CURL_SAMPLE = `# Step 1: create an article and capture the id
 RESPONSE=$(curl --silent --fail-with-body \\
-  -X POST "https://api.personnapress.com/public/v1/articles" \\
+  -X POST "https://api.personpress.com/public/v1/articles" \\
   -H "Authorization: Bearer ppw_your_write_token_here" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -750,13 +750,13 @@ ARTICLE_ID=$(echo "$RESPONSE" | jq -r '.id')
 
 # Step 2: read it back by id to confirm the stored state
 curl --silent --fail-with-body \\
-  "https://api.personnapress.com/public/v1/authored/articles/$ARTICLE_ID" \\
+  "https://api.personpress.com/public/v1/authored/articles/$ARTICLE_ID" \\
   -H "Authorization: Bearer ppw_your_write_token_here"
 
 # Step 3: update it in place (full replace, slug stays the same).
 # If the article is published this edit is live immediately.
 curl --silent --fail-with-body \\
-  -X PUT "https://api.personnapress.com/public/v1/authored/articles/$ARTICLE_ID" \\
+  -X PUT "https://api.personpress.com/public/v1/authored/articles/$ARTICLE_ID" \\
   -H "Authorization: Bearer ppw_your_write_token_here" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -768,7 +768,7 @@ curl --silent --fail-with-body \\
 # Step 4: unpublish it (reversible soft delete -> status becomes hidden).
 # The row and its revision history are preserved.
 curl --silent --fail-with-body \\
-  -X DELETE "https://api.personnapress.com/public/v1/authored/articles/$ARTICLE_ID" \\
+  -X DELETE "https://api.personpress.com/public/v1/authored/articles/$ARTICLE_ID" \\
   -H "Authorization: Bearer ppw_your_write_token_here"`;
 
 const UPDATE_ARTICLE_PARAMS: ParamRow[] = [
@@ -948,7 +948,7 @@ export default function HeadlessBlogApiDocsPage() {
                     <p className="text-sm text-graphite leading-relaxed text-pretty">
                       Send a GET request to{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5 break-all">
-                        https://api.personnapress.com/public/v1/articles
+                        https://api.personpress.com/public/v1/articles
                       </code>{" "}
                       with{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">

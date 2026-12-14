@@ -8,7 +8,7 @@ import { PublicFooter } from "@/components/marketing/PublicFooter";
 import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 
-const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com";
+const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com";
 
 export const metadata: Metadata = {
   title: {

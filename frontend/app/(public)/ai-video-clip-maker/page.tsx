@@ -15,7 +15,7 @@ import { FaqAccordion } from "@/app/_components/FaqAccordion";
 
 export const dynamic = "force-static";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 const PATH = "/ai-video-clip-maker";
 
 // Feature + Action + Platform (project naming rule for feature pages).

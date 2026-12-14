@@ -4,7 +4,7 @@ import { CheckCircle2, X } from "lucide-react";
 import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
 import { clippingFeatureLines, trialClippingLine } from "@/lib/plans/clippingAllowances";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 export const metadata: Metadata = {
   title: "AI Content Automation Pricing & Plans",

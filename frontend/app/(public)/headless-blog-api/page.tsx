@@ -5,7 +5,7 @@ import { FaqAccordion } from "@/app/_components/FaqAccordion";
 
 export const dynamic = "force-static";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
@@ -109,7 +109,7 @@ const FAQ_ITEMS = [
   {
     question: "How do I fetch articles on my website?",
     answer:
-      "To list your published articles, send a GET request to https://api.personnapress.com/public/v1/articles. Each item in the response includes title, excerpt, featured image URL, author, tags, category, and timestamps. To render a full article with HTML content and SEO data, call https://api.personnapress.com/public/v1/articles/{slug} using the slug from the list. That response adds an html field and a complete seo object. Include your delivery token in the Authorization header as Bearer ppd_your_token.",
+      "To list your published articles, send a GET request to https://api.personpress.com/public/v1/articles. Each item in the response includes title, excerpt, featured image URL, author, tags, category, and timestamps. To render a full article with HTML content and SEO data, call https://api.personpress.com/public/v1/articles/{slug} using the slug from the list. That response adds an html field and a complete seo object. Include your delivery token in the Authorization header as Bearer ppd_your_token.",
   },
   {
     question: "Can I edit articles after publishing?",
@@ -169,7 +169,7 @@ const EXAMPLE_RESPONSE = `{
   "slug": "how-to-price-consulting-services",
   "title": "How to Price Consulting Services Without Guessing",
   "excerpt": "Most consultants underprice because they anchor to hourly rates instead of value delivered.",
-  "featured_image_url": "https://cdn.personnapress.com/images/how-to-price-consulting.jpg",
+  "featured_image_url": "https://cdn.personpress.com/images/how-to-price-consulting.jpg",
   "author": "Alex Morgan",
   "tags": ["consulting", "pricing", "freelance"],
   "category": "Business",
@@ -185,7 +185,7 @@ const EXAMPLE_RESPONSE = `{
       "@type": "Article",
       "headline": "How to Price Consulting Services Without Guessing",
       "description": "Learn how to price consulting services based on value, not hours.",
-      "image": "https://cdn.personnapress.com/images/how-to-price-consulting.jpg",
+      "image": "https://cdn.personpress.com/images/how-to-price-consulting.jpg",
       "datePublished": "2026-07-14T09:00:00+00:00",
       "dateModified": "2026-07-14T10:23:00+00:00",
       "author": { "@type": "Person", "name": "Alex Morgan" },
@@ -194,14 +194,14 @@ const EXAMPLE_RESPONSE = `{
     "og": {
       "title": "How to Price Consulting Services Without Guessing",
       "description": "Learn how to price consulting services based on value, not hours.",
-      "image": "https://cdn.personnapress.com/images/how-to-price-consulting.jpg"
+      "image": "https://cdn.personpress.com/images/how-to-price-consulting.jpg"
     }
   }
 }`;
 
 const FETCH_SAMPLE = `// Plain fetch: works in any JavaScript environment
 const res = await fetch(
-  "https://api.personnapress.com/public/v1/articles/how-to-price-consulting-services",
+  "https://api.personpress.com/public/v1/articles/how-to-price-consulting-services",
   {
     headers: {
       Authorization: "Bearer ppd_your_token_here",
@@ -219,7 +219,7 @@ const NEXTJS_SAMPLE = `// Next.js App Router: async Server Component
 
 import type { Metadata } from "next";
 
-const API = "https://api.personnapress.com/public/v1/articles";
+const API = "https://api.personpress.com/public/v1/articles";
 const TOKEN = process.env.PERSONNAPRESS_DELIVERY_TOKEN!;
 
 async function getArticle(slug: string) {
@@ -261,7 +261,7 @@ const ASTRO_SAMPLE = `---
 
 const { slug } = Astro.params;
 const res = await fetch(
-  \`https://api.personnapress.com/public/v1/articles/\${slug}\`,
+  \`https://api.personpress.com/public/v1/articles/\${slug}\`,
   {
     headers: {
       Authorization: \`Bearer \${import.meta.env.PERSONNAPRESS_TOKEN}\`,

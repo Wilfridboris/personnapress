@@ -4,7 +4,7 @@ import { PersonaPage } from "@/components/marketing/PersonaPage";
 
 export const dynamic = "force-static";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 const data = PERSONAS["saas"];
 const { softwareApp, faq, breadcrumb } = buildPersonaJsonLd(data, APP_URL);
 

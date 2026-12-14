@@ -4,7 +4,7 @@ import { ComparisonPage } from "@/components/marketing/ComparisonPage";
 
 export const dynamic = "force-static";
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personnapress.com").replace(/\/$/, "");
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 const data = COMPARISONS["jasper"];
 
 export function generateMetadata(): Metadata {
