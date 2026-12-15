@@ -8,8 +8,8 @@ import { BrandLogo } from "@/components/brand/BrandMark";
 import { BRAND_NAME } from "@/lib/brand";
 
 const NAV_LINKS = [
-  { href: "/#workflow", label: "How it works" },
-  { href: "/#platforms", label: "Platforms" },
+  { href: "/#how-it-works", label: "How it works" },
+  { href: "/#features", label: "Features" },
   { href: "/pricing", label: "Pricing" },
   { href: "/#faq", label: "FAQ" },
   { href: "/blog", label: "Blog" },
@@ -17,16 +17,17 @@ const NAV_LINKS = [
 ];
 
 export function PublicHeader() {
-  const [isOpen, setIsOpen] = useState(false);
   const pathname = usePathname();
-
-  useEffect(() => {
-    setIsOpen(false);
-  }, [pathname]);
+  // The menu belongs to the path it was opened on, so navigating closes it without an effect.
+  const [openOnPath, setOpenOnPath] = useState<string | null>(null);
+  // Drop a stale path during render, so going back to it later cannot reopen the menu.
+  if (openOnPath !== null && openOnPath !== pathname) setOpenOnPath(null);
+  const isOpen = openOnPath !== null && openOnPath === pathname;
+  const setIsOpen = (open: boolean) => setOpenOnPath(open ? pathname : null);
 
   useEffect(() => {
     if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setIsOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpenOnPath(null); };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [isOpen]);
@@ -53,16 +54,16 @@ export function PublicHeader() {
           {/* Desktop nav */}
           <nav aria-label="Main navigation" className="hidden md:flex items-center gap-8">
             {NAV_LINKS.map(({ href, label }) => (
-              <a
+              <Link
                 key={href}
                 href={href}
                 className="text-sm text-graphite hover:text-ink transition-colors"
               >
                 {label}
-              </a>
+              </Link>
             ))}
             <Link
-              href="/dashboard"
+              href="/register"
               className="inline-flex items-center gap-2 bg-ink text-paper text-sm font-medium px-5 py-2 hover:bg-graphite transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
             >
               Start Free Trial
@@ -73,7 +74,7 @@ export function PublicHeader() {
           {/* Mobile hamburger */}
           <button
             type="button"
-            onClick={() => setIsOpen((v) => !v)}
+            onClick={() => setIsOpen(!isOpen)}
             aria-label={isOpen ? "Close navigation menu" : "Open navigation menu"}
             aria-expanded={isOpen}
             aria-controls="mobile-nav"
@@ -101,17 +102,17 @@ export function PublicHeader() {
             className="max-w-6xl mx-auto px-6 py-4 flex flex-col"
           >
             {NAV_LINKS.map(({ href, label }) => (
-              <a
+              <Link
                 key={href}
                 href={href}
                 onClick={close}
                 className="text-sm text-graphite hover:text-ink transition-colors py-3.5 border-b border-border last:border-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
               >
                 {label}
-              </a>
+              </Link>
             ))}
             <Link
-              href="/dashboard"
+              href="/register"
               onClick={close}
               className="inline-flex items-center justify-center gap-2 bg-ink text-paper text-sm font-medium px-5 py-3 hover:bg-graphite transition-colors mt-5 mb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
             >

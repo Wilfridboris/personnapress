@@ -36,15 +36,15 @@ export function PublicFooter() {
             {/* Product */}
             <div className="flex flex-col gap-3">
               <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Product</p>
-              <a href="/#workflow" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">How it works</a>
-              <a href="/#platforms" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Platforms</a>
-              <a href="/#pricing" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Pricing</a>
+              <Link href="/#how-it-works" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">How it works</Link>
+              <Link href="/#platforms" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Platforms</Link>
+              <Link href="/#pricing" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Pricing</Link>
               <Link href="/brand-voice-generator" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Brand Voice Generator</Link>
               <Link href="/ai-video-clip-maker" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">AI Video Clip Maker</Link>
               <Link href="/github-publisher" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">GitHub Publisher</Link>
               <Link href="/headless-blog-api" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Headless Blog API</Link>
               <Link href="/headless-blog-api/docs" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">API Docs</Link>
-              <a href="/#faq" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">FAQ</a>
+              <Link href="/#faq" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">FAQ</Link>
             </div>
 
             {/* Resources */}
@@ -74,7 +74,7 @@ export function PublicFooter() {
             {/* Account */}
             <div className="flex flex-col gap-3">
               <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Account</p>
-              <Link href="/dashboard" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Sign up</Link>
+              <Link href="/register" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Sign up</Link>
               <Link href="/login" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Log in</Link>
             </div>
 

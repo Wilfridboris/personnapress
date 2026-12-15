@@ -1,4 +1,5 @@
 import { BRAND_NAME, LEGACY_BRAND_NAME } from "@/lib/brand";
+import { LOWEST_PRICE, TRIAL_DAYS } from "@/components/marketing/plans.data";
 
 const BASE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
@@ -10,7 +11,7 @@ export const dynamic = "force-static";
 function buildLlmsTxt(): string {
   return `# PersonPress
 
-> PersonPress is an autonomous content engine that learns your brand voice and turns raw ideas into SEO-ranked blog posts and social campaigns that sound like you, not generic AI. You approve everything before it publishes to WordPress, Webflow, GitHub Pages, LinkedIn, X, Facebook, Instagram, and Threads.
+> PersonPress is an AI content creator that writes in your voice. It learns your brand voice and turns one idea or one recording into a blog post, social posts and short video clips that sound like you, not generic AI. You approve everything before it publishes to WordPress, Webflow, GitHub Pages, LinkedIn, X, Facebook, Instagram, and Threads.
 
 ${BRAND_NAME} was formerly called ${LEGACY_BRAND_NAME}. It is the same product, now at ${new URL(BASE_URL).host}.
 
@@ -18,8 +19,8 @@ PersonPress is built for SaaS founders, business coaches, and marketing agencies
 
 ## Core pages
 
-- [Home](${BASE_URL}): AI blog writer that learns your brand voice and turns ideas into SEO-ranked blog posts and social campaigns.
-- [Pricing](${BASE_URL}/pricing): Plans from $29 per month for individuals, growing businesses, and agencies. 14-day free trial, no credit card required.
+- [Home](${BASE_URL}): AI content creator that writes in your voice. One idea or one recording becomes a blog post, posts for LinkedIn, X, Instagram, Facebook and Threads, and short video clips, all approved by you before they publish.
+- [Pricing](${BASE_URL}/pricing): Plans from $${LOWEST_PRICE} per month for individuals, growing businesses, and agencies. ${TRIAL_DAYS}-day free trial, no credit card required.
 - [About the founder](${BASE_URL}/about): Boris Kwayep, founder of PersonPress, and why he built it.
 - [Blog](${BASE_URL}/blog): Insights on AI writing, brand voice, and content strategy.
 

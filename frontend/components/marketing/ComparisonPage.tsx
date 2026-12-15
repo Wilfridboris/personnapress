@@ -39,7 +39,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <Link
-              href="/dashboard"
+              href="/register"
               className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
             >
               Try PersonPress free
@@ -247,7 +247,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
           channels. One loop, one approval.
         </p>
         <Link
-          href="/dashboard"
+          href="/register"
           className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
         >
           Start free, no credit card

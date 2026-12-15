@@ -6,55 +6,31 @@ import { InlineAlert } from "@/components/ui/InlineAlert";
 import { subscriptionsApi } from "@/lib/api";
 import type { PlanTier } from "@/lib/types";
 import { clippingFeatureLines } from "@/lib/plans/clippingAllowances";
+import { PLANS, SHARED_FEATURES, planInheritsLine, planLimitLines } from "@/components/marketing/plans.data";
 
-const PLANS = [
-  {
-    key: "starter" as PlanTier,
-    name: "Starter",
-    price: "$29",
-    tagline: "For individuals getting started with AI content.",
+/** Plan cards built from the shared plans module, so names, prices and limits match `/pricing`. */
+const PLAN_CARDS: ReadonlyArray<{
+  key: PlanTier;
+  name: string;
+  price: string;
+  tagline: string;
+  features: string[];
+  popular: boolean;
+}> = PLANS.map((plan) => {
+  const inherits = planInheritsLine(plan);
+  return {
+    key: plan.id,
+    name: plan.name,
+    price: `$${plan.price}`,
+    tagline: plan.description,
     features: [
-      "2 clients",
-      "10 campaigns per month",
-      "10 image generations per month",
-      ...clippingFeatureLines("starter"),
-      "All publishing platforms",
-      "Content calendar",
-      "Scheduled publishing",
-      "Blog API",
+      ...planLimitLines(plan),
+      ...clippingFeatureLines(plan.id),
+      ...(inherits ? [inherits] : SHARED_FEATURES),
     ],
-    popular: false,
-  },
-  {
-    key: "growth" as PlanTier,
-    name: "Growth",
-    price: "$49",
-    tagline: "For businesses that publish weekly.",
-    features: [
-      "5 clients",
-      "30 campaigns per month",
-      "30 image generations per month",
-      ...clippingFeatureLines("growth"),
-      "Everything in Starter",
-    ],
-    popular: true,
-  },
-  {
-    key: "agency" as PlanTier,
-    name: "Agency",
-    price: "$149",
-    tagline: "For agencies managing multiple client voices.",
-    features: [
-      "20 clients",
-      "Unlimited campaigns",
-      "100 image generations per month",
-      ...clippingFeatureLines("agency"),
-      "Everything in Growth",
-      "Priority support",
-    ],
-    popular: false,
-  },
-];
+    popular: plan.mostPopular === true,
+  };
+});
 
 interface PlanPickerClientProps {
   /** The trial tier to mark, or null when there is no current trial (a cancelled plan). */
@@ -72,7 +48,7 @@ export function PlanPickerClient({ currentTier, trialEnded = false }: PlanPicker
     setError("");
     try {
       const data = await subscriptionsApi.createCheckout(plan);
-      window.location.href = data.checkout_url;
+      window.location.assign(data.checkout_url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
       setLoadingPlan(null);
@@ -93,7 +69,7 @@ export function PlanPickerClient({ currentTier, trialEnded = false }: PlanPicker
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-px border border-border bg-border">
-        {PLANS.map((plan) => {
+        {PLAN_CARDS.map((plan) => {
           const isCurrent = plan.key === currentTier;
           const isLoading = loadingPlan === plan.key;
           const isDisabled = loadingPlan !== null;

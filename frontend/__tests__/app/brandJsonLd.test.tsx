@@ -40,6 +40,25 @@ describe("JSON-LD names the brand and its former name", () => {
     expect(String((org.logo as { url: string }).url)).toMatch(/\/images\/personpress-logo\.png$/);
   });
 
+  it("home page also carries a FAQPage, and its SoftwareApplication has an AggregateOffer", () => {
+    const { container } = render(<Home />);
+    const all = jsonLd(container);
+    expect(all.some((d) => d["@type"] === "FAQPage")).toBe(true);
+    const app = all.find((d) => d["@type"] === "SoftwareApplication")!;
+    expect(app.offers).toMatchObject({ "@type": "AggregateOffer", lowPrice: "29", highPrice: "149" });
+    const offers = (app.offers as { offers: Array<Record<string, unknown>> }).offers;
+    for (const offer of offers) {
+      expect(offer.priceSpecification).toEqual({
+        "@type": "UnitPriceSpecification",
+        price: offer.price,
+        priceCurrency: "USD",
+        unitCode: "MON",
+      });
+    }
+    const org = all.find((d) => d["@type"] === "Organization")!;
+    expect(String(org.description)).not.toMatch(/SEO-ranked/);
+  });
+
   it("a comparison page's SoftwareApplication", () => {
     const { container } = render(<JasperAlternatives />);
     const apps = brandEntities(container).filter((d) => d["@type"] === "SoftwareApplication");

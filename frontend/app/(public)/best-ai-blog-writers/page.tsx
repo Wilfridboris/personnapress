@@ -229,7 +229,7 @@ export default function BestAiBlogWritersPage() {
             </p>
             <div className="flex flex-wrap items-center gap-4">
               <Link
-                href="/dashboard"
+                href="/register"
                 className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
               >
                 Try PersonPress free
@@ -262,7 +262,7 @@ export default function BestAiBlogWritersPage() {
               Four tools, four different strengths
             </h2>
             <p className="text-graphite max-w-xl mt-4 leading-relaxed text-pretty">
-              Ranked by autonomous publishing depth. All claims as of September 2026, check each tool's site for
+              Ranked by autonomous publishing depth. All claims as of September 2026, check each tool&rsquo;s site for
               current pricing and features.
             </p>
           </header>
@@ -300,7 +300,7 @@ export default function BestAiBlogWritersPage() {
                         </Link>
                       ) : (
                         <Link
-                          href="/dashboard"
+                          href="/register"
                           className="font-mono text-xs text-graphite underline underline-offset-2 hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
                         >
                           Start free trial
@@ -401,7 +401,7 @@ export default function BestAiBlogWritersPage() {
             channels. One loop, one approval.
           </p>
           <Link
-            href="/dashboard"
+            href="/register"
             className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
           >
             Start free, no credit card

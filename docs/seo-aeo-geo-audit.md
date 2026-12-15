@@ -204,4 +204,4 @@ No amount of schema substitutes for existing off-site presence.
 - Brand Voice Generator: "Extract Your Voice, Keep It Everywhere."
 - Headless Blog API: "The AI Headless Blog API for Custom Web Apps."
 
-**Internal linking:** Public header and four-section footer interconnect all marketing pages, with in-page anchors (`#workflow`, `#platforms`, `#faq`, `#pricing`).
+**Internal linking:** Public header and four-section footer interconnect all marketing pages, with in-page anchors (`#how-it-works`, `#platforms`, `#faq`, `#pricing`).

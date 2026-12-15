@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
 interface FaqItem {
@@ -8,17 +8,59 @@ interface FaqItem {
   answer: string;
 }
 
+/**
+ * The answer panel. Always in the HTML so search and answer engines can read
+ * every answer. While closed it is `hidden="until-found"`, so the browser's
+ * find-in-page can match the text and open the panel through `beforematch`.
+ * React types `hidden` as a boolean, so the until-found value is set through the ref.
+ */
+function FaqPanel({
+  id,
+  isOpen,
+  onReveal,
+  children,
+}: {
+  id: string;
+  isOpen: boolean;
+  onReveal: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const onRevealRef = useRef(onReveal);
+
+  useEffect(() => {
+    onRevealRef.current = onReveal;
+  });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || isOpen) return;
+    el.setAttribute("hidden", "until-found");
+    const handle = () => onRevealRef.current();
+    el.addEventListener("beforematch", handle);
+    return () => el.removeEventListener("beforematch", handle);
+  }, [isOpen]);
+
+  return (
+    <div ref={ref} id={id} hidden={!isOpen} className="px-8 pb-6">
+      {children}
+    </div>
+  );
+}
+
 export function FaqAccordion({ items }: { items: FaqItem[] }) {
   const [open, setOpen] = useState<string | null>(null);
+  const baseId = useId();
 
   return (
     <div className="divide-y divide-border border border-border">
       {items.map(({ question, answer }, i) => {
-        const panelId = `faq-panel-${i}`;
+        const panelId = `${baseId}-panel-${i}`;
         const isOpen = open === question;
         return (
           <div key={question}>
             <button
+              type="button"
               onClick={() => setOpen(isOpen ? null : question)}
               className="w-full flex items-center justify-between px-8 py-6 text-left hover:bg-highlighter transition-colors group"
               aria-expanded={isOpen}
@@ -34,13 +76,11 @@ export function FaqAccordion({ items }: { items: FaqItem[] }) {
                 aria-hidden="true"
               />
             </button>
-            {isOpen && (
-              <div id={panelId} className="px-8 pb-6">
-                <p className="text-graphite leading-relaxed text-pretty">
-                  {answer}
-                </p>
-              </div>
-            )}
+            <FaqPanel id={panelId} isOpen={isOpen} onReveal={() => setOpen(question)}>
+              <p className="text-graphite leading-relaxed text-pretty">
+                {answer}
+              </p>
+            </FaqPanel>
           </div>
         );
       })}

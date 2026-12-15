@@ -158,7 +158,7 @@ export default function AboutPage() {
         {/* CTA */}
         <section className="py-12" aria-label="Get started with PersonPress">
           <Link
-            href="/dashboard"
+            href="/register"
             className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all"
           >
             Try PersonPress Free
