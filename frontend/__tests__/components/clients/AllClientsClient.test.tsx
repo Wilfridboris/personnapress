@@ -207,7 +207,7 @@ describe("AllClientsClient", () => {
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("The connection did not finish");
       expect(alert).toHaveTextContent(
-        "PersonnaPress could not tell which client this sign-in was for, so nothing was connected. This can happen when the sign-in takes too long or is finished in another tab. Open the client's connections and connect again.",
+        "PersonPress could not tell which client this sign-in was for, so nothing was connected. This can happen when the sign-in takes too long or is finished in another tab. Open the client's connections and connect again.",
       );
       expect(alert.textContent ?? "").not.toMatch(BANNED);
       expect(within(alert).getByRole("link", { name: "Open connections" })).toHaveAttribute(

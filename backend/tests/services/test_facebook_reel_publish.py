@@ -721,7 +721,7 @@ async def test_unreachable_meta_reports_plain_reason():
     mocks = _meta_mocks()
     mocks["upload_facebook_reel_hosted_file"] = AsyncMock(side_effect=httpx.ConnectError("no route"))
     result, _ = await _run(leg, pool, mocks)
-    assert result == "PersonnaPress could not reach Facebook to publish this Reel. Try publishing again."
+    assert result == "PersonPress could not reach Facebook to publish this Reel. Try publishing again."
     mocks["finish_facebook_reel"].assert_not_awaited()
 
 
@@ -919,7 +919,7 @@ def test_post_format_state_for_reel_carries_video_limits():
     assert state.media_limits is None
     assert state.video_limits is not None and state.video_limits.complete is True
     assert state.video_limits.label == "Facebook Reels"
-    assert "Up to 1 GB (the PersonnaPress limit)" in state.video_limits.summary
+    assert "Up to 1 GB (the PersonPress limit)" in state.video_limits.summary
     assert "reel" in state.publishable_formats
 
 

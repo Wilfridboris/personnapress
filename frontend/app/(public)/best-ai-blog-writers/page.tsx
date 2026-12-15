@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { ArrowRight, Check } from "lucide-react";
 import { FaqAccordion } from "@/app/_components/FaqAccordion";
@@ -8,9 +9,9 @@ export const dynamic = "force-static";
 const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 export function generateMetadata(): Metadata {
-  const title = "Best AI Blog Writers for Publishing to Your Blog and Social | PersonnaPress";
+  const title = "Best AI Blog Writers for Publishing to Your Blog and Social | PersonPress";
   const description =
-    "Compare the best AI blog writers in 2026: PersonnaPress, Writesonic, Jasper, and Copy.ai. Honest ranking by publishing depth, voice fidelity, and price.";
+    "Compare the best AI blog writers in 2026: PersonPress, Writesonic, Jasper, and Copy.ai. Honest ranking by publishing depth, voice fidelity, and price.";
   return {
     title: { absolute: title },
     description,
@@ -22,14 +23,14 @@ export function generateMetadata(): Metadata {
       url: `${APP_URL}/best-ai-blog-writers`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
           alt: "Best AI blog writers comparison 2026",
         },
       ],
     },
-    twitter: { card: "summary_large_image", title, description },
+    twitter: { card: "summary_large_image", title, description, images: [`${APP_URL}${BRAND_OG_IMAGE}`] },
   };
 }
 
@@ -37,27 +38,27 @@ const FAQ_ITEMS = [
   {
     question: "What is the best AI blog writer in 2026?",
     answer:
-      "The best AI blog writer depends on your use case. PersonnaPress is the strongest choice if you need an autonomous loop from idea to published blog post and social content, with voice extracted from your own writing. Writesonic leads on SEO data integrations. Jasper is best for large marketing teams running multiple agent workflows. Copy.ai is the best fit for GTM and revenue teams focused on short-form copy and workflow automation.",
+      "The best AI blog writer depends on your use case. PersonPress is the strongest choice if you need an autonomous loop from idea to published blog post and social content, with voice extracted from your own writing. Writesonic leads on SEO data integrations. Jasper is best for large marketing teams running multiple agent workflows. Copy.ai is the best fit for GTM and revenue teams focused on short-form copy and workflow automation.",
   },
   {
     question: "Do AI blog writers publish directly to my blog?",
     answer:
-      "PersonnaPress publishes to GitHub, WordPress, Webflow, and a headless API automatically after you approve. Writesonic publishes to WordPress with one click. Jasper and Copy.ai both stop at content generation, requiring a manual copy-paste step or a third-party integration like Zapier to move content to your blog.",
+      "PersonPress publishes to GitHub, WordPress, Webflow, and a headless API automatically after you approve. Writesonic publishes to WordPress with one click. Jasper and Copy.ai both stop at content generation, requiring a manual copy-paste step or a third-party integration like Zapier to move content to your blog.",
   },
   {
     question: "Can AI writing tools match my brand voice?",
     answer:
-      "All four tools covered here have brand-voice features that extract or learn your tone from samples. The meaningful difference is how well the voice holds in longer pieces. PersonnaPress is built specifically around maintaining voice consistency through 2,000-word posts. The other tools handle brand voice well for short-form copy but show varying degrees of drift in long-form content.",
+      "All four tools covered here have brand-voice features that extract or learn your tone from samples. The meaningful difference is how well the voice holds in longer pieces. PersonPress is built specifically around maintaining voice consistency through 2,000-word posts. The other tools handle brand voice well for short-form copy but show varying degrees of drift in long-form content.",
   },
   {
     question: "How much do AI blog writers cost?",
     answer:
-      "Pricing varies widely: PersonnaPress starts at $29 per month with a 14-day free trial and no credit card required. Writesonic starts at $79 per month. Jasper starts at $69 per seat per month with a 7-day trial. Copy.ai starts at $29 per month with no listed free tier or trial. Check each tool's site for current pricing, as plans change frequently.",
+      "Pricing varies widely: PersonPress starts at $29 per month with a 14-day free trial and no credit card required. Writesonic starts at $79 per month. Jasper starts at $69 per seat per month with a 7-day trial. Copy.ai starts at $29 per month with no listed free tier or trial. Check each tool's site for current pricing, as plans change frequently.",
   },
   {
     question: "What is the difference between an AI blog writer and a GTM AI platform?",
     answer:
-      "An AI blog writer is focused on generating and publishing long-form content for your blog and social channels. PersonnaPress and Writesonic are in this category. A GTM AI platform, like Copy.ai, is designed to automate broader go-to-market workflows: sales outreach, ad copy, email sequences, and CRM tasks. Jasper sits between the two, offering both long-form writing and a suite of marketing agents for teams.",
+      "An AI blog writer is focused on generating and publishing long-form content for your blog and social channels. PersonPress and Writesonic are in this category. A GTM AI platform, like Copy.ai, is designed to automate broader go-to-market workflows: sales outreach, ad copy, email sequences, and CRM tasks. Jasper sits between the two, offering both long-form writing and a suite of marketing agents for teams.",
   },
 ];
 
@@ -71,7 +72,8 @@ const jsonLdItemList = {
       position: 1,
       item: {
         "@type": "SoftwareApplication",
-        name: "PersonnaPress",
+        name: BRAND_NAME,
+        alternateName: LEGACY_BRAND_NAME,
         url: APP_URL,
         description:
           "Autonomous idea-to-published loop: writes SEO-structured articles and social posts in your brand voice, then publishes to blog and social channels in one workflow.",
@@ -140,10 +142,10 @@ const jsonLdBreadcrumb = {
 const TOOLS = [
   {
     rank: "01",
-    name: "PersonnaPress",
+    name: "PersonPress",
     tagline: "Best for: autonomous idea-to-published loop in your own voice",
     description:
-      "PersonnaPress extracts your brand voice from your existing content, then turns raw ideas into SEO-structured blog articles and social posts, and publishes to your blog (GitHub, WordPress, Webflow, or headless API) and social channels (X, LinkedIn, Meta) in one workflow after a single approval. Entry price: $29 per month. 14-day free trial, no credit card.",
+      "PersonPress extracts your brand voice from your existing content, then turns raw ideas into SEO-structured blog articles and social posts, and publishes to your blog (GitHub, WordPress, Webflow, or headless API) and social channels (X, LinkedIn, Meta) in one workflow after a single approval. Entry price: $29 per month. 14-day free trial, no credit card.",
     strengths: [
       "Full autonomous publish loop: blog and social in one workflow",
       "Voice extracted from your writing, held consistently in long-form",
@@ -230,7 +232,7 @@ export default function BestAiBlogWritersPage() {
                 href="/dashboard"
                 className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
               >
-                Try PersonnaPress free
+                Try PersonPress free
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Link>
               <a
@@ -294,7 +296,7 @@ export default function BestAiBlogWritersPage() {
                           href={comparisonHref}
                           className="font-mono text-xs text-graphite underline underline-offset-2 hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
                         >
-                          PersonnaPress vs {name} in depth
+                          PersonPress vs {name} in depth
                         </Link>
                       ) : (
                         <Link
@@ -332,7 +334,7 @@ export default function BestAiBlogWritersPage() {
               Side-by-side comparisons
             </h2>
             <p className="text-graphite max-w-xl mt-4 leading-relaxed text-pretty">
-              Each page below compares PersonnaPress directly against one competitor: honest table, fair assessment
+              Each page below compares PersonPress directly against one competitor: honest table, fair assessment
               of where the competitor wins, and a full FAQ.
             </p>
           </header>
@@ -389,13 +391,13 @@ export default function BestAiBlogWritersPage() {
         <div className="border-t border-border" />
 
         {/* Highlighter CTA */}
-        <section className="bg-highlighter px-6 py-24 text-center" aria-label="Get started with PersonnaPress">
+        <section className="bg-highlighter px-6 py-24 text-center" aria-label="Get started with PersonPress">
           <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-6">Get Started</p>
           <h2 className="font-display font-bold text-4xl text-ink mb-4 text-balance max-w-xl mx-auto">
             Your idea to published post, in your voice.
           </h2>
           <p className="text-graphite max-w-xl mx-auto mb-8 leading-relaxed text-pretty">
-            PersonnaPress writes the article and social posts in your brand voice, then publishes to your blog and
+            PersonPress writes the article and social posts in your brand voice, then publishes to your blog and
             channels. One loop, one approval.
           </p>
           <Link

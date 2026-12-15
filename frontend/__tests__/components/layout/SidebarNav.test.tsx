@@ -59,6 +59,15 @@ describe("Sidebar from nav-items (s13)", () => {
     expect(within(mainNav()).getByRole("link", { name: "Blog" })).toHaveAttribute("href", "/articles");
   });
 
+  it("leads with the brand mark linking home, the wordmark only from lg", () => {
+    render(<Sidebar />);
+    const aside = screen.getByRole("complementary", { name: "Sidebar" });
+    const home = within(aside).getByRole("link", { name: "PersonPress home" });
+    expect(home).toHaveAttribute("href", "/dashboard");
+    expect(home.querySelector("svg")).toHaveAttribute("fill", "currentColor");
+    expect(within(home).getByText("PersonPress")).toHaveClass("hidden", "lg:inline");
+  });
+
   it("has no My Blog, Connections or Clients entry", () => {
     render(<Sidebar />);
     const aside = screen.getByRole("complementary", { name: "Sidebar" });

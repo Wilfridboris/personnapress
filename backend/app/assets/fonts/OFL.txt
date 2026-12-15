@@ -1,7 +1,7 @@
 Geist-Regular.ttf
 Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
 
-Bundled with the PersonnaPress backend (Story 28.9) to render LinkedIn
+Bundled with the PersonPress backend (Story 28.9) to render LinkedIn
 Document PDFs identically on every machine. Source: the Geist Regular font
 shipped with Next.js (next/dist/compiled/@vercel/og/Geist-Regular.ttf),
 version 1.800. The font's own name table states: "This Font Software is

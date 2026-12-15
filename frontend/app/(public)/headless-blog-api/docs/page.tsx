@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 
@@ -8,32 +9,33 @@ const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
-    title: { absolute: "Headless Blog API Reference | PersonnaPress" },
+    title: { absolute: "Headless Blog API Reference | PersonPress" },
     description:
-      "Complete API reference for the PersonnaPress headless blog delivery API. Delivery token auth, all endpoints, parameters, error codes, and code examples.",
+      "Complete API reference for the PersonPress headless blog delivery API. Delivery token auth, all endpoints, parameters, error codes, and code examples.",
     alternates: {
       canonical: `${APP_URL}/headless-blog-api/docs`,
     },
     openGraph: {
-      title: "Headless Blog API Reference | PersonnaPress",
+      title: "Headless Blog API Reference | PersonPress",
       description:
-        "Complete API reference for the PersonnaPress headless blog delivery API. Delivery token auth, all endpoints, parameters, error codes, and code examples.",
+        "Complete API reference for the PersonPress headless blog delivery API. Delivery token auth, all endpoints, parameters, error codes, and code examples.",
       type: "website",
       url: `${APP_URL}/headless-blog-api/docs`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
-          alt: "PersonnaPress Headless Blog API Reference",
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
+          alt: "PersonPress Headless Blog API Reference",
         },
       ],
     },
     twitter: {
       card: "summary_large_image",
-      title: "Headless Blog API Reference | PersonnaPress",
+      title: "Headless Blog API Reference | PersonPress",
       description:
-        "Complete API reference for the PersonnaPress headless blog delivery API. Delivery token auth, all endpoints, parameters, error codes, and code examples.",
+        "Complete API reference for the PersonPress headless blog delivery API. Delivery token auth, all endpoints, parameters, error codes, and code examples.",
+      images: [`${APP_URL}${BRAND_OG_IMAGE}`],
     },
   };
 }
@@ -42,7 +44,7 @@ const jsonLdBreadcrumb = {
   "@context": "https://schema.org",
   "@type": "BreadcrumbList",
   itemListElement: [
-    { "@type": "ListItem", position: 1, name: "PersonnaPress", item: APP_URL },
+    { "@type": "ListItem", position: 1, name: "PersonPress", item: APP_URL },
     {
       "@type": "ListItem",
       position: 2,
@@ -63,9 +65,9 @@ const jsonLdTechArticle = {
   "@type": "TechArticle",
   name: "Headless Blog API Reference",
   description:
-    "Complete reference for the PersonnaPress headless blog delivery API. All endpoints, parameters, error codes, and code examples.",
+    "Complete reference for the PersonPress headless blog delivery API. All endpoints, parameters, error codes, and code examples.",
   url: `${APP_URL}/headless-blog-api/docs`,
-  author: { "@type": "Organization", name: "PersonnaPress" },
+  author: { "@type": "Organization", name: BRAND_NAME, alternateName: LEGACY_BRAND_NAME },
 };
 
 const TOC_SECTIONS = [
@@ -865,7 +867,7 @@ export default function HeadlessBlogApiDocsPage() {
             API Reference
           </h1>
           <p className="text-graphite text-pretty max-w-2xl">
-            Complete reference for the PersonnaPress headless blog delivery API. All endpoints,
+            Complete reference for the PersonPress headless blog delivery API. All endpoints,
             parameters, error codes, and copy-paste integration examples.
           </p>
         </div>
@@ -1013,7 +1015,7 @@ export default function HeadlessBlogApiDocsPage() {
                 <div className="mt-4">
                   <TerminalBlock
                     content={AUTH_TERMINAL}
-                    ariaLabel="Authorization header format for the PersonnaPress delivery API"
+                    ariaLabel="Authorization header format for the PersonPress delivery API"
                   />
                 </div>
                 <p className="text-sm text-graphite mt-4">
@@ -1231,7 +1233,7 @@ export default function HeadlessBlogApiDocsPage() {
                     <li>
                       Inline images whose{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">src</code>{" "}
-                      is not a PersonnaPress-hosted URL are stripped by the sanitizer. Upload images
+                      is not a PersonPress-hosted URL are stripped by the sanitizer. Upload images
                       in the app and reference the hosted URL, or set{" "}
                       <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">
                         featured_image_url
@@ -1530,7 +1532,7 @@ export default function HeadlessBlogApiDocsPage() {
                   </p>
                   <TerminalBlock
                     content={ERROR_RESPONSE}
-                    ariaLabel="Error response JSON shape for the PersonnaPress delivery API"
+                    ariaLabel="Error response JSON shape for the PersonPress delivery API"
                   />
                 </div>
               </section>
@@ -1570,7 +1572,7 @@ export default function HeadlessBlogApiDocsPage() {
                     </p>
                     <TerminalBlock
                       content={CACHE_HEADERS_TERMINAL}
-                      ariaLabel="Cache-Control and ETag response headers from the PersonnaPress delivery API"
+                      ariaLabel="Cache-Control and ETag response headers from the PersonPress delivery API"
                     />
                   </div>
                   <div>
@@ -1633,7 +1635,7 @@ export default function HeadlessBlogApiDocsPage() {
                     </p>
                     <TerminalBlock
                       content={ASTRO_SAMPLE}
-                      ariaLabel="Astro integration example for rendering blog posts from the PersonnaPress API"
+                      ariaLabel="Astro integration example for rendering blog posts from the PersonPress API"
                     />
                   </div>
                   <div>
@@ -1642,7 +1644,7 @@ export default function HeadlessBlogApiDocsPage() {
                     </p>
                     <TerminalBlock
                       content={SVELTEKIT_SAMPLE}
-                      ariaLabel="SvelteKit page.server.ts load function for fetching articles from the PersonnaPress API"
+                      ariaLabel="SvelteKit page.server.ts load function for fetching articles from the PersonPress API"
                     />
                   </div>
                 </div>

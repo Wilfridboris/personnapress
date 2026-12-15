@@ -249,8 +249,8 @@ describe("timing", () => {
 describe("corrections", () => {
   it("replaces display text, hides words with an empty correction, and keeps timing", () => {
     const words = seq("we use persona press daily", 0, 0.4, 0.35);
-    const layout = run(words, { caps: { corrections: { "2": "PersonnaPress", "3": "" } } });
-    expect(texts(layout)).toEqual([["we use", "PersonnaPress daily"]]);
+    const layout = run(words, { caps: { corrections: { "2": "PersonPress", "3": "" } } });
+    expect(texts(layout)).toEqual([["we use", "PersonPress daily"]]);
     const box = layout.cues[0].lines[1].words.find((w) => w.i === 2)!;
     expect(box.start).toBe(0.8);
     expect(box.end).toBe(1.6); // the hidden word's slot goes to the previous word

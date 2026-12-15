@@ -342,9 +342,9 @@ def test_account_deleted_email_payload():
         email_mod.send_account_deleted_email("a@b.com")
     payload = send.call_args.args[0]
     assert payload["to"] == ["a@b.com"]
-    assert payload["subject"] == "Your PersonnaPress account is deleted"
+    assert payload["subject"] == "Your PersonPress account is deleted"
     html = payload["html"]
-    assert "Your PersonnaPress account and its data are deleted." in html
+    assert "Your PersonPress account and its data are deleted." in html
     assert "Any paid subscription was cancelled." in html
     assert "If you did not do this, reply to this email." in html
     # No call-to-action button.

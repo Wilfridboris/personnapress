@@ -99,12 +99,12 @@ export const CLIPPING_REQUIREMENT =
   "a current desktop version of Chrome or Edge";
 
 const UNSUPPORTED_MESSAGES: Record<UnsupportedReason, string> = {
-  mobile_device: `The clip editor works on a computer, not on a phone or tablet. Open PersonnaPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
-  no_webcodecs: `This browser cannot process video on your computer. Open PersonnaPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
-  no_worker: `This browser cannot run video work in the background. Open PersonnaPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
-  no_video_decode: `This browser cannot read H.264 video. Open PersonnaPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
-  no_audio_decode: `This browser cannot read AAC audio, which is needed to transcribe a recording. Open PersonnaPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
-  check_failed: `This browser could not be checked for video editing. Open PersonnaPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
+  mobile_device: `The clip editor works on a computer, not on a phone or tablet. Open PersonPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
+  no_webcodecs: `This browser cannot process video on your computer. Open PersonPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
+  no_worker: `This browser cannot run video work in the background. Open PersonPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
+  no_video_decode: `This browser cannot read H.264 video. Open PersonPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
+  no_audio_decode: `This browser cannot read AAC audio, which is needed to transcribe a recording. Open PersonPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
+  check_failed: `This browser could not be checked for video editing. Open PersonPress in ${CLIPPING_REQUIREMENT} to edit clips.`,
 };
 
 const LOCAL_EXPORT_MESSAGES: Record<LocalExportUnavailableReason, string> = {

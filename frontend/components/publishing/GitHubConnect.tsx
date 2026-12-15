@@ -453,7 +453,7 @@ export function GitHubConnect({ clientId, connection }: Props) {
               rel="noopener noreferrer"
               className="text-ink underline underline-offset-2 hover:no-underline"
             >
-              remove the PersonnaPress app on GitHub
+              remove the PersonPress app on GitHub
             </a>
             , then connect again here.
           </>

@@ -292,7 +292,7 @@ export function PlatformConnectionsClient({
           id="meta-page-picker-desc"
           className="text-sm text-graphite mb-4"
         >
-          Choose which page PersonnaPress should publish to.
+          Choose which page PersonPress should publish to.
         </p>
 
         <ChoiceGroup
@@ -358,7 +358,7 @@ function MetaBetaNotice({ onUnlock }: { onUnlock: () => void }) {
             I&apos;m a beta tester
           </Button>
           <a
-            href="mailto:support@personnapress.com?subject=Beta%20Access%20Request%20-%20PersonnaPress"
+            href="mailto:support@personnapress.com?subject=Beta%20access%20request%2C%20PersonPress"
             className="text-xs text-graphite underline underline-offset-2 hover:text-ink max-md:inline-flex max-md:min-h-[44px] max-md:items-center max-md:justify-center"
           >
             Request early access

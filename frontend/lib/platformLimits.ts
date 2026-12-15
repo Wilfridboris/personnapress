@@ -1,5 +1,5 @@
 /**
- * Canonical platform character limits for PersonnaPress.
+ * Canonical platform character limits for PersonPress.
  *
  * Single source of truth for all platform hard limits and target ranges.
  * All frontend code that needs a platform character limit imports from here.

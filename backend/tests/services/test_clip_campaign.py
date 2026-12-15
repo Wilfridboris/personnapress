@@ -206,11 +206,11 @@ class _Transcript:
 
 
 async def test_source_text_uses_words_in_range_with_corrections_and_hidden_words():
-    clip = _exported_clip(captions={"corrections": {"2": "PersonnaPress", "3": ""}})
+    clip = _exported_clip(captions={"corrections": {"2": "PersonPress", "3": ""}})
     t = _Transcript(["before", "Pricing", "personapress", "um", "after"])
     with patch(f"{S}.load_transcript", AsyncMock(return_value=t)):
         text = await cc.clip_source_text(AsyncMock(), clip)
-    assert "Clip transcript: Pricing PersonnaPress" in text
+    assert "Clip transcript: Pricing PersonPress" in text
     assert "before" not in text and "um" not in text and "after" not in text
     assert "Clip title: Why pricing fails" in text and "Clip hook: Most teams guess" in text
 

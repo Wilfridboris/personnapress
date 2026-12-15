@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CheckCircle2, X } from "lucide-react";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH } from "@/lib/brand";
 import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
 import { clippingFeatureLines, trialClippingLine } from "@/lib/plans/clippingAllowances";
 
@@ -13,18 +14,19 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
   alternates: { canonical: `${APP_URL}/pricing` },
   openGraph: {
-    title: "AI Content Automation Pricing & Plans | PersonnaPress",
+    title: "AI Content Automation Pricing & Plans | PersonPress",
     description:
       "AI blog writer pricing starts at $29 per month. 14-day free trial included on all plans.",
     url: `${APP_URL}/pricing`,
     type: "website",
+    images: [{ url: BRAND_OG_IMAGE, width: BRAND_OG_IMAGE_WIDTH, height: BRAND_OG_IMAGE_HEIGHT, alt: BRAND_NAME }],
   },
 };
 
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "WebPage",
-  name: "PersonnaPress Pricing",
+  name: "PersonPress Pricing",
   description: "AI blog writer pricing starting at $29 per month.",
   url: `${APP_URL}/pricing`,
   breadcrumb: {

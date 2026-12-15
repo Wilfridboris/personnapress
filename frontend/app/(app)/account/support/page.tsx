@@ -8,10 +8,10 @@ export const metadata: Metadata = {
 };
 
 const QUICK_ACTIONS = [
-  { label: "Request beta access", subject: "Beta access request, PersonnaPress" },
-  { label: "Report a bug", subject: "Bug report, PersonnaPress" },
-  { label: "Feature request", subject: "Feature request, PersonnaPress" },
-  { label: "Billing question", subject: "Billing question, PersonnaPress" },
+  { label: "Request beta access", subject: "Beta access request, PersonPress" },
+  { label: "Report a bug", subject: "Bug report, PersonPress" },
+  { label: "Feature request", subject: "Feature request, PersonPress" },
+  { label: "Billing question", subject: "Billing question, PersonPress" },
 ] as const;
 
 export default function SupportPage() {

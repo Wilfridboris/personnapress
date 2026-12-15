@@ -94,9 +94,9 @@ export function reconnectReasonLine(reason: ConnectionReconnectReason | null | u
     case "expired":
       return "The sign-in expired.";
     case "refresh_failed":
-      return "PersonnaPress could not renew the sign-in.";
+      return "PersonPress could not renew the sign-in.";
     case "signed_out":
-      return `${label} signed PersonnaPress out.`;
+      return `${label} signed PersonPress out.`;
     default:
       return `Sign in to ${label} again to keep posting.`;
   }
@@ -105,7 +105,7 @@ export function reconnectReasonLine(reason: ConnectionReconnectReason | null | u
 /** The line under "Missing permission", naming what was not allowed. */
 export function missingPermissionLine(missing: string[] | undefined): string {
   const names = (missing ?? []).filter((name) => name.trim().length > 0);
-  if (names.length === 0) return "A permission PersonnaPress needs was not allowed.";
+  if (names.length === 0) return "A permission PersonPress needs was not allowed.";
   return `Not allowed yet: ${names.join(", ")}.`;
 }
 
@@ -114,13 +114,13 @@ export function disconnectConsequences(connection: PlatformConnectionStatus): st
   const label = platformLabel(connection.platform);
   const credential =
     connection.platform === "wordpress" && connection.connected_via !== "wordpress-com"
-      ? "The application password is deleted from PersonnaPress."
+      ? "The application password is deleted from PersonPress."
       : connection.platform === "webflow"
-        ? "The API token is deleted from PersonnaPress."
-        : "The access token is deleted from PersonnaPress.";
+        ? "The API token is deleted from PersonPress."
+        : "The access token is deleted from PersonPress.";
   const lines = [`Scheduled posts to ${label} will not go out.`, credential];
   if (connection.platform === "github_pages") {
-    lines.push("The PersonnaPress app stays installed on GitHub until you remove it there.");
+    lines.push("The PersonPress app stays installed on GitHub until you remove it there.");
   }
   return lines;
 }

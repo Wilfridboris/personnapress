@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 
 // The page is a client component, so its title lives in this segment layout.
 // Absolute: the parent `campaigns/new` layout sets a plain title, which passes
-// no template down, so the root "%s | PersonnaPress" would not reach this route.
+// no template down, so the root "%s | PersonPress" would not reach this route.
 export const metadata: Metadata = {
-  title: { absolute: "Post my media | PersonnaPress" },
+  title: { absolute: "Post my media | PersonPress" },
   robots: { index: false },
 };
 

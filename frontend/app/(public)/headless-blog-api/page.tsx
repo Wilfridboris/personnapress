@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { ArrowRight, Sparkles, Database, Braces, Check, X } from "lucide-react";
 import { FaqAccordion } from "@/app/_components/FaqAccordion";
@@ -9,32 +10,33 @@ const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
-    title: { absolute: "The AI Headless Blog API for Custom Web Apps | PersonnaPress" },
+    title: { absolute: "The AI Headless Blog API for Custom Web Apps | PersonPress" },
     description:
-      "Store blog content in PersonnaPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.",
+      "Store blog content in PersonPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.",
     alternates: {
       canonical: `${APP_URL}/headless-blog-api`,
     },
     openGraph: {
-      title: "The AI Headless Blog API for Custom Web Apps | PersonnaPress",
+      title: "The AI Headless Blog API for Custom Web Apps | PersonPress",
       description:
-        "Store blog content in PersonnaPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.",
+        "Store blog content in PersonPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.",
       type: "website",
       url: `${APP_URL}/headless-blog-api`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
-          alt: "PersonnaPress headless blog API: fetch blog content via one GET request",
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
+          alt: "PersonPress headless blog API: fetch blog content via one GET request",
         },
       ],
     },
     twitter: {
       card: "summary_large_image",
-      title: "The AI Headless Blog API for Custom Web Apps | PersonnaPress",
+      title: "The AI Headless Blog API for Custom Web Apps | PersonPress",
       description:
-        "Store blog content in PersonnaPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.",
+        "Store blog content in PersonPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.",
+      images: [`${APP_URL}${BRAND_OG_IMAGE}`],
     },
   };
 }
@@ -42,7 +44,8 @@ export async function generateMetadata(): Promise<Metadata> {
 const jsonLdSoftwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   description:
     "Headless blog API that writes, stores, and versions your articles. Fetch content via one GET request. SEO structured data included in every response.",
   applicationCategory: "BusinessApplication",
@@ -94,17 +97,17 @@ const FAQ_ITEMS = [
   {
     question: "What is a headless blog API?",
     answer:
-      "A headless blog API stores your content on a server and delivers it to any website or app via HTTP. Your site requests articles with a GET call and renders them using your own design. There is no CMS dashboard to embed, no plugin to install, and no theme to configure. PersonnaPress is a headless blog API that also writes the content for you, stores every revision, and includes SEO structured data in every response.",
+      "A headless blog API stores your content on a server and delivers it to any website or app via HTTP. Your site requests articles with a GET call and renders them using your own design. There is no CMS dashboard to embed, no plugin to install, and no theme to configure. PersonPress is a headless blog API that also writes the content for you, stores every revision, and includes SEO structured data in every response.",
   },
   {
-    question: "How is PersonnaPress different from Contentful?",
+    question: "How is PersonPress different from Contentful?",
     answer:
-      "Contentful is a general-purpose headless CMS designed for any type of content: pages, products, media, and more. PersonnaPress is built specifically for blog content. It writes articles in your brand voice using AI, versions every edit, and includes ready-to-use JSON-LD structured data and OpenGraph tags in every API response. You do not need a developer to write or manage content, and you do not need to build your own SEO layer on top of the API.",
+      "Contentful is a general-purpose headless CMS designed for any type of content: pages, products, media, and more. PersonPress is built specifically for blog content. It writes articles in your brand voice using AI, versions every edit, and includes ready-to-use JSON-LD structured data and OpenGraph tags in every API response. You do not need a developer to write or manage content, and you do not need to build your own SEO layer on top of the API.",
   },
   {
-    question: "Do I need a CMS to use the PersonnaPress headless blog API?",
+    question: "Do I need a CMS to use the PersonPress headless blog API?",
     answer:
-      "No. PersonnaPress replaces the CMS for blog content entirely. You write a brain dump, PersonnaPress generates and stores the article. Your website fetches it with one GET request. There is no CMS to host, configure, or maintain. If you already use a CMS for other content types, PersonnaPress handles only the blog layer and does not interfere with the rest of your stack.",
+      "No. PersonPress replaces the CMS for blog content entirely. You write a brain dump, PersonPress generates and stores the article. Your website fetches it with one GET request. There is no CMS to host, configure, or maintain. If you already use a CMS for other content types, PersonPress handles only the blog layer and does not interfere with the rest of your stack.",
   },
   {
     question: "How do I fetch articles on my website?",
@@ -114,7 +117,7 @@ const FAQ_ITEMS = [
   {
     question: "Can I edit articles after publishing?",
     answer:
-      "Yes. The PersonnaPress approval gate includes a full WYSIWYG editor. Every save creates a numbered revision so you can compare and restore any previous version. Edits are reflected in the API response immediately after saving. If you use revalidation in your frontend (for example next: { revalidate: 60 } in a Next.js fetch), the updated content appears on your site within your chosen interval.",
+      "Yes. The PersonPress approval gate includes a full WYSIWYG editor. Every save creates a numbered revision so you can compare and restore any previous version. Edits are reflected in the API response immediately after saving. If you use revalidation in your frontend (for example next: { revalidate: 60 } in a Next.js fetch), the updated content appears on your site within your chosen interval.",
   },
   {
     question: "What fields does the article API response include?",
@@ -122,9 +125,9 @@ const FAQ_ITEMS = [
       "Each article detail response includes: slug, title, excerpt, HTML content, featured_image_url, author, tags, category, published_at, updated_at, reading_time_minutes, and a seo object. The seo object always contains a json_ld block (Schema.org Article type) and reading_time_minutes. The og block (with title, description, and image) and meta_description string are included when the article has those fields populated. You can pass these directly to your page metadata without writing any SEO logic yourself.",
   },
   {
-    question: "Is the PersonnaPress headless blog API a Contentful alternative?",
+    question: "Is the PersonPress headless blog API a Contentful alternative?",
     answer:
-      "For blog content specifically, yes. PersonnaPress covers the full cycle: AI writes the article in your voice, stores it with revision history, and delivers it via a clean read API with SEO data built in. Contentful requires you to write the content yourself, build a separate SEO layer, and configure webhooks for publishing to social platforms. PersonnaPress handles all of this as a single integrated system.",
+      "For blog content specifically, yes. PersonPress covers the full cycle: AI writes the article in your voice, stores it with revision history, and delivers it via a clean read API with SEO data built in. Contentful requires you to write the content yourself, build a separate SEO layer, and configure webhooks for publishing to social platforms. PersonPress handles all of this as a single integrated system.",
   },
 ];
 
@@ -147,7 +150,7 @@ const HOW_IT_WORKS = [
     icon: Sparkles,
     title: "Generate",
     description:
-      "Drop your notes into PersonnaPress. The AI writes a full SEO blog post in your brand voice, ready for review in under 90 seconds.",
+      "Drop your notes into PersonPress. The AI writes a full SEO blog post in your brand voice, ready for review in under 90 seconds.",
   },
   {
     step: "02",
@@ -369,7 +372,7 @@ export default function HeadlessBlogApiPage() {
               </span>
             </h1>
             <p className="text-xl text-graphite leading-relaxed text-pretty mb-10 max-w-xl">
-              PersonnaPress writes, stores, and versions your articles. Your site
+              PersonPress writes, stores, and versions your articles. Your site
               fetches them with one GET request. No CMS to install, no plugin to
               maintain.
             </p>
@@ -589,7 +592,7 @@ export default function HeadlessBlogApiPage() {
         <section className="max-w-6xl mx-auto px-6 py-20" aria-label="Comparison with alternatives">
           <header className="mb-14">
             <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">
-              Why PersonnaPress
+              Why PersonPress
             </p>
             <h2 className="font-display text-4xl font-bold text-ink text-balance">
               Built for blogs, not for everything
@@ -602,7 +605,7 @@ export default function HeadlessBlogApiPage() {
           <div className="overflow-x-auto">
             <table className="w-full border-collapse border border-border max-w-2xl">
               <caption className="sr-only">
-                PersonnaPress vs Contentful vs DropInBlog feature comparison
+                PersonPress vs Contentful vs DropInBlog feature comparison
               </caption>
               <thead>
                 <tr className="bg-ink">
@@ -616,7 +619,7 @@ export default function HeadlessBlogApiPage() {
                     scope="col"
                     className="text-paper font-mono text-[11px] uppercase tracking-[0.06em] px-6 py-4 border border-ink text-center"
                   >
-                    PersonnaPress
+                    PersonPress
                   </th>
                   <th
                     scope="col"
@@ -686,7 +689,7 @@ export default function HeadlessBlogApiPage() {
             Your blog does not need a CMS.
           </h2>
           <p className="text-graphite max-w-xl mx-auto mb-4 leading-relaxed text-pretty">
-            PersonnaPress handles content creation, storage, and delivery.
+            PersonPress handles content creation, storage, and delivery.
             Your site calls one endpoint and renders the result.
           </p>
           <Link

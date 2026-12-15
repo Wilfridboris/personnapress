@@ -1,6 +1,6 @@
 """Per-platform video constraint-map (Story 29.1, AD-9, resolves OQ-7).
 
-This module is the single source of every video limit PersonnaPress enforces:
+This module is the single source of every video limit PersonPress enforces:
 the upload-time validator (Story 29.2), any publish-time guard (Stories 29.4 to
 29.10), and the upload control in the composer (through the ``video_limits``
 payload) all read it. No other backend module may hardcode a video limit; a
@@ -129,7 +129,7 @@ class VideoConstraints:
     # Where ``max_bytes`` comes from when the platform documents no maximum
     # (Story 29.6): None means the platform's own documented limit; otherwise
     # a plain note (``APP_UPLOAD_CAP_SOURCE``) saying the number is
-    # PersonnaPress's own upload cap, so messages never pass it off as the
+    # PersonPress's own upload cap, so messages never pass it off as the
     # platform's rule.
     max_bytes_source: Optional[str] = None
 
@@ -257,14 +257,14 @@ _NINE_SIXTEEN = 9 / 16
 # X allows 8 GB, which is far beyond what a small host should accept by default.
 VIDEO_UPLOAD_DEFAULT_MAX_BYTES = 1 * _GB
 # Story 29.6 (orchestrator decision): Meta documents NO maximum file size for
-# Facebook Reels or video Stories. Their ``max_bytes`` is PersonnaPress's own
+# Facebook Reels or video Stories. Their ``max_bytes`` is PersonPress's own
 # default upload cap, so one real number is enforced, and the entry is marked
 # complete with this source note. What is ENFORCED is ``effective_max_bytes``:
 # the live upload cap (``video_upload_max_bytes`` with the
 # ``VIDEO_UPLOAD_MAX_BYTES`` setting), so the upload and the Facebook fit
 # check always agree on one number. Listed under "Needs live account verification".
 APP_UPLOAD_CAP_SOURCE = (
-    "PersonnaPress upload cap (VIDEO_UPLOAD_DEFAULT_MAX_BYTES); not documented by Meta"
+    "PersonPress upload cap (VIDEO_UPLOAD_DEFAULT_MAX_BYTES); not documented by Meta"
 )
 
 _FACEBOOK_SCOPES = ("pages_manage_posts", "pages_read_engagement", "pages_show_list")
@@ -399,7 +399,7 @@ FACEBOOK_REEL = VideoConstraints(
     max_bytes_source=APP_UPLOAD_CAP_SOURCE,
     notes=(
         "Meta's Reels spec table names no maximum file size (not documented by Meta, rechecked 2026-11-30); "
-        "max_bytes is PersonnaPress's own upload cap (Story 29.6).",
+        "max_bytes is PersonPress's own upload cap (Story 29.6).",
         "MP4 is the documented (recommended) file type; AAC LC 48 kHz stereo; fixed frame rate; closed GOP of 2 to 5 seconds.",
     ),
 )
@@ -439,7 +439,7 @@ FACEBOOK_VIDEO_STORY = VideoConstraints(
     max_bytes_source=APP_UPLOAD_CAP_SOURCE,
     notes=(
         "The 10 MB limit on that page applies to photo Stories only; no video file size is stated "
-        "(not documented by Meta); max_bytes is PersonnaPress's own upload cap (Story 29.6). "
+        "(not documented by Meta); max_bytes is PersonPress's own upload cap (Story 29.6). "
         "Selectable and publishable since Story 29.7 (the Page Stories guide also says a video "
         "already used in a published post cannot be used for a Story).",
     ),
@@ -449,7 +449,7 @@ FACEBOOK_VIDEO_STORY = VideoConstraints(
 # says segments should be "at or below 5 MB" and the append reference allows up
 # to 8 MB; 4 MiB stays under both, and the worker holds one segment at a time.
 X_VIDEO_SEGMENT_BYTES = 4 * 1024 * 1024
-# Media types the X initialize call accepts for the containers PersonnaPress
+# Media types the X initialize call accepts for the containers PersonPress
 # uploads today (MP4 and MOV; WEBM and MPEG-TS are not accepted for upload yet).
 X_VIDEO_MEDIA_TYPES = {"mp4": "video/mp4", "mov": "video/quicktime"}
 # LinkedIn multipart video part size (Story 29.9). The Videos API documents the
@@ -483,7 +483,7 @@ X_VIDEO = VideoConstraints(
     ingest=IngestMethod.PUSH_CHUNKS,
     ingest_note=(
         "POST /2/media/upload/initialize (media_category=tweet_video), append segments of at most "
-        "5 MB (server maximum 8 MB; PersonnaPress sends 4 MiB), finalize; poll GET "
+        "5 MB (server maximum 8 MB; PersonPress sends 4 MiB), finalize; poll GET "
         "/2/media/upload?command=STATUS when finalize returns processing_info. Pushed by the "
         "29.3 push helper with the index protocol (Story 29.8)."
     ),
@@ -989,7 +989,7 @@ def requirements_summary(entry: VideoConstraints) -> list[str]:
         sound = f" with {_codec_labels(entry.audio_codecs)} sound" if entry.audio_codecs else ""
         lines.append(f"{_codec_labels(entry.video_codecs)} video{sound}")
     max_bytes = effective_max_bytes(entry)
-    suffix = " (the PersonnaPress limit)" if entry.max_bytes_source else ""
+    suffix = " (the PersonPress limit)" if entry.max_bytes_source else ""
     if max_bytes is not None and entry.min_bytes is not None:
         lines.append(f"{format_bytes(entry.min_bytes)} to {format_bytes(max_bytes)}{suffix}")
     elif max_bytes is not None:
@@ -1130,8 +1130,8 @@ def check_video(entry: VideoConstraints, metadata: VideoMetadata) -> list[str]:
         else:
             if max_bytes is not None and size > max_bytes:
                 if entry.max_bytes_source:
-                    # The platform states no limit; the number is PersonnaPress's own cap.
-                    limit_sentence = f"PersonnaPress accepts {label} files up to {format_bytes(max_bytes)}."
+                    # The platform states no limit; the number is PersonPress's own cap.
+                    limit_sentence = f"PersonPress accepts {label} files up to {format_bytes(max_bytes)}."
                 else:
                     limit_sentence = f"{label} accept files up to {format_bytes(max_bytes)}."
                 messages.append(f"This video file is {_size_beyond(size, max_bytes)}. {limit_sentence}")

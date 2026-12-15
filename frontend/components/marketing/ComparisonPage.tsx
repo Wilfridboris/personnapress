@@ -42,7 +42,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
               href="/dashboard"
               className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
             >
-              Try PersonnaPress free
+              Try PersonPress free
               <ArrowRight className="size-4" aria-hidden={true} />
             </Link>
             <a
@@ -76,19 +76,19 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
       <section
         id="comparison"
         className="max-w-6xl mx-auto px-6 py-20"
-        aria-label={`PersonnaPress vs ${data.competitorName} comparison`}
+        aria-label={`PersonPress vs ${data.competitorName} comparison`}
       >
         <header className="mb-14">
           <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">Feature Comparison</p>
           <h2 className="font-display text-4xl font-bold text-ink text-balance">
-            PersonnaPress vs {data.competitorName}
+            PersonPress vs {data.competitorName}
           </h2>
           <p className="text-graphite max-w-xl mt-4 leading-relaxed text-pretty">{data.pricingNote}</p>
         </header>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse border border-border max-w-2xl">
             <caption className="sr-only">
-              PersonnaPress vs {data.competitorName} feature comparison
+              PersonPress vs {data.competitorName} feature comparison
             </caption>
             <thead>
               <tr className="bg-ink">
@@ -102,7 +102,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
                   scope="col"
                   className="text-paper font-mono text-[11px] uppercase tracking-[0.06em] px-6 py-4 border border-ink text-center"
                 >
-                  PersonnaPress
+                  PersonPress
                 </th>
                 <th
                   scope="col"
@@ -177,11 +177,11 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
       <div className="border-t border-border" />
 
       {/* Why founders switch */}
-      <section className="max-w-6xl mx-auto px-6 py-20" aria-label="Why founders switch to PersonnaPress">
+      <section className="max-w-6xl mx-auto px-6 py-20" aria-label="Why founders switch to PersonPress">
         <header className="mb-14">
           <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">Why Founders Switch</p>
           <h2 className="font-display text-4xl font-bold text-ink text-balance">
-            The PersonnaPress difference
+            The PersonPress difference
           </h2>
         </header>
         <ol role="list" className="grid grid-cols-1 md:grid-cols-3 gap-px border border-border bg-border list-none">
@@ -210,7 +210,7 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
         <header className="mb-14">
           <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">FAQ</p>
           <h2 className="font-display text-4xl font-bold text-ink text-balance">
-            Questions about PersonnaPress vs {data.competitorName}
+            Questions about PersonPress vs {data.competitorName}
           </h2>
         </header>
         <FaqAccordion items={data.faqItems} />
@@ -237,13 +237,13 @@ export function ComparisonPage({ data }: { data: ComparisonPageData }) {
       <div className="border-t border-border" />
 
       {/* Highlighter CTA */}
-      <section className="bg-highlighter px-6 py-24 text-center" aria-label="Get started with PersonnaPress">
+      <section className="bg-highlighter px-6 py-24 text-center" aria-label="Get started with PersonPress">
         <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-6">Get Started</p>
         <h2 className="font-display font-bold text-4xl text-ink mb-4 text-balance max-w-xl mx-auto">
           Your idea to published post, in your voice.
         </h2>
         <p className="text-graphite max-w-xl mx-auto mb-8 leading-relaxed text-pretty">
-          PersonnaPress writes the article and social posts in your brand voice, then publishes to your blog and
+          PersonPress writes the article and social posts in your brand voice, then publishes to your blog and
           channels. One loop, one approval.
         </p>
         <Link

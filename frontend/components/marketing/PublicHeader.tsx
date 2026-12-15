@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { ArrowRight, Menu, X } from "lucide-react";
 import { usePathname } from "next/navigation";
+import { BrandLogo } from "@/components/brand/BrandMark";
+import { BRAND_NAME } from "@/lib/brand";
 
 const NAV_LINKS = [
   { href: "/#workflow", label: "How it works" },
@@ -41,16 +42,12 @@ export function PublicHeader() {
     <>
       <header className="border-b border-border sticky top-0 bg-paper z-50">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
-          <Link href="/" aria-label="PersonnaPress home">
-            <Image
-              src="/images/PersonnaPress-logo.png"
-              alt="PersonnaPress"
-              width={128}
-              height={128}
-              priority
-              loading="eager"
-              className="h-8 w-auto"
-            />
+          <Link
+            href="/"
+            aria-label={`${BRAND_NAME} home`}
+            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+          >
+            <BrandLogo markClassName="size-7" wordmarkClassName="text-xl" />
           </Link>
 
           {/* Desktop nav */}

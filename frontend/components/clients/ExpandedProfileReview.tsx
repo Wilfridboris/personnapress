@@ -196,7 +196,7 @@ function VoiceBriefPanel({ voiceBrief }: VoiceBriefPanelProps) {
   return (
     <div className="border border-[#111111] bg-[#FFF1B8] p-6 mb-6">
       <p className="font-display text-base font-semibold text-[#111111] mb-3">
-        How PersonnaPress understands your writing
+        How PersonPress understands your writing
       </p>
       <p className="text-sm leading-[1.7] text-[#111111]">{voiceBrief}</p>
       <p className="mt-4 text-[11px] uppercase tracking-[0.06em] text-[#555555]">

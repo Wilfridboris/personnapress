@@ -28,18 +28,18 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    logger.info("PersonnaPress API starting up.")
+    logger.info("PersonPress API starting up.")
     scheduler.start()
     yield
     scheduler.shutdown()
-    logger.info("PersonnaPress API shutting down.")
+    logger.info("PersonPress API shutting down.")
 
 
 if settings.SENTRY_DSN:
     sentry_sdk.init(dsn=settings.SENTRY_DSN, traces_sample_rate=0.1)
 
 app = FastAPI(
-    title="PersonnaPress API",
+    title="PersonPress API",
     version="1.0.0",
     lifespan=lifespan,
 )

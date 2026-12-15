@@ -208,9 +208,9 @@ def test_facebook_size_is_the_app_cap_and_says_so():
         assert "not documented by Meta" in entry.max_bytes_source
     messages = check_video(vc.FACEBOOK_REEL, _good(byte_size=vc.VIDEO_UPLOAD_DEFAULT_MAX_BYTES + 1))
     assert messages == [
-        "This video file is 1,000,000,001 bytes. PersonnaPress accepts Facebook Reels files up to 1 GB."
+        "This video file is 1,000,000,001 bytes. PersonPress accepts Facebook Reels files up to 1 GB."
     ]
-    assert "Up to 1 GB (the PersonnaPress limit)" in vc.requirements_summary(vc.FACEBOOK_REEL)
+    assert "Up to 1 GB (the PersonPress limit)" in vc.requirements_summary(vc.FACEBOOK_REEL)
     # An app-cap entry never raises the upload cap it comes from.
     assert vc.largest_complete_max_bytes() == vc.X_VIDEO.max_bytes
 

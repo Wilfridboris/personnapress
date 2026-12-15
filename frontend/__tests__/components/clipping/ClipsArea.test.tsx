@@ -614,7 +614,7 @@ describe("RecordingPage", () => {
   it("names the tab after the recording", async () => {
     wrap(<RecordingPage {...props} api={fakeApi()} />);
     await screen.findByTestId("studio");
-    expect(document.title).toBe("Episode 12 pricing.mp4 | PersonnaPress");
+    expect(document.title).toBe("Episode 12 pricing.mp4 | PersonPress");
   });
 
   it("a different file opened from the page goes to its own recording", async () => {

@@ -4,6 +4,8 @@ import Link from "next/link";
 import { Menu, Plus } from "lucide-react";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { Button } from "@/components/ui/Button";
+import { BrandLogo } from "@/components/brand/BrandMark";
+import { BRAND_NAME } from "@/lib/brand";
 import { MOBILE_NAV_DRAWER_ID, MOBILE_NAV_TRIGGER_ID } from "./nav-items";
 
 export { MOBILE_NAV_TRIGGER_ID };
@@ -39,9 +41,10 @@ export function MobileTopBar() {
       />
       <Link
         href="/dashboard"
-        className="flex items-center min-h-[44px] px-1 font-display font-bold text-ink text-lg truncate"
+        aria-label={`${BRAND_NAME} home`}
+        className="flex items-center min-h-[44px] px-1 min-w-0"
       >
-        PersonnaPress
+        <BrandLogo markClassName="size-6" wordmarkClassName="text-lg truncate" className="min-w-0" />
       </Link>
     </header>
   );

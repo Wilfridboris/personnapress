@@ -47,8 +47,14 @@ describe("AI Video Clip Maker feature page", () => {
     expect(text).not.toMatch(TROPES);
     expect(text).not.toMatch(UNBUILT);
     expect(text).toMatch(/desktop Chrome or Edge/);
-    expect(text).toMatch(/PersonnaPress/);
+    expect(text).toMatch(/PersonPress/);
     expect(text).not.toMatch(/PersonaPress/);
+    // The old name lives only in JSON-LD alternateName, never in what people read.
+    const copy = container.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll("script").forEach((el) => el.remove());
+    const visible = copy.textContent ?? "";
+    expect(visible).toMatch(/PersonPress/);
+    expect(visible).not.toMatch(/PersonnaPress/);
     const ld = [...container.querySelectorAll('script[type="application/ld+json"]')].map((s) => JSON.parse(s.textContent ?? "{}"));
     expect(ld.map((d) => d["@type"])).toEqual(["SoftwareApplication", "FAQPage"]);
     expect(JSON.stringify(ld)).not.toMatch(UNBUILT);

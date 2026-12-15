@@ -960,7 +960,7 @@ export type ConnectionHealth = "connected" | "reconnect_needed" | "missing_permi
 
 /**
  * Why a connection needs a new sign-in: the token passed its expiry ("expired"),
- * PersonnaPress could not renew it ("refresh_failed"), or the platform refused a
+ * PersonPress could not renew it ("refresh_failed"), or the platform refused a
  * publish as signed out ("signed_out").
  */
 export type ConnectionReconnectReason = "expired" | "refresh_failed" | "signed_out";

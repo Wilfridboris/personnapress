@@ -82,7 +82,7 @@ function VoiceProof({ clientId }: VoiceProofProps) {
 
   return (
     <div className="mt-6 border border-ink p-4 shadow-brutal">
-      <p className="mb-3 font-body text-label text-graphite">This is how PersonnaPress will sound as you</p>
+      <p className="mb-3 font-body text-label text-graphite">This is how PersonPress will sound as you</p>
       {isLoading ? (
         <div className="space-y-2" aria-busy="true" aria-label="Loading voice preview">
           <Skeleton className="h-4 w-[90%]" />
@@ -297,7 +297,7 @@ function Step2Content({
     return (
       <>
         <StepHeading ref={headingRef} title="Your brand voice">
-          <StepBody>Answer a few questions so PersonnaPress can write like you.</StepBody>
+          <StepBody>Answer a few questions so PersonPress can write like you.</StepBody>
         </StepHeading>
         <OnboardingCard>
           {currentView === "failed" ? (
@@ -956,7 +956,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
               <Field
                 id="website-url"
                 label="Website URL"
-                hint="Recommended. PersonnaPress reads it to learn the brand voice."
+                hint="Recommended. PersonPress reads it to learn the brand voice."
                 className="mb-8"
               >
                 <Input
@@ -1044,7 +1044,7 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
         <ProgressIndicator step={3} />
         <StepHeading ref={headingRef} title="What's on your mind this week?">
           <StepBody>
-            Paste anything: bullet points, half-formed thoughts, a topic title. PersonnaPress writes the rest.
+            Paste anything: bullet points, half-formed thoughts, a topic title. PersonPress writes the rest.
           </StepBody>
         </StepHeading>
 

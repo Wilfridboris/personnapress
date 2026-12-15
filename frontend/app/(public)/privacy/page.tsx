@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { BRAND_NAME, LEGACY_BRAND_NAME } from "@/lib/brand";
 
 import { PROFILE_HREF } from "@/lib/plans/links";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
-  description: "PersonnaPress Privacy Policy",
+  description: "PersonPress Privacy Policy",
   robots: { index: true, follow: true },
 };
 
@@ -14,21 +15,22 @@ export default function PrivacyPage() {
     <article className="prose max-w-3xl mx-auto px-6 py-12">
       <p className="not-prose mb-6">
         <Link href="/" className="text-sm text-[#555555] hover:text-[#111111] underline underline-offset-2">
-          Back to PersonnaPress
+          Back to PersonPress
         </Link>
       </p>
 
       <h1>Privacy Policy</h1>
       <p className="lead">Effective date: July 2026</p>
+      <p>{BRAND_NAME} was formerly named {LEGACY_BRAND_NAME}.</p>
 
       <p>
-        PersonnaPress (&quot;we&quot;, &quot;us&quot;, or &quot;our&quot;) is
+        PersonPress (&quot;we&quot;, &quot;us&quot;, or &quot;our&quot;) is
         committed to protecting your privacy. This policy explains what data we
         collect, how we use it, and your rights.
       </p>
 
       <h2>1. What We Collect</h2>
-      <p>We collect the following information when you use PersonnaPress:</p>
+      <p>We collect the following information when you use PersonPress:</p>
       <ul>
         <li>
           Your email address and hashed password, or your Google profile
@@ -46,7 +48,7 @@ export default function PrivacyPage() {
       <h3>Social Platform Connections</h3>
       <p>
         When you connect a social platform or publishing destination,
-        PersonnaPress stores the OAuth credentials required to publish on your
+        PersonPress stores the OAuth credentials required to publish on your
         behalf. Specifically:
       </p>
       <ul>
@@ -90,7 +92,7 @@ export default function PrivacyPage() {
       </p>
 
       <h2>2. How We Use Your Data</h2>
-      <p>We use your data solely to provide the PersonnaPress service:</p>
+      <p>We use your data solely to provide the PersonPress service:</p>
       <ul>
         <li>
           Blog posts and social content are generated using an AI language
@@ -116,7 +118,7 @@ export default function PrivacyPage() {
 
       <h2>3. Third-Party Services</h2>
       <p>
-        PersonnaPress relies on the following third-party services to operate.
+        PersonPress relies on the following third-party services to operate.
         Each has its own privacy policy:
       </p>
       <ul>
@@ -194,7 +196,7 @@ export default function PrivacyPage() {
 
       <h2>5. Meta Platform Data and Data Deletion</h2>
       <p>
-        PersonnaPress is a registered Meta app that uses the Meta Graph API to
+        PersonPress is a registered Meta app that uses the Meta Graph API to
         publish to Facebook Pages, Instagram Business Accounts, and Threads.
         In accordance with Meta&apos;s Platform Terms:
       </p>
@@ -214,15 +216,15 @@ export default function PrivacyPage() {
           account identifiers.
         </li>
         <li>
-          Meta may notify us when you remove PersonnaPress from your Facebook
+          Meta may notify us when you remove PersonPress from your Facebook
           app settings. To fully remove all associated data, delete your
-          PersonnaPress account from the{" "}
+          PersonPress account from the{" "}
           <Link href={PROFILE_HREF}>Account page</Link>.
         </li>
       </ul>
       <p>
-        To delete all data PersonnaPress holds from your Meta platform
-        connections, delete your PersonnaPress account from the{" "}
+        To delete all data PersonPress holds from your Meta platform
+        connections, delete your PersonPress account from the{" "}
         <Link href={PROFILE_HREF}>Account page</Link>.
       </p>
 

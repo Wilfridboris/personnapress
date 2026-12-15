@@ -29,7 +29,7 @@ export function PersonaPage({ data }: { data: PersonaPageData }) {
               href="/dashboard"
               className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all focus-visible:outline-2 focus-visible:outline-ink focus-visible:outline-offset-2"
             >
-              Try PersonnaPress free
+              Try PersonPress free
               <ArrowRight className="size-4" aria-hidden={true} />
             </Link>
             <a
@@ -74,10 +74,10 @@ export function PersonaPage({ data }: { data: PersonaPageData }) {
       <section
         id="how-it-helps"
         className="max-w-6xl mx-auto px-6 py-20"
-        aria-label="How PersonnaPress helps"
+        aria-label="How PersonPress helps"
       >
         <header className="mb-14">
-          <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">How PersonnaPress Helps</p>
+          <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">How PersonPress Helps</p>
           <h2 className="font-display text-4xl font-bold text-ink text-balance">
             {data.solutionsHeading}
           </h2>
@@ -108,7 +108,7 @@ export function PersonaPage({ data }: { data: PersonaPageData }) {
         <header className="mb-14">
           <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">FAQ</p>
           <h2 className="font-display text-4xl font-bold text-ink text-balance">
-            Questions about PersonnaPress for {data.persona}
+            Questions about PersonPress for {data.persona}
           </h2>
         </header>
         <FaqAccordion items={data.faqItems} />
@@ -135,13 +135,13 @@ export function PersonaPage({ data }: { data: PersonaPageData }) {
       <div className="border-t border-border" />
 
       {/* CTA banner */}
-      <section className="bg-highlighter px-6 py-24 text-center" aria-label="Get started with PersonnaPress">
+      <section className="bg-highlighter px-6 py-24 text-center" aria-label="Get started with PersonPress">
         <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-6">Get Started</p>
         <h2 className="font-display font-bold text-4xl text-ink mb-4 text-balance max-w-xl mx-auto">
           Your idea to published post, in your voice.
         </h2>
         <p className="text-graphite max-w-xl mx-auto mb-8 leading-relaxed text-pretty">
-          PersonnaPress writes the article and social posts in your brand voice, then publishes to your blog and
+          PersonPress writes the article and social posts in your brand voice, then publishes to your blog and
           channels. One loop, one approval.
         </p>
         <Link

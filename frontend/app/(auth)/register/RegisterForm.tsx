@@ -69,7 +69,7 @@ export function RegisterForm() {
       storeSignupEmail(address);
       router.push("/verify-email");
     } catch {
-      setFormError("PersonnaPress could not be reached. Check your connection and try again.");
+      setFormError("PersonPress could not be reached. Check your connection and try again.");
       submittingRef.current = false;
       setLoading(false);
     }

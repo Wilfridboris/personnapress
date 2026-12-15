@@ -171,7 +171,7 @@ export type ClippingErrorCode =
 
 const PLAIN_MESSAGES: Record<ClippingErrorCode, string> = {
   unsupported_file:
-    "This file is not a video PersonnaPress can open. Choose an MP4, MOV, WebM, or MKV recording.",
+    "This file is not a video PersonPress can open. Choose an MP4, MOV, WebM, or MKV recording.",
   no_video_track: "This file has no video in it. Choose a video recording.",
   no_audio_track: "This recording has no sound, so it cannot be transcribed.",
   cannot_decode:

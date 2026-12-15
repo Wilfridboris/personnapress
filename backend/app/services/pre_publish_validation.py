@@ -124,7 +124,7 @@ def _as_post_format(post_format) -> PostFormat | None:
 _NEEDS_DRAFT_FORMATS = frozenset({PostFormat.poll, PostFormat.thread, PostFormat.document})
 
 # (platform, format) pairs whose per-image text is never published (FN-13): X
-# Multi-image keeps it as a note in PersonnaPress only, so its length never
+# Multi-image keeps it as a note in PersonPress only, so its length never
 # blocks publishing (the editor still caps what it stores).
 _UNPUBLISHED_SLIDE_TEXT = frozenset(
     {("x", PostFormat.multi_image.value), ("threads", PostFormat.carousel.value)}  # Threads: Story 29.10
@@ -431,7 +431,7 @@ def linkedin_image_format_violations(image_urls: list[str]) -> list[str]:
     """Plain messages for images LinkedIn Multi-image refuses, by position (Story 28.5).
 
     LinkedIn takes JPG, PNG, and GIF only, while the media pool also accepts
-    WEBP. PersonnaPress does not convert images, so an unsupported image blocks
+    WEBP. PersonPress does not convert images, so an unsupported image blocks
     the LinkedIn publish with a message naming the image and the fix.
     """
     messages: list[str] = []
@@ -451,7 +451,7 @@ def facebook_story_image_format_violations(image_urls: list[str]) -> list[str]:
     """Plain message when a Facebook Story image is a file type Meta refuses (Story 28.7).
 
     Facebook Page photo Stories take JPG, PNG, GIF, BMP, or TIFF photos, while
-    the media pool also accepts WEBP. PersonnaPress does not convert images.
+    the media pool also accepts WEBP. PersonPress does not convert images.
     """
     messages: list[str] = []
     for url in image_urls:
@@ -470,7 +470,7 @@ def threads_carousel_image_violations(image_urls: list[str]) -> list[str]:
     """Plain message per carousel image Threads refuses (JPEG and PNG only, Story 29.10).
 
     ``image_urls`` is in selection order with "" for a non-image item, so the
-    item number matches what the user sees. PersonnaPress does not convert.
+    item number matches what the user sees. PersonPress does not convert.
     """
     messages: list[str] = []
     for index, url in enumerate(image_urls, start=1):

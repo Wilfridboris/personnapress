@@ -7,7 +7,7 @@ import { metadata as mediaMetadata } from "@/app/(app)/campaigns/new/media/layou
 describe("Post my media tab title", () => {
   it("ends with the brand like every other page", () => {
     expect(newMetadata.title).toBe("Write from my notes");
-    expect(mediaMetadata.title).toEqual({ absolute: "Post my media | PersonnaPress" });
+    expect(mediaMetadata.title).toEqual({ absolute: "Post my media | PersonPress" });
     expect(mediaMetadata.robots).toEqual({ index: false });
   });
 });

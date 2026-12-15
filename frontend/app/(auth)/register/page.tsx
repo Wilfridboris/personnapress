@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BrandLogo } from "@/components/brand/BrandMark";
 import { RegisterForm } from "./RegisterForm";
 
 export const metadata: Metadata = {
@@ -8,8 +9,8 @@ export const metadata: Metadata = {
 export default function RegisterPage() {
   return (
     <div className="w-full max-w-sm">
-      <h1 className="font-display text-3xl font-bold text-ink mb-8 text-center">
-        PersonnaPress
+      <h1 className="mb-8 flex justify-center">
+        <BrandLogo markClassName="size-9" wordmarkClassName="text-3xl" />
       </h1>
       <RegisterForm />
     </div>

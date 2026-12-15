@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     SENTRY_DSN: str = ""
     RESEND_API_KEY: str = ""
     RESEND_SEGMENT_ID: str = ""
-    EMAIL_FROM: str = "PersonnaPress <noreply@personnapress.com>"
+    EMAIL_FROM: str = "PersonPress <noreply@personnapress.com>"
 
     APP_URL: str = "http://localhost:3000"
     COOKIE_DOMAIN: str | None = None

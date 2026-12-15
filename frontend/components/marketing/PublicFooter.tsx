@@ -1,5 +1,6 @@
 import Link from "next/link";
-import Image from "next/image";
+import { BrandLogo } from "@/components/brand/BrandMark";
+import { BRAND_NAME } from "@/lib/brand";
 import { CopyrightYear } from "./CopyrightYear";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
 
@@ -11,14 +12,12 @@ export function PublicFooter() {
 
           {/* Logo */}
           <div className="shrink-0">
-            <Link href="/" aria-label="PersonnaPress home">
-              <Image
-                src="/images/PersonnaPress-logo.png"
-                alt="PersonnaPress"
-                width={128}
-                height={128}
-                className="h-7 w-auto"
-              />
+            <Link
+              href="/"
+              aria-label={`${BRAND_NAME} home`}
+              className="inline-flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+            >
+              <BrandLogo markClassName="size-6" wordmarkClassName="text-lg" />
             </Link>
           </div>
 
@@ -85,15 +84,15 @@ export function PublicFooter() {
         {/* Bottom bar */}
         <div className="border-t border-border mt-8 pt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
           <p className="font-mono text-xs text-graphite">
-            &copy; <CopyrightYear /> PersonnaPress. All rights reserved.
+            &copy; <CopyrightYear /> PersonPress. All rights reserved.
           </p>
           <div className="flex flex-row items-center justify-between sm:contents gap-4">
-            <nav aria-label="PersonnaPress social links" className="flex items-center gap-4">
+            <nav aria-label="PersonPress social links" className="flex items-center gap-4">
               <a
                 href="https://www.facebook.com/personnapress/"
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label="PersonnaPress on Facebook"
+                aria-label="PersonPress on Facebook"
                 className="text-graphite hover:opacity-70 transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
               >
                 <PlatformIcon platform="facebook_page" className="size-5" color="brand" aria-hidden="true" />

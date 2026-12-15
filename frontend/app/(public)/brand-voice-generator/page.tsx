@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { ArrowRight, Globe, Cpu, Send } from "lucide-react";
 import { FaqAccordion } from "@/app/_components/FaqAccordion";
@@ -9,32 +10,33 @@ const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
-    title: { absolute: "Brand Voice Generator | PersonnaPress - Extract Your Voice, Keep It Everywhere" },
+    title: { absolute: "Brand Voice Generator: Extract Your Voice, Keep It Everywhere | PersonPress" },
     description:
-      "PersonnaPress extracts your brand voice from existing content and applies it to every blog post and social update, automatically. No manual style guide required.",
+      "PersonPress extracts your brand voice from existing content and applies it to every blog post and social update, automatically. No manual style guide required.",
     alternates: {
       canonical: `${APP_URL}/brand-voice-generator`,
     },
     openGraph: {
-      title: "Brand Voice Generator | PersonnaPress - Extract Your Voice, Keep It Everywhere",
+      title: "Brand Voice Generator: Extract Your Voice, Keep It Everywhere | PersonPress",
       description:
-        "PersonnaPress extracts your brand voice from existing content and applies it to every blog post and social update, automatically. No manual style guide required.",
+        "PersonPress extracts your brand voice from existing content and applies it to every blog post and social update, automatically. No manual style guide required.",
       type: "website",
       url: `${APP_URL}/brand-voice-generator`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
-          alt: "PersonnaPress brand voice generator: extract your voice, keep it everywhere",
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
+          alt: "PersonPress brand voice generator: extract your voice, keep it everywhere",
         },
       ],
     },
     twitter: {
       card: "summary_large_image",
-      title: "Brand Voice Generator | PersonnaPress - Extract Your Voice, Keep It Everywhere",
+      title: "Brand Voice Generator: Extract Your Voice, Keep It Everywhere | PersonPress",
       description:
-        "PersonnaPress extracts your brand voice from existing content and applies it to every blog post and social update, automatically. No manual style guide required.",
+        "PersonPress extracts your brand voice from existing content and applies it to every blog post and social update, automatically. No manual style guide required.",
+      images: [`${APP_URL}${BRAND_OG_IMAGE}`],
     },
   };
 }
@@ -42,7 +44,8 @@ export async function generateMetadata(): Promise<Metadata> {
 const jsonLdSoftwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   applicationCategory: "BusinessApplication",
   operatingSystem: "Web",
   url: APP_URL,
@@ -68,27 +71,27 @@ const BRAND_VOICE_FAQ = [
   {
     question: "What is a brand voice generator?",
     answer:
-      "A brand voice generator is a tool that analyzes existing content to identify consistent patterns in tone, sentence structure, word choice, and vocabulary, then applies those patterns to new content. PersonnaPress goes beyond typical brand voice generators by extracting 20 distinct voice dimensions, including tonal descriptors, sentence cadence, signature phrases, and banned jargon, into a structured Brand Voice Profile that is automatically applied to every blog post, X post, and LinkedIn post the platform generates.",
+      "A brand voice generator is a tool that analyzes existing content to identify consistent patterns in tone, sentence structure, word choice, and vocabulary, then applies those patterns to new content. PersonPress goes beyond typical brand voice generators by extracting 20 distinct voice dimensions, including tonal descriptors, sentence cadence, signature phrases, and banned jargon, into a structured Brand Voice Profile that is automatically applied to every blog post, X post, and LinkedIn post the platform generates.",
   },
   {
     question: "What is the difference between brand voice and tone of voice?",
     answer:
-      "Brand voice is the consistent personality and character that defines how a brand communicates across all content. It does not change. Tone of voice is how that brand personality adapts in specific contexts: more formal in a whitepaper, friendlier in social media captions, empathetic in a support email. PersonnaPress captures both: the Brand Voice Profile stores your permanent character (tonal descriptors, sentence cadence, banned phrases), while the platform adjusts delivery by content type. A blog post receives different calibration than an X post, while remaining within your voice.",
+      "Brand voice is the consistent personality and character that defines how a brand communicates across all content. It does not change. Tone of voice is how that brand personality adapts in specific contexts: more formal in a whitepaper, friendlier in social media captions, empathetic in a support email. PersonPress captures both: the Brand Voice Profile stores your permanent character (tonal descriptors, sentence cadence, banned phrases), while the platform adjusts delivery by content type. A blog post receives different calibration than an X post, while remaining within your voice.",
   },
   {
-    question: "How does PersonnaPress extract my brand voice automatically?",
+    question: "How does PersonPress extract my brand voice automatically?",
     answer:
-      "PersonnaPress runs in three steps. First, you provide source content: paste your website URL (PersonnaPress scrapes your blog posts and public pages automatically) or upload writing samples directly (PDF, Word, or plain text). Second, a voice extraction model analyzes the collected text to identify tonal descriptors, sentence cadence, signature phrases, and banned jargon across 20 dimensions. Third, the results populate a Brand Voice Profile you review and edit field by field before confirming. The entire process takes under 10 minutes.",
+      "PersonPress runs in three steps. First, you provide source content: paste your website URL (PersonPress scrapes your blog posts and public pages automatically) or upload writing samples directly (PDF, Word, or plain text). Second, a voice extraction model analyzes the collected text to identify tonal descriptors, sentence cadence, signature phrases, and banned jargon across 20 dimensions. Third, the results populate a Brand Voice Profile you review and edit field by field before confirming. The entire process takes under 10 minutes.",
   },
   {
     question: "Can AI actually write in my brand voice without sounding generic?",
     answer:
-      "Yes, when the AI is trained on your specific content first. Generic AI tools produce generic-sounding output because they have no prior knowledge of your voice. PersonnaPress requires brand voice extraction before generating anything, and all generation is calibrated to your Brand Voice Profile throughout. A voice fidelity score is calculated after each campaign to flag any tonal deviations. Readers familiar with your writing consistently recognize PersonnaPress-generated posts as authentic to their voice.",
+      "Yes, when the AI is trained on your specific content first. Generic AI tools produce generic-sounding output because they have no prior knowledge of your voice. PersonPress requires brand voice extraction before generating anything, and all generation is calibrated to your Brand Voice Profile throughout. A voice fidelity score is calculated after each campaign to flag any tonal deviations. Readers familiar with your writing consistently recognize PersonPress-generated posts as authentic to their voice.",
   },
   {
-    question: "How long does brand voice setup take in PersonnaPress?",
+    question: "How long does brand voice setup take in PersonPress?",
     answer:
-      "Under 10 minutes. Paste your website URL and PersonnaPress scrapes your content automatically in about 60 to 90 seconds. Alternatively, upload writing samples directly. Voice extraction runs in another 60 to 90 seconds and produces a full Brand Voice Profile. You review and edit every field before confirming. Most users make no changes. Once confirmed, the profile applies immediately to every campaign you generate.",
+      "Under 10 minutes. Paste your website URL and PersonPress scrapes your content automatically in about 60 to 90 seconds. Alternatively, upload writing samples directly. Voice extraction runs in another 60 to 90 seconds and produces a full Brand Voice Profile. You review and edit every field before confirming. Most users make no changes. Once confirmed, the profile applies immediately to every campaign you generate.",
   },
 ];
 
@@ -111,7 +114,7 @@ const HOW_IT_WORKS_STEPS = [
     icon: Globe,
     title: "Point it at your content",
     description:
-      "Paste your website URL or upload writing samples. PersonnaPress scrapes your blog posts and public pages automatically. No copy-paste required.",
+      "Paste your website URL or upload writing samples. PersonPress scrapes your blog posts and public pages automatically. No copy-paste required.",
   },
   {
     step: "02",
@@ -169,7 +172,7 @@ export default function BrandVoiceGeneratorPage() {
               </span>
             </h1>
             <p className="text-xl text-graphite leading-relaxed text-pretty mb-10 max-w-xl">
-              PersonnaPress reads your website and writing samples, then distills your tone,
+              PersonPress reads your website and writing samples, then distills your tone,
               cadence, and banned phrases into a living Brand Voice Profile applied to every
               blog post and social update it generates.
             </p>
@@ -237,12 +240,12 @@ export default function BrandVoiceGeneratorPage() {
               The Difference
             </p>
             <h2 className="font-display text-4xl font-bold text-ink text-balance">
-              Brand voice guide vs. PersonnaPress
+              Brand voice guide vs. PersonPress
             </h2>
           </header>
           <div className="border border-border overflow-x-auto">
             <table className="w-full border-collapse text-sm">
-              <caption className="sr-only">Brand voice guide vs. PersonnaPress comparison</caption>
+              <caption className="sr-only">Brand voice guide vs. PersonPress comparison</caption>
               <thead>
                 <tr className="border-b border-border">
                   <th
@@ -261,7 +264,7 @@ export default function BrandVoiceGeneratorPage() {
                     scope="col"
                     className="p-4 text-left font-display font-bold text-ink w-1/3 border-l border-border bg-highlighter"
                   >
-                    PersonnaPress
+                    PersonPress
                   </th>
                 </tr>
               </thead>
@@ -307,7 +310,7 @@ export default function BrandVoiceGeneratorPage() {
               Set up your brand voice in 10 minutes.
             </h2>
             <p className="text-graphite mb-2 max-w-lg text-pretty">
-              Paste your website URL. PersonnaPress does the rest. Every post you generate
+              Paste your website URL. PersonPress does the rest. Every post you generate
               after that sounds like you.
             </p>
             <p className="font-mono text-xs text-graphite mb-8">

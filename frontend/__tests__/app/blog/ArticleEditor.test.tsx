@@ -104,7 +104,7 @@ describe("ArticleEditor featured image button", () => {
 describe("ArticleEditor page header and tab title", () => {
   beforeEach(() => {
     vi.mocked(articlesApi.get).mockReset();
-    document.title = "Article | PersonnaPress";
+    document.title = "Article | PersonPress";
   });
 
   it("shows the saved title in the only H1, unchanged while the title is typed", async () => {
@@ -119,23 +119,23 @@ describe("ArticleEditor page header and tab title", () => {
     });
     expect(h1).toHaveTextContent("Pricing notes");
     expect(h1).not.toHaveTextContent("edited");
-    expect(document.title).toBe("Pricing notes | PersonnaPress");
+    expect(document.title).toBe("Pricing notes | PersonPress");
   });
 
   it("falls back to Untitled article for an empty title", async () => {
     vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ title: "  " }) as never);
     renderEditor();
     expect(await screen.findByRole("heading", { level: 1, name: "Untitled article" })).toBeInTheDocument();
-    expect(document.title).toBe("Untitled article | PersonnaPress");
+    expect(document.title).toBe("Untitled article | PersonPress");
   });
 
   it("names the tab after the saved title and restores the route title on unmount", async () => {
     vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ title: "Pricing notes" }) as never);
     const { unmount } = renderEditor();
     await screen.findByRole("heading", { level: 1, name: "Pricing notes" });
-    expect(document.title).toBe("Pricing notes | PersonnaPress");
+    expect(document.title).toBe("Pricing notes | PersonPress");
     unmount();
-    expect(document.title).toBe("Article | PersonnaPress");
+    expect(document.title).toBe("Article | PersonPress");
   });
 
   it("says the article was not found, with a way back to the Blog", async () => {

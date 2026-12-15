@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -63,40 +64,42 @@ function formatDate(iso: string): string {
   }
 }
 
+const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
+
 export const metadata: Metadata = {
   title: "AI Content Marketing & Brand Voice Strategy",
   description:
-    "Insights on AI writing, brand voice, and content strategy from Boris Kwayep and the PersonnaPress team.",
+    "Insights on AI writing, brand voice, and content strategy from Boris Kwayep and the PersonPress team.",
   alternates: { canonical: "/blog" },
   openGraph: {
-    title: "AI Content Marketing & Brand Voice Strategy | PersonnaPress",
+    title: "AI Content Marketing & Brand Voice Strategy | PersonPress",
     description:
-      "Insights on AI writing, brand voice, and content strategy from Boris Kwayep and the PersonnaPress team.",
+      "Insights on AI writing, brand voice, and content strategy from Boris Kwayep and the PersonPress team.",
     url: "/blog",
     type: "website",
     images: [
       {
-        url: "/images/PersonnaPress-opengraph.png",
-        width: 1200,
-        height: 630,
-        alt: "PersonnaPress Blog",
+        url: BRAND_OG_IMAGE,
+        width: BRAND_OG_IMAGE_WIDTH,
+        height: BRAND_OG_IMAGE_HEIGHT,
+        alt: "PersonPress Blog",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "AI Content Marketing & Brand Voice Strategy | PersonnaPress",
+    title: "AI Content Marketing & Brand Voice Strategy | PersonPress",
     description:
-      "Insights on AI writing, brand voice, and content strategy from Boris Kwayep and the PersonnaPress team.",
+      "Insights on AI writing, brand voice, and content strategy from Boris Kwayep and the PersonPress team.",
+    images: [`${APP_URL}${BRAND_OG_IMAGE}`],
   },
 };
 
-const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 const schemaBlog = {
   "@context": "https://schema.org",
   "@type": "Blog",
-  name: "PersonnaPress Blog",
+  name: "PersonPress Blog",
   description: "Insights on AI writing, brand voice, and content strategy.",
   url: `${APP_URL}/blog`,
   author: {
@@ -106,7 +109,8 @@ const schemaBlog = {
   },
   publisher: {
     "@type": "Organization",
-    name: "PersonnaPress",
+    name: BRAND_NAME,
+    alternateName: LEGACY_BRAND_NAME,
     url: APP_URL,
   },
 };
@@ -135,14 +139,14 @@ export default async function BlogListPage({
       {/* Hero */}
       <section className="max-w-6xl mx-auto px-6 pt-10 md:pt-20 pb-10 md:pb-12">
         <p className="font-mono text-xs text-graphite uppercase tracking-widest mb-4">
-          The PersonnaPress Blog
+          The PersonPress Blog
         </p>
         <h1 className="font-display text-5xl md:text-6xl font-bold text-ink text-balance leading-tight">
           AI Content Marketing, Brand Voice &amp; Publishing Strategy.
         </h1>
         <p className="mt-6 text-graphite max-w-2xl text-pretty leading-relaxed">
           Practical writing on AI-generated content, brand voice strategy, and publishing
-          from the team building PersonnaPress.
+          from the team building PersonPress.
         </p>
         <div className="border-t border-border mt-12" />
       </section>

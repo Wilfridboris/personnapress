@@ -703,8 +703,8 @@ describe("PlatformConnectionCard — health (s33)", () => {
   });
 
   it.each([
-    ["refresh_failed", "PersonnaPress could not renew the sign-in."],
-    ["signed_out", "X signed PersonnaPress out."],
+    ["refresh_failed", "PersonPress could not renew the sign-in."],
+    ["signed_out", "X signed PersonPress out."],
     [null, "Sign in to X again to keep posting."],
   ] as const)("explains the reason %s in plain words", (reason, line) => {
     renderCard({
@@ -739,7 +739,7 @@ describe("PlatformConnectionCard — health (s33)", () => {
       "href",
       "/api/auth/meta?client_id=client-123",
     );
-    expect(screen.getByText("Instagram signed PersonnaPress out.")).toBeInTheDocument();
+    expect(screen.getByText("Instagram signed PersonPress out.")).toBeInTheDocument();
   });
 
   it("reconnects WordPress.com through its sign-in", () => {
@@ -776,7 +776,7 @@ describe("PlatformConnectionCard — Disconnect dialog (s32)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Disconnect LinkedIn" }));
     const dialog = screen.getByRole("dialog", { name: "Disconnect LinkedIn?" });
     expect(within(dialog).getByText("Scheduled posts to LinkedIn will not go out.")).toBeInTheDocument();
-    expect(within(dialog).getByText("The access token is deleted from PersonnaPress.")).toBeInTheDocument();
+    expect(within(dialog).getByText("The access token is deleted from PersonPress.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
@@ -784,7 +784,7 @@ describe("PlatformConnectionCard — Disconnect dialog (s32)", () => {
     renderCard(connected);
     fireEvent.click(screen.getByRole("button", { name: "Disconnect WordPress" }));
     expect(
-      within(screen.getByRole("dialog")).getByText("The application password is deleted from PersonnaPress."),
+      within(screen.getByRole("dialog")).getByText("The application password is deleted from PersonPress."),
     ).toBeInTheDocument();
   });
 
@@ -907,7 +907,7 @@ describe("PlatformConnectionCard — review round (s32, s33)", () => {
 
   it("names GitHub Pages in its reconnect reason", () => {
     renderCard({ platform: "github_pages", connected: true, account_identifier: "acme/blog", health: "reconnect_needed", reconnect_reason: "signed_out" });
-    expect(screen.getByText("GitHub Pages signed PersonnaPress out.")).toBeInTheDocument();
+    expect(screen.getByText("GitHub Pages signed PersonPress out.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reconnect GitHub Pages" })).toBeInTheDocument();
   });
 

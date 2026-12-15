@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH } from "@/lib/brand";
 import { PERSONAS, buildPersonaJsonLd } from "@/components/marketing/personas.data";
 import { PersonaPage } from "@/components/marketing/PersonaPage";
 
@@ -20,9 +21,9 @@ export function generateMetadata(): Metadata {
       url: `${APP_URL}${data.metadata.canonicalPath}`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
           alt: "White-label AI blog writing for agencies",
         },
       ],
@@ -31,7 +32,7 @@ export function generateMetadata(): Metadata {
       card: "summary_large_image",
       title: data.metadata.title,
       description: data.metadata.description,
-      images: [`${APP_URL}/images/PersonnaPress-opengraph.png`],
+      images: [`${APP_URL}${BRAND_OG_IMAGE}`],
     },
   };
 }

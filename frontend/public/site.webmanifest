@@ -1,6 +1,6 @@
 {
-  "name": "PersonnaPress",
-  "short_name": "PersonnaPress",
+  "name": "PersonPress",
+  "short_name": "PersonPress",
   "icons": [
     {
       "src": "/web-app-manifest-192x192.png",
@@ -27,7 +27,7 @@
       "purpose": "maskable"
     }
   ],
-  "theme_color": "#ffffff",
-  "background_color": "#ffffff",
+  "theme_color": "#F9F9F6",
+  "background_color": "#F9F9F6",
   "display": "standalone"
 }

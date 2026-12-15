@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { ArrowRight, Check, X, GitBranch, Scan, FileCode, GitPullRequest } from "lucide-react";
 import { TerminalDemo } from "@/components/marketing/TerminalDemo";
@@ -11,13 +12,13 @@ const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
-    title: { absolute: "Auto-Publish AI Blogs Directly to GitHub Pages | PersonnaPress" },
+    title: { absolute: "Auto-Publish AI Blogs Directly to GitHub Pages | PersonPress" },
     description:
-      "Publish AI-written blog posts to Jekyll, Astro, Hugo, or Eleventy repos. PersonnaPress detects your framework and commits posts correctly, no config needed.",
+      "Publish AI-written blog posts to Jekyll, Astro, Hugo, or Eleventy repos. PersonPress detects your framework and commits posts correctly, no config needed.",
     openGraph: {
-      title: "Auto-Publish AI Blogs Directly to GitHub Pages | PersonnaPress",
+      title: "Auto-Publish AI Blogs Directly to GitHub Pages | PersonPress",
       description:
-        "Publish AI-written blog posts to Jekyll, Astro, Hugo, or Eleventy repos. PersonnaPress detects your framework and commits posts correctly, no config needed.",
+        "Publish AI-written blog posts to Jekyll, Astro, Hugo, or Eleventy repos. PersonPress detects your framework and commits posts correctly, no config needed.",
       type: "website",
     },
     alternates: {
@@ -25,9 +26,11 @@ export async function generateMetadata(): Promise<Metadata> {
     },
     twitter: {
       card: "summary_large_image",
-      title: "Auto-Publish AI Blogs Directly to GitHub Pages | PersonnaPress",
+      title: "Auto-Publish AI Blogs Directly to GitHub Pages | PersonPress",
       description:
-        "PersonnaPress detects your GitHub Pages framework and commits AI-written posts in the right format. Jekyll, Astro, Hugo, Next.js, Eleventy, no config required.",
+        "PersonPress detects your GitHub Pages framework and commits AI-written posts in the right format. Jekyll, Astro, Hugo, Next.js, Eleventy, no config required.",
+      // The page has its own OG card (opengraph-image.tsx); X shows the same one.
+      images: [`${APP_URL}/github-publisher/opengraph-image`],
     },
   };
 }
@@ -35,7 +38,8 @@ export async function generateMetadata(): Promise<Metadata> {
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   description:
     "AI-powered blog writing and GitHub Pages publishing tool. Detects your static site framework and commits posts in the correct format via Pull Request or direct commit.",
   applicationCategory: "DeveloperApplication",
@@ -131,28 +135,28 @@ const HOW_IT_WORKS = [
     icon: GitBranch,
     title: "Connect your repo",
     description:
-      "Install the PersonnaPress GitHub App on your account. Select which repository contains your site. No tokens, no SSH keys, no config files.",
+      "Install the PersonPress GitHub App on your account. Select which repository contains your site. No tokens, no SSH keys, no config files.",
   },
   {
     step: "02",
     icon: Scan,
     title: "Auto-detection",
     description:
-      "PersonnaPress scans your repo for framework signals — _config.yml, astro.config.*, hugo.toml — and resolves the correct publish path automatically.",
+      "PersonPress scans your repo for framework signals (_config.yml, astro.config.*, hugo.toml) and resolves the correct publish path automatically.",
   },
   {
     step: "03",
     icon: FileCode,
     title: "Write in your voice",
     description:
-      "Drop your notes. PersonnaPress generates a full SEO blog post in your brand voice, formatted for your framework with correct front matter.",
+      "Drop your notes. PersonPress generates a full SEO blog post in your brand voice, formatted for your framework with correct front matter.",
   },
   {
     step: "04",
     icon: GitPullRequest,
     title: "PR-first publish",
     description:
-      "After you approve the draft, PersonnaPress opens a Pull Request to your repo. Merge it to publish. Direct commit is available for trusted workflows.",
+      "After you approve the draft, PersonPress opens a Pull Request to your repo. Merge it to publish. Direct commit is available for trusted workflows.",
   },
 ];
 
@@ -215,7 +219,7 @@ export default function GitHubPublisherPage() {
               </span>
             </h1>
             <p className="text-xl text-graphite leading-relaxed text-pretty mb-10 max-w-xl">
-              PersonnaPress detects your Jekyll, Astro, Hugo, or Next.js setup
+              PersonPress detects your Jekyll, Astro, Hugo, or Next.js setup
               and commits the post where it belongs: no config, no
               copy-paste, no SSH keys.
             </p>
@@ -293,7 +297,7 @@ export default function GitHubPublisherPage() {
               Works with your setup
             </h2>
             <p className="text-graphite max-w-xl mt-4 leading-relaxed text-pretty">
-              PersonnaPress automatically detects your framework from repo
+              PersonPress automatically detects your framework from repo
               signals and writes your post to the correct folder in the correct
               format. No configuration file required.
             </p>
@@ -324,7 +328,7 @@ export default function GitHubPublisherPage() {
         <section aria-label="Comparison with alternatives" className="max-w-6xl mx-auto px-6 py-20">
           <header className="mb-14">
             <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-4">
-              Why PersonnaPress
+              Why PersonPress
             </p>
             <h2 className="font-display text-4xl font-bold text-ink text-balance">
               Not a CMS. A publishing layer.
@@ -333,7 +337,7 @@ export default function GitHubPublisherPage() {
           <div className="overflow-x-auto">
             <table className="w-full border-collapse border border-border max-w-2xl">
               <caption className="sr-only">
-                PersonnaPress vs Pages CMS vs Decap CMS feature comparison
+                PersonPress vs Pages CMS vs Decap CMS feature comparison
               </caption>
               <thead>
                 <tr className="bg-ink">
@@ -347,7 +351,7 @@ export default function GitHubPublisherPage() {
                     scope="col"
                     className="text-paper font-mono text-[11px] uppercase tracking-[0.06em] px-6 py-4 border border-ink text-center"
                   >
-                    PersonnaPress
+                    PersonPress
                   </th>
                   <th
                     scope="col"
@@ -414,7 +418,7 @@ export default function GitHubPublisherPage() {
             Your next post is one Brain Dump away.
           </h2>
           <p className="text-graphite max-w-xl mx-auto mb-10 leading-relaxed text-pretty">
-            Paste your raw notes. PersonnaPress writes the post in your voice
+            Paste your raw notes. PersonPress writes the post in your voice
             and commits it to your GitHub repo in the right format for your
             framework.
           </p>

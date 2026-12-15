@@ -38,7 +38,7 @@ def build_email_html(
     heading: str | None = None,
 ) -> str:
     """
-    Wraps body_html in the PersonnaPress branded email template.
+    Wraps body_html in the PersonPress branded email template.
     body_html: pre-formatted HTML paragraphs (<p> tags).
     heading: optional bold section heading rendered above body_html.
     cta_text + cta_url: optional CTA button (both must be provided together).
@@ -96,10 +96,10 @@ def build_email_html(
           <!-- Header: Wordmark -->
           <tr>
             <td style="padding: 28px 40px; border-bottom: 1px solid #E5E5E5;">
-              <span style="font-family: Georgia, 'Times New Roman', serif;
-                           font-size: 20px; font-weight: bold; color: #111111;
-                           letter-spacing: -0.01em;">
-                PersonnaPress
+              <span style="font-family: Inter, Arial, Helvetica, sans-serif;
+                           font-size: 20px; font-weight: 600; color: #111111;
+                           letter-spacing: -0.02em;">
+                PersonPress
               </span>
             </td>
           </tr>
@@ -132,8 +132,9 @@ def build_email_html(
                        font-family: Arial, Helvetica, sans-serif;
                        font-size: 12px; color: #555555; line-height: 1.5;">
               <p style="margin: 0 0 8px 0;">
-                <strong style="font-family: Georgia, 'Times New Roman', serif;
-                               color: #111111;">PersonnaPress</strong>
+                <strong style="font-family: Inter, Arial, Helvetica, sans-serif;
+                               font-weight: 600; letter-spacing: -0.02em;
+                               color: #111111;">PersonPress</strong>
               </p>
               <p style="margin: 0 0 8px 0;">
                 Questions? Email
@@ -187,7 +188,7 @@ def send_deletion_warning_email(to_email: str, deletion_date: str) -> None:
     """deletion_date: pre-formatted human-readable string, e.g. "July 11, 2026"."""
     html = build_email_html(
         body_html=(
-            f"<p>Your PersonnaPress trial ended 30 days ago. "
+            f"<p>Your PersonPress trial ended 30 days ago. "
             f"Your account and all associated content will be permanently deleted "
             f"on <strong>{deletion_date}</strong>.</p>"
             f"<p>To keep your account, subscribe before that date.</p>"
@@ -200,7 +201,7 @@ def send_deletion_warning_email(to_email: str, deletion_date: str) -> None:
         "from": settings.EMAIL_FROM,
         "to": [to_email],
         "reply_to": "support@personnapress.com",
-        "subject": "Your PersonnaPress account will be deleted in 7 days",
+        "subject": "Your PersonPress account will be deleted in 7 days",
         "html": html,
     })
 
@@ -209,7 +210,7 @@ def send_account_deleted_email(to_email: str) -> None:
     """Confirm an account deletion. No call-to-action: the account is gone."""
     html = build_email_html(
         body_html=(
-            "<p>Your PersonnaPress account and its data are deleted. "
+            "<p>Your PersonPress account and its data are deleted. "
             "Any paid subscription was cancelled.</p>"
             "<p>If you did not do this, reply to this email.</p>"
         ),
@@ -218,7 +219,7 @@ def send_account_deleted_email(to_email: str) -> None:
         "from": settings.EMAIL_FROM,
         "to": [to_email],
         "reply_to": "support@personnapress.com",
-        "subject": "Your PersonnaPress account is deleted",
+        "subject": "Your PersonPress account is deleted",
         "html": html,
     })
 
@@ -231,9 +232,9 @@ def send_welcome_email(to_email: str, first_name: str | None) -> None:
             f"<p>Your email is confirmed - you're in.</p>"
             f"<p>To get your first blog post, start by creating a client profile. "
             f"Then paste a few bullet points about what's on your mind this week, "
-            f"and PersonnaPress writes a full post in your voice and publishes it wherever you need it.</p>"
+            f"and PersonPress writes a full post in your voice and publishes it wherever you need it.</p>"
             f"<p>If you hit a snag or have a question, just reply to this email. It comes straight to me.</p>"
-            f"<p>Boris<br>Founder, PersonnaPress</p>"
+            f"<p>Boris<br>Founder, PersonPress</p>"
         ),
         cta_text="Create your first client",
         cta_url=f"{settings.APP_URL}/dashboard",
@@ -252,10 +253,10 @@ def send_reengagement_email(to_email: str, first_name: str | None) -> None:
     html = build_email_html(
         body_html=(
             f"<p>{salutation}</p>"
-            f"<p>I noticed you signed up for PersonnaPress but haven't created your first campaign yet. "
+            f"<p>I noticed you signed up for PersonPress but haven't created your first campaign yet. "
             f"I'm Boris, the founder.</p>"
             f"<p>Getting started is simple: paste a few bullet points about what's on your mind this week, "
-            f"and PersonnaPress writes a full blog post in your voice and publishes it wherever you need it.</p>"
+            f"and PersonPress writes a full blog post in your voice and publishes it wherever you need it.</p>"
             f"<p>If you hit a snag or have questions, just reply to this email. "
             f"It goes straight to my inbox.</p>"
         ),
@@ -266,7 +267,7 @@ def send_reengagement_email(to_email: str, first_name: str | None) -> None:
         "from": settings.EMAIL_FROM,
         "to": [to_email],
         "reply_to": "support@personnapress.com",
-        "subject": "Quick check-in from Boris at PersonnaPress",
+        "subject": "Quick check-in from Boris at PersonPress",
         "html": html,
     })
 
@@ -281,7 +282,7 @@ def send_password_reset_email(to_email: str, token: str) -> None:
     html = build_email_html(
         heading="Reset your password",
         body_html=(
-            "<p>We received a request to reset the password for your PersonnaPress account. "
+            "<p>We received a request to reset the password for your PersonPress account. "
             f"The link below works once and expires in {PASSWORD_RESET_EXPIRY_MINUTES} minutes.</p>"
             f"<p>{_RESET_IGNORE_LINE}</p>"
             "<p style=\"font-size: 13px; color: #555555; word-break: break-all;\">"
@@ -294,7 +295,7 @@ def send_password_reset_email(to_email: str, token: str) -> None:
         "from": settings.EMAIL_FROM,
         "to": [to_email],
         "reply_to": "support@personnapress.com",
-        "subject": "Reset your PersonnaPress password",
+        "subject": "Reset your PersonPress password",
         "html": html,
     })
 
@@ -304,7 +305,7 @@ def send_password_reset_google_email(to_email: str) -> None:
     html = build_email_html(
         heading="How to sign in",
         body_html=(
-            "<p>We received a request to reset the password for your PersonnaPress account. "
+            "<p>We received a request to reset the password for your PersonPress account. "
             "Your account signs in with Google, so there is no password to reset. "
             "Use Sign in with Google on the login page.</p>"
             f"<p>{_RESET_IGNORE_LINE}</p>"
@@ -316,6 +317,6 @@ def send_password_reset_google_email(to_email: str) -> None:
         "from": settings.EMAIL_FROM,
         "to": [to_email],
         "reply_to": "support@personnapress.com",
-        "subject": "How to sign in to PersonnaPress",
+        "subject": "How to sign in to PersonPress",
         "html": html,
     })

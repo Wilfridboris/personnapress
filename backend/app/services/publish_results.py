@@ -59,13 +59,13 @@ def publish_result_message(
     name = platform_display_name(platform)
     if result == OUTCOME_UNKNOWN_RESULT:
         return (
-            f"PersonnaPress sent this post to {name} but did not get an answer, so it may already be live. "
+            f"PersonPress sent this post to {name} but did not get an answer, so it may already be live. "
             f"Check your {name} account first. If the post is not there, choose Post again anyway."
         )
     if result == LOW_CONFIDENCE_RESULT:
         # GitHub Pages: the content folder of the repository was not found.
         return (
-            f"{name} was not updated because PersonnaPress could not find the content folder. "
+            f"{name} was not updated because PersonPress could not find the content folder. "
             f"Set the publish path in Connections, then retry {name}."
         )
     if result == INTERRUPTED_RESULT:

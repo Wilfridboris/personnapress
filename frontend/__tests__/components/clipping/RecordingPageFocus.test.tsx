@@ -94,7 +94,7 @@ function wrap(ui: ReactNode) {
 beforeEach(() => {
   resetNavigationFocus();
   libraryAvailable = true;
-  document.title = "Recording | PersonnaPress";
+  document.title = "Recording | PersonPress";
   window.history.pushState({}, "", "/clients/c1/clips/r1");
 });
 afterEach(() => {
@@ -121,15 +121,15 @@ describe("RecordingPage header", () => {
     wrap(<RecordingPage {...props} api={fakeApi(vi.fn(async () => recording({ file_name: fileName })))} />);
     await screen.findByText("studio");
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Recording");
-    expect(document.title).toBe("Recording | PersonnaPress");
+    expect(document.title).toBe("Recording | PersonPress");
   });
 
   it("names the tab after the recording and restores the route title on unmount", async () => {
     const { unmount } = wrap(<RecordingPage {...props} api={fakeApi(vi.fn(async () => recording()))} />);
     await screen.findByText("studio");
-    expect(document.title).toBe("Episode 12 pricing.mp4 | PersonnaPress");
+    expect(document.title).toBe("Episode 12 pricing.mp4 | PersonPress");
     unmount();
-    expect(document.title).toBe("Recording | PersonnaPress");
+    expect(document.title).toBe("Recording | PersonPress");
   });
 
   it("goes back to Clips, or to Clients when the Clips page is not available", async () => {

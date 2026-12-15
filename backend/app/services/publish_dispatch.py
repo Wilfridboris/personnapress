@@ -152,7 +152,7 @@ def publish_outcome_unknown_message(platform: str) -> str:
     """Plain reason recorded on a leg whose final post step has an unknown outcome."""
     label = _PLATFORM_LABELS.get(platform, platform)
     return (
-        f"PersonnaPress sent this post to {label} but did not get an answer, so it may "
+        f"PersonPress sent this post to {label} but did not get an answer, so it may "
         f"already be live. Check your {label} account before posting again. If it is "
         "not there, choose Post again anyway."
     )
@@ -283,7 +283,7 @@ def is_outcome_unknown(exc: BaseException) -> bool:
     or 408 answer, a 2xx answer we could not read (accepted, id lost), or an
     unreadable response body. Definite (normal retry is safe): the request
     never left (connect errors), and every other 4xx with a clear error,
-    including 429 rate limits. Errors PersonnaPress raises itself before
+    including 429 rate limits. Errors PersonPress raises itself before
     calling the platform are definite too.
     """
     if isinstance(exc, PlatformError):
@@ -360,7 +360,7 @@ INSTAGRAM_CONTAINER_POLL_MAX_CHECKS = 5
 class InstagramPublishError(PlatformError):
     """An Instagram media failure whose ``message`` is already plain language.
 
-    Raised for container states PersonnaPress interprets itself (ERROR,
+    Raised for container states PersonPress interprets itself (ERROR,
     EXPIRED, PUBLISHED, timeout), so the publisher shows the message alone
     instead of an internal status code. Shared by the Carousel (28.3) and the
     image Story (28.6); ``InstagramCarouselError`` is the original name.
@@ -1256,7 +1256,7 @@ register_reconcile(Platform.facebook_page.value, PostFormat.story)(_reconcile_fa
 class XMultiImageError(PlatformError):
     """An X Multi-image failure whose ``message`` is already plain language.
 
-    Raised for problems PersonnaPress detects itself (an image that cannot be
+    Raised for problems PersonPress detects itself (an image that cannot be
     loaded from storage), so the publisher shows the message alone instead of
     an internal status code.
     """
@@ -1268,7 +1268,7 @@ class XMultiImageError(PlatformError):
 X_MULTI_IMAGE_LOAD_FAILED = "An image in this X Multi-image post could not be loaded. Try publishing again."
 X_MULTI_IMAGE_UNSUPPORTED = "Each image in an X Multi-image post must be a PNG, JPG, or WEBP file under 5 MB."
 X_MULTI_IMAGE_NOT_STORED = (
-    "An image in this X Multi-image post is not stored in PersonnaPress. "
+    "An image in this X Multi-image post is not stored in PersonPress. "
     "Upload it again in Media Items, then publish."
 )
 # X photo limit for ``tweet_image`` (docs.x.com media upload guide, 2026-11-30).
@@ -1295,7 +1295,7 @@ def _x_image_mime(content_type: str, url: str) -> str:
 
 
 async def _load_x_image(image_url: str) -> tuple[bytes, str]:
-    """Read one image from PersonnaPress storage for an X upload.
+    """Read one image from PersonPress storage for an X upload.
 
     A storage read, not an X call. Any failure becomes ``XMultiImageError``
     with a plain message; the URL and the underlying error go to the logs only
@@ -1571,7 +1571,7 @@ class LinkedInPublishError(PlatformError):
 class LinkedInMultiImageError(LinkedInPublishError):
     """A LinkedIn Multi-image failure whose ``message`` is already plain language.
 
-    Raised for problems PersonnaPress detects itself (an image that cannot be
+    Raised for problems PersonPress detects itself (an image that cannot be
     loaded, a format or size LinkedIn refuses) and for an organization page
     LinkedIn will not let this connection post to, so the publisher shows the
     message alone instead of an internal status code.
@@ -1602,7 +1602,7 @@ _LI_IMAGE_MESSAGES = {
         f"{MEDIA_FETCH_MAX_IMAGE_BYTES // (1024 * 1024)} MB. Replace it to publish on LinkedIn."
     ),
     "not_stored": (
-        "{image} in this LinkedIn Multi-image post is not stored in PersonnaPress. "
+        "{image} in this LinkedIn Multi-image post is not stored in PersonPress. "
         "Upload it again in Media Items, then publish."
     ),
 }
@@ -1719,7 +1719,7 @@ def _image_dimensions(data: bytes, image_format: str) -> tuple[int, int] | None:
 
 
 async def _load_linkedin_image(image_url: str, image_number: Optional[int] = None) -> tuple[bytes, str]:
-    """Read one image from PersonnaPress storage for a LinkedIn upload (Story 28.5).
+    """Read one image from PersonPress storage for a LinkedIn upload (Story 28.5).
 
     A storage read, not a LinkedIn call. The format comes from the bytes, not
     the URL or header: only JPG, PNG, and GIF pass (``LINKEDIN_MULTI_IMAGE_FORMATS``),
@@ -1881,7 +1881,7 @@ def pdf_page_count(data: bytes) -> int:
 async def _load_linkedin_document(
     storage_path: Optional[str], url: Optional[str], expected_sha256: str
 ) -> bytes:
-    """Read the rendered PDF from PersonnaPress storage (Story 28.10). Not a LinkedIn call.
+    """Read the rendered PDF from PersonPress storage (Story 28.10). Not a LinkedIn call.
 
     Reads ``campaign-documents/{storage_path}`` when the path is known, else
     the public ``url``. Refuses, with a plain ``LinkedInDocumentError``, a
@@ -2083,7 +2083,7 @@ LINKEDIN_VIDEO_UPLOAD_INCOMPLETE = (
     "send the video again."
 )
 LINKEDIN_VIDEO_LAYOUT_CHANGED = (
-    "LinkedIn asked for this video in parts PersonnaPress does not expect, so nothing was sent. "
+    "LinkedIn asked for this video in parts PersonPress does not expect, so nothing was sent. "
     "Try publishing again later."
 )
 

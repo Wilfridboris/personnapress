@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
   // Update/configure flow (setup_action=update, no state): GitHub calls the
   // setup URL without a state param. We accept this only when the
   // github_oauth_state cookie is present (set moments ago by /api/auth/github),
-  // which proves the request originated from a PersonnaPress-initiated flow.
+  // which proves the request originated from a PersonPress-initiated flow.
   if (setupAction !== "update" && cookieData.state !== state) return notFinished();
 
   const { clientId } = cookieData;

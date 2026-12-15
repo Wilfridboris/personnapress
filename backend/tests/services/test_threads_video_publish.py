@@ -491,7 +491,7 @@ async def test_server_error_transport_and_unexpected_are_plain():
     mocks["create_threads_video_container"] = AsyncMock(side_effect=PlatformError("threads", 500, "boom"))
     assert (await _run(leg, pool, mocks))[0] == "Threads could not take this post right now. Try publishing again."
     mocks["create_threads_video_container"] = AsyncMock(side_effect=httpx.ConnectError("x"))
-    assert (await _run(leg, pool, mocks))[0] == "PersonnaPress could not reach Threads. Try publishing again."
+    assert (await _run(leg, pool, mocks))[0] == "PersonPress could not reach Threads. Try publishing again."
     mocks["create_threads_video_container"] = AsyncMock(side_effect=RuntimeError("internal secret-token"))
     assert (await _run(leg, pool, mocks))[0] == "Threads video publishing failed unexpectedly. Try publishing again."
 

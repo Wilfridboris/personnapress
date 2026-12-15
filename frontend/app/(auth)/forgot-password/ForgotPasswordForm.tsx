@@ -188,7 +188,7 @@ export function ForgotPasswordForm() {
     <form onSubmit={handleSubmit} noValidate>
       <h1 className="font-display text-3xl font-bold text-ink mb-4">Reset your password</h1>
       <p className="text-sm text-graphite mb-8">
-        Enter the email you use for PersonnaPress. We will send you a link to choose a new password.
+        Enter the email you use for PersonPress. We will send you a link to choose a new password.
       </p>
 
       <div className="mb-6">

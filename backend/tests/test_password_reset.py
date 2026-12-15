@@ -203,7 +203,7 @@ def test_reset_email_payload(mock_send):
 
     payload = mock_send.call_args[0][0]
     assert payload["to"] == ["user@example.com"]
-    assert payload["subject"] == "Reset your PersonnaPress password"
+    assert payload["subject"] == "Reset your PersonPress password"
     html = payload["html"]
     assert f"{settings.APP_URL}/reset-password?token=tok.en.value" in html
     assert "Choose a new password" in html
@@ -219,7 +219,7 @@ def test_google_only_email_payload(mock_send):
 
     payload = mock_send.call_args[0][0]
     assert payload["to"] == ["g@example.com"]
-    assert payload["subject"] == "How to sign in to PersonnaPress"
+    assert payload["subject"] == "How to sign in to PersonPress"
     html = payload["html"]
     assert "there is no password to reset" in html
     assert "Go to log in" in html

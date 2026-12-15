@@ -33,6 +33,9 @@ interface Retired {
   exact?: boolean;
 }
 
+/** The former product name, built from parts like every phrase here. */
+const OLD_BRAND = ["Person", "na", "Press"].join("");
+
 const RETIRED: Retired[] = [
   // s14: notes, Campaign and Post names.
   { phrase: ["Brain", "dump"].join(" ") },
@@ -61,10 +64,19 @@ const RETIRED: Retired[] = [
   { phrase: ["Upgrade", "now"].join(" ") },
   { phrase: ["Choose", "a", "plan"].join(" "), exact: true },
   { phrase: ["/", "pricing"].join("") },
+  // Brand rollout: the product is PersonPress now.
+  { phrase: OLD_BRAND, exact: true },
 ];
 
 // Uses the parser cannot tell from retired text. Each entry: path, phrase, reason.
-const ALLOWED: { path: string; phrase: string; reason: string }[] = [];
+const ALLOWED: { path: string; phrase: string; reason: string }[] = [
+  { path: "lib/brand.ts", phrase: OLD_BRAND, reason: "LEGACY_BRAND_NAME, the JSON-LD alternateName" },
+  {
+    path: "lib/clipping/captions/fonts.ts",
+    phrase: OLD_BRAND,
+    reason: "CAPTION_FONT_FAMILY, a font alias baked into exported clips",
+  },
+];
 
 const TEXT_KINDS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.StringLiteral,
@@ -173,6 +185,12 @@ describe("Glossary copy guard (Kit section 1)", () => {
     expect(check(`<h1>${["Brand", "Voice"].join(" ")}</h1>`)).toHaveLength(1);
     expect(check(`const s = "${["accep", "ted"].join("")}";`)).toEqual([]);
     expect(check(`<span>${["Accep", "ted"].join("")}</span>`)).toHaveLength(1);
+  });
+
+  it("catches the old brand name in text but not lower-case keys", () => {
+    expect(check(`<p>Welcome to ${OLD_BRAND}</p>`)).toEqual([`x.tsx: ${OLD_BRAND}`]);
+    expect(check(`const k = "${OLD_BRAND.toLowerCase()}:media-staging:";`)).toEqual([]);
+    expect(findings("lib/brand.ts", `"${OLD_BRAND}"`)).toEqual([]);
   });
 
   it("tells code names from text", () => {

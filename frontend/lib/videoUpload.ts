@@ -5,7 +5,7 @@
  * fixed-size chunks with PATCH, and after a network error or a 5xx ask the
  * server for its offset (HEAD) and continue from there. The signed token the
  * API issued for ONE object path goes in `x-signature`; the browser never
- * chooses the path. Video bytes never pass through the PersonnaPress API.
+ * chooses the path. Video bytes never pass through the PersonPress API.
  */
 
 import type { VideoUploadTicket } from "@/lib/types";

@@ -1,4 +1,13 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import {
+  BRAND_NAME,
+  BRAND_OG_IMAGE,
+  BRAND_OG_IMAGE_HEIGHT,
+  BRAND_OG_IMAGE_WIDTH,
+  BRAND_TAGLINE,
+  BRAND_TAGLINE_TITLE,
+  BRAND_THEME_COLOR,
+} from "@/lib/brand";
 import { Playfair_Display, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
@@ -22,14 +31,19 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
+export const viewport: Viewport = {
+  themeColor: BRAND_THEME_COLOR,
+};
+
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com"),
   title: {
-    default: "PersonnaPress - Publish in Your Voice, Not AI's",
-    template: "%s | PersonnaPress",
+    default: `${BRAND_NAME}: ${BRAND_TAGLINE_TITLE}`,
+    template: `%s | ${BRAND_NAME}`,
   },
-  description:
-    "PersonnaPress turns your raw ideas into SEO-ranked blog posts and social campaigns that sound exactly like you. Built for founders, coaches, and agencies.",
+  // Kept under 160 characters so search results show it whole.
+  description: `${BRAND_TAGLINE} ${BRAND_NAME} turns your ideas into SEO-ready blog posts and social campaigns that sound like you.`,
+  applicationName: BRAND_NAME,
   manifest: "/site.webmanifest",
   icons: {
     icon: [
@@ -40,26 +54,26 @@ export const metadata: Metadata = {
     shortcut: "/favicon.ico",
   },
   openGraph: {
-    title: "PersonnaPress - Publish in Your Voice, Not AI's",
+    title: `${BRAND_NAME}: ${BRAND_TAGLINE_TITLE}`,
     description:
       "Turn your brain dumps into published, ranked content. Your voice, your style, every time.",
     type: "website",
     locale: "en_US",
-    siteName: "PersonnaPress",
+    siteName: BRAND_NAME,
     images: [
       {
-        url: "/images/PersonnaPress-opengraph.png",
-        width: 1200,
-        height: 630,
-        alt: "PersonnaPress - AI content engine that publishes in your voice",
+        url: BRAND_OG_IMAGE,
+        width: BRAND_OG_IMAGE_WIDTH,
+        height: BRAND_OG_IMAGE_HEIGHT,
+        alt: `${BRAND_NAME}: ${BRAND_TAGLINE_TITLE}`,
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "PersonnaPress - Publish in Your Voice, Not AI's",
+    title: `${BRAND_NAME}: ${BRAND_TAGLINE_TITLE}`,
     description: "AI content that sounds like you, published and ranked.",
-    images: ["/images/PersonnaPress-opengraph.png"],
+    images: [BRAND_OG_IMAGE],
   },
   robots: {
     index: true,

@@ -137,7 +137,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
       key: "notes",
       icon: PenLine,
       title: "Write from my notes",
-      description: `Paste notes or talk them through. PersonnaPress writes the article and posts in ${
+      description: `Paste notes or talk them through. PersonPress writes the article and posts in ${
         clientName ? `${clientName}'s` : "your Client's"
       } voice.`,
       href: "/campaigns/new",

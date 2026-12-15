@@ -29,7 +29,7 @@ RECONNECT_REASONS: frozenset[str] = frozenset(
     {RECONNECT_EXPIRED, RECONNECT_REFRESH_FAILED, RECONNECT_SIGNED_OUT}
 )
 
-# Plain names for every permission PersonnaPress requires, shown in the UI.
+# Plain names for every permission PersonPress requires, shown in the UI.
 PERMISSION_NAMES: dict[str, dict[str, str]] = {
     "x": {
         "tweet.write": "Post to X",

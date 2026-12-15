@@ -2,7 +2,7 @@
 
 import { useRef, useState, useEffect, Fragment } from "react";
 
-const TERMINAL_TEXT = `$ personnapress detect wilfridboris/my-blog
+const TERMINAL_TEXT = `$ personpress detect wilfridboris/my-blog
 Scanning repository...
   ✓ Found _config.yml
   ✓ Found _posts/ (14 posts)
@@ -94,7 +94,7 @@ export function TerminalDemo() {
           {/* Content area */}
           <pre
             className="font-mono text-[13px] text-white p-6 leading-[1.7] whitespace-pre-wrap break-words"
-            aria-label="Terminal output showing PersonnaPress detecting a Jekyll blog repository"
+            aria-label="Terminal output showing PersonPress detecting a Jekyll blog repository"
           >
             {renderWithCheckmarks(visible)}
             {visibleCount < TERMINAL_TEXT.length && (

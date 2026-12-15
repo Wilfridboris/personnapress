@@ -71,7 +71,7 @@ public_limiter = Limiter(key_func=_token_or_ip)
 # Sub-application
 # ---------------------------------------------------------------------------
 
-public_app = FastAPI(openapi_url=None, title="PersonnaPress Public Delivery API")
+public_app = FastAPI(openapi_url=None, title="PersonPress Public Delivery API")
 
 public_app.state.limiter = public_limiter
 public_app.add_middleware(SlowAPIMiddleware)

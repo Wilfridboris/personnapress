@@ -1,5 +1,6 @@
 """Tests for send_welcome_email and its fire-and-forget hooks in auth_service."""
 import json
+import re
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -43,6 +44,23 @@ def test_welcome_email_subject_and_reply_to(mock_send):
     assert payload["subject"] == "You're in - here's what to do first"
     assert payload["reply_to"] == "support@personnapress.com"
     assert payload["to"] == ["user@example.com"]
+
+
+@patch("app.integrations.email.resend.Emails.send")
+def test_email_shell_uses_personpress_wordmark(mock_send):
+    send_welcome_email("user@example.com", None)
+
+    html = mock_send.call_args[0][0]["html"]
+    # Header wordmark and footer both carry the current brand name.
+    sans = r"font-family: Inter, Arial, Helvetica, sans-serif;[^>]*font-weight: 600;[^>]*>\s*PersonPress\s*</"
+    header = re.search(sans + "span>", html)
+    footer = re.search(sans + "strong>", html)
+    assert header and footer
+    # Neither wordmark falls back to the old serif stack.
+    assert not re.search(r"Georgia[^>]*>\s*PersonPress", html)
+    assert "PersonnaPress" not in html
+    # Addresses and social URLs keep the old domain on purpose.
+    assert "support@personnapress.com" in html
 
 
 @patch("app.integrations.email.resend.Emails.send")

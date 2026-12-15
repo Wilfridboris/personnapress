@@ -41,7 +41,7 @@ def _strip_access_token(url: str) -> str:
 # resolves OQ-4). Verified 2026-11-30 against
 # https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/overview
 # and https://developers.facebook.com/docs/instagram-platform/content-publishing .
-# PersonnaPress connects through Facebook Login (config_id on the facebook.com dialog),
+# PersonPress connects through Facebook Login (config_id on the facebook.com dialog),
 # whose permission family is instagram_*. The January 27, 2025 deprecation renamed only the
 # Instagram Login scopes (business_basic and friends) to instagram_business_*, see
 # https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login .
@@ -703,7 +703,7 @@ async def fetch_facebook_story_url(
 #      with ``Authorization: OAuth {page token}`` and either the file bytes
 #      (``offset``, ``file_size``) or a ``file_url`` header naming a public
 #      http(s) file (no authentication; the host must allow facebookexternalhit;
-#      fbcdn URLs are refused). PersonnaPress sends ``file_url``: the video
+#      fbcdn URLs are refused). PersonPress sends ``file_url``: the video
 #      already sits at a public URL on our Storage host, so the API host never
 #      relays video bytes. Answers ``{"success": true}``.
 #   3. ``GET /{video-id}?fields=status``: ``video_status`` (uploading,

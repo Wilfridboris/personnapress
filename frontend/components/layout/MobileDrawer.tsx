@@ -1,8 +1,11 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import Link from "next/link";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { BrandLogo } from "@/components/brand/BrandMark";
+import { BRAND_NAME } from "@/lib/brand";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { ClientSwitcher } from "./ClientSwitcher";
 import { DrawerCreateButton } from "./CreateButton";
@@ -117,9 +120,15 @@ export function MobileDrawer() {
         )}
       >
         <div className="flex items-center justify-between h-14 px-2 border-b border-border shrink-0">
-          <span className="font-display font-bold text-ink text-lg px-2">
-            PersonnaPress
-          </span>
+          {/* Navigation, like the nav items: close and leave focus with the new page. */}
+          <Link
+            href="/dashboard"
+            aria-label={`${BRAND_NAME} home`}
+            onClick={close}
+            className="flex items-center min-h-[44px] px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+          >
+            <BrandLogo markClassName="size-6" wordmarkClassName="text-lg" />
+          </Link>
           <button
             ref={closeButtonRef}
             type="button"

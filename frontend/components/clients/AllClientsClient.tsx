@@ -120,7 +120,7 @@ export function AllClientsClient({ connectionError = false }: AllClientsClientPr
             isInitialized && activeHref ? { href: activeHref, children: "Open connections" } : undefined
           }
         >
-          PersonnaPress could not tell which client this sign-in was for, so nothing was connected. This can happen
+          PersonPress could not tell which client this sign-in was for, so nothing was connected. This can happen
           when the sign-in takes too long or is finished in another tab. Open the client&apos;s connections and
           connect again.
         </InlineAlert>

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import { COMPARISONS } from "@/components/marketing/comparisons.data";
 import { ComparisonPage } from "@/components/marketing/ComparisonPage";
 
@@ -19,10 +20,10 @@ export function generateMetadata(): Metadata {
       url: `${APP_URL}${data.metadata.canonicalPath}`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
-          alt: "PersonnaPress vs Jasper comparison",
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
+          alt: "PersonPress vs Jasper comparison",
         },
       ],
     },
@@ -30,6 +31,7 @@ export function generateMetadata(): Metadata {
       card: "summary_large_image",
       title: data.metadata.title,
       description: data.metadata.description,
+      images: [`${APP_URL}${BRAND_OG_IMAGE}`],
     },
   };
 }
@@ -37,7 +39,8 @@ export function generateMetadata(): Metadata {
 const jsonLdSoftwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   applicationCategory: "BusinessApplication",
   operatingSystem: "Web",
   url: APP_URL,

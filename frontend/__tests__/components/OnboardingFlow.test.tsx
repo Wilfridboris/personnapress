@@ -769,7 +769,7 @@ describe("OnboardingFlow -- Resume at saved step (AC: 1)", () => {
     });
     render(<OnboardingFlow initialStep={2} />);
     expect(await screen.findByRole("button", { name: /confirm brand voice/i })).toBeInTheDocument();
-    expect(screen.getByText("This is how PersonnaPress will sound as you")).toBeInTheDocument();
+    expect(screen.getByText("This is how PersonPress will sound as you")).toBeInTheDocument();
     expect(screen.getByText(/Plan the week in your words\./)).toBeInTheDocument();
   });
 
@@ -781,7 +781,7 @@ describe("OnboardingFlow -- Resume at saved step (AC: 1)", () => {
     });
     render(<OnboardingFlow initialStep={2} />);
     expect(await screen.findByRole("button", { name: /confirm brand voice/i })).toBeInTheDocument();
-    expect(screen.queryByText("This is how PersonnaPress will sound as you")).not.toBeInTheDocument();
+    expect(screen.queryByText("This is how PersonPress will sound as you")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -813,7 +813,7 @@ describe("OnboardingFlow -- s35 step 2 shell", () => {
     expect(screen.getByText("2 of 4")).toBeInTheDocument();
     expect(screen.getByText("Brand voice").closest("li")).toHaveAttribute("aria-current", "step");
     expect(screen.getByRole("heading", { level: 1, name: "Your brand voice" })).toBeInTheDocument();
-    expect(screen.getByText("Answer a few questions so PersonnaPress can write like you.")).toBeInTheDocument();
+    expect(screen.getByText("Answer a few questions so PersonPress can write like you.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Skip this step" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Finish later" })).toHaveLength(1);

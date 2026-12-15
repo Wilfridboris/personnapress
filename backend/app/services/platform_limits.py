@@ -1,4 +1,4 @@
-"""Canonical platform character limits for PersonnaPress.
+"""Canonical platform character limits for PersonPress.
 
 This is the single source of truth for all platform hard limits and target ranges.
 All code that needs a platform character limit reads from this module only.
@@ -24,7 +24,7 @@ HARD_LIMITS: dict[str, int] = {
 
 # Instagram caption tag limits (Story 29.4). Verified 2026-11-30 against the IG
 # User Media reference: a caption has at most 2,200 characters, 30 hashtags,
-# and 20 @ tags. Checked for Reels, whose caption PersonnaPress publishes.
+# and 20 @ tags. Checked for Reels, whose caption PersonPress publishes.
 INSTAGRAM_CAPTION_MAX_HASHTAGS = 30
 INSTAGRAM_CAPTION_MAX_MENTIONS = 20
 _HASHTAG_RE = re.compile(r"(?<![\w&])#\w+")
@@ -227,7 +227,7 @@ X_MULTI_IMAGE_MAX_IMAGE_NOTE_CHARS = 280
 
 # Threads Carousel per-item text (Story 29.10). Threads has no caption per
 # carousel item and no alt text parameter, so the text on an item is never
-# sent; it stays in PersonnaPress as a note, bounded at the post length.
+# sent; it stays in PersonPress as a note, bounded at the post length.
 THREADS_CAROUSEL_MAX_ITEM_NOTE_CHARS = 500
 
 # Per-image text limit for media formats whose per-image text has its own cap.
@@ -245,7 +245,7 @@ SLIDE_CAPTION_LIMITS: dict[tuple[str, str], int] = {
 SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
     ("threads", "carousel"): (
         "Threads does not show a caption on each item. Only the post text is published "
-        "on Threads; the text you add to an item stays in PersonnaPress as a note. "
+        "on Threads; the text you add to an item stays in PersonPress as a note. "
         "Images must be JPG or PNG files."
     ),
     ("instagram", "carousel"): (
@@ -254,7 +254,7 @@ SLIDE_CAPTION_HINTS: dict[tuple[str, str], str] = {
     ),
     ("x", "multi_image"): (
         "X does not show a caption on each image. Only the post text is published "
-        "on X; the text you add to an image stays in PersonnaPress as a note."
+        "on X; the text you add to an image stays in PersonPress as a note."
     ),
     ("linkedin", "multi_image"): (
         "LinkedIn does not show a caption on each image. The text you add to an "
@@ -426,7 +426,7 @@ LINKEDIN_DOCUMENT_MAX_BYTES = 100_000_000
 LINKEDIN_DOCUMENT_MAX_PAGES = 300
 LINKEDIN_DOCUMENT_FILE_TYPES: frozenset[str] = frozenset({"ppt", "pptx", "doc", "docx", "pdf"})
 
-# PersonnaPress's own document bounds, far inside LinkedIn's: a carousel
+# PersonPress's own document bounds, far inside LinkedIn's: a carousel
 # reads best at a handful of slides, and the renderer runs on a small API
 # host. ``DOCUMENT_SLIDE_RANGE`` bounds the drafted slides; the rendered PDF
 # adds one cover page and may split an overlong slide onto a continuation

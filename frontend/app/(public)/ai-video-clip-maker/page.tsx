@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -19,7 +20,7 @@ const APP_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com
 const PATH = "/ai-video-clip-maker";
 
 // Feature + Action + Platform (project naming rule for feature pages).
-const TITLE = "AI Video Clip Maker: Turn Recordings Into Clips for Instagram, LinkedIn and X | PersonnaPress";
+const TITLE = "AI Video Clip Maker: Turn Recordings Into Clips for Instagram, LinkedIn and X | PersonPress";
 const DESCRIPTION =
   "Turn a long podcast, webinar or call into captioned vertical clips on your own computer, then publish them as Reels, Stories and video posts with text in your voice.";
 
@@ -35,10 +36,10 @@ export async function generateMetadata(): Promise<Metadata> {
       url: `${APP_URL}${PATH}`,
       images: [
         {
-          url: "/images/PersonnaPress-opengraph.png",
-          width: 1200,
-          height: 630,
-          alt: "PersonnaPress AI video clip maker: long recordings turned into vertical clips for Instagram Reels, LinkedIn and X",
+          url: BRAND_OG_IMAGE,
+          width: BRAND_OG_IMAGE_WIDTH,
+          height: BRAND_OG_IMAGE_HEIGHT,
+          alt: "PersonPress AI video clip maker: long recordings turned into vertical clips for Instagram Reels, LinkedIn and X",
         },
       ],
     },
@@ -46,7 +47,7 @@ export async function generateMetadata(): Promise<Metadata> {
       card: "summary_large_image",
       title: TITLE,
       description: DESCRIPTION,
-      images: ["/images/PersonnaPress-opengraph.png"],
+      images: [`${APP_URL}${BRAND_OG_IMAGE}`],
     },
   };
 }
@@ -54,7 +55,8 @@ export async function generateMetadata(): Promise<Metadata> {
 const jsonLdSoftwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   applicationCategory: "MultimediaApplication",
   operatingSystem: "Web (desktop Chrome or Edge for the clip editor)",
   url: `${APP_URL}${PATH}`,
@@ -84,7 +86,7 @@ const FAQ = [
   {
     question: "Does my full recording get uploaded?",
     answer:
-      "No. The long recording stays on your computer. PersonnaPress takes the sound track out in your browser and uploads only that, so the recording can be transcribed. When you export a clip, the finished short clip is uploaded so it can be attached to a Campaign and published.",
+      "No. The long recording stays on your computer. PersonPress takes the sound track out in your browser and uploads only that, so the recording can be transcribed. When you export a clip, the finished short clip is uploaded so it can be attached to a Campaign and published.",
   },
   {
     question: "Which browsers and devices does the clip editor work on?",
@@ -99,12 +101,12 @@ const FAQ = [
   {
     question: "How does it find the best moments?",
     answer:
-      "After transcription, PersonnaPress reads the transcript and suggests clips between 15 and 90 seconds, each with a title, a hook and a short reason it works. Clips start and end on whole words. You accept, discard or trim each one, or select words in the transcript to make your own.",
+      "After transcription, PersonPress reads the transcript and suggests clips between 15 and 90 seconds, each with a title, a hook and a short reason it works. Clips start and end on whole words. You accept, discard or trim each one, or select words in the transcript to make your own.",
   },
   {
     question: "Who writes the post text for each clip?",
     answer:
-      "When you make a Campaign from a clip, PersonnaPress drafts the post text from the words spoken in the clip, using the same Brand Voice Profile as your other Campaigns. You can edit every post before you approve it.",
+      "When you make a Campaign from a clip, PersonPress drafts the post text from the words spoken in the clip, using the same Brand Voice Profile as your other Campaigns. You can edit every post before you approve it.",
   },
   {
     question: "How much transcription is included?",
@@ -136,7 +138,7 @@ const STEPS = [
     icon: Sparkles,
     title: "Get clip suggestions from the transcript",
     description:
-      "Every word gets a timestamp. PersonnaPress then suggests the moments worth sharing, each with a title, a hook and the reason it stands out.",
+      "Every word gets a timestamp. PersonPress then suggests the moments worth sharing, each with a title, a hook and the reason it stands out.",
   },
   {
     step: "03",
@@ -210,7 +212,7 @@ export default function AiVideoClipMakerPage() {
               </span>
             </h1>
             <p className="text-xl text-graphite leading-relaxed text-pretty mb-10 max-w-xl">
-              You recorded an hour of good material. PersonnaPress finds the best minute, cuts it to vertical with
+              You recorded an hour of good material. PersonPress finds the best minute, cuts it to vertical with
               captions on your own computer, and posts it with text that sounds like you.
             </p>
             <div className="flex items-center gap-4 flex-wrap">
@@ -291,7 +293,7 @@ export default function AiVideoClipMakerPage() {
                 Publish to the video formats your accounts already use
               </h2>
               <p className="text-graphite text-pretty">
-                A clip becomes an ordinary Campaign. You tick the platforms it goes to, PersonnaPress checks the video
+                A clip becomes an ordinary Campaign. You tick the platforms it goes to, PersonPress checks the video
                 against each format&apos;s rules, and nothing is published until you approve it.
               </p>
             </header>
@@ -326,7 +328,7 @@ export default function AiVideoClipMakerPage() {
               Your next week of posts is already in last week&apos;s recording.
             </h2>
             <p className="text-graphite mb-8 max-w-lg text-pretty">
-              Open it in PersonnaPress, pick the clips you like, and send them to a Campaign written in your voice.
+              Open it in PersonPress, pick the clips you like, and send them to a Campaign written in your voice.
             </p>
             <div className="flex flex-wrap items-center gap-4">
               <Link

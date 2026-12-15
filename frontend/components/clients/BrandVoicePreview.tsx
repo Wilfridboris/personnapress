@@ -6,7 +6,7 @@ import { clientsApi } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
 import type { ExpandedBrandVoiceProfile } from "@/lib/types";
 
-export const VOICE_EXAMPLE_ERROR = "PersonnaPress could not write another example. Try again in a moment.";
+export const VOICE_EXAMPLE_ERROR = "PersonPress could not write another example. Try again in a moment.";
 
 /**
  * The stored sentence that shows how a Client sounds: the first voice anchor

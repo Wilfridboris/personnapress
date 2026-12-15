@@ -3,12 +3,22 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { ArrowLeft } from "lucide-react";
+import {
+  BRAND_LOGO_IMAGE,
+  BRAND_LOGO_IMAGE_SIZE,
+  BRAND_NAME,
+  BRAND_OG_IMAGE,
+  BRAND_OG_IMAGE_HEIGHT,
+  BRAND_OG_IMAGE_WIDTH,
+  LEGACY_BRAND_NAME,
+} from "@/lib/brand";
 import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
 
 export const revalidate = 3600;
 export const dynamicParams = true;
 
 const API_BASE = "https://api.personpress.com";
+const SITE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
 interface ArticleSeo {
   reading_time_minutes: number;
@@ -104,20 +114,18 @@ export async function generateMetadata({
       description: ogDescription,
       url: `/blog/${article.slug}`,
       type: "article",
-      ...(ogImageUrl
-        ? {
-            images: [
-              {
-                url: ogImageUrl,
-                width: 1200,
-                height: 630,
-                alt: ogTitle,
-              },
-            ],
-          }
-        : {}),
+      images: [
+        ogImageUrl
+          ? { url: ogImageUrl, width: 1200, height: 630, alt: ogTitle }
+          : { url: BRAND_OG_IMAGE, width: BRAND_OG_IMAGE_WIDTH, height: BRAND_OG_IMAGE_HEIGHT, alt: BRAND_NAME },
+      ],
     },
-    twitter: { card: "summary_large_image", title: ogTitle, description: ogDescription },
+    twitter: {
+      card: "summary_large_image",
+      title: ogTitle,
+      description: ogDescription,
+      images: [ogImageUrl ?? `${SITE_URL}${BRAND_OG_IMAGE}`],
+    },
   };
 
   return metadata;
@@ -161,8 +169,15 @@ export default async function BlogDetailPage({
     },
     publisher: {
       "@type": "Organization",
-      name: "PersonnaPress",
+      name: BRAND_NAME,
+      alternateName: LEGACY_BRAND_NAME,
       url: APP_URL,
+      logo: {
+        "@type": "ImageObject",
+        url: `${APP_URL}${BRAND_LOGO_IMAGE}`,
+        width: BRAND_LOGO_IMAGE_SIZE,
+        height: BRAND_LOGO_IMAGE_SIZE,
+      },
     },
     ...(article.featured_image_url
       ? { image: { "@type": "ImageObject", url: article.featured_image_url } }
@@ -205,7 +220,7 @@ export default async function BlogDetailPage({
         </div>
         {!article.author && (
           <p className="text-sm text-graphite mt-3 max-w-xl">
-            Boris Kwayep is the founder of PersonnaPress, building tools that help founders and marketers publish content that sounds like them.
+            Boris Kwayep is the founder of PersonPress, building tools that help founders and marketers publish content that sounds like them.
           </p>
         )}
       </header>

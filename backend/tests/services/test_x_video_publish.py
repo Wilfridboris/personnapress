@@ -677,7 +677,7 @@ async def test_missing_scope_reads_as_reconnect():
         (401, "Unauthorized", "X connection expired"),
         (403, "You are not allowed to post a video longer than 20 minutes", "X did not allow a video this long"),
         (403, "Forbidden", "X refused this video post"),
-        (403, "Missing required scope tweet.write", "X did not allow PersonnaPress"),
+        (403, "Missing required scope tweet.write", "X did not allow PersonPress"),
         (429, "Too Many Requests", "X is limiting uploads or posts"),
         (400, "Something else", "X returned 400: Something else"),
     ],
@@ -778,7 +778,7 @@ async def test_missing_or_unready_video_fails_plainly():
 async def test_unreachable_x_reports_plain_reason():
     leg, pool = _one()
     result, _ = await _run(leg, pool, _x_mocks(append_video_segment=AsyncMock(side_effect=httpx.ConnectError("no route"))))
-    assert result == "PersonnaPress could not reach X to publish this video. Try publishing again."
+    assert result == "PersonPress could not reach X to publish this video. Try publishing again."
 
 
 async def test_fit_is_not_rechecked_at_fire_time():

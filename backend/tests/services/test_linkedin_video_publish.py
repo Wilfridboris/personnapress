@@ -873,7 +873,7 @@ async def test_missing_or_unready_video_fails_plainly():
 async def test_unreachable_linkedin_reports_plain_reason():
     leg, pool = _one()
     result, _ = await _run(leg, pool, _li_mocks(upload_video_part=AsyncMock(side_effect=httpx.ConnectError("no route"))))
-    assert result == "PersonnaPress could not reach LinkedIn to publish this video. Try publishing again."
+    assert result == "PersonPress could not reach LinkedIn to publish this video. Try publishing again."
 
 
 async def test_unexpected_error_reports_plain_reason():

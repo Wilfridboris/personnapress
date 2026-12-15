@@ -1934,7 +1934,7 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
     except PublishHalted as halt:
         return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except InstagramCarouselError as ce:
-        # Container states PersonnaPress interprets itself: already plain.
+        # Container states PersonPress interprets itself: already plain.
         logger.error("Instagram carousel publish failed campaign=%s: %s", campaign.id, ce.message)
         await _discard_dead_instagram_containers(
             db, campaign, ce, fmt=fmt, step_prefix=_IG_CAROUSEL_STEP_PREFIX,
@@ -2220,7 +2220,7 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
     except PublishHalted as halt:
         return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except InstagramPublishError as ie:
-        # Container states PersonnaPress interprets itself: already plain.
+        # Container states PersonPress interprets itself: already plain.
         logger.error("Instagram Story publish failed campaign=%s: %s", campaign.id, ie.message)
         await _discard_dead_instagram_containers(
             db, campaign, ie, fmt=fmt, step_prefix=_IG_STORY_STEP_PREFIX,
@@ -2438,7 +2438,7 @@ async def _publish_instagram_video_story(db: AsyncSession, campaign, creds: dict
         )
         return await _fail(pe.message)
     except (vp.ProcessingTimeoutError, vp.ProcessingFailedError, InstagramMediaRefusedError) as pe:
-        # Plain messages PersonnaPress words itself (a timed-out wait, a
+        # Plain messages PersonPress words itself (a timed-out wait, a
         # refused video with a known Meta subcode).
         logger.error("Instagram video Story publish failed campaign=%s: %s", campaign.id, pe.message)
         return await _fail(pe.message)
@@ -2471,7 +2471,7 @@ _IG_REEL_NOT_VIDEO = "An Instagram Reel needs a video. Choose one of the campaig
 _IG_REEL_NOT_READY = "The video for this Instagram Reel is not ready yet. Wait until the upload is checked, then publish."
 _IG_REEL_COUNT = "An Instagram Reel needs exactly one video."
 _IG_REEL_NO_CONNECTION = (
-    "The Instagram connection is missing details PersonnaPress needs to publish. "
+    "The Instagram connection is missing details PersonPress needs to publish. "
     "Reconnect Instagram in Connections, then publish again."
 )
 _IG_REEL_UNEXPECTED = "Instagram Reel publishing failed unexpectedly. Try publishing again."
@@ -2685,7 +2685,7 @@ async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_
         )
         return await _fail(pe.message)
     except (vp.ProcessingTimeoutError, vp.ProcessingFailedError, InstagramMediaRefusedError) as pe:
-        # Plain messages PersonnaPress words itself (a timed-out wait, a
+        # Plain messages PersonPress words itself (a timed-out wait, a
         # refused video with a known Meta subcode).
         logger.error("Instagram Reel publish failed campaign=%s: %s", campaign.id, pe.message)
         return await _fail(pe.message)
@@ -2751,12 +2751,12 @@ _TH_VIDEO_NOT_VIDEO = "A Threads Video post needs a video. Choose one of the cam
 _TH_VIDEO_NOT_READY = "The video for this Threads post is not ready yet. Wait until the upload is checked, then publish."
 _TH_VIDEO_COUNT = "A Threads Video post needs exactly one video."
 _TH_NO_CONNECTION = (
-    "The Threads connection is missing details PersonnaPress needs to publish. "
+    "The Threads connection is missing details PersonPress needs to publish. "
     "Reconnect Threads in Connections, then publish again."
 )
 _TH_VIDEO_UNEXPECTED = "Threads video publishing failed unexpectedly. Try publishing again."
 _TH_VIDEO_FORMAT_CHANGED = "This Threads post is no longer a Video post. Review it and publish again."
-_TH_UNREACHABLE = "PersonnaPress could not reach Threads. Try publishing again."
+_TH_UNREACHABLE = "PersonPress could not reach Threads. Try publishing again."
 
 
 def _threads_video_fingerprint(media_id: str, video_url: str, threads_user_id: str, text: str) -> str:
@@ -3257,7 +3257,7 @@ _FB_STORY_RATE_LIMITED = (
 )
 _FB_STORY_REFUSED = (
     "Facebook refused this Story. Check that your account can create content on this "
-    "Page and that PersonnaPress still has permission to post to it, then publish again."
+    "Page and that PersonPress still has permission to post to it, then publish again."
 )
 
 
@@ -3538,10 +3538,10 @@ _FB_VIDEO_STORY_NOT_READY = (
     "The video for this Facebook Story is not ready yet. Wait until the upload is checked, then publish."
 )
 _FB_VIDEO_STORY_NO_CONNECTION = (
-    "The Facebook connection is missing details PersonnaPress needs to publish. "
+    "The Facebook connection is missing details PersonPress needs to publish. "
     "Reconnect Facebook in Connections, then publish again."
 )
-_FB_VIDEO_STORY_UNREACHABLE = "PersonnaPress could not reach Facebook to publish this Story. Try publishing again."
+_FB_VIDEO_STORY_UNREACHABLE = "PersonPress could not reach Facebook to publish this Story. Try publishing again."
 
 
 def _facebook_video_story_fingerprint(media_id: str, video_url: str, page_id: str) -> str:
@@ -3750,16 +3750,16 @@ _FB_REEL_NOT_VIDEO = "A Facebook Reel needs a video. Choose one of the campaign'
 _FB_REEL_NOT_READY = "The video for this Facebook Reel is not ready yet. Wait until the upload is checked, then publish."
 _FB_REEL_COUNT = "A Facebook Reel needs exactly one video."
 _FB_REEL_NO_CONNECTION = (
-    "The Facebook connection is missing details PersonnaPress needs to publish. "
+    "The Facebook connection is missing details PersonPress needs to publish. "
     "Reconnect Facebook in Connections, then publish again."
 )
 _FB_REEL_UNEXPECTED = "Facebook Reel publishing failed unexpectedly. Try publishing again."
 _FB_REEL_EXPIRED = "Facebook connection expired. Reconnect it in Connections, then publish again."
-_FB_REEL_UNREACHABLE = "PersonnaPress could not reach Facebook to publish this Reel. Try publishing again."
+_FB_REEL_UNREACHABLE = "PersonPress could not reach Facebook to publish this Reel. Try publishing again."
 _FB_REEL_FORMAT_CHANGED = "This Facebook post is no longer a Reel. Review it and publish again."
 _FB_REEL_REFUSED = (
     "Facebook refused this Reel. Check that your account can create content on this "
-    "Page and that PersonnaPress still has permission to post to it, then publish again."
+    "Page and that PersonPress still has permission to post to it, then publish again."
 )
 _FB_REEL_RATE_LIMITED = (
     "Facebook is limiting Reels for this Page right now (at most 30 a day through the API). "
@@ -4021,7 +4021,7 @@ async def _publish_facebook_reel(db: AsyncSession, campaign, creds: dict, reel_l
         )
         return await _fail(pe.message)
     except (vp.ProcessingTimeoutError, vp.ProcessingFailedError) as pe:
-        # Plain messages PersonnaPress words itself (a timed-out wait).
+        # Plain messages PersonPress words itself (a timed-out wait).
         logger.error("Facebook Reel publish failed campaign=%s: %s", campaign.id, pe.message)
         return await _fail(pe.message)
     except PlatformError as pe:
@@ -4315,7 +4315,7 @@ _X_VIDEO_REFUSED = "X refused this video post. Check that your X account can pos
 _X_VIDEO_RATE_LIMITED = (
     "X is limiting uploads or posts for this account right now. Wait a while, then publish again."
 )
-_X_VIDEO_UNREACHABLE = "PersonnaPress could not reach X to publish this video. Try publishing again."
+_X_VIDEO_UNREACHABLE = "PersonPress could not reach X to publish this video. Try publishing again."
 _X_VIDEO_UNEXPECTED = "X Video publishing failed unexpectedly. Try publishing again."
 
 
@@ -5425,7 +5425,7 @@ _LI_VIDEO_REFUSED = (
     "LinkedIn refused this video post. Check that your LinkedIn account can post videos, then publish again."
 )
 _LI_VIDEO_RATE_LIMITED = "LinkedIn is limiting posts for this account right now. Wait a while, then publish again."
-_LI_VIDEO_UNREACHABLE = "PersonnaPress could not reach LinkedIn to publish this video. Try publishing again."
+_LI_VIDEO_UNREACHABLE = "PersonPress could not reach LinkedIn to publish this video. Try publishing again."
 _LI_VIDEO_UNEXPECTED = "LinkedIn Video publishing failed unexpectedly. Try publishing again."
 _LI_VIDEO_SERVER = "LinkedIn could not take this video right now. Try publishing again in a few minutes."
 # An unposted LinkedIn video upload is reused for at most this long. LinkedIn

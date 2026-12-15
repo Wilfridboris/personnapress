@@ -68,7 +68,7 @@ function sentenceBody(message: string): string {
   const [first, second] = body;
   if (!first || first === first.toLowerCase()) return body;
   const word = body.split(/[\s,.:;]/, 1)[0];
-  // A known name, or a word with a capital inside ("LinkedIn", "PersonnaPress").
+  // A known name, or a word with a capital inside ("LinkedIn", "PersonPress").
   if (KEPT_NAMES.has(word) || word.slice(1) !== word.slice(1).toLowerCase()) return body;
   const wordGoesOn = !!second && second === second.toLowerCase() && second !== second.toUpperCase();
   // The article "A" is the one capital worth lowering on its own ("X" is a platform).

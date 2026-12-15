@@ -265,8 +265,8 @@ X_MEDIA_UPLOAD_BASE = "https://api.x.com/2/media/upload"
 X_VIDEO_MEDIA_CATEGORY = "tweet_video"
 
 X_MEDIA_SCOPE_MESSAGE = (
-    "X did not allow PersonnaPress to upload this video. Reconnect X in Connections "
-    "so PersonnaPress can upload media for you, then publish again."
+    "X did not allow PersonPress to upload this video. Reconnect X in Connections "
+    "so PersonPress can upload media for you, then publish again."
 )
 
 

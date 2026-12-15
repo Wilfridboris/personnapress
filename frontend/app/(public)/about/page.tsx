@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import { ArrowRight, ExternalLink } from "lucide-react";
 import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
@@ -6,23 +7,23 @@ import { EmailCaptureWidget } from "@/components/marketing/EmailCaptureWidget";
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.personpress.com";
 
 export const metadata: Metadata = {
-  title: "About Boris Kwayep, Founder of PersonnaPress",
+  title: "About Boris Kwayep, Founder of PersonPress",
   description:
-    "Boris Kwayep is the founder of PersonnaPress. He built it after watching a brilliant client go silent every week. Not from lack of ideas. From the cost of everything that comes after the idea.",
+    "Boris Kwayep is the founder of PersonPress. He built it after watching a brilliant client go silent every week. Not from lack of ideas. From the cost of everything that comes after the idea.",
   robots: { index: true, follow: true },
   alternates: { canonical: `${APP_URL}/about` },
   openGraph: {
-    title: "About Boris Kwayep, Founder of PersonnaPress",
+    title: "About Boris Kwayep, Founder of PersonPress",
     description:
-      "Boris Kwayep is the founder of PersonnaPress. He built it after watching a brilliant client go silent every week. Not from lack of ideas. From the cost of everything that comes after the idea.",
+      "Boris Kwayep is the founder of PersonPress. He built it after watching a brilliant client go silent every week. Not from lack of ideas. From the cost of everything that comes after the idea.",
     url: `${APP_URL}/about`,
     type: "website",
     images: [
       {
-        url: "/images/PersonnaPress-opengraph.png",
-        width: 1200,
-        height: 630,
-        alt: "PersonnaPress. AI Blog Writer That Sounds Like You",
+        url: BRAND_OG_IMAGE,
+        width: BRAND_OG_IMAGE_WIDTH,
+        height: BRAND_OG_IMAGE_HEIGHT,
+        alt: "PersonPress. AI Blog Writer That Sounds Like You",
       },
     ],
   },
@@ -34,10 +35,11 @@ const schemaPerson = {
   name: "Boris Kwayep",
   jobTitle: "Founder",
   description:
-    "Software developer with seven years of experience building scalable applications. Founder of PersonnaPress, an AI blog writer and content automation platform.",
+    "Software developer with seven years of experience building scalable applications. Founder of PersonPress, an AI blog writer and content automation platform.",
   worksFor: {
     "@type": "Organization",
-    name: "PersonnaPress",
+    name: BRAND_NAME,
+    alternateName: LEGACY_BRAND_NAME,
     url: APP_URL,
   },
   url: `${APP_URL}/about`,
@@ -61,7 +63,7 @@ export default function AboutPage() {
         {/* Hero */}
         <header className="mb-12">
           <p className="font-mono text-xs text-graphite tracking-widest uppercase mb-6">
-            Founder · PersonnaPress
+            Founder · PersonPress
           </p>
           <div className="border-t-2 border-ink pt-8">
             <h1 className="font-display text-5xl lg:text-6xl font-bold text-ink leading-tight tracking-tight text-balance mb-6">
@@ -142,7 +144,7 @@ export default function AboutPage() {
               not rank. And it definitely does not sound like you.
             </p>
             <p>
-              PersonnaPress is built on a different bet: when content sounds
+              PersonPress is built on a different bet: when content sounds
               exactly like you, you approve it. When you approve it, it
               publishes. When it publishes consistently, it compounds. The voice
               is not a feature. It is the product.
@@ -154,12 +156,12 @@ export default function AboutPage() {
         <div className="border-t border-border" />
 
         {/* CTA */}
-        <section className="py-12" aria-label="Get started with PersonnaPress">
+        <section className="py-12" aria-label="Get started with PersonPress">
           <Link
             href="/dashboard"
             className="inline-flex items-center gap-2 bg-ink text-paper font-medium px-8 py-4 shadow-brutal hover:shadow-none hover:translate-x-1 hover:translate-y-1 transition-all"
           >
-            Try PersonnaPress Free
+            Try PersonPress Free
             <ArrowRight className="size-4" aria-hidden="true" />
           </Link>
           <p className="font-mono text-xs text-graphite mt-4">

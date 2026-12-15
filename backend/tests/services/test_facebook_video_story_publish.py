@@ -458,7 +458,7 @@ async def test_post_format_route_shows_the_status_line_for_a_published_video_sto
 @pytest.mark.parametrize("error, start", [
     (PlatformError("facebook_page", 401, "x"), "Facebook connection expired."),
     (PlatformError("facebook_page", 429, "x"), "Facebook is limiting posts to this Page"),
-    (httpx.ConnectError("down"), "PersonnaPress could not reach Facebook to publish this Story."),
+    (httpx.ConnectError("down"), "PersonPress could not reach Facebook to publish this Story."),
 ])
 async def test_start_failures_map_to_plain_reasons(error, start):
     leg, pool, _ = _one_video_story()
@@ -627,7 +627,7 @@ def test_story_takes_image_or_video_with_both_rule_sets_and_new_wording():
         "Facebook Stories do not show a caption or text. The Story publishes the image or video only."
     )
     assert state.video_limits is not None and state.video_limits.complete is True
-    assert any("PersonnaPress" in line for line in state.video_limits.summary)
+    assert any("PersonPress" in line for line in state.video_limits.summary)
 
 
 def _story_put_leg():

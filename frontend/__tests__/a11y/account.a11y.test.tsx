@@ -151,7 +151,7 @@ describe("Help page a11y", { timeout: A11Y_TIMEOUT }, () => {
     );
     expect(screen.getByText("Opens a pre-filled email for common requests.")).toBeInTheDocument();
     const bug = screen.getByRole("link", { name: "Report a bug" });
-    expect(decodeURIComponent(bug.getAttribute("href")!)).toBe("mailto:support@personnapress.com?subject=Bug report, PersonnaPress");
+    expect(decodeURIComponent(bug.getAttribute("href")!)).toBe("mailto:support@personnapress.com?subject=Bug report, PersonPress");
     for (const link of container.querySelectorAll("a[href*='subject=']")) {
       expect(decodeURIComponent(link.getAttribute("href")!)).not.toMatch(/ - |--/);
     }

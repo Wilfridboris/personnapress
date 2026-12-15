@@ -135,7 +135,7 @@ describe("CreateDialog", () => {
       "/roadmap/new",
     ]);
     expect(describedText(links[0])).toBe(
-      "Paste notes or talk them through. PersonnaPress writes the article and posts in Acme's voice."
+      "Paste notes or talk them through. PersonPress writes the article and posts in Acme's voice."
     );
     expect(describedText(links[1])).toBe("Start from a video or images. Pick where it goes, then review the text.");
     expect(describedText(links[2])).toBe("Open a long video, find the best moments and post them as clips.");

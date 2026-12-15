@@ -30,6 +30,17 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       { source: "/settings", destination: "/account", permanent: true },
+      // Old brand images stay cached by social platforms and other sites.
+      {
+        source: "/images/PersonnaPress-opengraph.png",
+        destination: "/images/personpress-opengraph.png",
+        permanent: true,
+      },
+      {
+        source: "/images/PersonnaPress-logo.png",
+        destination: "/images/personpress-logo.png",
+        permanent: true,
+      },
     ];
   },
   // Story 31.7: self-hosted face detector files (WASM about 14.7 MB). The

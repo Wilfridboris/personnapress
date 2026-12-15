@@ -467,7 +467,7 @@ describe("ClientDetail – brand voice preview (s31)", () => {
     render(<ClientDetail client={makeClient({ brand_voice_profile: profile })} />);
     fireEvent.click(screen.getByRole("button", { name: "Show another example" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "PersonnaPress could not write another example. Try again in a moment.",
+      "PersonPress could not write another example. Try again in a moment.",
     );
     expect(screen.getByText("We ship small, then we listen.")).toBeInTheDocument();
   });

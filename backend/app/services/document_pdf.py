@@ -758,7 +758,7 @@ def render_document_pdf(
 
     clean_title = clean_text(title, font)[0]
     pdf.info["Title"] = pydyf.String(" ".join(clean_title.split()))
-    pdf.info["Producer"] = pydyf.String("PersonnaPress")
+    pdf.info["Producer"] = pydyf.String("PersonPress")
 
     out = io.BytesIO()
     pdf.write(out, version=b"1.7", compress=True)

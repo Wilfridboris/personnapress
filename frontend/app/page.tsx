@@ -1,4 +1,13 @@
 import type { Metadata } from "next";
+import {
+  BRAND_LOGO_IMAGE,
+  BRAND_LOGO_IMAGE_SIZE,
+  BRAND_NAME,
+  BRAND_OG_IMAGE,
+  BRAND_OG_IMAGE_HEIGHT,
+  BRAND_OG_IMAGE_WIDTH,
+  LEGACY_BRAND_NAME,
+} from "@/lib/brand";
 import Link from "next/link";
 import Image from "next/image";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
@@ -12,26 +21,26 @@ const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com"
 
 export const metadata: Metadata = {
   title: {
-    absolute: "AI Blog Writer That Sounds Like You | PersonnaPress",
+    absolute: "AI Blog Writer That Sounds Like You | PersonPress",
   },
   description:
-    "PersonnaPress learns your brand voice and turns ideas into SEO-ranked blog posts and social campaigns. Publishes to WordPress, Webflow, LinkedIn, and X.",
+    "PersonPress learns your brand voice and turns ideas into SEO-ranked blog posts and social campaigns. Publishes to WordPress, Webflow, LinkedIn, and X.",
   metadataBase: new URL(APP_URL),
   alternates: {
     canonical: APP_URL,
   },
   openGraph: {
-    title: "AI Content Platform That Publishes in Your Brand Voice | PersonnaPress",
+    title: "AI Content Platform That Publishes in Your Brand Voice | PersonPress",
     description:
       "Turn rough ideas into blog posts and social campaigns in your brand voice. You approve everything before it goes live. Publishes to WordPress, Webflow, LinkedIn, and X.",
     url: APP_URL,
     type: "website",
     images: [
       {
-        url: "/images/PersonnaPress-opengraph.png",
-        width: 1200,
-        height: 630,
-        alt: "PersonnaPress - The AI Content Platform That Publishes in Your Brand Voice",
+        url: BRAND_OG_IMAGE,
+        width: BRAND_OG_IMAGE_WIDTH,
+        height: BRAND_OG_IMAGE_HEIGHT,
+        alt: "PersonPress, the AI content platform that publishes in your brand voice",
       },
     ],
   },
@@ -40,7 +49,8 @@ export const metadata: Metadata = {
 const schemaWebsite = {
   "@context": "https://schema.org",
   "@type": "WebSite",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   url: APP_URL,
   description:
     "An AI content platform that learns your brand voice and generates SEO-ranked blog posts, social campaigns, and featured images in your authentic style. Publishes to WordPress, Webflow, LinkedIn, and X.",
@@ -49,12 +59,13 @@ const schemaWebsite = {
 const schemaSoftwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
   applicationCategory: "BusinessApplication",
   operatingSystem: "Web",
   url: APP_URL,
   description:
-    "PersonnaPress is an AI-powered content platform that extracts your brand voice from existing content, then turns raw ideas into SEO-structured blog posts, social campaigns, and featured images in your authentic voice. Nothing publishes until you review and approve it.",
+    "PersonPress is an AI-powered content platform that extracts your brand voice from existing content, then turns raw ideas into SEO-structured blog posts, social campaigns, and featured images in your authentic voice. Nothing publishes until you review and approve it.",
   offers: {
     "@type": "Offer",
     price: "0",
@@ -78,17 +89,18 @@ const schemaOrganization = {
   "@context": "https://schema.org",
   "@type": "Organization",
   "@id": `${APP_URL}/#organization`,
-  name: "PersonnaPress",
-  legalName: "PersonnaPress",
+  name: BRAND_NAME,
+  alternateName: LEGACY_BRAND_NAME,
+  legalName: LEGACY_BRAND_NAME,
   url: APP_URL,
   logo: {
     "@type": "ImageObject",
-    url: `${APP_URL}/images/PersonnaPress-opengraph.png`,
-    width: 1200,
-    height: 630,
+    url: `${APP_URL}${BRAND_LOGO_IMAGE}`,
+    width: BRAND_LOGO_IMAGE_SIZE,
+    height: BRAND_LOGO_IMAGE_SIZE,
   },
   description:
-    "PersonnaPress is an AI-powered software application, not a PR agency or publishing house, that extracts your brand voice and generates SEO-ranked blog posts, social campaigns, and featured images in your authentic style. Founded by Boris Kwayep.",
+    "PersonPress is an AI-powered software application, not a PR agency or publishing house, that extracts your brand voice and generates SEO-ranked blog posts, social campaigns, and featured images in your authentic style. Founded by Boris Kwayep.",
   founder: {
     "@type": "Person",
     name: "Boris Kwayep",
@@ -179,14 +191,14 @@ const AGENCY_FEATURES = [
 
 const FAQ_ITEMS = [
   {
-    question: "Does PersonnaPress publish content automatically?",
+    question: "Does PersonPress publish content automatically?",
     answer:
       "No. Every draft goes through a human approval gate before anything is published. You review the full campaign, edit it if needed, and explicitly approve it. Only after your approval can you trigger immediate or scheduled publishing.",
   },
   {
     question: "How does it learn my writing voice?",
     answer:
-      "PersonnaPress scrapes your website and past writing samples to extract your tone, sentence cadence, and the phrases you never use. The result is a Brand Voice Profile stored on your account and applied to every campaign you generate. You can review and edit every field before finalizing it.",
+      "PersonPress scrapes your website and past writing samples to extract your tone, sentence cadence, and the phrases you never use. The result is a Brand Voice Profile stored on your account and applied to every campaign you generate. You can review and edit every field before finalizing it.",
   },
   {
     question: "What does the free trial include?",
@@ -290,7 +302,7 @@ export default function LandingPage() {
             <div className="border border-border overflow-hidden">
               <Image
                 src="/images/landing/dashboard-overview.png"
-                alt="PersonnaPress dashboard showing an active content campaign with brand voice settings and platform connections"
+                alt="PersonPress dashboard showing an active content campaign with brand voice settings and platform connections"
                 width={640}
                 height={400}
                 sizes="(max-width: 768px) 100vw, 50vw"
@@ -314,7 +326,7 @@ export default function LandingPage() {
                 It learns your voice first. Then you approve everything.
               </h2>
               <p className="text-graphite leading-relaxed text-pretty">
-                PersonnaPress reads your existing writing and builds a Brand Voice Profile: your
+                PersonPress reads your existing writing and builds a Brand Voice Profile: your
                 tone, your sentence cadence, the phrases you never use. Every draft is written
                 inside that profile and scored against it before you see it. Nothing publishes
                 until you review it, edit it if you want, and say yes. That's the only path to
@@ -324,7 +336,7 @@ export default function LandingPage() {
             <div className="border border-border overflow-hidden md:order-1">
               <Image
                 src="/images/landing/voice-profile.png"
-                alt="PersonnaPress Brand Voice Profile showing extracted tone settings, sentence cadence analysis, and a list of banned phrases"
+                alt="PersonPress Brand Voice Profile showing extracted tone settings, sentence cadence analysis, and a list of banned phrases"
                 width={640}
                 height={400}
                 sizes="(max-width: 768px) 100vw, 50vw"
@@ -359,7 +371,7 @@ export default function LandingPage() {
             <div className="border border-border overflow-hidden">
               <Image
                 src="/images/landing/plan-my-week.png"
-                alt="PersonnaPress Plan My Week interface showing a full week of content scheduled across blog and social platforms"
+                alt="PersonPress Plan My Week interface showing a full week of content scheduled across blog and social platforms"
                 width={640}
                 height={400}
                 sizes="(max-width: 768px) 100vw, 50vw"
@@ -384,7 +396,7 @@ export default function LandingPage() {
               </h2>
               <p className="text-graphite leading-relaxed text-pretty mb-8">
                 WordPress, Webflow, LinkedIn, and X, from one place. No new dashboard to check.
-                No fifth login to remember. PersonnaPress fits the content workflow you already
+                No fifth login to remember. PersonPress fits the content workflow you already
                 run, and does not ask you to change it.
               </p>
               <div className="flex flex-wrap gap-3">
@@ -402,7 +414,7 @@ export default function LandingPage() {
             <div className="border border-border overflow-hidden md:order-1">
               <Image
                 src="/images/landing/connections.png"
-                alt="PersonnaPress Connections screen showing active platform connections to WordPress, Webflow, LinkedIn, and X"
+                alt="PersonPress Connections screen showing active platform connections to WordPress, Webflow, LinkedIn, and X"
                 width={640}
                 height={400}
                 sizes="(max-width: 768px) 100vw, 50vw"

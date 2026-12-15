@@ -61,6 +61,9 @@ function renderNav() {
   );
 }
 
+/** The drawer's nav links, without the brand link home at the top. */
+const NAV_LINKS = 'a:not([aria-label="PersonPress home"])';
+
 function getDrawer() {
   return document.getElementById("mobile-nav-drawer") as HTMLElement;
 }
@@ -109,6 +112,15 @@ describe("Mobile navigation (Story 22.1)", () => {
   });
 
   describe("MobileDrawer", () => {
+    it("leads with the brand, a link home that closes the drawer", () => {
+      renderNav();
+      openDrawer();
+      const home = getDrawer().querySelector('a[aria-label="PersonPress home"]') as HTMLAnchorElement;
+      expect(home).toHaveAttribute("href", "/dashboard");
+      fireEvent.click(home);
+      expect(useUIStore.getState().isMobileDrawerOpen).toBe(false);
+    });
+
     it("is a full-screen white overlay with paper styling and md:hidden", () => {
       renderNav();
       const drawer = getDrawer();
@@ -291,7 +303,7 @@ describe("Mobile navigation (Story 22.1)", () => {
       renderNav();
       const drawer = getDrawer();
       expect(drawer.querySelectorAll("h2")).toHaveLength(0);
-      const links = Array.from(drawer.querySelectorAll("a"));
+      const links = Array.from(drawer.querySelectorAll(NAV_LINKS));
       expect(links.length).toBeGreaterThan(0);
       links.forEach((link) => {
         expect(link.className).toContain("min-h-[44px]");
@@ -303,7 +315,7 @@ describe("Mobile navigation (Story 22.1)", () => {
     it("lists the sidebar items in the same order", () => {
       act(() => useClientStore.setState({ activeClientId: "c1", clients: [{ id: "c1", name: "Acme" }] as never }));
       renderNav();
-      const labels = Array.from(getDrawer().querySelectorAll("a")).map((a) => a.textContent);
+      const labels = Array.from(getDrawer().querySelectorAll(NAV_LINKS)).map((a) => a.textContent);
       expect(labels).toEqual([
         "Dashboard",
         "Content",
