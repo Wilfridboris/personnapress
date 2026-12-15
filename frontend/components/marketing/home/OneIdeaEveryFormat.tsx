@@ -30,13 +30,13 @@ const FEATURES: FeatureCard[] = [
     icon: MessageSquareText,
     title: "Social Post Generator writes for LinkedIn, X, Instagram, Facebook and Threads",
     description:
-      "Posts, threads, polls, carousels, Stories and Reels from the same idea, each shaped for its network and kept in your voice.",
+      "Posts, threads, polls and carousels from the same idea, each shaped for its network and kept in your voice. Add your own photos or video for Stories and Reels.",
   },
   {
     icon: CalendarDays,
     title: "Plan My Week builds a week of posts for LinkedIn, X, Facebook and Instagram",
     description: "Write one brain dump about your week. PersonPress turns it into a planned week of posts for you to review.",
-    link: { href: "/ai-content-for-coaches", label: "How coaches plan a week of content" },
+    link: { href: "/social-media-content-planner", label: "See the Social Media Content Planner" },
   },
   {
     icon: Scissors,

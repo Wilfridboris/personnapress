@@ -2035,3 +2035,9 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 
 - `frontend/components/marketing/plans.data.ts` copies plan prices and limits from `backend/app/core/constants.py` (PLAN_LIMITS) and the trial length from `backend/app/core/config.py` (TRIAL_DAYS). No test ties them, so a backend limit change leaves the homepage, /pricing, the plan picker and the JSON-LD wrong. Options: a backend endpoint that serves the plan table, or a cross-stack check in CI that compares the two.
 - AC2 (no horizontal scroll at 375px, primary CTA in the first viewport) and full-contrast axe are browser-only checks; no automated test covers them.
+
+## From spec-social-media-content-planner-page (2026-12-14)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-social-media-content-planner-page.md`
+  summary: SoftwareApplication JSON-LD on every public feature page uses `price: "0"` for the 14-day trial, which tells search engines the product is free; switch to the real starting price or an AggregateOffer across all pages at once.
+  evidence: Blind Hunter review of the content planner page; the same Offer block is copied in ai-video-clip-maker, brand-voice-generator and the persona pages, so fixing one page alone would make them inconsistent.
