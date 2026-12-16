@@ -11,6 +11,7 @@ vi.mock("next/navigation", () => ({
 
 import Home, { metadata } from "@/app/page";
 import { HOME_FAQ, HOME_FEATURE_LIST } from "@/components/marketing/home/home.data";
+import { HERO_POSTER_ALT, HERO_POSTER_SRC, HERO_VIDEO_SRC } from "@/components/marketing/home/Hero";
 import {
   HIGHEST_PRICE,
   LOWEST_PRICE,
@@ -60,6 +61,24 @@ describe("Homepage", () => {
       "Questions about AI content creation",
       "Your next week of content, from one idea",
     ]);
+  });
+
+  it("shows the demo film in the hero: a muted, looping, inline video with its poster", () => {
+    const { container } = render(<Home />);
+    const hero = container.querySelector('section[aria-labelledby="hero-heading"]') as HTMLElement;
+    const video = hero.querySelector("video") as HTMLVideoElement;
+    expect(video).not.toBeNull();
+    expect(video.getAttribute("src")).toBe("/videos/personpress-demo-16x9.mp4");
+    expect(HERO_VIDEO_SRC).toBe("/videos/personpress-demo-16x9.mp4");
+    expect(video.getAttribute("poster")).toBe("/images/landing/personpress-demo-poster.png");
+    expect(HERO_POSTER_SRC).toBe("/images/landing/personpress-demo-poster.png");
+    expect(video.muted).toBe(true);
+    expect(video.loop).toBe(true);
+    expect(video.autoplay).toBe(true);
+    expect(video.hasAttribute("playsinline")).toBe(true);
+    expect(video).toHaveAttribute("aria-label", HERO_POSTER_ALT);
+    expect(HERO_POSTER_ALT).not.toMatch(BANNED);
+    expect(within(hero).getByRole("button", { name: "Pause demo video" })).toBeInTheDocument();
   });
 
   it("has every section the header and footer link to", () => {
@@ -113,12 +132,30 @@ describe("Homepage", () => {
     }
   });
 
-  it("emits WebSite, Organization, SoftwareApplication and FAQPage JSON-LD", () => {
+  it("emits WebSite, Organization, SoftwareApplication, FAQPage and VideoObject JSON-LD", () => {
     const { container } = render(<Home />);
     const types = jsonLd(container)
       .map((d) => String(d["@type"]))
       .sort();
-    expect(types).toEqual(["FAQPage", "Organization", "SoftwareApplication", "WebSite"]);
+    expect(types).toEqual(["FAQPage", "Organization", "SoftwareApplication", "VideoObject", "WebSite"]);
+  });
+
+  it("VideoObject JSON-LD describes the hero film with absolute poster and video URLs", () => {
+    const { container } = render(<Home />);
+    const video = byType(container, "VideoObject")!;
+    const site = String(byType(container, "WebSite")!.url).replace(/\/$/, "");
+    expect(video).toEqual({
+      "@context": "https://schema.org",
+      "@type": "VideoObject",
+      name: HERO_POSTER_ALT,
+      description: HERO_POSTER_ALT,
+      thumbnailUrl: `${site}/images/landing/personpress-demo-poster.png`,
+      contentUrl: `${site}/videos/personpress-demo-16x9.mp4`,
+      duration: "PT41S",
+      uploadDate: "2026-12-15",
+    });
+    expect(String(video.contentUrl)).toMatch(/^https?:\/\//);
+    expect(String(video.thumbnailUrl)).toMatch(/^https?:\/\//);
   });
 
   it("FAQPage JSON-LD matches the visible FAQ, and every answer is in the HTML", () => {

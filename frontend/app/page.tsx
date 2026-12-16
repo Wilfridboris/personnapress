@@ -20,7 +20,7 @@ import {
   planOfferJsonLd,
 } from "@/components/marketing/plans.data";
 import { HOME_DESCRIPTION, HOME_FAQ, HOME_FEATURE_LIST, HOME_TITLE } from "@/components/marketing/home/home.data";
-import { Hero } from "@/components/marketing/home/Hero";
+import { HERO_POSTER_ALT, HERO_POSTER_SRC, HERO_VIDEO_SRC, Hero } from "@/components/marketing/home/Hero";
 import { ProblemSection } from "@/components/marketing/home/ProblemSection";
 import { HowItWorks } from "@/components/marketing/home/HowItWorks";
 import { OneIdeaEveryFormat } from "@/components/marketing/home/OneIdeaEveryFormat";
@@ -152,6 +152,18 @@ const schemaOrganization = {
   ],
 };
 
+/** The hero's demo film, so search and answer engines can index it. */
+const schemaVideo = {
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  name: HERO_POSTER_ALT,
+  description: HERO_POSTER_ALT,
+  thumbnailUrl: `${APP_URL}${HERO_POSTER_SRC}`,
+  contentUrl: `${APP_URL}${HERO_VIDEO_SRC}`,
+  duration: "PT41S",
+  uploadDate: "2026-12-15",
+};
+
 const schemaFaq = {
   "@context": "https://schema.org",
   "@type": "FAQPage",
@@ -178,6 +190,7 @@ export default function LandingPage() {
       <JsonLd data={schemaSoftwareApp} />
       <JsonLd data={schemaOrganization} />
       <JsonLd data={schemaFaq} />
+      <JsonLd data={schemaVideo} />
 
       <PublicHeader />
 

@@ -2,11 +2,14 @@ import { BRAND_TAGLINE } from "@/lib/brand";
 import { HeroDemo } from "./HeroDemo";
 import { FOCUS_RING, PrimaryCta } from "./ui";
 
-export const HERO_POSTER_SRC = "/images/landing/dashboard-overview.png";
-export const HERO_POSTER_WIDTH = 1637;
-export const HERO_POSTER_HEIGHT = 823;
+/** The demo film (muted, 41 s, made in video/ from the real app with fictional demo data). */
+export const HERO_VIDEO_SRC = "/videos/personpress-demo-16x9.mp4";
+/** A frame of the film: the poster before the video loads, and the only image under reduced motion. */
+export const HERO_POSTER_SRC = "/images/landing/personpress-demo-poster.png";
+export const HERO_POSTER_WIDTH = 1280;
+export const HERO_POSTER_HEIGHT = 720;
 export const HERO_POSTER_ALT =
-  "PersonPress dashboard with a content campaign in progress, its brand voice settings and the connected publishing platforms";
+  "Demo of PersonPress: it learns a brand voice from a website, turns one idea into a blog post and posts for LinkedIn, X, Instagram, Facebook and Threads, suggests clips from a recording, waits for approval, then publishes on schedule";
 
 export function Hero() {
   return (
@@ -45,6 +48,7 @@ export function Hero() {
           posterAlt={HERO_POSTER_ALT}
           posterWidth={HERO_POSTER_WIDTH}
           posterHeight={HERO_POSTER_HEIGHT}
+          videoSrc={HERO_VIDEO_SRC}
         />
       </div>
     </section>

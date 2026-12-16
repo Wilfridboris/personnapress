@@ -2041,3 +2041,7 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-social-media-content-planner-page.md`
   summary: SoftwareApplication JSON-LD on every public feature page uses `price: "0"` for the 14-day trial, which tells search engines the product is free; switch to the real starting price or an AggregateOffer across all pages at once.
   evidence: Blind Hunter review of the content planner page; the same Offer block is copied in ai-video-clip-maker, brand-voice-generator and the persona pages, so fixing one page alone would make them inconsistent.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-homepage-demo-video.md`
+  summary: Serve the rendered 4:5 phone cut to narrow screens on the homepage hero (a `<source media>` choice in HeroDemoVideo), so phones download a smaller, better framed film.
+  evidence: The phone cut is rendered in video/ but unused; HeroDemoVideo takes one src and the spec puts behaviour changes to it under Ask First.
