@@ -1,0 +1,10 @@
+{
+  "fileName": "first-week-onboarding-talk.mp4",
+  "seconds": 84,
+  "fps": 30,
+  "width": 1280,
+  "height": 720,
+  "leadSeconds": 1.0,
+  "tailSeconds": 1.5,
+  "talk": "Most customers decide in the first week whether your product is worth the effort. If they go quiet by Friday, they rarely come back. So stop asking how to make onboarding longer and ask how to make the first win closer. Look at every step between sign-up and the first useful result. Keep the one step that produces that result and move the rest to later. Then rewrite the welcome email. Nobody reads the welcome email. They read the first thing that helps, so answer the question every customer has on day two. Finally, talk to every new account. A short call tells you where they got stuck, in their words. You do not need a new program. Start with the first week and make the next step obvious."
+}

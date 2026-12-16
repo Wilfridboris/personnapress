@@ -1,0 +1,6 @@
+node_modules/
+out/
+# Captures of the local app: regenerate with `npm run capture`.
+public/shots/*.png
+# Demo account password and ids written by backend/scripts/seed_demo_video.py.
+.demo-credentials.json

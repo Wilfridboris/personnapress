@@ -14,9 +14,10 @@ export interface HeroDemoProps {
 }
 
 /**
- * Framed media slot in the hero. Today it shows a product screenshot at its
- * own aspect ratio; the demo video drops in later by passing `videoSrc`, and
- * then the frame is 16:9.
+ * Framed media slot in the hero. With `videoSrc` (the homepage passes the
+ * demo film) the frame is 16:9 and plays the muted, looping video, with the
+ * poster shown before it loads and on its own under reduced motion. Without
+ * `videoSrc` it shows the poster image at its own aspect ratio.
  */
 export function HeroDemo({ posterSrc, posterAlt, posterWidth, posterHeight, videoSrc }: HeroDemoProps) {
   return (
