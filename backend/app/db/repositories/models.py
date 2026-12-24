@@ -512,6 +512,31 @@ class DeliveryToken(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class AgentToken(SQLModel, table=True):
+    """An access token a user gives to an AI agent (Story 35-2).
+
+    It belongs to the user, not to a Client, and covers every Client of the
+    account. Only the SHA-256 of the raw token is stored. ``scope`` is
+    ``draft`` or ``full``; ``expires_at`` NULL means no expiry.
+    """
+
+    __tablename__ = "agent_tokens"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(foreign_key="users.id", index=True)
+    name: str = Field(sa_column=Column(Text, nullable=False))
+    token_prefix: str = Field(sa_column=Column(Text, nullable=False))
+    token_hash: str = Field(sa_column=Column(Text, nullable=False, unique=True))
+    scope: str = Field(
+        default="draft",
+        sa_column=Column(Text, nullable=False, server_default="draft"),
+    )
+    expires_at: Optional[datetime] = Field(default=None, nullable=True)
+    revoked_at: Optional[datetime] = Field(default=None, nullable=True)
+    last_used_at: Optional[datetime] = Field(default=None, nullable=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ArticleRevision(SQLModel, table=True):
     __tablename__ = "article_revisions"
     __table_args__ = (UniqueConstraint("article_id", "revision_number"),)

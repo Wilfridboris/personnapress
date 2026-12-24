@@ -17,6 +17,7 @@ from sqlalchemy import delete, select
 from app.db.repositories.models import Client, Clip, Subscription, User
 from app.services.account_export import (
     ACCOUNT_KEYS,
+    AGENT_TOKEN_KEYS,
     CLIP_EXPORT_KEYS,
     CLIP_KEYS,
     OMITTED_FIELDS,
@@ -61,6 +62,10 @@ async def test_full_export_has_every_section_and_no_secret(db):
     assert parsed["subscription"]["plan_tier"] == "growth"
     assert parsed["usage"]["transcription"][0]["seconds"] == 42.0
     assert parsed["usage"]["clip_suggestions"][0]["runs"] == 2
+
+    [agent_token] = parsed["agent_tokens"]
+    assert set(agent_token) == set(AGENT_TOKEN_KEYS)
+    assert agent_token["name"] == "My agent" and agent_token["scope"] == "draft"
 
     [client] = parsed["clients"]
     assert client["id"] == str(ids["client_id"])
@@ -114,6 +119,7 @@ def _sections(parsed: dict) -> dict[str, list[dict]]:
     out["account"].append(parsed["account"])
     if parsed["subscription"]:
         out["subscription"].append(parsed["subscription"])
+    out["agent_tokens"] += parsed["agent_tokens"]
     for client in parsed["clients"]:
         out["connections"] += client["connections"]
         out["delivery_tokens"] += client["delivery_tokens"]

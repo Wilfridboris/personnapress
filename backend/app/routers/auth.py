@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user
 from app.core.rate_limit import limiter
+from app.core.security import CREDENTIAL_CLAIM
 from app.db.connection import get_session
 from app.schemas.auth import (
     ForgotPasswordRequest,
@@ -92,7 +93,7 @@ async def complete_onboarding_endpoint(
     db: AsyncSession = Depends(get_session),
 ) -> JSONResponse:
     user_id = uuid.UUID(current_user["user_id"])
-    return await complete_onboarding(user_id, db)
+    return await complete_onboarding(user_id, db, current_user.get(CREDENTIAL_CLAIM))
 
 
 class OnboardingStepRequest(BaseModel):
@@ -113,4 +114,4 @@ async def patch_onboarding_step_endpoint(
         user_id = uuid.UUID(current_user["user_id"])
     except (ValueError, KeyError):
         raise HTTPException(status_code=401, detail={"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}})
-    return await patch_onboarding_step(user_id, body.step, db)
+    return await patch_onboarding_step(user_id, body.step, db, current_user.get(CREDENTIAL_CLAIM))

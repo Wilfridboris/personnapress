@@ -18,6 +18,7 @@ from sqlalchemy.ext.compiler import compiles
 
 from app.db.repositories.clients import delete_client
 from app.db.repositories.models import (
+    AgentToken,
     Article,
     ArticleRevision,
     Campaign,
@@ -42,7 +43,7 @@ from app.db.repositories.models import (
 _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording,
-    Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
+    AgentToken, Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
 ]
 
 

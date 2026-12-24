@@ -54,7 +54,7 @@ from app.schemas.campaign import (
     VideoLimits,
 )
 from app.services import image as image_service
-from app.services import campaign_list
+from app.services import campaign_list, running_work
 from app.services.campaign_title import campaign_list_title
 from app.db.repositories.dashboard import WRITING_JOB_STATUSES
 from app.services.video_constraints import video_limits_payload
@@ -324,6 +324,7 @@ async def create_new_campaign(
 
     await db.commit()
 
+    running_work.note_started(running_work.GENERATION, campaign.id, job.id)
     background_tasks.add_task(run_generation, job.id)
 
     return CampaignCreateResponse(campaign_id=campaign.id, job_id=job.id)
@@ -1066,6 +1067,7 @@ async def regenerate_campaign(
 
     await db.commit()
 
+    running_work.note_started(running_work.GENERATION, new_campaign.id, new_job.id)
     background_tasks.add_task(run_generation, new_job.id)
 
     return CampaignCreateResponse(campaign_id=new_campaign.id, job_id=new_job.id)
@@ -1117,6 +1119,7 @@ async def revoice_campaign(
 
     await db.commit()
 
+    running_work.note_started(running_work.GENERATION, new_campaign.id, new_job.id)
     background_tasks.add_task(run_generation, new_job.id)
 
     return RevoiceResponse(new_campaign_id=new_campaign.id, job_id=new_job.id)

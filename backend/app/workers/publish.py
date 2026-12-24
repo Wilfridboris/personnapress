@@ -18,6 +18,7 @@ from app.db.repositories.jobs import update_job
 from app.db.repositories.models import CampaignStatus, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client, upsert_connection
 from app.integrations import github as github_integration
+from app.services import running_work
 from app.services.articles import create_or_update_article_from_campaign
 from app.services.publishing import (
     derive_campaign_status,
@@ -33,6 +34,7 @@ from app.services.video_publish import publish_job_context
 logger = logging.getLogger(__name__)
 
 
+@running_work.ends(running_work.GITHUB_PUBLISH)
 async def publish_github_job(
     job_id: UUID,
     campaign_id: UUID,

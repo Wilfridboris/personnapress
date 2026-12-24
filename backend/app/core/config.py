@@ -118,6 +118,24 @@ class Settings(BaseSettings):
     # scope; connections lacking it degrade gracefully to the "not available" state.
     LINKEDIN_MEMBER_METRICS_ENABLED: bool = False
 
+    # MCP server for AI agents (Story 35-2). Off: /mcp answers 404 and nothing
+    # else changes.
+    MCP_ENABLED: bool = False
+    # The public address of the MCP server, as an AI app is told to use it. It
+    # must equal the frontend's NEXT_PUBLIC_API_URL plus /mcp.
+    MCP_RESOURCE_URL: str = "http://localhost:8000/mcp"
+
+    @field_validator("MCP_RESOURCE_URL")
+    @classmethod
+    def _mcp_resource_url(cls, value: str) -> str:
+        """An origin plus /mcp: https, or plain http on this machine only."""
+        url = (value or "").strip()
+        origin, suffix = url[:-len("/mcp")], url[-len("/mcp"):]
+        match = _PUBLIC_ORIGIN_RE.fullmatch(origin)
+        if suffix != "/mcp" or not match or origin.endswith("/"):
+            raise ValueError("MCP_RESOURCE_URL must be an address such as https://api.example.com/mcp")
+        return url
+
     @field_validator("SUPABASE_PUBLIC_URL")
     @classmethod
     def _public_storage_origin(cls, value: str) -> str:

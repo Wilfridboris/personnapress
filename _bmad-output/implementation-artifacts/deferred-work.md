@@ -2071,3 +2071,21 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-35-1-harden-what-agents-can-reach.md`
   summary: `patch_campaign`, `patch_campaign_image` and image regenerate call `return_to_review` on a status loaded without the Campaign lock, so an approval landing in between is missed.
   evidence: The other writers use `lock_status` since 35-1; these three were left as they were.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-4-ai-agents-screen.md`
+  summary: On phones the bottom action bar of every dialog stops 24 px short, so content shows below it.
+  evidence: `bottom-[var(--kb-offset,0px)]` in `frontend/components/ui/Dialog.tsx` ignores the panel's padding; `Modal.test.tsx` pins that class. Seen by the 35-4 builder at 375 px.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-4-ai-agents-screen.md`
+  summary: The three password fields on the Account page are 37 px tall at 375 px, under the 44 px touch size.
+  evidence: Measured by the 35-4 browser script; the fields existed before that story.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-4-ai-agents-screen.md`
+  summary: The Plan section of the Account page gives an intermittent hydration mismatch in development.
+  evidence: Reported by the 35-4 builder, who fixed the same problem in the new page's plan notice.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
+  summary: Support Client ID Metadata Documents and the RFC 9207 `iss` answer for AI app sign-in.
+  evidence: OpenAI's documentation prefers them and Anthropic suggests them for busy servers; all three apps also support dynamic registration, which 35-5 uses.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md`
+  summary: Generation, GitHub publish and week plan jobs that a restart cuts off stay open forever; fail them on start-up with a plain reason.
+  evidence: They run as background tasks of one process and nothing looks for them afterwards. The MCP tools treat writing as stopped after 30 minutes (3 hours for a week plan). Older than Epic 35.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md`
+  summary: APScheduler's shutdown cancels scheduled jobs that are still running, so a deploy can cut off a scheduled publish.
+  evidence: Reported by the 35-2 builder; `scheduled_publish_catchup` and `recover_publish_continuations` pick up part of it.

@@ -22,6 +22,9 @@ slowapi
 # HTTP client
 httpx==0.28.1
 
+# MCP server for AI agents (Story 35-2)
+mcp==2.4.1
+
 # LLM
 google-genai
 anthropic

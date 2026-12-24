@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import app.integrations.stripe_client  # noqa: F401  (sets the Stripe API key)
 from app.db.repositories.clients import delete_client_rows
 from app.db.repositories.models import (
+    AgentToken,
     Campaign,
     Client,
     ClipSuggestionUsage,
@@ -179,7 +180,9 @@ async def wipe_user(db: AsyncSession, user_id: uuid.UUID) -> WipeTargets:
     client_ids = [row[0] for row in clients.all()]
     targets = await collect_wipe_targets(db, client_ids, user_id=user_id)
     campaign_ids = await delete_client_rows(db, client_ids)
-    # Rows tied to the user rather than to a Client.
+    # Rows tied to the user rather than to a Client. The users row stays, so an
+    # access token would keep working if it were not deleted here.
+    await db.execute(delete(AgentToken).where(AgentToken.user_id == user_id))
     await db.execute(delete(Roadmap).where(Roadmap.user_id == user_id))
     await db.execute(delete(Job).where(Job.user_id == user_id))
     await db.execute(delete(GenerationLog).where(GenerationLog.user_id == user_id))
@@ -434,6 +437,8 @@ async def change_password(
     new_hash = await asyncio.to_thread(_hash_password, new_password)
     # Built before the commit: once the new hash is saved the change is done,
     # so nothing after it may turn the response into a failure.
+    # Access tokens of AI agents stay: the person is signed in and knows the old
+    # password. A reset, for an account out of its owner's hands, revokes them.
     user.hashed_password = new_hash
     token = await session_token_for(user, db)
     await db.commit()

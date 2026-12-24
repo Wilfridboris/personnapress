@@ -5,7 +5,7 @@ user's own Clients or ``user_id``), on Postgres inside one read-only
 REPEATABLE READ transaction so every section comes from the same snapshot, and
 assembles::
 
-    {format_version, exported_at, account, subscription, usage, clients: [...]}
+    {format_version, exported_at, account, subscription, usage, agent_tokens: [...], clients: [...]}
 
 Each client holds its connections, delivery tokens, roadmaps, campaigns (with
 their posts, media items and published posts with metrics), articles (with
@@ -35,6 +35,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.repositories.models import (
+    AgentToken,
     Article,
     ArticleRevision,
     Campaign,
@@ -74,6 +75,7 @@ FORMAT_VERSION = 1
 OMITTED_FIELDS: dict[str, tuple[str, ...]] = {
     "account": ("hashed_password", "google_sub", "stripe_customer_id", "github_installation_id"),
     "subscription": ("stripe_sub_id", "reengagement_email_sent_at"),
+    "agent_tokens": ("token_hash",),
     "connections": ("encrypted_credentials",),
     "delivery_tokens": ("token_hash",),
     "media_items": ("meta",),
@@ -94,6 +96,7 @@ SUBSCRIPTION_KEYS = (
     "plan_tier", "status", "campaigns_used", "clients_count", "image_gen_used", "roadmaps_used",
     "billing_cycle_start", "billing_cycle_end", "deletion_scheduled_at", "created_at", "updated_at",
 )
+AGENT_TOKEN_KEYS = ("id", "name", "token_prefix", "scope", "expires_at", "revoked_at", "last_used_at", "created_at")
 CLIENT_KEYS = ("id", "name", "website_url", "brand_voice_profile", "voice_samples", "roadmap_config",
                "created_at", "updated_at")
 CONNECTION_KEYS = ("id", "platform", "created_at", "updated_at")
@@ -296,6 +299,8 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
         TranscriptionUsage.user_id == user_id).order_by(TranscriptionUsage.month))
     suggestion_usage = await _all(db, select(ClipSuggestionUsage).where(
         ClipSuggestionUsage.user_id == user_id).order_by(ClipSuggestionUsage.month))
+    agent_tokens = await _all(db, select(AgentToken).where(
+        AgentToken.user_id == user_id).order_by(AgentToken.created_at))
 
     clients = await _all(db, select(Client).where(Client.user_id == user_id).order_by(Client.created_at))
     client_ids = [c.id for c in clients]
@@ -435,6 +440,7 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
             "transcription": [_pick(u, USAGE_TRANSCRIPTION_KEYS) for u in transcription_usage],
             "clip_suggestions": [_pick(u, USAGE_SUGGESTION_KEYS) for u in suggestion_usage],
         },
+        "agent_tokens": [_pick(t, AGENT_TOKEN_KEYS) for t in agent_tokens],
         "clients": client_sections,
     }
 

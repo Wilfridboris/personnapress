@@ -21,8 +21,10 @@ from app.core.security import (
     decode_password_reset_token,
     decode_verification_token,
     password_fingerprint_matches,
+    session_credential,
     set_session_cookie,
 )
+from app.db.repositories.agent_tokens import revoke_user_agent_tokens
 from app.db.repositories.models import Subscription, User
 from app.integrations.email import (
     add_contact_to_audience,
@@ -144,6 +146,7 @@ async def session_token_for(user: User, db: AsyncSession) -> str:
         verified=bool(user.verified),
         onboarding_completed=bool(user.onboarding_completed),
         onboarding_step=user.onboarding_step,
+        credential=session_credential(user.hashed_password),
     )
 
 
@@ -307,6 +310,9 @@ async def reset_password(token: str, password: str, db: AsyncSession) -> JSONRes
     newly_verified = not user.verified
     user.hashed_password = _hash_password(password)
     user.verified = True
+    # A reset turns off every access token given to an AI agent, in the same
+    # transaction: someone who lost control of the account gets it back whole.
+    await revoke_user_agent_tokens(db, user.id)
     await db.commit()
     await db.refresh(user)
     if newly_verified:
@@ -349,6 +355,7 @@ async def login_user(email: str, password: str, db: AsyncSession) -> JSONRespons
         verified=bool(user.verified),
         onboarding_completed=bool(user.onboarding_completed),
         onboarding_step=user.onboarding_step,
+        credential=session_credential(user.hashed_password),
     )
     response = JSONResponse({"success": True})
     set_session_cookie(response, token)
@@ -389,7 +396,10 @@ async def auth_google(google_sub: str, email: str, email_verified: bool, db: Asy
     return await _issue_session(user, db)
 
 
-async def complete_onboarding(user_id: uuid.UUID, db: AsyncSession) -> JSONResponse:
+async def complete_onboarding(
+    user_id: uuid.UUID, db: AsyncSession, credential: str | None = None
+) -> JSONResponse:
+    """``credential``: the claim of the calling session, passed on as it is (see create_session_token)."""
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
     if not user:
@@ -408,17 +418,21 @@ async def complete_onboarding(user_id: uuid.UUID, db: AsyncSession) -> JSONRespo
         plan_tier,
         verified=bool(user.verified),
         onboarding_completed=True,
+        credential=credential,
     )
     response = JSONResponse({"status": "ok"})
     set_session_cookie(response, token)
     return response
 
 
-async def patch_onboarding_step(user_id: uuid.UUID, step: int, db: AsyncSession) -> JSONResponse:
+async def patch_onboarding_step(
+    user_id: uuid.UUID, step: int, db: AsyncSession, credential: str | None = None
+) -> JSONResponse:
     """Persist the onboarding step the user is entering, so a return visit resumes there.
 
     Refreshes the session cookie so the JWT immediately carries the new step value,
     enabling the frontend to read it from the cookie payload on next page load.
+    ``credential`` is the claim of the calling session, passed on as it is.
     """
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
@@ -444,6 +458,7 @@ async def patch_onboarding_step(user_id: uuid.UUID, step: int, db: AsyncSession)
         verified=bool(user.verified),
         onboarding_completed=bool(user.onboarding_completed),
         onboarding_step=step,
+        credential=credential,
     )
     response = JSONResponse({"status": "ok", "onboarding_step": step})
     set_session_cookie(response, token)

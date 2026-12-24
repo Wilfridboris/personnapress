@@ -63,7 +63,7 @@ def test_a_token_round_trips_with_its_claims():
 def test_a_staging_token_is_never_a_session_and_a_session_is_never_a_staging_token():
     claims = jwt.get_unverified_claims(image_token())
     assert "user_id" not in claims and claims["typ"] == "media_staging"
-    session = create_session_token(USER, "a@b.c", "trial", True)
+    session = create_session_token(USER, "a@b.c", "trial", True, credential=None)
     with pytest.raises(ms.StagingRefused) as exc:
         ms.read_token(session, client_id=CLIENT, user_id=USER)
     assert exc.value.code == "STAGED_FILE_INVALID" and exc.value.status == 422

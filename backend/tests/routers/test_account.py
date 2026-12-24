@@ -258,7 +258,7 @@ def test_rate_limit_key_is_the_signed_in_user():
     from app.routers.account import session_rate_limit_key
 
     token = create_session_token(USER_ID, "owner@example.com", "growth", verified=True,
-                                 onboarding_completed=True, onboarding_step=None)
+                                 onboarding_completed=True, onboarding_step=None, credential=None)
     # Same user from two IPs shares one key.
     assert session_rate_limit_key(_request(token, "203.0.113.7")) == f"user:{USER_ID}"
     assert session_rate_limit_key(_request(token, "198.51.100.9")) == f"user:{USER_ID}"
@@ -277,7 +277,7 @@ async def test_delete_limit_follows_the_session_not_the_ip(account_app):
     from app.core.security import create_session_token
 
     token = create_session_token(USER_ID, "owner@example.com", "growth", verified=True,
-                                 onboarding_completed=True, onboarding_step=None)
+                                 onboarding_completed=True, onboarding_step=None, credential=None)
     error = HTTPException(status_code=400, detail={"error": {"code": "CONFIRMATION_FAILED", "message": "m", "detail": {}}})
     statuses = []
     with patch.object(account_app.mod, "delete_account", AsyncMock(side_effect=error)):
@@ -377,7 +377,7 @@ async def test_password_limit_follows_the_session_not_the_ip(account_app):
     from app.core.security import create_session_token
 
     token = create_session_token(USER_ID, "owner@example.com", "growth", verified=True,
-                                 onboarding_completed=True, onboarding_step=None)
+                                 onboarding_completed=True, onboarding_step=None, credential=None)
     error = HTTPException(
         status_code=400, detail={"error": {"code": "CURRENT_PASSWORD_INCORRECT", "message": "m", "detail": {}}}
     )

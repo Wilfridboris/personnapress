@@ -53,7 +53,7 @@ from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
 from app.integrations import threads_auth
-from app.services import repo_detection
+from app.services import repo_detection, running_work
 from app.integrations import twitter as twitter_integration
 from app.integrations import webflow as webflow_integration
 from app.integrations import wordpress as wordpress_integration
@@ -1475,6 +1475,7 @@ async def publish_campaign_github(
 
     job = await create_job(db, job_type="github_publish", status="pending", campaign_id=campaign_id)
     await db.commit()
+    running_work.note_started(running_work.GITHUB_PUBLISH, campaign_id, job.id)
 
     background_tasks.add_task(publish_github_job, job.id, campaign_id, body.mode, body.author, body.categories)
 

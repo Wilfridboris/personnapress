@@ -15,6 +15,7 @@ from app.core.config import settings
 
 ALGORITHM = "HS256"
 SESSION_EXPIRY_DAYS = 7
+AGENT_SESSION_EXPIRY_SECONDS = 60
 VERIFICATION_EXPIRY_HOURS = 24
 PASSWORD_RESET_EXPIRY_MINUTES = 60
 PASSWORD_RESET_TOKEN_TYPE = "password_reset"
@@ -27,7 +28,16 @@ def create_session_token(
     verified: bool,
     onboarding_completed: bool = False,
     onboarding_step: int | None = None,
+    *,
+    credential: str | None,
 ) -> str:
+    """A session JWT.
+
+    ``credential``: ``session_credential`` of the account as it is now when the
+    person has just signed in. A route that only refreshes a session passes on
+    the claim of the session it was called with, so an old one never becomes
+    new. None (a session from before the claim existed) leaves it out.
+    """
     payload: dict = {
         "user_id": str(user_id),
         "email": email,
@@ -38,6 +48,43 @@ def create_session_token(
     }
     if onboarding_step is not None:
         payload["onboarding_step"] = onboarding_step
+    if credential is not None:
+        payload[CREDENTIAL_CLAIM] = credential
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=ALGORITHM)
+
+
+CREDENTIAL_CLAIM = "cred"
+_CREDENTIAL_KEY_PURPOSE = b"session-credential-fingerprint-v1"
+
+
+def session_credential(hashed_password: str | None) -> str:
+    """Short HMAC of the password a session was made under (Story 35-2).
+
+    It lives in the session JWT and tells a session from before a password
+    change apart from a current one. It has its own subkey, so it is never the
+    fingerprint a reset link carries. An account without a password (Google
+    only) gets a fixed value, which no stored hash equals.
+    """
+    key = hmac.new(settings.JWT_SECRET.encode(), _CREDENTIAL_KEY_PURPOSE, hashlib.sha256).digest()
+    return hmac.new(key, (hashed_password or "no-password").encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def session_credential_matches(session: dict, hashed_password: str | None) -> bool:
+    """True when the decoded session was made under the account's current password."""
+    claim = session.get(CREDENTIAL_CLAIM)
+    return isinstance(claim, str) and hmac.compare_digest(claim.encode(), session_credential(hashed_password).encode())
+
+
+def create_agent_session_token(user_id: uuid.UUID) -> str:
+    """A session for one in-process call an AI agent's tool makes (Story 35-2).
+
+    It lives about a minute and carries only ``user_id``, the one claim the
+    routes read. It never leaves this process.
+    """
+    payload = {
+        "user_id": str(user_id),
+        "exp": datetime.now(timezone.utc) + timedelta(seconds=AGENT_SESSION_EXPIRY_SECONDS),
+    }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=ALGORITHM)
 
 

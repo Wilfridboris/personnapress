@@ -3,8 +3,8 @@
 ``_seed`` gives one user a Client with a row in every child table: platform
 connections, a Plan My Week roadmap with its Campaign, jobs, generation logs,
 articles with revisions, delivery tokens, rich-media rows, a source recording
-with its transcript and a clip, and the user's own subscription, usage and
-jobs. Secret and internal values are planted with distinctive strings (see
+with its transcript and a clip, and the user's own subscription, usage,
+access token and jobs. Secret and internal values are planted with distinctive strings (see
 ``PLANTED``) so the export test can prove none of them leaks.
 
 The ``db`` fixture runs on SQLite with foreign keys enforced (always), and on
@@ -25,6 +25,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import NullPool
 
 from app.db.repositories.models import (
+    AgentToken,
     Article,
     ArticleRevision,
     Campaign,
@@ -53,6 +54,7 @@ _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording, SourceTranscript, Clip,
     Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
+    AgentToken,
 ]
 
 TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
@@ -66,6 +68,7 @@ PLANTED = {
     "github_installation_id": "PLANTED_GITHUB_INSTALL_7f3a",
     "encrypted_credentials": "PLANTED_ENCRYPTED_CREDENTIALS_7f3a",
     "token_hash": "PLANTED_TOKEN_HASH_7f3a",
+    "agent_token_hash": "PLANTED_AGENT_TOKEN_HASH_7f3a",
     "media_storage_path": "PLANTED_MEDIA_STORAGE_PATH_7f3a",
     "pending_media_url": "https://storage.example/PLANTED_PENDING_VIDEO_7f3a.mp4",
     "metric_raw": "PLANTED_METRIC_RAW_7f3a",
@@ -149,6 +152,10 @@ async def _seed(session, seeded: list, email: str | None = None) -> dict:
     session.add(Subscription(
         user_id=user.id, stripe_sub_id=PLANTED["stripe_sub_id"], plan_tier="growth", status="active",
         billing_cycle_start=now, billing_cycle_end=now + timedelta(days=30),
+    ))
+    session.add(AgentToken(
+        user_id=user.id, name="My agent", token_prefix="ppa_seed", scope="draft",
+        token_hash=f"{PLANTED['agent_token_hash']}-{uuid.uuid4().hex}",
     ))
     client = Client(user_id=user.id, name="Rich client", voice_samples=[{"text": "Voice sample text"}])
     session.add(client)

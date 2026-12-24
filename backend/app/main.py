@@ -13,7 +13,8 @@ from starlette.responses import JSONResponse
 from app.core.config import settings
 from app.core.logging_setup import quiet_http_client_loggers
 from app.core.rate_limit import limiter
-from app.routers import account, analytics, articles, auth, campaign_destinations, campaign_media, campaign_videos, campaigns, clients, clipping_usage, clips, files, health, images, jobs, media_campaigns, publishing, recordings, roadmaps, subscriptions, voice, webhooks
+from app.core.sentry import scrub_agent_event
+from app.routers import account, agent_tokens, analytics, articles, auth, campaign_destinations, campaign_media, campaign_videos, campaigns, clients, clipping_usage, clips, files, health, images, jobs, media_campaigns, publishing, recordings, roadmaps, subscriptions, voice, webhooks
 from app.routers.public_articles import public_app
 from app.scheduler.scheduler import scheduler
 
@@ -30,13 +31,28 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("PersonPress API starting up.")
     scheduler.start()
-    yield
-    scheduler.shutdown()
+    try:
+        if agent_server is None:
+            yield
+        else:
+            # A mounted app's own lifespan never runs, so the MCP server starts here.
+            async with agent_server.running():
+                yield
+                # Its end waits for the work agents started. No scheduled
+                # publish may start in that time and then be cut off.
+                scheduler.pause()
+    finally:
+        scheduler.shutdown()
     logger.info("PersonPress API shutting down.")
 
 
 if settings.SENTRY_DSN:
-    sentry_sdk.init(dsn=settings.SENTRY_DSN, traces_sample_rate=0.1)
+    sentry_sdk.init(
+        dsn=settings.SENTRY_DSN,
+        traces_sample_rate=0.1,
+        before_send=scrub_agent_event,
+        before_send_transaction=scrub_agent_event,
+    )
 
 app = FastAPI(
     title="PersonPress API",
@@ -69,6 +85,7 @@ API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(auth.router, prefix=API_PREFIX)
 app.include_router(account.router, prefix=API_PREFIX)
+app.include_router(agent_tokens.router, prefix=API_PREFIX)
 app.include_router(clients.router, prefix=API_PREFIX)
 app.include_router(files.router, prefix=API_PREFIX)
 app.include_router(images.router, prefix=API_PREFIX)
@@ -92,3 +109,11 @@ app.include_router(analytics.router, prefix=API_PREFIX)
 # public_app is a fully isolated sub-application: it has its own CORS, rate limiter,
 # and exception handlers. Middleware added to `app` does NOT apply to /public routes.
 app.mount("/public", public_app)
+
+# The MCP server for AI agents (Story 35-2). Last, so every REST route wins.
+# While MCP_ENABLED is off nothing of it is even imported: /mcp is an ordinary 404.
+agent_server = None
+if settings.MCP_ENABLED:
+    from app.mcp.server import mount_agent_server
+
+    agent_server = mount_agent_server(app)

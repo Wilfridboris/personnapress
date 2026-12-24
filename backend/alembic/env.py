@@ -9,6 +9,7 @@ from alembic import context
 
 # Import all models so SQLModel.metadata is populated
 from app.db.repositories.models import (  # noqa: F401
+    AgentToken,
     User,
     Subscription,
     Client,

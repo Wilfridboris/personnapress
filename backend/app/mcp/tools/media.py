@@ -1,0 +1,286 @@
+"""Images and videos: what a Campaign holds, video upload, and Campaigns made from the person's own media."""
+from typing import Annotated, Any, Literal, Optional
+from urllib.parse import quote, urlencode
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.mcp.caller import ApiCaller, ApiError
+from app.mcp.guards import EDIT_READS, campaign_edit
+from app.mcp.registry import tool
+from app.mcp.results import pick, with_next
+from app.mcp.tools._types import WAIT_FOR_JOB, CampaignId, ClientId, Social, SocialPlatform
+from app.mcp.tools.campaigns import post_view
+from app.mcp.tools.post_formats import PostFormatName
+
+#: Storage stops accepting a signed upload after two hours, whatever the ticket says.
+UPLOAD_MINUTES = 120
+
+MediaId = Annotated[UUID, Field(description="The image's or video's id, from list_campaign_media.")]
+
+
+def _upload_request(ticket: dict[str, Any]) -> dict[str, Any]:
+    """The one PUT request that stores the file (the web app uses the resumable route of the same ticket)."""
+    base = ticket["endpoint"].split("/storage/v1/", 1)[0]
+    path = quote(f"{ticket['bucket']}/{ticket['object_name']}")
+    return {
+        "method": "PUT",
+        "url": f"{base}/storage/v1/object/upload/sign/{path}?{urlencode({'token': ticket['token']})}",
+        "headers": {"Content-Type": ticket["content_type"]},
+        "expires_in_minutes": UPLOAD_MINUTES,
+    }
+
+
+def _video_view(video: dict[str, Any]) -> dict[str, Any]:
+    view = pick(video, ("id", "status", "filename", "url"))
+    facts = video.get("metadata") or {}
+    view.update(pick(facts, ("duration_seconds", "width", "height", "byte_size")))
+    view["fits"] = [pick(f, ("platform", "post_format", "fits", "messages", "blocker")) for f in video.get("fits") or []]
+    return view
+
+
+@tool(
+    "List a Campaign's media", "GET /campaigns/{campaign_id}/media-items", "GET /campaigns/{campaign_id}/videos",
+    read_only=True,
+)
+async def list_campaign_media(api: ApiCaller, campaign_id: CampaignId) -> dict[str, Any]:
+    """List the images and videos a Campaign holds, with their ids, and for each video which platforms and formats
+    it fits. Also gives the upload rules for videos."""
+    media = await api.get("/campaigns/{campaign_id}/media-items", campaign_id=campaign_id)
+    videos = await api.get("/campaigns/{campaign_id}/videos", campaign_id=campaign_id)
+    return {
+        "images": [pick(i, ("id", "url", "alt", "position")) for i in media["items"] if i["media_type"] == "image"],
+        "videos": [_video_view(v) for v in videos["items"]],
+        "video_upload_rules": pick(videos["upload_limits"], ("max_bytes", "container_summary", "mime_types", "max_items")),
+        "next": "Call set_post_media to use them in a post, or start_video_upload to add a video.",
+    }
+
+
+@tool(
+    "Describe an image", *EDIT_READS, "PATCH /campaigns/{campaign_id}/media-items/{media_item_id}",
+    destructive=True, idempotent=True,
+)
+async def update_image_alt(
+    api: ApiCaller,
+    campaign_id: CampaignId,
+    media_id: MediaId,
+    alt: Annotated[str, Field(max_length=500, description="What the image shows, for people who cannot see it. Empty clears it.")],
+) -> dict[str, Any]:
+    """Set the description (alt text) of one image in a Campaign."""
+    async with campaign_edit(api, campaign_id):
+        data = await api.patch(
+            "/campaigns/{campaign_id}/media-items/{media_item_id}", {"alt": alt},
+            campaign_id=campaign_id, media_item_id=media_id,
+        )
+    return with_next(
+        pick(data, ("id", "url", "alt", "campaign_status")),
+        "Call get_campaign to check that every post is ready. A Campaign that was approved needs approve_campaign again.",
+    )
+
+
+@tool(
+    "Remove an image or video", *EDIT_READS, "DELETE /campaigns/{campaign_id}/media-items/{media_item_id}",
+    "DELETE /campaigns/{campaign_id}/videos/{item_id}", destructive=True,
+)
+async def remove_campaign_media(
+    api: ApiCaller,
+    campaign_id: CampaignId,
+    media_id: MediaId,
+    media_type: Annotated[Literal["image", "video"], Field(description="What it is.")],
+) -> dict[str, Any]:
+    """Delete one image or video from a Campaign for good, and take it out of the posts that use it. The file
+    cannot be brought back. Media of a published post cannot be removed."""
+    async with campaign_edit(api, campaign_id):
+        if media_type == "video":
+            await api.delete("/campaigns/{campaign_id}/videos/{item_id}", campaign_id=campaign_id, item_id=media_id)
+        else:
+            await api.delete(
+                "/campaigns/{campaign_id}/media-items/{media_item_id}", campaign_id=campaign_id, media_item_id=media_id,
+            )
+    return {"removed": str(media_id), "next": "Call get_campaign to check that every post still has what it needs."}
+
+
+class PostMedia(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    media_id: Annotated[UUID, Field(description="From list_campaign_media.")]
+    caption: Annotated[Optional[str], Field(max_length=5000, description="Text for this one image, where the format has it.")] = None
+
+
+@tool(
+    "Choose a post's media", *EDIT_READS, "PUT /campaigns/{campaign_id}/post-formats/{platform}/media",
+    destructive=True, idempotent=True,
+)
+async def set_post_media(
+    api: ApiCaller,
+    campaign_id: CampaignId,
+    platform: Social,
+    media: Annotated[list[PostMedia], Field(max_length=50, description="The images or the video, in order. It replaces the current choice.")],
+    caption: Annotated[Optional[str], Field(max_length=70_000, description="The post's text. Leave out to keep the current one.")] = None,
+    share_to_feed: Annotated[Optional[bool], Field(description="Reels only: also show it in the feed.")] = None,
+) -> dict[str, Any]:
+    """Choose which images or which video one platform's post uses, and its caption. Set the format first with
+    set_post_format: reel, video and story take a video; carousel and multi_image take several images. A video must
+    be ready (confirm_video_upload) and fit the format."""
+    body: dict[str, Any] = {
+        "items": [{"media_item_id": str(m.media_id), "caption": m.caption} for m in media],
+    }
+    if caption is not None:
+        body["caption"] = caption
+    if share_to_feed is not None:
+        body["share_to_feed"] = share_to_feed
+    async with campaign_edit(api, campaign_id):
+        data = await api.put(
+            "/campaigns/{campaign_id}/post-formats/{platform}/media", body, campaign_id=campaign_id, platform=platform,
+        )
+    view = post_view(data)
+    return with_next(
+        view, "This post is ready." if view.get("ready") else "Read problems, fix them, then call get_campaign.",
+    )
+
+
+@tool(
+    "Start a video upload", *EDIT_READS, "POST /campaigns/{campaign_id}/videos/uploads",
+    "POST /clients/{client_id}/media-staging/videos/uploads",
+)
+async def start_video_upload(
+    api: ApiCaller,
+    filename: Annotated[str, Field(min_length=1, max_length=255, description="The file's name, ending in .mp4 or .mov.")],
+    content_type: Annotated[Literal["video/mp4", "video/quicktime"], Field(description="video/mp4 for .mp4, video/quicktime for .mov.")],
+    byte_size: Annotated[int, Field(gt=0, description="The file's exact size in bytes. A different size is refused later.")],
+    client_id: Annotated[Optional[UUID], Field(description="To make a new Campaign from the video: its Client.")] = None,
+    campaign_id: Annotated[Optional[UUID], Field(description="To add the video to a Campaign that exists.")] = None,
+    replaces_video_id: Annotated[
+        Optional[UUID], Field(description="With campaign_id only: the video this one takes the place of.")
+    ] = None,
+) -> dict[str, Any]:
+    """Get a private address to upload one MP4 or MOV video to. You need to be able to read the file and send an
+    HTTP PUT request yourself, for example with curl. Give client_id to post the person's own video as a new
+    Campaign, or campaign_id to add it to a Campaign that exists. Then send the file and call
+    confirm_video_upload."""
+    if (client_id is None) == (campaign_id is None):
+        raise ApiError("INVALID_INPUT", "Give either client_id for a new Campaign or campaign_id for one that exists.", status=422)
+    if replaces_video_id is not None and campaign_id is None:
+        raise ApiError("INVALID_INPUT", "replaces_video_id works only with campaign_id.", status=422)
+    file = {"filename": filename, "content_type": content_type, "byte_size": byte_size}
+    if campaign_id is not None:
+        if replaces_video_id is not None:
+            file["replaces_id"] = str(replaces_video_id)
+        async with campaign_edit(api, campaign_id):
+            data = await api.post("/campaigns/{campaign_id}/videos/uploads", file, campaign_id=campaign_id)
+        ids = {"campaign_id": str(campaign_id), "video_id": data["item"]["id"]}
+        confirm = "campaign_id and video_id"
+    else:
+        data = await api.post("/clients/{client_id}/media-staging/videos/uploads", file, client_id=client_id)
+        ids = {"client_id": str(client_id), "staged_id": data["staged_id"], "upload_token": data["upload_token"]}
+        confirm = "client_id, staged_id and upload_token"
+    return {
+        **ids,
+        "upload": _upload_request(data["upload"]),
+        "next": (
+            f"Send the file within two hours, as the body of one PUT request, for example: curl -T {_shell_name(filename)} "
+            f"-H 'Content-Type: {content_type}' '<upload.url>'. Then call confirm_video_upload with {confirm}."
+        ),
+    }
+
+
+def _shell_name(filename: str) -> str:
+    """The file name for the example command, or a placeholder when it is not a plain one."""
+    plain = all(ch.isalnum() or ch in "._" for ch in filename)
+    return filename if plain else "FILE"
+
+
+@tool(
+    "Finish a video upload", *EDIT_READS, "POST /campaigns/{campaign_id}/videos/{item_id}/confirm",
+    "POST /clients/{client_id}/media-staging/videos/{staged_id}/confirm",
+)
+async def confirm_video_upload(
+    api: ApiCaller,
+    campaign_id: Annotated[Optional[UUID], Field(description="With video_id: the Campaign the upload was started for.")] = None,
+    video_id: Annotated[Optional[UUID], Field(description="From start_video_upload.")] = None,
+    client_id: Annotated[Optional[UUID], Field(description="With staged_id and upload_token: the Client.")] = None,
+    staged_id: Annotated[Optional[UUID], Field(description="From start_video_upload.")] = None,
+    upload_token: Annotated[Optional[str], Field(max_length=8192, description="From start_video_upload.")] = None,
+) -> dict[str, Any]:
+    """Check an uploaded video after the PUT request succeeded. A file that is not a real MP4 or MOV, or not the
+    size you gave, is refused and removed. Use the same ids start_video_upload returned."""
+    if campaign_id and video_id and not (client_id or staged_id or upload_token):
+        async with campaign_edit(api, campaign_id):
+            data = await api.post(
+                "/campaigns/{campaign_id}/videos/{item_id}/confirm", campaign_id=campaign_id, item_id=video_id,
+            )
+        return {
+            "campaign_id": str(campaign_id), "video": _video_view(data),
+            "next": "Call set_post_format with reel, video or story on a platform it fits, then set_post_media with this id.",
+        }
+    if client_id and staged_id and upload_token and not (campaign_id or video_id):
+        data = await api.post(
+            "/clients/{client_id}/media-staging/videos/{staged_id}/confirm", {"upload_token": upload_token},
+            client_id=client_id, staged_id=staged_id,
+        )
+        return {
+            "client_id": str(client_id), "media_token": data["token"],
+            **pick(data, ("name", "duration_seconds", "width", "height", "expires_at")),
+            "next": "Call plan_media_campaign with this media_token to see which platforms and formats it fits.",
+        }
+    raise ApiError(
+        "INVALID_INPUT",
+        "Give campaign_id and video_id, or client_id, staged_id and upload_token, as start_video_upload returned them.",
+        status=422,
+    )
+
+
+MediaTokens = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=8192)]],
+    Field(min_length=1, max_length=25, description="The media_token of each confirmed upload, in order."),
+]
+
+
+@tool("Plan a media Campaign", "POST /clients/{client_id}/media-campaigns/plan", read_only=True)
+async def plan_media_campaign(api: ApiCaller, client_id: ClientId, media_tokens: MediaTokens) -> dict[str, Any]:
+    """See, for uploaded media, which format each connected platform would use and which others it allows. Nothing
+    is created."""
+    data = await api.post("/clients/{client_id}/media-campaigns/plan", {"items": media_tokens}, client_id=client_id)
+    return {
+        "platforms": [
+            {**pick(row, ("platform", "chosen_format", "text_only", "reason")),
+             "formats": [f["post_format"] for f in row["formats"]]}
+            for row in data["platforms"]
+        ],
+        "not_connected": [p["platform"] for p in data["unconnected"]],
+        "next": "Call create_media_campaign with the platforms and formats you choose.",
+    }
+
+
+class MediaPlatform(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platform: SocialPlatform
+    post_format: PostFormatName
+
+
+@tool("Post the person's own media", "POST /clients/{client_id}/media-campaigns")
+async def create_media_campaign(
+    api: ApiCaller,
+    client_id: ClientId,
+    media_tokens: MediaTokens,
+    platforms: Annotated[
+        list[MediaPlatform], Field(max_length=10, description="Each platform that gets the media, with a format from plan_media_campaign.")
+    ],
+    text_only: Annotated[
+        Optional[list[SocialPlatform]], Field(max_length=10, description="Platforms that get a post with no media.")
+    ] = None,
+    note: Annotated[Optional[str], Field(max_length=2000, description="What to say about it. The captions are written from this.")] = None,
+) -> dict[str, Any]:
+    """Make a Campaign from uploaded media, for example a video as an Instagram Reel. The captions are written in
+    the background in the Client's voice. Nothing is published: the Campaign waits for review. It counts toward the
+    plan's Campaign limit. Calling it again with the same media returns the same Campaign."""
+    data = await api.post(
+        "/clients/{client_id}/media-campaigns",
+        {"items": media_tokens, "platforms": [p.model_dump() for p in platforms], "text_only": text_only or [], "note": note or ""},
+        client_id=client_id,
+    )
+    return with_next(
+        pick(data, ("campaign_id", "job_id")),
+        f"{WAIT_FOR_JOB} Then call get_campaign to read the captions, approve_campaign, and publish_campaign.",
+    )

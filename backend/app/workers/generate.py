@@ -16,10 +16,12 @@ from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.jobs import get_job
 from app.services import generation as generation_service
 from app.services import image as image_service
+from app.services import running_work
 
 logger = logging.getLogger(__name__)
 
 
+@running_work.ends(running_work.GENERATION)
 async def run_generation(job_id: uuid.UUID) -> None:
     """Entry point called by the BackgroundTask dispatcher."""
     try:

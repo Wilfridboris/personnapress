@@ -589,10 +589,10 @@ development_status:
   # Epic 35: AI agents operate PersonPress (planning-artifacts/epics-mcp.md)
   epic-35: in-progress
   35-1-harden-what-agents-can-reach: review
-  35-2-mcp-server-and-access-tokens: in-progress
-  35-3-media-from-agents-by-public-link: backlog
-  35-4-ai-agents-screen: backlog
-  35-5-oauth-sign-in-and-consent: backlog
+  35-2-mcp-server-and-access-tokens: review
+  35-3-media-from-agents-by-public-link: ready-for-dev
+  35-4-ai-agents-screen: in-progress
+  35-5-oauth-sign-in-and-consent: ready-for-dev
   35-6-clipping-studio-tools: backlog
   35-7-public-mcp-page-and-setup-docs: backlog
 action_items:
