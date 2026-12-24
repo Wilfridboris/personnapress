@@ -30,6 +30,7 @@ const CHILD_LOADING = [
   "clients/[id]/voice",
   "clients/new",
   "account/support",
+  "account/ai-agents",
 ];
 // Section error files plus the catch-all at the (app) root.
 const ERROR_FILES = [...SECTIONS.map((s) => `app/(app)/${s}/error.tsx`), "app/(app)/error.tsx"];

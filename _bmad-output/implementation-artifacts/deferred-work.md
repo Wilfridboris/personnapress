@@ -2089,3 +2089,6 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md`
   summary: APScheduler's shutdown cancels scheduled jobs that are still running, so a deploy can cut off a scheduled publish.
   evidence: Reported by the 35-2 builder; `scheduled_publish_catchup` and `recover_publish_continuations` pick up part of it.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-4-ai-agents-screen.md`
+  summary: After a password reset the email link does not lead back to the AI agents page.
+  evidence: The key for the way back travels in the page address, not in the reset email; the person opens AI agents again from Account.

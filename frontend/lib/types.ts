@@ -1066,6 +1066,37 @@ export interface DeliveryTokenCreateResponse {
   token: string;
 }
 
+export type AgentTokenScope = "draft" | "full";
+
+/** An access token an AI app uses to work in the account. The raw token is never part of it. */
+export interface AgentToken {
+  id: string;
+  name: string;
+  token_prefix: string;
+  scope: AgentTokenScope;
+  /** null: no expiry. */
+  expires_at: string | null;
+  revoked_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface AgentTokenListResponse {
+  items: AgentToken[];
+}
+
+export interface AgentTokenCreatePayload {
+  name: string;
+  scope: AgentTokenScope;
+  /** null: no expiry. */
+  expires_in_days: 30 | 90 | 365 | null;
+}
+
+export interface AgentTokenCreateResponse extends AgentToken {
+  /** The raw token. Only this answer has it: never cache or store it. */
+  token: string;
+}
+
 export interface Subscription {
   id: string;
   user_id: string;

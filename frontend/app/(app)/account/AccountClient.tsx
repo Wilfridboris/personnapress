@@ -23,8 +23,10 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { accountApi, fetchAPI, subscriptionsApi, APIError } from "@/lib/api";
 import { logout } from "@/lib/auth";
-import { BILLING_ID, CHOOSE_PLAN_HREF, CHOOSE_PLAN_ID, PROFILE_ID } from "@/lib/plans/links";
+import { aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
+import { AI_AGENTS_ID, BILLING_ID, CHOOSE_PLAN_HREF, CHOOSE_PLAN_ID, PROFILE_ID } from "@/lib/plans/links";
 import type { SubscriptionInfo, SubscriptionStatus } from "@/lib/types";
+import { AiAgentsSummary } from "./AiAgentsSummary";
 import { ChangePasswordForm } from "./ChangePasswordForm";
 import { PlanPickerClient } from "./PlanPickerClient";
 import { PlanUsage } from "./PlanUsage";
@@ -102,7 +104,7 @@ function sameEmail(typed: string, actual: string | undefined): boolean {
   return Boolean(actual) && typed.trim().toLowerCase() === actual!.trim().toLowerCase();
 }
 
-const SECTION_IDS = [PROFILE_ID, CHOOSE_PLAN_ID, BILLING_ID] as const;
+const SECTION_IDS = [PROFILE_ID, AI_AGENTS_ID, CHOOSE_PLAN_ID, BILLING_ID] as const;
 type SectionId = (typeof SECTION_IDS)[number];
 
 function isSectionId(value: string): value is SectionId {
@@ -226,14 +228,29 @@ export function AccountClient({
   // place. Once the section is ready, scroll to it and focus its H2.
   const hash = useSyncExternalStore(subscribeHash, readHash, readServerHash);
   const handledHash = useRef<string | null>(null);
+  const landing = useRef<{ id: SectionId; scrollY: number } | null>(null);
   const profileReady = !meQuery.isPending;
   useEffect(() => {
     const id = hash.slice(1);
     if (!isSectionId(id) || handledHash.current === hash) return;
-    const ready = id === PROFILE_ID ? profileReady : planSettled;
+    // AI agents sits under Profile, so it lands right once Profile has its height.
+    const ready = id === PROFILE_ID || id === AI_AGENTS_ID ? profileReady : planSettled;
     if (!ready) return;
-    if (focusSection(id)) handledHash.current = hash;
+    if (!focusSection(id)) return;
+    handledHash.current = hash;
+    landing.current = { id, scrollY: window.scrollY };
   }, [hash, profileReady, planSettled]);
+
+  // The AI agents line can come in after the landing and push the sections
+  // under it down. Most browsers hold the place on their own; where the page
+  // has not moved at all since, land once more.
+  function landAgain() {
+    const last = landing.current;
+    landing.current = null;
+    if (!last || (last.id !== CHOOSE_PLAN_ID && last.id !== BILLING_ID)) return;
+    if (window.scrollY !== last.scrollY || document.activeElement?.id !== headingId(last.id)) return;
+    focusSection(last.id);
+  }
 
   /** In-page "See plans": Next's Link does not fire hashchange, so move there here. */
   function goToSection(e: MouseEvent<HTMLElement>, id: SectionId) {
@@ -443,6 +460,16 @@ export function AccountClient({
         </AccountSection>
 
         <hr className="border-border" />
+
+        {aiAgentsEnabled() && (
+          <>
+            <AccountSection id={AI_AGENTS_ID} title="AI agents">
+              <AiAgentsSummary onSettled={landAgain} />
+            </AccountSection>
+
+            <hr className="border-border" />
+          </>
+        )}
 
         <AccountSection id={CHOOSE_PLAN_ID} title="Plan and usage">
           {planQuery.isPending ? (

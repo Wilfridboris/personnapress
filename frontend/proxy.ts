@@ -1,5 +1,6 @@
 import { jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server";
+import { LOGIN_RETURN_PARAM, loginHrefFor, loginReturnPath } from "@/lib/loginReturn";
 
 if (!process.env.JWT_SECRET) {
   throw new Error("JWT_SECRET environment variable is required");
@@ -44,7 +45,7 @@ export async function proxy(request: NextRequest) {
 
   if (!isPublicRoute) {
     if (!sessionCookie) {
-      return NextResponse.redirect(new URL("/login", request.url));
+      return NextResponse.redirect(new URL(loginHrefFor(pathname), request.url));
     }
     try {
       const { payload } = await jwtVerify(sessionCookie, secret);
@@ -68,13 +69,21 @@ export async function proxy(request: NextRequest) {
       }
       return NextResponse.next({ request: { headers: requestHeaders } });
     } catch {
-      const response = NextResponse.redirect(new URL("/login", request.url));
+      const response = NextResponse.redirect(new URL(loginHrefFor(pathname), request.url));
       response.cookies.delete("session");
       return response;
     }
   }
 
+  // Signing in again while signed in: creating an access token needs a sign-in
+  // newer than the last password reset, so /login must open for this key, and
+  // so must "Forgot password?" from there.
+  const signsInAgain =
+    (pathname === "/login" || pathname === "/forgot-password") &&
+    loginReturnPath(request.nextUrl.searchParams.get(LOGIN_RETURN_PARAM)) !== null;
+
   if (
+    !signsInAgain &&
     (pathname === "/login" || pathname === "/register" || pathname === "/forgot-password") &&
     sessionCookie
   ) {

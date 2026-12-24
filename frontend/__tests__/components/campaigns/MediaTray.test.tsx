@@ -664,6 +664,8 @@ describe("MediaTray review fixes", () => {
     await waitFor(() => expect(campaignMediaApi.upload).toHaveBeenCalledTimes(1));
     await new Promise((r) => setTimeout(r, 20));
     expect(campaignMediaApi.upload).toHaveBeenCalledTimes(1);
+    // The server lists a new image at once; until it does, the tray keeps looking.
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("n1", "x"), image("n2", null), image("b", "B")] });
     await act(async () => first.resolve(image("n1", null)));
     await waitFor(() => expect(campaignMediaApi.upload).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(campaignMediaApi.remove).toHaveBeenCalledWith("camp-1", "b"));

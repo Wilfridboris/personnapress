@@ -6,6 +6,7 @@ import { ArrowLeft, MailCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchAPI, APIError } from "@/lib/api";
+import { withLoginReturn } from "@/lib/loginReturn";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -25,10 +26,15 @@ function classifyFailure(err: unknown): SendFailure {
   return { form: SEND_FAILED };
 }
 
-function BackToLogin() {
+interface ReturnKeyProps {
+  /** Keeps the way back when this page was opened from signing in again. */
+  returnKey?: string;
+}
+
+function BackToLogin({ returnKey }: ReturnKeyProps) {
   return (
     <Link
-      href="/login"
+      href={withLoginReturn("/login", returnKey)}
       className="inline-flex items-center gap-1 text-sm text-graphite underline underline-offset-2 hover:no-underline"
     >
       <ArrowLeft className="size-4" aria-hidden="true" />
@@ -44,7 +50,7 @@ async function requestReset(email: string): Promise<void> {
   });
 }
 
-export function ForgotPasswordForm() {
+export function ForgotPasswordForm({ returnKey }: ReturnKeyProps = {}) {
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
   const [formError, setFormError] = useState("");
@@ -178,7 +184,7 @@ export function ForgotPasswordForm() {
           >
             Use a different email
           </button>
-          <BackToLogin />
+          <BackToLogin returnKey={returnKey} />
         </div>
       </div>
     );
@@ -226,7 +232,7 @@ export function ForgotPasswordForm() {
         {loading ? "Sending..." : "Send reset link"}
       </Button>
 
-      <BackToLogin />
+      <BackToLogin returnKey={returnKey} />
     </form>
   );
 }

@@ -27,7 +27,8 @@ export type StatusDomain =
   | "recording"
   | "article"
   | "connection"
-  | "subscription";
+  | "subscription"
+  | "access";
 
 export type StatusFamily = "act" | "moving" | "waiting" | "done" | "problem" | "closed" | "partly";
 
@@ -126,6 +127,12 @@ export const STATUS_CONFIG: Record<StatusDomain, Record<string, StatusEntry>> = 
     payment_due: { label: "Payment due", family: "act" },
     canceled: { label: "Canceled", family: "closed", plain: true },
     trial_ended: { label: "Trial ended", family: "problem", icon: CircleAlert },
+  },
+  // Kit 2.9
+  access: {
+    expires_soon: { label: "Expires soon", family: "act" },
+    expired: { label: "Expired", family: "closed", plain: true },
+    revoked: { label: "Revoked", family: "closed", plain: true },
   },
 };
 
@@ -308,6 +315,22 @@ export function subscriptionDisplayStatus(
   if (days === null) return { key };
   const detail = days === 0 ? "ends today" : days === 1 ? "1 day left" : `${days} days left`;
   return { key, detail };
+}
+
+/** Access with this long left or less counts as ending soon. */
+export const EXPIRES_SOON_MS = 7 * DAY_MS;
+
+/** Kit 2.9, access an AI app has. Null while it is active with more than 7 days left (no badge). */
+export function accessDisplayStatus(
+  access: { expires_at?: string | null; revoked_at?: string | null },
+  now: Date = new Date(),
+): DisplayStatus | null {
+  if (access.revoked_at) return { key: "revoked" };
+  const end = parseServerDate(access.expires_at);
+  if (!end) return null;
+  const left = end.getTime() - now.getTime();
+  if (left <= 0) return { key: "expired" };
+  return left <= EXPIRES_SOON_MS ? { key: "expires_soon" } : null;
 }
 
 const CLIP_KEYS: Record<string, string> = {

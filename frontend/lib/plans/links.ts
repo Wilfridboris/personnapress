@@ -7,5 +7,6 @@ export const CHOOSE_PLAN_ID = "choose-plan";
 export const CHOOSE_PLAN_HREF = `/account#${CHOOSE_PLAN_ID}`;
 export const PROFILE_ID = "profile";
 export const PROFILE_HREF = `/account#${PROFILE_ID}`;
+export const AI_AGENTS_ID = "ai-agents";
 export const BILLING_ID = "billing";
 export const BILLING_HREF = `/account#${BILLING_ID}`;

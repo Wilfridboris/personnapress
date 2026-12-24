@@ -1,7 +1,7 @@
-import type { Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo, ThreadContent } from "./types";
+import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo, ThreadContent } from "./types";
+import { API_ORIGIN } from "./apiOrigin";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const API_BASE = `${API_URL}/api/v1`;
+const API_BASE = `${API_ORIGIN}/api/v1`;
 
 export class APIError extends Error {
   readonly code: string;
@@ -412,6 +412,29 @@ export const subscriptionsApi = {
     }),
 };
 
+/** Access tokens for AI agents (Epic 35). */
+// Nobody waits in "Creating" or "Revoking" for an answer that never comes.
+const AGENT_TOKEN_TIMEOUT_MS = 30_000;
+const AGENT_TOKEN_LIST_TIMEOUT_MS = 15_000;
+
+export const agentTokensApi = {
+  list: () =>
+    apiFetch<AgentTokenListResponse>("/account/agent-tokens", {
+      signal: AbortSignal.timeout(AGENT_TOKEN_LIST_TIMEOUT_MS),
+    }),
+  create: (data: AgentTokenCreatePayload) =>
+    apiFetch<AgentTokenCreateResponse>("/account/agent-tokens", {
+      method: "POST",
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(AGENT_TOKEN_TIMEOUT_MS),
+    }),
+  revoke: (id: string) =>
+    apiFetch<void>(`/account/agent-tokens/${id}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(AGENT_TOKEN_TIMEOUT_MS),
+    }),
+};
+
 export const deliveryTokensApi = {
   list: (clientId: string) =>
     apiFetch<DeliveryTokenListResponse>(`/clients/${clientId}/delivery-tokens`),
@@ -551,7 +574,7 @@ export const roadmapsApi = {
   uploadCampaignImage: async (campaignId: string, clientId: string, file: File): Promise<{ image_url: string }> => {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`${API_URL}/api/v1/clients/${clientId}/images`, {
+    const res = await fetch(`${API_BASE}/clients/${clientId}/images`, {
       method: "POST",
       credentials: "include",
       body: form,

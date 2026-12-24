@@ -34,6 +34,8 @@ export { InlineAlert } from "./InlineAlert";
 export type { InlineAlertProps, InlineAlertTone } from "./InlineAlert";
 export { NumberStepper } from "./NumberStepper";
 export type { NumberStepperProps } from "./NumberStepper";
+export { CodeBlock } from "./CodeBlock";
+export type { CodeBlockProps } from "./CodeBlock";
 export { Tooltip } from "./Tooltip";
 export type { TooltipProps, TooltipSide } from "./Tooltip";
 export { Disclosure, DisclosureButton, DisclosurePanel } from "./Disclosure";

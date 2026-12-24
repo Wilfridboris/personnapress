@@ -1,4 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { GOOGLE_FAILED, LOGIN_RETURN_COOKIE, loginReturnPath, withLoginReturn } from "@/lib/loginReturn";
 
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
@@ -12,6 +13,19 @@ function safeRedirectPath(path: string | undefined | null): string {
   return "/onboarding";
 }
 
+/**
+ * Back to where the person came from. Someone signing in again is still signed
+ * in: the proxy would turn /register into the Dashboard, without a word.
+ */
+function failed(request: NextRequest): NextResponse {
+  const key = request.cookies.get(LOGIN_RETURN_COOKIE)?.value;
+  const url = new URL(loginReturnPath(key) ? withLoginReturn("/login", key) : "/register", APP_URL);
+  url.searchParams.set("error", GOOGLE_FAILED);
+  const response = NextResponse.redirect(url);
+  if (key !== undefined) response.cookies.delete(LOGIN_RETURN_COOKIE);
+  return response;
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
   const code = searchParams.get("code");
@@ -19,7 +33,7 @@ export async function GET(request: NextRequest) {
   const storedState = request.cookies.get("oauth_state")?.value;
 
   if (!code || !state || !storedState || state !== storedState) {
-    return NextResponse.redirect(`${APP_URL}/register?error=oauth_failed`);
+    return failed(request);
   }
 
   try {
@@ -36,7 +50,7 @@ export async function GET(request: NextRequest) {
     });
 
     if (!tokenRes.ok) {
-      return NextResponse.redirect(`${APP_URL}/register?error=oauth_failed`);
+      return failed(request);
     }
 
     const tokenData = await tokenRes.json();
@@ -47,7 +61,7 @@ export async function GET(request: NextRequest) {
     });
 
     if (!userRes.ok) {
-      return NextResponse.redirect(`${APP_URL}/register?error=oauth_failed`);
+      return failed(request);
     }
 
     const profile = await userRes.json();
@@ -63,19 +77,24 @@ export async function GET(request: NextRequest) {
     });
 
     if (!backendRes.ok) {
-      return NextResponse.redirect(`${APP_URL}/register?error=oauth_failed`);
+      return failed(request);
     }
 
     const setCookieHeader = backendRes.headers.get("set-cookie");
-    const redirectPath = safeRedirectPath((await backendRes.json()).redirect_url);
+    const signedInPath = safeRedirectPath((await backendRes.json()).redirect_url);
+    // Onboarding comes first; only the Dashboard gives way to the return path.
+    const returnPath = loginReturnPath(request.cookies.get(LOGIN_RETURN_COOKIE)?.value);
+    const redirectPath = signedInPath === "/dashboard" && returnPath ? returnPath : signedInPath;
 
     const response = NextResponse.redirect(`${APP_URL}${redirectPath}`);
     response.cookies.delete("oauth_state");
+    response.cookies.delete(LOGIN_RETURN_COOKIE);
+    // Last: `cookies.delete` rewrites the header and would drop the session.
     if (setCookieHeader) {
       response.headers.append("set-cookie", setCookieHeader);
     }
     return response;
   } catch {
-    return NextResponse.redirect(`${APP_URL}/register?error=oauth_failed`);
+    return failed(request);
   }
 }

@@ -3,21 +3,38 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchAPI, APIError } from "@/lib/api";
+import { clearAccountData } from "@/lib/auth";
+import { loginReturnPath, withLoginReturn } from "@/lib/loginReturn";
 import { clearSignupEmail } from "@/lib/signupEmail";
+
+const GOOGLE_FAILED_MESSAGE = "Signing in with Google did not finish. Try again.";
 
 interface LoginFormProps {
   /** True after an account delete (`/login?deleted=1`). */
   deleted?: boolean;
+  /** Where to go after signing in (a key from lib/loginReturn); the Dashboard without it. */
+  returnKey?: string;
+  /** Someone still signed in who has to sign in again; only with a returnKey. */
+  signedIn?: boolean;
+  /** Google sent the person back without signing in; only with a returnKey. */
+  googleFailed?: boolean;
 }
 
-export function LoginForm({ deleted = false }: LoginFormProps = {}) {
+export function LoginForm({
+  deleted = false,
+  returnKey,
+  signedIn = false,
+  googleFailed = false,
+}: LoginFormProps = {}) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [formError, setFormError] = useState("");
+  const [formError, setFormError] = useState(googleFailed ? GOOGLE_FAILED_MESSAGE : "");
   const [errorCode, setErrorCode] = useState("");
   const [verificationEmail, setVerificationEmail] = useState("");
   const [loading, setLoading] = useState(false);
@@ -26,10 +43,10 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
   const [showDeleted] = useState(deleted);
 
   useEffect(() => {
-    if (!deleted) return;
-    // A bookmarked or shared link must not show the notice again.
-    window.history.replaceState(window.history.state, "", "/login");
-  }, [deleted]);
+    if (!deleted && !googleFailed) return;
+    // A bookmarked, shared or reloaded link must not show the notice again.
+    window.history.replaceState(window.history.state, "", withLoginReturn("/login", returnKey));
+  }, [deleted, googleFailed, returnKey]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -44,8 +61,10 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
         body: JSON.stringify({ email, password }),
       });
       clearSignupEmail();
+      // It may be another account, and this sign-in does not reload the page.
+      clearAccountData(queryClient);
       router.refresh();
-      router.push("/dashboard");
+      router.push(loginReturnPath(returnKey) ?? "/dashboard");
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Something went wrong.";
       const code = err instanceof APIError ? err.code : "";
@@ -76,7 +95,7 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
   }
 
   function handleGoogleSignIn() {
-    window.location.href = "/api/auth/google/initiate";
+    window.location.href = withLoginReturn("/api/auth/google/initiate", returnKey);
   }
 
   return (
@@ -84,6 +103,12 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
       {showDeleted && (
         <p role="status" className="text-sm text-ink border border-ink bg-paper px-4 py-3 mb-6">
           Your account is deleted.
+        </p>
+      )}
+
+      {returnKey && (
+        <p className="text-sm text-ink border border-ink bg-paper px-4 py-3 mb-6">
+          {signedIn ? "Sign in again to create an access token." : "Log in to set up AI agents."}
         </p>
       )}
 
@@ -108,7 +133,7 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
             Password
           </label>
           <Link
-            href="/forgot-password"
+            href={withLoginReturn("/forgot-password", returnKey)}
             className="text-sm text-graphite underline underline-offset-2 hover:no-underline"
           >
             Forgot password?
@@ -170,12 +195,14 @@ export function LoginForm({ deleted = false }: LoginFormProps = {}) {
         Sign in with Google
       </Button>
 
-      <p className="text-sm text-graphite text-center">
-        No account?{" "}
-        <Link href="/register" className="text-ink underline underline-offset-2 hover:no-underline">
-          Create one.
-        </Link>
-      </p>
+      {!signedIn && (
+        <p className="text-sm text-graphite text-center">
+          No account?{" "}
+          <Link href="/register" className="text-ink underline underline-offset-2 hover:no-underline">
+            Create one.
+          </Link>
+        </p>
+      )}
     </form>
   );
 }

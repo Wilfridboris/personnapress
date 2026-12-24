@@ -101,6 +101,11 @@ One name per concept. "Retire" lists what users currently see and where. Interna
 | Content | **Content** | The list of every Campaign for the active Client (route `/campaigns`). | "Campaigns" as the list page title | `app/(app)/campaigns/page.tsx:8,17` |
 | Subscription plan | **Plan** (on the Account page: **Plan and usage**) | Starter, Growth or Agency. | "Current trial" after the trial ended; three upgrade destinations | `app/(app)/account/PlanPickerClient.tsx:114`, `components/roadmap/PlanMyWeekClient.tsx:314,509`, `app/(app)/campaigns/new/page.tsx:446` |
 | Upgrade action | **See plans** | Always goes to `/account#choose-plan`. | "Upgrade", "Upgrade now", links to `/pricing` from inside the app | same files as above, `components/common/UpgradePromptModal.tsx` |
+| AI app | **AI app** | The product a person uses to talk to an AI: Claude, ChatGPT, Grok Build (Cursor). | "MCP client", "integration" | `app/(app)/account/ai-agents` (added 2026-12-24, Epic 35) |
+| Agent | **Agent** (area: **AI agents**) | The AI working in the account through an AI app. | "bot" | same |
+| Access token | **Access token** | A password for one AI app. | "API key", "secret" | same. Blog API tokens are a different thing and keep their name. |
+| Access levels | **Draft only** / **Full access** | What an agent may do. Draft only cannot publish. "Draft only" is a level name; a Campaign an agent makes still shows Needs review, and hidden articles are still Hidden. | "scope", "read/write" | `lib/aiAgents.ts` |
+| Connected app | **Connected app** | An AI app that signed in. | "connection" (that is a platform) | arrives with 35-5 |
 | Destination | (internal design term only) | The platform and account a post goes to. Users see the platform and account name, never the word "destination". | | |
 
 Page titles inside the app use the glossary noun ("Content", "Blog", "Clips", "Plan My Week", "Brand voice"). The [Feature] + [Action] + [Platform] rule applies to the public feature pages, not to app page titles.
@@ -242,6 +247,19 @@ Backend: `SubscriptionStatus` (`trialing | active | canceled | past_due | trial_
 | `trial_expired` | **Trial ended** | Problem |
 
 Replaces `components/ui/SubscriptionStatusBadge.tsx` (uppercase labels) and "Current trial" in `app/(app)/account/PlanPickerClient.tsx:114` when the trial has ended.
+
+### 2.9 Access
+
+What an AI app's access token (and, from 35-5, a signed-in app) shows. Added 2026-12-24, Epic 35. Mapping: `accessDisplayStatus` in `lib/status.ts`.
+
+| Condition | Label | Family |
+|---|---|---|
+| active, more than 7 days left or no expiry | no badge | |
+| 7 days or less left | **Expires soon** | Act |
+| past its date | **Expired** | Closed, no line-through |
+| revoked | **Revoked** | Closed, no line-through |
+
+The access level (Draft only, Full access) is not a status: it is a bordered text tag in the style of the `ChoiceGroup` badge.
 
 ---
 
@@ -549,6 +567,12 @@ One thumbnail used by the Media tray, destination cards, the publish bar, the Co
 | `kind` | video shows a `Play` icon and the duration ("0:24") on a small ink strip; images show nothing extra |
 
 Square crop (`object-cover`), 1px ink border, no radius. Alt: the item's alt text; if none, `alt=""` only when a visible text label next to it names the item, otherwise "Image 3 of 5, no alt text" (fixes empty alt on content images in Plan My Week).
+
+### 4.15 `CodeBlock`
+
+A value to copy exactly, with one button. Added 2026-12-24, Epic 35. Full spec: `ux-ai-agents-2026-12-24.md`, section 5.
+
+`paper-deep` fill, 1px `border`, square, value in JetBrains Mono 0.875rem ink; it wraps and never scrolls sideways. The Copy button (`secondary`, `sm`) sits outside the `pre`, full width under the value below md. Each button is named after its block ("Copy server URL"). "Copied" shows for 2 seconds at the same width, with a polite status. If the browser refuses, the value is selected and an alert under the block says so. A second refusal is announced again, and the alert goes away once the value is copied, by the button or by hand. No syntax colours, title bar or line numbers. The component never logs, stores or sends the value.
 
 ---
 
