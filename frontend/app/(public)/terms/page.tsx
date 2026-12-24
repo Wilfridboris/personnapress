@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { BRAND_NAME, LEGACY_BRAND_NAME } from "@/lib/brand";
 
+import { aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 import { PROFILE_HREF } from "@/lib/plans/links";
 
 export const metadata: Metadata = {
@@ -98,6 +99,19 @@ export default function TermsPage() {
         platforms, including any consequences arising from violations of those
         platforms&apos; policies.
       </p>
+
+      {/* Approved by the owner on 2026-12-24, to appear with the AI agents release. */}
+      {aiAgentsEnabled() && (
+        <p>
+          You can connect an AI agent to your account and choose its access.
+          With Draft only access, an agent cannot approve, schedule or publish.
+          With Full access, it can approve, schedule and publish content, and
+          change or hide live articles, without asking you first. You choose
+          this access and can end it at any time in your Account. You are
+          responsible for what an agent you connect does in your account,
+          including content it publishes.
+        </p>
+      )}
 
       <h2>7. Third-Party Platform Connections</h2>
       <p>

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { BRAND_NAME, LEGACY_BRAND_NAME } from "@/lib/brand";
 
+import { aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 import { PROFILE_HREF } from "@/lib/plans/links";
 
 export const metadata: Metadata = {
@@ -115,6 +116,24 @@ export default function PrivacyPage() {
           using the OAuth credentials you authorized
         </li>
       </ul>
+
+      {/* Approved by the owner on 2026-12-24, to appear with the AI agents release. */}
+      {aiAgentsEnabled() && (
+        <>
+          <h3>AI Agents You Connect</h3>
+          <p>
+            If you connect an AI app to PersonPress, that app can read the
+            content of your account: your Clients, brand voices, Campaigns,
+            articles, results, recording transcripts, and the names of your
+            connected accounts. The app&apos;s provider handles that data under
+            its own terms and privacy policy. We store the name and access
+            level you choose for each connection, a hashed access key, and when
+            it was last used. An agent cannot see your password, card details
+            or the credentials of your connected platforms. You can end its
+            access at any time in your Account.
+          </p>
+        </>
+      )}
 
       <h2>3. Third-Party Services</h2>
       <p>
