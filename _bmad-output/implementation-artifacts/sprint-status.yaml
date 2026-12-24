@@ -585,6 +585,16 @@ development_status:
   34-41-clip-studio-stepper-with-one-visible-next-action: review
   34-42-clip-studio-file-needed-banner-reasons-on-disabled-controls-keep-group: review
   34-43-wcag-2-2-aa-pass-across-the-main-pages-after-the-kit: review
+
+  # Epic 35: AI agents operate PersonPress (planning-artifacts/epics-mcp.md)
+  epic-35: in-progress
+  35-1-harden-what-agents-can-reach: in-progress
+  35-2-mcp-server-and-access-tokens: backlog
+  35-3-media-from-agents-by-public-link: backlog
+  35-4-ai-agents-screen: backlog
+  35-5-oauth-sign-in-and-consent: backlog
+  35-6-clipping-studio-tools: backlog
+  35-7-public-mcp-page-and-setup-docs: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27
