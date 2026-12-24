@@ -2,8 +2,9 @@
 title: 'MCP server and access tokens'
 type: 'feature'
 created: '2026-12-24'
-status: 'ready-for-dev'
+status: 'in-progress'
 review_loop_iteration: 0
+baseline_commit: '0e5b31a0d23ee2292d59c780a59d8c19fc65cf58'
 context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-context.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-route-reference.md']
 ---
 
@@ -54,6 +55,8 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 - `backend/app/core/security.py` -- `create_session_token` is fixed at 7 days: add a separate short-lived mint.
 - `backend/app/db/repositories/delivery_tokens.py`, `models.py:498` -- token pattern, including the `last_used_at` throttle at `routers/public_articles.py:160`.
 - `backend/app/services/account_service.py:176`, `account_export.py`, `tests/db/account_seed.py` -- must learn the new table. The password reset path is in `services/auth_service.py`.
+- Video upload, checked on local Supabase: `PUT {SUPABASE_URL}/storage/v1/object/upload/sign/{bucket}/{object_name}?token={ticket token}` with `Content-Type` stores the file in one request, no other header needed. The token lives 2 hours, although tickets say 24: tell agents 2 hours. `byte_size` must be exact.
+- A local Supabase and Postgres run now; `backend/.env.test.local` holds their settings (source it, never print it). Never approve or publish on the test user's Campaigns: use throwaway users and stubbed platform calls.
 - `backend/tests/routers/conftest.py` replaces slowapi with no-ops: put MCP tests outside that folder.
 
 ## Tasks & Acceptance

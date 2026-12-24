@@ -85,3 +85,44 @@ Send to the address by copying the request with `url.copy_with(host=address)`, k
 **Commands:** (from `backend/`)
 - `python -m pytest tests/test_ingestion_service.py tests/test_files_router.py tests/test_safe_fetch.py -q` -- expected: all pass
 - `python -m pytest -q` split by folder and run in parallel -- expected: same failures as the baseline, or none
+
+## Suggested Review Order
+
+**Safe website fetch**
+
+- Resolves once, checks every address, connects only to those.
+  [`public_fetch.py:136`](../../backend/app/core/public_fetch.py#L136)
+
+- Scrape with page, time and parse limits.
+  [`ingestion.py:288`](../../backend/app/services/ingestion.py#L288)
+
+**Storage paths and file names**
+
+- The one way an object path gets into a URL.
+  [`supabase_storage.py:64`](../../backend/app/integrations/supabase_storage.py#L64)
+
+- Reversible safe key for names Supabase refuses.
+  [`content_files.py:67`](../../backend/app/services/content_files.py#L67)
+
+- Upload refuses unsafe names per file.
+  [`files.py:108`](../../backend/app/routers/files.py#L108)
+
+**Return to review**
+
+- Re-reads the status under the Campaign lock.
+  [`campaign_review.py:47`](../../backend/app/services/campaign_review.py#L47)
+
+- Replaced video moves an Approved Campaign back to review.
+  [`video_assets.py:573`](../../backend/app/services/video_assets.py#L573)
+
+- Delete re-checks posts and status under their locks.
+  [`video_assets.py:624`](../../backend/app/services/video_assets.py#L624)
+
+**Page and tests**
+
+- The page follows the new status after a replace.
+  [`useMediaTrayUploads.ts:72`](../../frontend/hooks/useMediaTrayUploads.ts#L72)
+
+- Real local servers prove the pinned address.
+  [`test_public_fetch.py:90`](../../backend/tests/test_public_fetch.py#L90)
+
