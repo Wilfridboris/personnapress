@@ -2045,3 +2045,29 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-homepage-demo-video.md`
   summary: Serve the rendered 4:5 phone cut to narrow screens on the homepage hero (a `<source media>` choice in HeroDemoVideo), so phones download a smaller, better framed film.
   evidence: The phone cut is rendered in video/ but unused; HeroDemoVideo takes one src and the spec puts behaviour changes to it under Ask First.
+
+## MCP, Epic 35 (2026-12-24)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md`
+  summary: Let a user limit an access token or a signed-in app to chosen Clients.
+  evidence: Agencies are likely to ask for it; every tool would need to resolve its Client first, so it is split from the first release.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md`
+  summary: `POST /campaigns/{id}/revoice` creates a Campaign with no trial or Campaign-limit check, unlike create and regenerate.
+  evidence: Found while mapping routes for agents; the tool is left out, the web route is unchanged.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-1-harden-what-agents-can-reach.md`
+  summary: Tell the user why their website could not be read (refused address, too large, no answer) instead of the generic no-content result.
+  evidence: `app/workers/ingest.py` only logs `ScrapingError`; the job ends as `no_content`, which looks the same as an empty site.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-1-harden-what-agents-can-reach.md`
+  summary: Check the production `brand-content` bucket for objects outside a client folder or in nested folders, written before file names were checked.
+  evidence: Until 35-1 a crafted upload name could change the storage path; nobody has looked for objects written that way.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-1-harden-what-agents-can-reach.md`
+  summary: In the web app, editing one post while another post's video is still publishing ends that publish with "campaign changed"; make every media and text edit refuse with `PUBLISH_IN_PROGRESS` instead.
+  evidence: `run_publish_continuation` stops when the Campaign is in Needs review; inclusion and thread or poll content already refuse, media and text edits do not. The MCP tools refuse from the start.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-1-harden-what-agents-can-reach.md`
+  summary: `patch_campaign`, `patch_campaign_image` and image regenerate call `return_to_review` on a status loaded without the Campaign lock, so an approval landing in between is missed.
+  evidence: The other writers use `lock_status` since 35-1; these three were left as they were.

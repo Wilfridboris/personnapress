@@ -14,8 +14,9 @@ Writes are guarded (the 27.7 pattern): a platform column is written only while
 it is still empty, and a video leg's caption only while the leg still holds
 the exact empty seed it was created with, so text the user already edited is
 never overwritten and a re-run (retry or resume after a lost worker) only
-fills what is still missing. A failure fails the job only; the Campaign stays
-pending with empty text and the UI offers a retry.
+fills what is still missing. Text written on an Approved Campaign sends it back
+to Needs review in the same commit. A failure fails the job only; the Campaign
+keeps its status with empty text and the UI offers a retry.
 
 Post my media (batch 10) shares this job: a Campaign with ``origin.type ==
 "media"`` is written with ``source_mode="media"`` from the user's note (the
@@ -47,6 +48,7 @@ from app.integrations.generation_prompts import (
     scrub_dashes,
 )
 from app.schemas.content_schemas import validate_content
+from app.services.campaign_review import return_to_review
 from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE, ORIGIN_CLIP
 from app.services.platform_limits import HARD_LIMITS, media_text_supported, over_limit
 from app.services.post_formats import is_media_selection_format, is_single_video_format
@@ -432,16 +434,23 @@ async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Option
         }
         if not any(texts.values()):
             raise ValueError("clip copy: provider returned empty posts")
-        await write_texts(db, campaign.id, texts)
+        written = await write_texts(db, campaign.id, texts)
         # Legs take the column's current value: the drafted text, or the
-        # user's own text when they wrote it while the draft ran.
+        # user's own text when they wrote it while the draft ran. The row lock
+        # also holds the status still: the user may have approved meanwhile.
         fresh = (
             await db.execute(
-                sa.select(Campaign).where(Campaign.id == campaign.id).execution_options(populate_existing=True)
+                sa.select(Campaign)
+                .where(Campaign.id == campaign.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalar_one()
         current = {p: getattr(fresh, c) or "" for p, c in PLATFORM_TEXT_COLUMNS.items()}
-        await write_leg_captions(db, campaign.id, current)
+        captions = await write_leg_captions(db, campaign.id, current)
+        if written or captions:
+            # Story 34-24 (D5): drafted text is a content edit like any other.
+            return_to_review(db, fresh)
         job.status = "complete"
         job.completed_at = _utcnow()
         job.error_details = None

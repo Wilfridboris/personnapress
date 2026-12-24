@@ -182,3 +182,82 @@ async def test_a_private_upload_never_changes_the_bucket():
         await storage.upload_file("brand-files", "a.txt", b"x")
     assert fake.methods() == [("POST", "/object/brand-files/a.txt")]
     assert fake.state == "private"
+
+
+# ── Object paths (Story 35-1) ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", [
+    "0b6c/7f1e_my-photo.png", "0b6c/featured-2.png", "0b6c/leg_ab12.pdf", "0b6c/caf\u00e9-du-coin.png", "0b6c/a~b.mp4",
+])
+def test_generated_paths_keep_their_stored_link(path):
+    assert storage.public_object_url("article-images", path) == (
+        f"{API}/storage/v1/object/public/article-images/{path}"
+    )
+
+
+def test_special_characters_are_encoded_once():
+    assert storage.public_object_url("b", "c/50% plan #2?.md") == (
+        f"{API}/storage/v1/object/public/b/c/50%25%20plan%20%232%3F.md"
+    )
+    assert storage.public_object_url("b", "c/%2e%2e/x") == f"{API}/storage/v1/object/public/b/c/%252e%252e/x"
+
+
+@pytest.mark.parametrize("path", ["", "/a", "a/", "a//b", ".", "..", "a/../b", "../other/x.txt", "a/./b"])
+async def test_every_object_call_refuses_an_unsafe_path(path):
+    def network(request):
+        raise AssertionError(f"sent {request.url}")
+
+    calls = [
+        lambda: storage.upload_file("b", path, b"x"),
+        lambda: storage.download_file("b", path),
+        lambda: storage.delete_file("b", path),
+        lambda: storage.object_info("b", path),
+        lambda: storage.create_signed_upload_url("b", path),
+        lambda: storage.create_signed_upload("b", path),
+        lambda: storage.read_range("b", path, 0, 10),
+        lambda: storage.copy_object("b", path, "b", "ok.png"),
+        lambda: storage.copy_object("b", "ok.png", "b", path),
+    ]
+    with patch.object(storage.httpx, "AsyncClient", lambda **_k: _REAL_CLIENT(transport=httpx.MockTransport(network))):
+        for call in calls:
+            with pytest.raises(storage.UnsafeObjectPathError):
+                await call()
+    with pytest.raises(storage.UnsafeObjectPathError):
+        storage.public_object_url("b", path)
+
+
+@pytest.mark.parametrize("bucket", ["", "..", "a/b", "../b"])
+@pytest.mark.parametrize("prefix", ["", "c/"])
+async def test_every_listing_refuses_an_unsafe_bucket(bucket, prefix):
+    for call in (storage.list_files, storage.list_objects_page, storage.delete_prefix):
+        with pytest.raises(storage.UnsafeObjectPathError):
+            await call(bucket, prefix)
+    for args in ((bucket, "a.png", "b", "a.png"), ("b", "a.png", bucket, "a.png")):
+        with pytest.raises(storage.UnsafeObjectPathError):
+            await storage.copy_object(*args)
+    with pytest.raises(storage.UnsafeObjectPathError):
+        storage.public_object_url(bucket, "a.png")
+
+
+@pytest.mark.parametrize("prefix", ["/", "..", "../other/", "a//", "a/../b", "/a", "./"])
+async def test_every_listing_refuses_an_unsafe_prefix(prefix):
+    for call in (storage.list_files, storage.list_objects_page, storage.delete_prefix):
+        with pytest.raises(storage.UnsafeObjectPathError):
+            await call("b", prefix)
+
+
+async def test_a_whole_bucket_can_be_listed_but_never_deleted():
+    sent = []
+
+    def network(request):
+        sent.append((request.method, request.url.path, request.content))
+        return httpx.Response(200, json=[])
+
+    with patch.object(storage.httpx, "AsyncClient", lambda **_k: _REAL_CLIENT(transport=httpx.MockTransport(network))):
+        for prefix in ("", "a/b", "a/b/"):
+            assert await storage.list_files("b", prefix) == await storage.list_objects_page("b", prefix) == []
+        assert len(sent) == 6
+        with pytest.raises(storage.UnsafeObjectPathError):
+            await storage.delete_prefix("b", "")
+    assert len(sent) == 6

@@ -34,3 +34,11 @@ Decisions and story list: `../planning-artifacts/epics-mcp.md`. Findings below w
 - `proxy.ts` is a public allowlist; login, Google, email verification and onboarding have no return-to. Consent needs a server-held pending request, an opaque id in a short httpOnly cookie, and a frame-ancestors header.
 - Public page: template `app/(public)/social-media-content-planner/page.tsx`; also proxy, sitemap, llms.txt, PublicFooter, page test.
 - Checks from `frontend/`: `npx tsc --noEmit`, `npm run lint`, `npx vitest run`. A push to `main` deploys the frontend with no tests.
+
+## Design decisions (2026-12-24, design of record: `../planning-artifacts/ux-ai-agents-2026-12-24.md`)
+
+- Access covers every Client of the account; the copy says so. Limiting access to chosen Clients is deferred.
+- Full access may have no expiry, with the warning shown.
+- A password reset revokes access tokens and signed-in apps alike.
+- Revoking access never cancels scheduled posts; the dialog explains it.
+- The consent route needs its own handling in `proxy.ts`; login returns only to the fixed consent path, never to an address from the URL.

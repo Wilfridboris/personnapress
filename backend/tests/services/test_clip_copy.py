@@ -337,3 +337,47 @@ def test_scrub_dashes_leaves_clean_punctuation():
     assert scrub_dashes("a \u2014 b") == "a, b"
     assert scrub_dashes("a -- b") == "a, b"
     assert scrub_dashes("well-known") == "well-known"
+
+
+# ── Return to review (Story 35-1) ────────────────────────────────────────────
+
+
+class ReviewDB(FakeDB):
+    """The Campaign is approved while the draft runs: only a locked re-read sees it."""
+
+    def __init__(self, *args, rowcount=1):
+        super().__init__(*args)
+        self.rowcount = rowcount
+        self.status_at_commit = []
+
+        async def commit():
+            self.status_at_commit.append(self.campaign.status)
+
+        self.commit = AsyncMock(side_effect=commit)
+
+    async def execute(self, stmt):
+        result = await super().execute(stmt)
+        if isinstance(stmt, Update) and stmt.table.name == "campaigns":
+            result.rowcount = self.rowcount
+        if isinstance(stmt, Select) and "FOR UPDATE" in _sql(stmt):
+            assert stmt.get_execution_options().get("populate_existing") is True
+            self.campaign.status = "approved"
+        return result
+
+
+@pytest.mark.parametrize("text_written,captions,expected", [
+    (1, [], "pending_approval"),
+    (0, ["instagram"], "pending_approval"),
+    (0, [], "approved"),
+])
+async def test_drafted_text_sends_an_approved_campaign_back_to_review(text_written, captions, expected):
+    job, campaign, client = _fixtures()
+    when = datetime(2026, 12, 30, 9, 0)
+    campaign.scheduled_at = when
+    db = ReviewDB(job, campaign, client, rowcount=text_written)
+    with patch.object(clip_copy, "write_leg_captions", AsyncMock(return_value=captions)):
+        await clip_copy.run_clip_copy(job.id, db, generate=AsyncMock(return_value=dict(REPLY)))
+    assert job.status == "complete"
+    assert campaign.status == expected and campaign.scheduled_at == when
+    # One commit carries the texts, the status and the finished job.
+    assert db.status_at_commit == ["pending_approval", expected]

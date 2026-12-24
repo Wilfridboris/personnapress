@@ -39,6 +39,7 @@ from app.db.repositories.media_items import VIDEO_MEDIA_TYPE, lock_campaign_medi
 from app.db.repositories.models import Campaign, MediaItem
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.integrations import supabase_storage
+from app.services.campaign_review import is_editable, lock_status, return_to_review
 from app.services.mp4_probe import ProbeError, probe_mp4
 from app.services.video_constraints import (
     VIDEO_ASSETS_MAX_PER_CAMPAIGN,
@@ -388,6 +389,7 @@ CHECK_FAILED_MESSAGE = "We could not check the uploaded video. Try again in a mo
 
 
 CANCELLED_MESSAGE = "This upload was cancelled. Upload the video again."
+NOT_EDITABLE_MESSAGE = "Videos cannot change for this campaign in its current state."
 
 
 async def _discard(db: AsyncSession, item: MediaItem) -> None:
@@ -427,7 +429,10 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
     """Verify the stored object and mark the row ready, or delete both and refuse.
 
     A ready row is returned unchanged (idempotent). A temporary storage error
-    keeps the pending row so the user can try again.
+    keeps the pending row so the user can try again. When the Campaign was
+    published or rejected while the file was checked, the upload is dropped
+    and refused (409), like an upload confirmed after that moment, and no
+    post changes.
     """
     # Serialize with delete and with a second confirm of the same video:
     # re-read the row under the campaign media lock (held until commit).
@@ -458,6 +463,11 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
         if not exc.retryable:
             await _discard(db, item)
         raise
+    # The check above can take a while: read the status again, under its lock.
+    await lock_status(db, campaign)
+    if not is_editable(campaign):
+        await _discard(db, item)
+        raise VideoUploadRefused("CAMPAIGN_NOT_EDITABLE", NOT_EDITABLE_MESSAGE, 409)
     meta.update(facts)
     meta.pop("expires_at", None)
     meta.pop("declared_bytes", None)
@@ -467,7 +477,7 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
     db.add(item)
     old_path = None
     if replaces_id:
-        # Still under the campaign media lock taken above.
+        # Still under the campaign media lock and the Campaign's row lock.
         old_path = await _swap_replaced_video(db, campaign, replaces_id, item)
     await db.commit()
     await db.refresh(item)
@@ -563,11 +573,12 @@ async def verify_stored_video(bucket: str, path: str, *, declared_bytes) -> dict
 async def _swap_replaced_video(db: AsyncSession, campaign: Campaign, replaces_id: str, new_item: MediaItem):
     """Point unpublished legs at the new video and remove the replaced one (Epic 29 retro FN-8).
 
-    Runs inside the confirm's transaction and campaign media lock. A leg that
+    Runs inside the confirm's transaction, media lock and Campaign row lock. A leg that
     is published or has a publish in flight keeps the old video, and then the
     old video is kept too; otherwise its row is deleted here and its stored
     path is returned for deletion after commit. Returns None when nothing is
-    deleted.
+    deleted. An Approved Campaign with a leg that moved goes back to Needs
+    review in the same transaction (Story 34-24 rule).
     """
     from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
     from app.services.video_publish import leg_publish_in_flight
@@ -580,7 +591,7 @@ async def _swap_replaced_video(db: AsyncSession, campaign: Campaign, replaces_id
     if old is None or (old.meta or {}).get("status") != STATUS_READY:
         return None
     wanted, new_ref = str(old.id), str(new_item.id)
-    still_used = False
+    still_used = changed = False
     for leg in await list_campaign_posts_for_campaign(db, campaign.id, for_update=True):
         refs = [str(r) for r in (leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else [])]
         if wanted not in refs:
@@ -591,6 +602,9 @@ async def _swap_replaced_video(db: AsyncSession, campaign: Campaign, replaces_id
             continue
         leg.media_refs = [new_ref if r == wanted else r for r in refs]
         db.add(leg)
+        changed = True
+    if changed:
+        return_to_review(db, campaign)
     if still_used:
         logger.info("video replace kept the earlier video campaign=%s (still used)", campaign.id)
         return None
@@ -608,16 +622,21 @@ VIDEO_IN_USE_BY_PUBLISH_MESSAGE = (
 
 
 async def delete_video_asset(
-    db: AsyncSession, campaign: Campaign, item: MediaItem, *, editable: Optional[bool] = None
+    db: AsyncSession, campaign: Campaign, item: MediaItem, *, pending_only: bool = False
 ) -> None:
     """Remove a video from the Campaign and every unpublished leg, then its object.
 
-    Raises ``MediaInPublishedPostError`` when a published leg uses it. Epic 29
-    retro FN-3 (SEC6): pending versus ready is re-read after taking the
-    campaign media lock (a confirm may have finished in between). A ready
-    video needs ``editable`` (when given) and no leg using it with a publish
-    in flight (409 ``VideoUploadRefused``); cancelling a pending upload is
-    always allowed.
+    Epic 29 retro FN-3 (SEC6): pending versus ready is re-read after taking
+    the campaign media lock (a confirm may have finished in between).
+    Cancelling a pending upload is always allowed; with ``pending_only`` a
+    video that became ready is left alone.
+
+    A ready video is checked against the Campaign and the posts as they are
+    under their locks: 409 ``VideoUploadRefused`` while a leg using it has a
+    publish in flight or the Campaign is no longer editable,
+    ``MediaInPublishedPostError`` when a published leg uses it. When a leg
+    lost the video, an Approved Campaign goes back to Needs review in the same
+    transaction (Story 34-24 rule).
     """
     await lock_campaign_media(db, campaign.id)
     try:
@@ -626,25 +645,26 @@ async def delete_video_asset(
         # Already removed by a concurrent delete or the sweeper.
         logger.info("video delete: item already gone campaign=%s", campaign.id)
         return
-    if not is_pending(item):
-        if editable is False:
-            raise VideoUploadRefused(
-                "CAMPAIGN_NOT_EDITABLE", "Videos cannot change for this campaign in its current state.", 409
-            )
-        from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
-        from app.services.video_publish import leg_publish_in_flight
-
-        wanted = str(item.id)
-        for leg in await list_campaign_posts_for_campaign(db, campaign.id):
-            refs = leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else []
-            if wanted in {str(ref) for ref in refs} and leg_publish_in_flight(leg):
-                raise VideoUploadRefused("MEDIA_PUBLISH_IN_PROGRESS", VIDEO_IN_USE_BY_PUBLISH_MESSAGE, 409)
     if is_pending(item):
         # Cancelling an upload (or a tombstone again): keep a tombstone (FN-5).
         if not is_tombstone(item):
             await tombstone_video_upload(db, item)
         return
-    await strip_media_ref_from_posts(db, campaign.id, item.id)
+    if pending_only:
+        return
+    from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
+    from app.services.video_publish import leg_publish_in_flight
+
+    await lock_status(db, campaign)
+    wanted = str(item.id)
+    for leg in await list_campaign_posts_for_campaign(db, campaign.id, for_update=True):
+        refs = leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else []
+        if wanted in {str(ref) for ref in refs} and leg_publish_in_flight(leg):
+            raise VideoUploadRefused("MEDIA_PUBLISH_IN_PROGRESS", VIDEO_IN_USE_BY_PUBLISH_MESSAGE, 409)
+    if not is_editable(campaign):
+        raise VideoUploadRefused("CAMPAIGN_NOT_EDITABLE", NOT_EDITABLE_MESSAGE, 409)
+    if await strip_media_ref_from_posts(db, campaign.id, item.id):
+        return_to_review(db, campaign)
     path = (item.meta or {}).get("storage_path")
     await db.delete(item)
     await db.commit()

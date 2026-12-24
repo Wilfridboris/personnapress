@@ -93,7 +93,8 @@ export const FileUploadPanel = forwardRef<FileUploadPanelHandle, Props>(function
                 uploaded: Array<{ filename: string }>;
                 errors: Array<{ filename: string; error: string }>;
               };
-              const uploadError = body.errors?.find((e) => e.filename === file.name);
+              // One file per request. Its name may come back cleaned, so it is not compared.
+              const uploadError = body.errors?.[0];
               if (uploadError) {
                 setUploading((prev) =>
                   prev.map((p) =>

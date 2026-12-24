@@ -159,7 +159,11 @@ export function useMediaTrayActions({
       setActionError(null);
       announce(`Checking ${item.filename ?? "the video"}.`);
     },
-    onSuccess: (_data, item) => announce(`${item.filename ?? "The video"} uploaded.`),
+    onSuccess: (_data, item) => {
+      announce(`${item.filename ?? "The video"} uploaded.`);
+      // The upload may have replaced a video the posts use.
+      onCampaignChanged?.(null);
+    },
     onError: (err) => {
       const message =
         err instanceof APIError || err instanceof Error

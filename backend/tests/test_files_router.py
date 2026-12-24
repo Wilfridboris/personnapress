@@ -1,10 +1,13 @@
 """Unit tests for routers/files.py."""
-import io
+import json
+import re
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote, unquote
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -396,3 +399,170 @@ async def test_upload_response_contains_correct_path(mock_get_client, mock_list,
     # Path must follow convention: {client_id}/{filename}
     assert result.uploaded[0].path == f"{client_id}/article.txt"
     assert result.uploaded[0].size == len(b"text content")
+
+
+# ── File names and storage keys (Story 35-1), through the ASGI app ─────────────
+
+
+class FakeStorage:
+    """Supabase Storage over HTTP: decodes the path, and answers 400 for a key its own rule refuses."""
+
+    # isValidKey in supabase/storage, src/storage/limits.ts
+    VALID_KEY = re.compile(r"[A-Za-z0-9_/!.*'() &$=@;:+,?-]*")
+
+    def __init__(self):
+        self.objects = {}
+
+    def __call__(self, request):
+        path = unquote(request.url.raw_path.decode("ascii")).removeprefix("/storage/v1/object/")
+        assert not request.url.query and not request.url.fragment
+        if path == "list/brand-content":
+            prefix = "brand-content/" + json.loads(request.content)["prefix"]
+            return httpx.Response(200, json=[
+                {"name": k.removeprefix(prefix), "id": "1", "metadata": {"size": len(v)}}
+                for k, v in self.objects.items() if k.startswith(prefix)
+            ])
+        if not self.VALID_KEY.fullmatch(path):
+            return httpx.Response(400, json={"error": "InvalidKey", "message": f"Invalid key: {path}"})
+        if request.method == "POST":
+            self.objects[path] = request.content
+        elif path not in self.objects:
+            return httpx.Response(400, json={"error": "not_found", "message": "Object not found"})
+        elif request.method == "GET":
+            return httpx.Response(200, content=self.objects[path])
+        else:
+            del self.objects[path]
+        return httpx.Response(200, json={})
+
+
+class FilesApi:
+    """The files routes for one client, over a ``FakeStorage``."""
+
+    def __init__(self, storage, http):
+        self.client_id, self.storage, self._http = uuid.uuid4(), storage, http
+
+    def keys(self):
+        return sorted(k.removeprefix(f"brand-content/{self.client_id}/") for k in self.storage.objects)
+
+    def store(self, key, data=b"old"):
+        self.storage.objects[f"brand-content/{self.client_id}/{key}"] = data
+
+    async def upload(self, *names, data=b"text"):
+        resp = await self._http.post(f"/clients/{self.client_id}/files", files=[("files", (n, data)) for n in names])
+        assert resp.status_code == 200
+        return resp.json()
+
+    async def names(self):
+        return [f["filename"] for f in (await self._http.get(f"/clients/{self.client_id}/files")).json()["files"]]
+
+    async def delete(self, name, encoded=None):
+        return await self._http.delete(f"/clients/{self.client_id}/files/{encoded or quote(name, safe='')}")
+
+
+@pytest.fixture
+async def api(monkeypatch):
+    from app.core.dependencies import get_current_user
+    from app.db.connection import get_session
+    from app.integrations import supabase_storage
+    from app.routers import files
+
+    storage, real = FakeStorage(), httpx.AsyncClient
+    monkeypatch.setattr(supabase_storage.settings, "SUPABASE_URL", "https://proj.supabase.co")
+    monkeypatch.setattr(supabase_storage.settings, "SUPABASE_SERVICE_ROLE_KEY", "service-key")
+    monkeypatch.setattr(files, "_get_owned_client", AsyncMock())
+    app = FastAPI()
+    app.include_router(files.router)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": str(uuid.uuid4())}
+    app.dependency_overrides[get_session] = lambda: AsyncMock()
+    async with real(transport=httpx.ASGITransport(app=app), base_url="http://api") as http:
+        monkeypatch.setattr(supabase_storage.httpx, "AsyncClient",
+                            lambda **kw: real(transport=httpx.MockTransport(storage), **kw))
+        yield FilesApi(storage, http)
+
+
+SPECIAL = ["50% plan #2?.md", "100%25.txt", "a b+c&d.txt", "caf\u00e9.txt", "a=b.txt", "a=3D.txt", "~[x]{y}|^`.md",
+           "\u65e5\u672c\u8a9e.docx", "r\u00e9sum\u00e9 (final).docx", "...notes.md", "\U0001f600.txt"]
+
+
+@pytest.mark.parametrize("name", SPECIAL)
+async def test_any_file_name_can_be_stored_listed_read_and_deleted(api, name):
+    from app.workers import ingest
+
+    result = await api.upload(name)
+    assert result["errors"] == [] and [u["filename"] for u in result["uploaded"]] == [name]
+    assert result["uploaded"][0]["path"] == f"{api.client_id}/{api.keys()[0]}"
+    assert await api.names() == [name]
+    await api.upload(name)  # the same name again replaces the file
+    assert len(api.keys()) == 1
+
+    job, client = MagicMock(client_id=api.client_id), MagicMock(website_url=None, brand_voice_profile=None)
+    db = AsyncMock()
+    db.execute.side_effect = [MagicMock(scalar_one_or_none=MagicMock(return_value=v)) for v in (job, client)]
+    session = MagicMock(__aenter__=AsyncMock(return_value=db), __aexit__=AsyncMock(return_value=False))
+    with patch.object(ingest, "AsyncSessionLocal", return_value=session), \
+         patch.object(ingest, "extract_file_text", return_value="") as extract:
+        await ingest.ingest_worker(job_id=uuid.uuid4(), client_id=api.client_id)
+    extract.assert_called_once_with(b"text", name)
+
+    assert (await api.delete(name)).status_code == 204
+    assert api.keys() == []
+
+
+async def test_plain_names_keep_their_key_and_names_are_composed_and_trimmed(api):
+    await api.upload("plain name.txt", " cafe\u0301.txt ")
+    assert api.keys() == ["caf=C3=A9.txt", "plain name.txt"]
+    assert await api.names() == ["plain name.txt", "caf\u00e9.txt"]
+    assert (await api.delete("cafe\u0301.txt")).status_code == 204
+    assert api.keys() == ["plain name.txt"]
+
+
+@pytest.mark.parametrize("key", ["a=b.txt", "report=2024.txt", "x=ZZ.md", "a=00.txt", "a=FF.txt", "=.txt", " a=b.txt", " a.txt"])
+async def test_files_stored_earlier_keep_working(api, key):
+    api.store(key)
+    api.store("a=3Db2.txt")  # a new file, "a=b2.txt"
+    assert await api.names() == [key, "a=b2.txt"]
+    if not key.startswith(" "):
+        await api.upload(key, data=b"new")  # replaces the old file where it is
+        assert api.keys() == sorted([key, "a=3Db2.txt"])
+    assert (await api.delete(key)).status_code == 204
+    assert api.keys() == ["a=3Db2.txt"]
+
+
+async def test_deleting_a_name_does_not_touch_a_file_whose_key_looks_like_it(api):
+    await api.upload("a=.txt", "a=3D.txt")
+    assert (await api.delete("a=3D.txt")).status_code == 204
+    assert await api.names() == ["a=.txt"]
+    assert (await api.delete("missing=1.txt")).status_code == 404
+
+
+@pytest.mark.parametrize("name,reason,shown", [
+    ("..", "no usable name", ".."), ("a/b.txt", "slash", "a/b.txt"), ("..\\x.md", "slash", "..\\x.md"),
+    ("a\u200b.txt", "hidden character", "a.txt"), ("x\u202etxt.md", "hidden character", "xtxt.md"),
+    ("a\u2028b.txt", "hidden character", "ab.txt"), ("a\x7f.txt", "hidden character", "a.txt"),
+    ("n" * 197 + ".txt", "too long", "n" * 197 + ".tx"), ("\u65e5" * 150 + ".txt", "too long", "\u65e5" * 150 + ".txt"),
+])
+async def test_an_unusable_name_is_refused_with_its_reason_and_the_others_are_kept(api, name, reason, shown):
+    result = await api.upload(name, "good.txt")
+    assert [e["filename"] for e in result["errors"]] == [shown]
+    message = result["errors"][0]["error"]
+    assert reason in message and "--" not in message and "\u2014" not in message
+    assert api.keys() == ["good.txt"]
+
+
+def test_control_characters_are_refused_and_never_echoed():
+    from app.services import content_files
+
+    for char in "\x00\n\r\x1b\x85\ud800":
+        assert "hidden character" in content_files.refusal_reason(f"a{char}.txt")
+        assert content_files.printable_name(f"a{char}.txt") == "a.txt"
+    assert content_files.refusal_reason("n" * 196 + ".txt") is None
+
+
+@pytest.mark.parametrize("encoded", ["..%2F{other}%2Fx.txt", "a%2Fx.txt", "..%5Cx.txt", "%2e%2e", "%2E", "a%00.txt", "a%0A.txt"])
+async def test_an_unsafe_delete_path_is_a_404_and_reaches_no_file(api, encoded):
+    other = uuid.uuid4()
+    api.storage.objects[f"brand-content/{other}/x.txt"] = b"theirs"
+    api.store("a.txt")
+    before = dict(api.storage.objects)
+    assert (await api.delete("", encoded.format(other=other))).status_code == 404
+    assert api.storage.objects == before

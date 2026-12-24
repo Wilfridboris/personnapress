@@ -2,8 +2,9 @@
 title: 'Harden what agents can reach'
 type: 'bugfix'
 created: '2026-12-24'
-status: 'ready-for-dev'
+status: 'done'
 review_loop_iteration: 0
+baseline_commit: 68498e4b124f9271389d05f9e020ff2d5dba4d11
 context: ['{project-root}/_bmad-output/project-context.md']
 ---
 
@@ -58,12 +59,12 @@ context: ['{project-root}/_bmad-output/project-context.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/core/public_fetch.py` -- new: an `httpx.AsyncBaseTransport` that resolves, requires every answer to be public, then sends to that address with the original Host header and `sni_hostname`; plus a client factory (no environment proxies, no connection reuse, at most 5 redirects) and a capped streaming read -- story 35-3 reuses this for link imports.
-- [ ] `backend/app/services/ingestion.py` -- scrape through it with the size and total time caps.
-- [ ] `backend/app/integrations/supabase_storage.py` -- one helper that percent-encodes each segment and refuses empty, `.` and `..` segments, used by every object path; existing stored public links must stay byte-identical for paths the app generates.
-- [ ] `backend/app/routers/files.py` -- refuse names with a slash, backslash, control character or only dots, per file.
-- [ ] `backend/app/services/video_assets.py`, `backend/app/services/clipping/clip_copy.py` and its worker -- return to review when something really changed.
-- [ ] `backend/tests/` -- cover every matrix row, including a real local TLS-free server proving that the pinned address is the one connected to.
+- [x] `backend/app/core/public_fetch.py` -- new: an `httpx.AsyncBaseTransport` that resolves, requires every answer to be public, then sends to that address with the original Host header and `sni_hostname`; plus a client factory (no environment proxies, no connection reuse, at most 5 redirects) and a capped streaming read -- story 35-3 reuses this for link imports.
+- [x] `backend/app/services/ingestion.py` -- scrape through it with the size and total time caps.
+- [x] `backend/app/integrations/supabase_storage.py` -- one helper that percent-encodes each segment and refuses empty, `.` and `..` segments, used by every object path; existing stored public links must stay byte-identical for paths the app generates.
+- [x] `backend/app/routers/files.py` -- refuse names with a slash, backslash, control character or only dots, per file.
+- [x] `backend/app/services/video_assets.py`, `backend/app/services/clipping/clip_copy.py` and its worker -- return to review when something really changed.
+- [x] `backend/tests/` -- cover every matrix row, including a real local TLS-free server proving that the pinned address is the one connected to.
 
 **Acceptance Criteria:**
 - Given a host whose DNS answer is public when checked and private afterwards, when it is fetched, then only the checked address is ever connected to.
@@ -71,6 +72,9 @@ context: ['{project-root}/_bmad-output/project-context.md']
 - Given the full backend suite, when it runs, then no test that passed before fails.
 
 ## Spec Change Log
+
+- 2026-12-24, review patches (no loopback): file names are kept under a reversible safe key (`content_files.py`) because Supabase refuses `%`, `#`, `~` and accented letters; the Campaign is locked before its posts in every writer of both; scraper survives malformed links and charsets, follows the redirected host, and parses in its own bounded pool; the page learns the new status after a replace. The Code Map was wrong that the ingest worker reports `ScrapingError` to the user: it only logs it (deferred).
+- Checked on local Supabase and Postgres: exact names stored, listed, read and deleted; row lock blocks a second writer and allows child inserts; 124 database tests pass.
 
 ## Design Notes
 

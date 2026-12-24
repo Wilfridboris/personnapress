@@ -487,7 +487,8 @@ describe("MediaTray item menu (Story 34-19)", () => {
     vi.mocked(campaignsApi.patchImage).mockResolvedValue({ image_url: "https://cdn/new.png", image_alt: "Hero" });
     vi.mocked(campaignMediaApi.patchAlt).mockResolvedValue(image("new", "Hero"));
     vi.mocked(campaignMediaApi.remove).mockResolvedValue(undefined);
-    renderTray({ featuredUrl: "https://cdn/old.png", featuredAlt: "Hero" });
+    const onCampaignChanged = vi.fn();
+    renderTray({ featuredUrl: "https://cdn/old.png", featuredAlt: "Hero", onCampaignChanged });
     await trayItem("image-old");
     await screen.findByText("Used in: Instagram Carousel, LinkedIn Multi-image");
 
@@ -517,6 +518,37 @@ describe("MediaTray item menu (Story 34-19)", () => {
       vi.mocked(campaignMediaApi.remove).mock.invocationCallOrder[0],
     );
     await waitFor(() => expect(status()).toHaveTextContent("new.png uploaded."));
+    // The page learns that the posts changed, once.
+    expect(onCampaignChanged.mock.calls).toEqual([[null]]);
+  });
+
+  it("tells the page about a Replace only when a post or the featured image changed", async () => {
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("old", "Desk")] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [leg("instagram", "carousel", ["old"])] });
+    vi.mocked(campaignMediaApi.upload).mockResolvedValue(image("new"));
+    vi.mocked(campaignMediaApi.patchAlt).mockResolvedValue(image("new", "Desk"));
+    vi.mocked(campaignMediaApi.setSelection).mockRejectedValue(new Error("offline"));
+    const onCampaignChanged = vi.fn();
+    renderTray({ hasArticle: false, onCampaignChanged });
+    const menu = await openMenu("Options for image 1, Desk");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Replace" }));
+    fireEvent.change(screen.getByTestId("media-tray-replace-image"), {
+      target: { files: [new File(["png"], "new.png", { type: "image/png" })] },
+    });
+    await waitFor(() => expect(status()).toHaveTextContent("new.png uploaded."));
+    expect(onCampaignChanged).not.toHaveBeenCalled();
+  });
+
+  it("tells the page when a first image becomes the featured image", async () => {
+    vi.mocked(campaignMediaApi.upload).mockResolvedValue(image("new"));
+    vi.mocked(campaignsApi.patchImage).mockResolvedValue({ image_url: "https://cdn/new.png", image_alt: null });
+    const onCampaignChanged = vi.fn();
+    renderTray({ onCampaignChanged });
+    await screen.findByText(EMPTY);
+    fireEvent.change(screen.getByTestId("media-tray-add-input"), {
+      target: { files: [new File(["png"], "new.png", { type: "image/png" })] },
+    });
+    await waitFor(() => expect(onCampaignChanged.mock.calls).toEqual([[null]]));
   });
 
   it("replaces a video with the existing resumable upload, naming the one it replaces", async () => {
@@ -528,7 +560,8 @@ describe("MediaTray item menu (Story 34-19)", () => {
       vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("v2")]));
       return video("v2");
     });
-    renderTray();
+    const onCampaignChanged = vi.fn();
+    renderTray({ onCampaignChanged });
     const menu = await openMenu("Options for video 1, v1.mp4");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Replace" }));
     fireEvent.change(screen.getByTestId("media-tray-replace-video"), {
@@ -541,19 +574,23 @@ describe("MediaTray item menu (Story 34-19)", () => {
       ),
     );
     await waitFor(() => expect(status()).toHaveTextContent(/v2\.mp4 uploaded\. Posts that used the earlier video now use this one\./));
+    expect(onCampaignChanged.mock.calls).toEqual([[null]]);
   });
 
   it("offers Retry on a pending upload the server never checked, and checks it", async () => {
     const later = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
     vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("p", { status: "pending", expires_at: later })]));
     vi.mocked(campaignVideosApi.confirm).mockResolvedValue(video("p"));
-    renderTray();
+    const onCampaignChanged = vi.fn();
+    renderTray({ onCampaignChanged });
     expect(await screen.findByText("Upload not finished.")).toBeInTheDocument();
     expect(screen.queryByText("Upload failed.")).toBeNull();
     expect(screen.getByRole("button", { name: "Retry p.mp4" })).toBeInTheDocument();
     const menu = await openMenu("Options for video 1, p.mp4");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Retry" }));
     await waitFor(() => expect(campaignVideosApi.confirm).toHaveBeenCalledWith("camp-1", "p"));
+    // The upload may have been a Replace, so the page reads the status.
+    await waitFor(() => expect(onCampaignChanged.mock.calls).toEqual([[null]]));
   });
 });
 

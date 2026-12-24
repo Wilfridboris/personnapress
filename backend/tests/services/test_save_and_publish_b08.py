@@ -497,7 +497,7 @@ async def test_adding_or_removing_a_platform_needs_review():
     assert again.status == "approved"
 
 
-async def _put_media(campaign, leg, items, items_found):
+async def _put_media(campaign, leg, items, items_found, others=()):
     from app.routers.campaign_media import set_post_media_selection
     from app.schemas.campaign import SetMediaSelectionRequest
 
@@ -507,7 +507,8 @@ async def _put_media(campaign, leg, items, items_found):
         patch(f"{MEDIA}.get_client", AsyncMock(return_value=_owner(user_id))),
         patch(f"{MEDIA}.get_connections_for_client", AsyncMock(return_value=[_conn("instagram")])),
         patch(f"{MEDIA}.lock_campaign_media", AsyncMock()),
-        patch(f"{MEDIA}.list_campaign_posts_for_campaign", AsyncMock(return_value=[leg])),
+        patch(f"{MEDIA}.list_campaign_posts_for_campaign",
+              AsyncMock(return_value=leg if isinstance(leg, list) else [leg, *others])),
         patch(f"{MEDIA}.get_media_items_by_ids", AsyncMock(return_value=items_found)),
         patch(f"{MEDIA}.post_format_file_messages", AsyncMock(return_value=[])),
         patch(f"{MEDIA}.post_format_file_warnings", AsyncMock(return_value=[])),
@@ -582,17 +583,15 @@ async def test_alt_text_of_a_tray_only_image_keeps_approval():
     assert resp.campaign_status == "approved"
 
 
-async def test_document_regenerate_needs_review():
+async def _redraft_document(campaign, leg, lock_leg=None):
     from app.routers.campaigns import regenerate_campaign_document
 
     user_id = uuid.uuid4()
-    campaign = _campaign(status="approved")
-    leg = _leg(campaign.id, "linkedin", PostFormat.document, content={})
     with (
         patch(f"{CAMPAIGNS}.get_campaign", AsyncMock(return_value=campaign)),
         patch(f"{CAMPAIGNS}.get_client", AsyncMock(return_value=_owner(user_id))),
         patch(f"{CAMPAIGNS}.list_campaign_posts_for_campaign", AsyncMock(return_value=[leg])),
-        patch(f"{CAMPAIGNS}.lock_document_leg", AsyncMock(return_value=leg)),
+        patch(f"{CAMPAIGNS}.lock_document_leg", lock_leg or AsyncMock(return_value=leg)),
         patch(f"{CAMPAIGNS}.get_publish_job_for_campaign", AsyncMock(return_value=None)),
         patch(f"{CAMPAIGNS}._ensure_format_job", AsyncMock(return_value=uuid.uuid4())),
         patch(f"{CAMPAIGNS}.post_format_file_messages", AsyncMock(return_value=[])),
@@ -600,10 +599,16 @@ async def test_document_regenerate_needs_review():
         patch(f"{CAMPAIGNS}.selected_item_is_video", AsyncMock(return_value=False)),
         patch(f"{CAMPAIGNS}.leg_video_title", AsyncMock(return_value=None)),
     ):
-        resp = await regenerate_campaign_document(
+        return await regenerate_campaign_document(
             campaign_id=campaign.id, platform="linkedin", background_tasks=MagicMock(), body=None,
             current_user={"user_id": str(user_id)}, db=_db(),
         )
+
+
+async def test_document_regenerate_needs_review():
+    campaign = _campaign(status="approved")
+    leg = _leg(campaign.id, "linkedin", PostFormat.document, content={})
+    resp = await _redraft_document(campaign, leg)
     assert campaign.status == "pending_approval"
     assert resp.campaign_status == "pending_approval"
 
@@ -1451,3 +1456,326 @@ async def test_blog_changes_while_no_blog_destination_is_published():
     db = await _patch_blog(campaign, [], jobs, blog_html="<h1>Title</h1><p>New</p>")
     assert campaign.blog_html == "<h1>Title</h1><p>New</p>"
     db.commit.assert_awaited_once()
+
+
+# ── a video replaced or deleted (Story 35-1) ─────────────────────────────────
+
+
+def _video(campaign_id, status="ready", **meta):
+    return MediaItem(
+        id=uuid.uuid4(), campaign_id=campaign_id, client_id=uuid.uuid4(), url="https://s/v.mp4", media_type="video",
+        meta={"status": status, "storage_path": f"{campaign_id}/old.mp4", **meta},
+    )
+
+
+def _video_db(campaign, fresh_status=None):
+    """Records the order of the row locks and the status each commit carries."""
+    db = _db()
+    db.commits, db.locks = [], []
+
+    async def refresh(obj, attribute_names=None, with_for_update=None):
+        if obj is campaign:
+            assert attribute_names == ["status"] and with_for_update
+            db.locks.append("campaign")
+            campaign.status = fresh_status or campaign.status
+
+    async def commit():
+        db.commits.append(campaign.status)
+
+    db.refresh = AsyncMock(side_effect=refresh)
+    db.commit = AsyncMock(side_effect=commit)
+    return db
+
+
+def _video_patches(legs, items=()):
+    from app.services import video_assets
+
+    by_id = {i.id: i for i in items}
+
+    async def list_legs(db, _campaign_id, for_update=False):
+        db.locks.append("posts" if for_update else "posts read without a lock")
+        return legs
+
+    stack = ExitStack()
+    stack.enter_context(patch.object(video_assets, "lock_campaign_media", AsyncMock()))
+    stack.enter_context(patch.object(video_assets, "delete_video_object", AsyncMock()))
+    stack.enter_context(patch.object(
+        video_assets, "get_video_item", AsyncMock(side_effect=lambda _db, _cid, item_id: by_id.get(item_id))
+    ))
+    stack.enter_context(patch.object(
+        video_assets, "verify_stored_video", AsyncMock(return_value={"status": "ready"})
+    ))
+    stack.enter_context(patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign", list_legs))
+    return stack
+
+
+def _pending_video(campaign, **meta):
+    new = _video(
+        campaign.id, status="pending", expires_at=(datetime.now().astimezone() + timedelta(hours=1)).isoformat(), **meta,
+    )
+    new.meta["storage_path"] = f"{campaign.id}/{new.id}.mp4"
+    return new
+
+
+async def _replace_video(campaign, legs, old, fresh_status=None):
+    from app.services import video_assets
+
+    new = _pending_video(campaign, replaces_id=str(old.id))
+    db = _video_db(campaign, fresh_status)
+    with _video_patches(legs, [old, new]):
+        await video_assets.confirm_video_upload(db, campaign, new)
+    return new, db
+
+
+async def test_replacing_the_video_of_an_approved_campaign_holds_its_scheduled_run():
+    when = utcnow() + timedelta(days=1)
+    campaign = _campaign(status="approved", scheduled_at=when)
+    old = _video(campaign.id)
+    leg = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(old.id)])
+    new, db = await _replace_video(campaign, [leg], old)
+    assert leg.media_refs == [str(new.id)]
+    assert campaign.status == "pending_approval" and campaign.scheduled_at == when
+    assert db.commits == ["pending_approval"]  # the same commit as the edit
+    assert db.locks == ["campaign", "posts"]
+
+    job = _scheduled_job(campaign.id, when)
+    dispatch, _update, _finalize, _worker = await _run_scheduled(campaign, job)
+    dispatch.assert_not_awaited()
+    assert job.status == "scheduled"
+
+
+async def test_replacing_a_video_reads_the_status_again_after_the_slow_check():
+    # Loaded as Needs review, approved while the file was being verified.
+    campaign = _campaign(status="pending_approval")
+    old = _video(campaign.id)
+    leg = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(old.id)])
+    await _replace_video(campaign, [leg], old, fresh_status="approved")
+    assert campaign.status == "pending_approval"
+
+
+@pytest.mark.parametrize("fresh", ["published", "rejected"])
+async def test_a_replacement_checked_after_the_campaign_closed_is_dropped(fresh):
+    from app.services import video_assets
+
+    campaign = _campaign(status="approved")
+    old = _video(campaign.id)
+    leg = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(old.id)])
+    new = _pending_video(campaign, replaces_id=str(old.id))
+    db = _video_db(campaign, fresh)
+    with _video_patches([leg], [old, new]):
+        with pytest.raises(video_assets.VideoUploadRefused) as exc:
+            await video_assets.confirm_video_upload(db, campaign, new)
+        video_assets.delete_video_object.assert_awaited_once_with(new.meta["storage_path"])
+    assert (exc.value.code, exc.value.status) == ("CAMPAIGN_NOT_EDITABLE", 409)
+    assert campaign.status == fresh and leg.media_refs == [str(old.id)]
+    # A tombstone, as for any refused upload: it still knows when its link expires.
+    assert video_assets.is_tombstone(new) and new.meta["expires_at"]
+    db.delete.assert_not_awaited()
+
+
+async def test_replacing_a_video_no_open_post_uses_keeps_approval():
+    campaign = _campaign(status="approved")
+    old = _video(campaign.id)
+    unused = _leg(campaign.id, "x", PostFormat.video, media_refs=[str(uuid.uuid4())])
+    published = _leg(campaign.id, "instagram", PostFormat.reel, status=CampaignPostStatus.published,
+                     media_refs=[str(old.id)])
+    _new, db = await _replace_video(campaign, [unused, published], old)
+    assert campaign.status == "approved" and db.commits == ["approved"]
+
+
+@pytest.mark.parametrize("used,expected", [(True, "pending_approval"), (False, "approved")])
+async def test_deleting_a_video_needs_review_only_when_a_post_used_it(used, expected):
+    from app.services import video_assets
+
+    when = utcnow() + timedelta(days=1)
+    campaign = _campaign(status="approved", scheduled_at=when)
+    item = _video(campaign.id)
+    leg = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(item.id if used else uuid.uuid4())])
+    db = _video_db(campaign)
+    with _video_patches([leg]):
+        # The repository's own strip, over the same legs.
+        await video_assets.delete_video_asset(db, campaign, item)
+    assert campaign.status == expected and campaign.scheduled_at == when
+    assert db.commits == [expected]
+    assert (leg.media_refs == []) is used
+    assert db.locks == ["campaign", "posts", "posts"]
+
+
+async def test_deleting_a_video_uses_the_status_read_under_the_lock():
+    from app.services import video_assets
+
+    for loaded, fresh in (("approved", "published"), ("approved", "rejected")):
+        campaign = _campaign(status=loaded)
+        item = _video(campaign.id)
+        leg = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(item.id)])
+        db = _video_db(campaign, fresh)
+        with _video_patches([leg]), pytest.raises(video_assets.VideoUploadRefused) as exc:
+            await video_assets.delete_video_asset(db, campaign, item)
+        assert (exc.value.code, exc.value.status) == ("CAMPAIGN_NOT_EDITABLE", 409)
+        assert campaign.status == fresh and leg.media_refs == [str(item.id)]
+        db.delete.assert_not_awaited()
+    # The other way: approved after it was loaded as Needs review, or as Published before a failed retry.
+    for loaded, fresh, after in (("pending_approval", "approved", "pending_approval"), ("published", "failed", "failed")):
+        campaign = _campaign(status=loaded)
+        item = _video(campaign.id)
+        leg = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(item.id)])
+        with _video_patches([leg]):
+            await video_assets.delete_video_asset(_video_db(campaign, fresh), campaign, item)
+        assert campaign.status == after and leg.media_refs == []
+
+
+async def test_a_video_change_while_another_post_publishes_is_allowed_and_needs_review():
+    """The same as a new selection or alt text on one post while another one publishes."""
+    from app.services import video_assets
+
+    in_flight = {"publish_continuation": {"job_id": "j", "kind": "uploading", "next_run_at": 9e9}}
+    for change in ("replace", "delete", "selection"):
+        campaign = _campaign(status="approved")
+        video, a = _video(campaign.id), _image(campaign.id)
+        edited = _leg(campaign.id, "instagram", PostFormat.reel, media_refs=[str(video.id)])
+        publishing = _leg(campaign.id, "x", PostFormat.video, media_refs=[str(uuid.uuid4())], meta=in_flight)
+        before = list(publishing.media_refs)
+        if change == "replace":
+            await _replace_video(campaign, [edited, publishing], video)
+        elif change == "delete":
+            with _video_patches([edited, publishing]):
+                await video_assets.delete_video_asset(_video_db(campaign), campaign, video)
+        else:
+            carousel = _leg(campaign.id, "instagram", PostFormat.carousel, content={"caption": "Caption", "slides": []})
+            await _put_media(campaign, carousel, [{"media_item_id": str(a.id)}], [a], others=[publishing])
+        assert campaign.status == "pending_approval", change
+        assert publishing.media_refs == before
+
+
+# ── one lock order, and the status as it is under the lock ───────────────────
+
+
+class _TracedLegs(list):
+    """The legs a route reads; notes when it does."""
+
+    def __init__(self, legs, log):
+        super().__init__(legs)
+        self.log = log
+
+    def __iter__(self):
+        self.log.append("posts")
+        return super().__iter__()
+
+
+async def _run_writer(writer, campaign, log):
+    item = _image(campaign.id)
+    if writer == "document":
+        leg = _leg(campaign.id, "linkedin", PostFormat.document, content={})
+        await _redraft_document(campaign, leg, AsyncMock(side_effect=lambda *_a: log.append("posts") or leg))
+        return
+    leg = _leg(campaign.id, "instagram", PostFormat.carousel, media_refs=[str(item.id)],
+               content={"caption": "Old", "slides": [{}]})
+    legs = _TracedLegs([leg], log)
+    if writer == "image delete":
+        await _delete_tray_image(campaign, item, legs)
+    elif writer == "alt text":
+        await _patch_alt(campaign, item, legs, "New")
+    elif writer == "selection":
+        await _put_media(campaign, legs, [{"media_item_id": str(item.id)}], [item])
+    else:
+        await _set_format(campaign, legs, "poll", _leg(campaign.id, "x", PostFormat.poll))
+
+
+WRITERS = ["image delete", "alt text", "selection", "format", "document"]
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_every_writer_locks_the_campaign_before_its_posts(writer, monkeypatch):
+    campaign = _campaign(status="pending_approval")
+    db = _video_db(campaign, "approved")  # approved after the route loaded it
+    monkeypatch.setitem(globals(), "_db", lambda: db)
+    await _run_writer(writer, campaign, db.locks)
+    assert db.locks[:2] == ["campaign", "posts"] and db.locks.count("campaign") == 1
+    assert campaign.status == "pending_approval"
+
+
+@pytest.mark.parametrize("writer,code", [
+    ("image delete", "CAMPAIGN_NOT_EDITABLE"), ("selection", "CAMPAIGN_NOT_EDITABLE"), ("document", "DOCUMENT_LOCKED"),
+    ("alt text", None), ("format", None),  # allowed in any status; their own checks are per post
+])
+async def test_no_writer_pulls_back_a_campaign_published_meanwhile(writer, code, monkeypatch):
+    from fastapi import HTTPException
+
+    campaign = _campaign(status="approved")
+    db = _video_db(campaign, "published")
+    monkeypatch.setitem(globals(), "_db", lambda: db)
+    if code is None:
+        await _run_writer(writer, campaign, db.locks)
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await _run_writer(writer, campaign, db.locks)
+        assert (exc.value.status_code, exc.value.detail["error"]["code"]) == (409, code)
+        assert db.commits == []
+    assert campaign.status == "published"
+
+
+async def test_the_posts_are_read_again_under_their_lock():
+    from sqlalchemy.dialects import postgresql
+
+    from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
+    from app.services.document_render import lock_document_leg
+
+    for read in (
+        lambda db: list_campaign_posts_for_campaign(db, uuid.uuid4(), for_update=True),
+        lambda db: lock_document_leg(db, uuid.uuid4(), "linkedin"),
+    ):
+        db = _db()
+        await read(db)
+        stmt = db.execute.await_args.args[0]
+        assert "FOR UPDATE" in str(stmt.compile(dialect=postgresql.dialect()))
+        assert stmt.get_execution_options()["populate_existing"] is True
+
+
+async def test_cancelling_a_pending_video_upload_keeps_approval():
+    from app.services import video_assets
+
+    campaign = _campaign(status="approved")
+    db = _video_db(campaign)
+    with _video_patches([]):
+        await video_assets.delete_video_asset(db, campaign, _video(campaign.id, status="pending"))
+    assert campaign.status == "approved"
+
+
+def test_the_status_is_read_again_under_a_row_lock():
+    """``lock_status`` on a real session: only the status is read, under a row lock; a deleted Campaign is a 404."""
+    import asyncio
+
+    import sqlalchemy as sa
+    from sqlalchemy import orm
+    from sqlalchemy.dialects import postgresql
+
+    from fastapi import HTTPException
+
+    from app.services.campaign_review import lock_status
+
+    class Base(orm.DeclarativeBase):
+        pass
+
+    class Row(Base):
+        __tablename__ = "rows"
+        id: orm.Mapped[int] = orm.mapped_column(primary_key=True)
+        status: orm.Mapped[str]
+        title: orm.Mapped[str]
+
+    engine = sa.create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    seen = []
+    with orm.Session(engine, expire_on_commit=False) as session:
+        row = Row(id=1, status="pending_approval", title="kept")
+        session.add(row)
+        session.commit()
+        session.execute(sa.text("UPDATE rows SET status = 'approved', title = 'changed'"))
+        sa.event.listen(session, "do_orm_execute", lambda state: seen.append(state.statement))
+        async_session = SimpleNamespace(refresh=AsyncMock(side_effect=session.refresh))
+        asyncio.run(lock_status(async_session, row))
+        assert (row.status, row.title) == ("approved", "kept")
+        session.execute(sa.text("DELETE FROM rows"))
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(lock_status(async_session, row))
+        assert exc.value.status_code == 404 and exc.value.detail["error"]["code"] == "CAMPAIGN_NOT_FOUND"
+    assert "FOR NO KEY UPDATE" in str(seen[0].compile(dialect=postgresql.dialect()))

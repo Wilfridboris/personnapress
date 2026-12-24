@@ -26,7 +26,7 @@ from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.campaign_posts import MediaInPublishedPostError
 from app.db.repositories.models import Campaign
-from app.routers.campaign_media import _EDITABLE_STATUSES, _get_owned_campaign, _status_value
+from app.routers.campaign_media import _get_owned_campaign
 from app.routers.plan_post_guard import plan_post_decision, refuse_if_plan_post_locked
 from app.schemas.video_assets import (
     VideoAsset,
@@ -35,6 +35,7 @@ from app.schemas.video_assets import (
     VideoUploadResponse,
 )
 from app.services import video_assets
+from app.services.campaign_review import is_editable
 from app.services.video_assets import VideoUploadRefused
 
 router = APIRouter(prefix="/campaigns", tags=["campaign-videos"])
@@ -64,10 +65,10 @@ def _refused(exc: VideoUploadRefused) -> HTTPException:
 
 
 def _require_editable(campaign: Campaign) -> None:
-    if _status_value(campaign.status) not in _EDITABLE_STATUSES:
+    if not is_editable(campaign):
         raise HTTPException(
             status_code=409,
-            detail=_error("CAMPAIGN_NOT_EDITABLE", "Videos cannot change for this campaign in its current state."),
+            detail=_error("CAMPAIGN_NOT_EDITABLE", video_assets.NOT_EDITABLE_MESSAGE),
         )
 
 
@@ -146,11 +147,11 @@ async def confirm_campaign_video_upload(
     item = await video_assets.get_video_item(db, campaign.id, item_id)
     if item is None:
         raise HTTPException(status_code=404, detail=_VIDEO_NOT_FOUND)
-    if _status_value(campaign.status) not in _EDITABLE_STATUSES:
+    if not is_editable(campaign):
         # The campaign locked while the upload ran: drop the unconfirmed upload
         # now instead of leaving it for the sweeper.
         if video_assets.is_pending(item):
-            await video_assets.delete_video_asset(db, campaign, item)
+            await video_assets.delete_video_asset(db, campaign, item, pending_only=True)
         _require_editable(campaign)
     try:
         # Batch 13 s40: decide under the plan lock, then probe Storage
@@ -159,7 +160,7 @@ async def confirm_campaign_video_upload(
         await plan_post_decision(db, campaign)
     except HTTPException:
         if video_assets.is_pending(item):
-            await video_assets.delete_video_asset(db, campaign, item)
+            await video_assets.delete_video_asset(db, campaign, item, pending_only=True)
         raise
     try:
         item = await video_assets.confirm_video_upload(db, campaign, item)
@@ -191,10 +192,9 @@ async def delete_campaign_video(
         await refuse_if_plan_post_locked(db, campaign)
     try:
         # Epic 29 retro FN-3: pending versus ready and the in-flight guard
-        # are checked again inside the campaign media lock.
-        await video_assets.delete_video_asset(
-            db, campaign, item, editable=_status_value(campaign.status) in _EDITABLE_STATUSES
-        )
+        # are checked again inside the campaign media lock, and the status
+        # under the Campaign's row lock.
+        await video_assets.delete_video_asset(db, campaign, item)
     except VideoUploadRefused as exc:
         await db.rollback()
         raise _refused(exc)

@@ -7,7 +7,7 @@ from typing import Optional, Union
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,8 +73,10 @@ from app.routers.campaigns import build_campaign_responses
 from app.services.publishing import connected_publish_targets
 from app.services.post_formats import excluded_platforms
 from app.core.config import settings
+from app.core.public_fetch import BLOCKED_ADDRESS, PublicFetchError, check_public_url
 from app.core.rate_limit import limiter
 from app.integrations.generation_prompts import _build_voice_injection, _DEFAULT_VOICE
+from app.services.ingestion import BAD_ADDRESS_MESSAGE, PRIVATE_ADDRESS_MESSAGE
 from app.services.stylometry import COMPUTED_FIELD_NAMES
 from app.services.subscription_service import check_client_limit, check_trial_not_expired, get_user_plan_info
 from app.workers.ingest import ingest_worker, questionnaire_worker
@@ -104,6 +106,23 @@ class VoiceSampleDeleteRequest(BaseModel):
     """
 
     text: str
+
+
+def _refuse_unusable_website(url: str) -> None:
+    """422 with a plain message for an address the scraper would always refuse.
+
+    Checked here and not in the schemas: a validation error reaches the page
+    as a list without a message, and an update must stay possible while the
+    address already stored breaks the rule.
+    """
+    try:
+        # HttpUrl also turns number forms such as http://2130706433/ into the address.
+        check_public_url(str(HttpUrl(url)))
+    except PublicFetchError as exc:
+        message = PRIVATE_ADDRESS_MESSAGE if exc.kind == BLOCKED_ADDRESS else BAD_ADDRESS_MESSAGE
+        raise HTTPException(
+            status_code=422, detail={"error": {"code": "INVALID_WEBSITE_URL", "message": message, "detail": {}}}
+        ) from exc
 
 
 def _extract_domain(url: str) -> str:
@@ -166,6 +185,8 @@ async def create_new_client(
 
     await check_trial_not_expired(user_id, db, "add Clients")
     await check_client_limit(user_id, db)
+    if body.website_url:
+        _refuse_unusable_website(body.website_url)
 
     client = await create_client(db, user_id, body.name, body.website_url)
 
@@ -357,6 +378,8 @@ async def update_client_detail(
         raise HTTPException(status_code=403, detail=_FORBIDDEN)
 
     url_changed = body.website_url is not None and body.website_url != client.website_url
+    if url_changed:
+        _refuse_unusable_website(body.website_url)
 
     if url_changed and not body.confirm_url_change:
         # Frontend must show re-analyze dialog before resubmitting

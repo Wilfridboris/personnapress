@@ -5,8 +5,10 @@ Requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in config.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -34,9 +36,58 @@ def _content_type_for_path(path: str) -> str:
     return "application/octet-stream"
 
 
+class UnsafeObjectPathError(ValueError):
+    """An object path with an empty, ``.`` or ``..`` segment."""
+
+
+def _checked_segments(path: str) -> list[str]:
+    segments = path.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        raise UnsafeObjectPathError("object path has an empty or relative segment")
+    return segments
+
+
+def _checked_bucket(bucket: str) -> str:
+    """``bucket`` for a URL: one non-relative segment, percent-encoded."""
+    if len(_checked_segments(bucket)) != 1:
+        raise UnsafeObjectPathError("bucket name has a slash")
+    return quote(bucket, safe="")
+
+
+def _checked_prefix(prefix: str) -> str:
+    """A folder to list, with or without a trailing slash, or "" for the whole bucket."""
+    if prefix:
+        _checked_segments(prefix.removesuffix("/"))
+    return prefix
+
+
+def _object_ref(bucket: str, object_path: str) -> str:
+    """``{bucket}/{object_path}`` ready for a URL: the one way an object gets into a URL.
+
+    Every segment is percent-encoded, so a name with ``%``, ``#`` or ``?`` stays
+    that name, and a path that could point outside its folder is refused with
+    ``UnsafeObjectPathError``. Letters (accented ones too), digits and
+    ``_ . - ~`` stay as they are, so the public links stored for generated
+    paths do not change; httpx encodes accented letters when it sends them.
+
+    Encoding does not make a key valid: Storage itself answers 400 for a key
+    with accented letters or one of ``% # ~ " < > [ ] { } | ^ ` ``. Names a
+    user chose go through ``app.services.content_files`` first.
+    ``copy_object`` and the listings send paths in the body: they are checked
+    the same way, not encoded.
+    """
+    return "/".join(
+        [_checked_bucket(bucket)]
+        + [
+            re.sub(r"[^\w.~-]", lambda m: quote(m.group(), safe=""), segment)
+            for segment in _checked_segments(object_path)
+        ]
+    )
+
+
 def public_object_url(bucket: str, object_path: str) -> str:
     """Return the public CDN URL for a stored object."""
-    return f"{settings.public_storage_url}/storage/v1/object/public/{bucket}/{object_path}"
+    return f"{settings.public_storage_url}/storage/v1/object/public/{_object_ref(bucket, object_path)}"
 
 
 def _headers() -> dict[str, str]:
@@ -105,7 +156,7 @@ async def upload_file(bucket: str, path: str, file_bytes: bytes, public: bool = 
     the bucket is public, also when it was created private before.
     Raises httpx.HTTPStatusError on failure.
     """
-    url = _storage_url(f"/object/{bucket}/{path}")
+    url = _storage_url(f"/object/{_object_ref(bucket, path)}")
     content_type = _content_type_for_path(path)
     async with httpx.AsyncClient(timeout=60.0) as client:
         if public:
@@ -152,8 +203,8 @@ async def list_files(bucket: str, prefix: str, *, search: Optional[str] = None) 
         logger.warning("Supabase storage not configured — returning empty file list")
         return []
 
-    url = _storage_url(f"/object/list/{bucket}")
-    payload: dict[str, Any] = {"prefix": prefix, "limit": 100, "offset": 0}
+    url = _storage_url(f"/object/list/{_checked_bucket(bucket)}")
+    payload: dict[str, Any] = {"prefix": _checked_prefix(prefix), "limit": 100, "offset": 0}
     if search:
         payload["search"] = search
     async with httpx.AsyncClient(timeout=30.0) as client:
@@ -177,14 +228,15 @@ async def list_objects_page(
     """
     if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
         return []
+    url = _storage_url(f"/object/list/{_checked_bucket(bucket)}")
     payload = {
-        "prefix": prefix,
+        "prefix": _checked_prefix(prefix),
         "limit": max(1, min(int(limit), LIST_PAGE_MAX)),
         "offset": max(0, int(offset)),
         "sortBy": {"column": "name", "order": "asc"},
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(_storage_url(f"/object/list/{bucket}"), json=payload, headers=_headers())
+        resp = await client.post(url, json=payload, headers=_headers())
         if resp.status_code in (400, 404):
             return []
         resp.raise_for_status()
@@ -197,7 +249,7 @@ async def download_file(bucket: str, path: str) -> bytes:
 
     Returns raw bytes. Raises httpx.HTTPStatusError on failure.
     """
-    url = _storage_url(f"/object/{bucket}/{path}")
+    url = _storage_url(f"/object/{_object_ref(bucket, path)}")
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.get(url, headers=_headers())
         resp.raise_for_status()
@@ -284,7 +336,8 @@ async def delete_prefix(bucket: str, prefix: str, *, max_files: int = 500) -> in
         return 0
     deleted = 0
     attempted: set[str] = set()
-    prefix = prefix.rstrip("/")
+    # Never "": that is every folder of the bucket.
+    prefix = "/".join(_checked_segments(prefix.removesuffix("/")))
     while deleted < max_files:
         try:
             entries = await list_files(bucket, prefix)
@@ -312,7 +365,7 @@ async def delete_prefix(bucket: str, prefix: str, *, max_files: int = 500) -> in
 
 async def delete_file(bucket: str, path: str) -> None:
     """Delete a file from Supabase Storage."""
-    url = _storage_url(f"/object/{bucket}/{path}")
+    url = _storage_url(f"/object/{_object_ref(bucket, path)}")
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.delete(url, headers=_headers())
         resp.raise_for_status()
@@ -380,7 +433,7 @@ async def create_signed_upload_url(bucket: str, object_path: str, *, upsert: boo
         headers["x-upsert"] = "true"
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
-            _storage_url(f"/object/upload/sign/{bucket}/{object_path}"), json={}, headers=headers
+            _storage_url(f"/object/upload/sign/{_object_ref(bucket, object_path)}"), json={}, headers=headers
         )
         resp.raise_for_status()
         data = resp.json()
@@ -402,7 +455,7 @@ async def object_info(bucket: str, object_path: str) -> dict[str, Any] | None:
     if not storage_configured():
         raise StorageNotConfiguredError("Supabase storage is not configured")
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(_storage_url(f"/object/info/{bucket}/{object_path}"), headers=_headers())
+        resp = await client.get(_storage_url(f"/object/info/{_object_ref(bucket, object_path)}"), headers=_headers())
     if resp.status_code in (400, 404):
         return None
     resp.raise_for_status()
@@ -505,7 +558,7 @@ async def create_signed_upload(bucket: str, object_path: str) -> str:
     _require_configured()
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
-            _storage_url(f"/object/upload/sign/{bucket}/{object_path}"),
+            _storage_url(f"/object/upload/sign/{_object_ref(bucket, object_path)}"),
             headers=_headers(),
         )
         resp.raise_for_status()
@@ -563,7 +616,7 @@ async def read_range(bucket: str, object_path: str, offset: int, length: int) ->
     headers = {**_headers(), "Range": f"bytes={offset}-{offset + length - 1}"}
     timeout = httpx.Timeout(30.0, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        async with client.stream("GET", _storage_url(f"/object/{bucket}/{object_path}"), headers=headers) as resp:
+        async with client.stream("GET", _storage_url(f"/object/{_object_ref(bucket, object_path)}"), headers=headers) as resp:
             if resp.status_code == 404 or resp.status_code == 416:
                 raise StorageObjectMissing(f"{bucket}/{object_path}")
             if resp.status_code == 400:
@@ -616,6 +669,10 @@ async def copy_object(
     ``timeout`` is the read timeout in seconds (a large video copy takes longer).
     """
     _require_configured()
+    # Sent in the body, so checked but not encoded.
+    for name, path in ((bucket, from_path), (to_bucket, to_path)):
+        _checked_bucket(name)
+        _checked_segments(path)
     body = {
         "bucketId": bucket,
         "sourceKey": from_path,

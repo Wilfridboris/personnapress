@@ -779,11 +779,12 @@ async def list_campaign_posts_for_campaign(
     """Return all campaign_posts rows for a campaign.
 
     ``for_update`` locks the rows (``SELECT ... FOR UPDATE``) for a caller that
-    rewrites ``media_refs`` in the same transaction.
+    rewrites ``media_refs`` in the same transaction, and overwrites what this
+    session read before the lock (status, ``media_refs``, publish state).
     """
     stmt = sa.select(CampaignPost).where(CampaignPost.campaign_id == campaign_id)
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     result = await session.execute(stmt)
     return list(result.scalars().all())
 

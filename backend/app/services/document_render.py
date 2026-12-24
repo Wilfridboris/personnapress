@@ -210,6 +210,8 @@ async def lock_document_leg(db: AsyncSession, campaign_id: uuid.UUID, platform: 
             CampaignPost.post_format == PostFormat.document,
         )
         .with_for_update()
+        # The leg as it is now, not as this session read it before the lock.
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 

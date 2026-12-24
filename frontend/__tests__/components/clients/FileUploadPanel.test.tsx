@@ -1,7 +1,7 @@
 /** "Upload content" brings the Content files panel into view and opens the picker. */
 import { describe, it, expect, vi } from "vitest";
 import { createRef } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { FileUploadPanel, type FileUploadPanelHandle } from "@/components/clients/FileUploadPanel";
 
 vi.mock("@tanstack/react-query", () => ({
@@ -42,4 +42,29 @@ describe("FileUploadPanel hidden file input", () => {
     expect(input).toHaveAttribute("tabindex", "-1");
     await expectNoSeriousViolations(container);
   }, 20_000);
+});
+
+describe("FileUploadPanel refused upload", () => {
+  it("shows the server's reason when the refused name comes back cleaned", async () => {
+    const reason = "This file name contains a hidden character. Rename the file and try again.";
+    class FakeXhr {
+      upload = {};
+      status = 200;
+      responseText = JSON.stringify({ uploaded: [], errors: [{ filename: "ab.txt", error: reason }] });
+      onload: () => void = () => undefined;
+      open() {}
+      send() {
+        this.onload();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    try {
+      const { container } = render(<FileUploadPanel clientId="client-abc" />);
+      const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+      fireEvent.change(input, { target: { files: [new File(["x"], "a\u200bb.txt", { type: "text/plain" })] } });
+      expect(await screen.findByText(reason)).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

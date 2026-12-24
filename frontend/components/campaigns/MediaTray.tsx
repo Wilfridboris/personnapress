@@ -150,6 +150,7 @@ export function MediaTray({
     videos,
     onFeaturedChange,
     announce,
+    onCampaignChanged,
   });
   const actions = useMediaTrayActions({
     campaignId,

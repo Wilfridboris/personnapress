@@ -56,7 +56,7 @@ from app.routers.campaigns import (
     post_format_file_warnings,
     post_state_context,
 )
-from app.services.campaign_review import return_to_review
+from app.services.campaign_review import is_editable, lock_status, return_to_review
 from app.integrations import supabase_storage
 from app.routers.images import BUCKET as IMAGE_BUCKET, read_validated_image, store_validated_image
 from app.schemas.campaign import (
@@ -87,11 +87,6 @@ from app.routers.plan_post_guard import plan_id, plan_post_decision, refuse_if_p
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/campaigns", tags=["campaign-media"])
-
-# Campaign statuses in which the pool and selections may change. failed and
-# partially_published stay editable so unpublished legs can be fixed and
-# retried; the per-leg published check still freezes any published post.
-_EDITABLE_STATUSES = frozenset({"pending_approval", "approved", "failed", "partially_published"})
 
 # Upper bound on one Campaign's media pool, so a single campaign cannot grow
 # without limit. Far above every platform's per-post maximum.
@@ -133,8 +128,7 @@ async def _get_owned_campaign(
 
 
 def _require_editable(campaign: Campaign) -> None:
-    status = campaign.status.value if hasattr(campaign.status, "value") else campaign.status
-    if status not in _EDITABLE_STATUSES:
+    if not is_editable(campaign):
         raise HTTPException(
             status_code=409,
             detail=_error(
@@ -248,13 +242,14 @@ async def patch_campaign_media_item(
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
 
-    # Same order as the pool DELETE: lock, then read the item and the legs.
+    # Same order as the pool DELETE: media lock, item, Campaign, then the legs.
     await lock_campaign_media(db, campaign.id)
     item = await get_media_item(db, campaign.id, media_item_id)
     if item is None or item.media_type in ("document", "video"):
         raise HTTPException(status_code=404, detail=_MEDIA_NOT_FOUND)
 
-    legs = await list_campaign_posts_for_campaign(db, campaign.id)
+    await lock_status(db, campaign)
+    legs = await list_campaign_posts_for_campaign(db, campaign.id, for_update=True)
     # Epic 29 retro FN-3: a post publishing right now still uses this image.
     refuse_if_media_in_flight(
         legs,
@@ -336,9 +331,12 @@ async def delete_campaign_media_item(
             ),
         )
 
+    # The status and the legs as they are now, under their locks.
+    await lock_status(db, campaign)
+    _require_editable(campaign)
     # Epic 29 retro FN-3: a Threads mixed carousel (or any media post) being
     # published right now still needs this image.
-    legs = await list_campaign_posts_for_campaign(db, campaign.id)
+    legs = await list_campaign_posts_for_campaign(db, campaign.id, for_update=True)
     refuse_if_media_in_flight(legs, media_item_id)
     item_ref = str(media_item_id)
     used_by_a_post = any(
@@ -401,6 +399,9 @@ async def set_post_media_selection(
 
     # Serialize with pool deletes and other selections for this campaign.
     await lock_campaign_media(db, campaign.id)
+    # The Campaign before its posts, like every writer of both.
+    await lock_status(db, campaign)
+    _require_editable(campaign)
 
     posts = await list_campaign_posts_for_campaign(db, campaign.id, for_update=True)
     leg = pick_active_campaign_post([p for p in posts if p.platform == platform])

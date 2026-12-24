@@ -17,6 +17,7 @@ from app.db.connection import AsyncSessionLocal
 from app.db.repositories.models import Client, Job
 from app.integrations import supabase_storage
 from app.schemas.client import QuestionnaireRequest, ToneSliders
+from app.services.content_files import name_for_key
 from app.services.ingestion import (
     ScrapingError,
     VoiceExtractionError,
@@ -93,12 +94,13 @@ async def _run_ingestion(db: AsyncSession, job_id: uuid.UUID, client_id: uuid.UU
             "brand-content", f"{client_id}/"
         )
         for file_info in file_list:
-            filename = file_info.get("name", "")
-            if not filename:
+            key = file_info.get("name", "")
+            if not key:
                 continue
+            filename = name_for_key(key)
             try:
                 file_bytes = await supabase_storage.download_file(
-                    "brand-content", f"{client_id}/{filename}"
+                    "brand-content", f"{client_id}/{key}"
                 )
                 text = extract_file_text(file_bytes, filename)
                 if text:

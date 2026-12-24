@@ -16,7 +16,7 @@ import {
   uploadTypeFor,
 } from "@/lib/videoAssets";
 import { legsToSwap, swappedSelection, type LocalUpload, type TrayItem, type TrayKind } from "@/lib/mediaTray";
-import type { VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
+import type { CampaignStatus, VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
 
 export const IMAGE_ACCEPT = ["image/png", "image/jpeg", "image/webp", ...MEDIA_UPLOAD_EXTENSIONS];
 export const MAX_VIDEOS_MESSAGE = "This Campaign holds the most videos it can. Replace one, or remove one to add another.";
@@ -68,6 +68,8 @@ export interface TrayUploadOptions {
   announce: (message: string) => void;
   /** Told the server id of each new item once its upload finished (a video once confirmed). */
   onUploaded?: (id: string, kind: TrayKind) => void;
+  /** An upload changed something the posts use (s24); the answers have no Campaign status, so it gets null. */
+  onCampaignChanged?: (campaignStatus: CampaignStatus | null) => void;
 }
 
 /** A multi-file drop or pick: one start message and one summary. */
@@ -210,6 +212,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
     const notes: string[] = [];
     const left: string[] = [];
     let madeFeatured = false;
+    let campaignChanged = false;
     try {
       const old = upload.replaces;
       if (old) {
@@ -234,6 +237,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
                 items: swappedSelection(leg, old.id, item.id),
               });
               swapped += 1;
+              campaignChanged = true;
             } catch {
               swapFailed = true;
             }
@@ -252,6 +256,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
         if (old.featured) {
           try {
             await campaignsApi.patchImage(campaignId, { image_url: item.url, image_alt: oldAlt ?? "" });
+            campaignChanged = true;
             latest.current.onFeaturedChange(item.url, oldAlt);
             notes.push(oldAlt ? "It is now the featured image." : "It is now the featured image. Add alt text for it.");
           } catch {
@@ -280,6 +285,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
             await campaignsApi.patchImage(campaignId, { image_url: item.url, image_alt: item.alt ?? "" });
             latest.current.onFeaturedChange(item.url, item.alt);
             madeFeatured = true;
+            campaignChanged = true;
           } catch (err) {
             // Free the slot, so the next upload can try again.
             featuredClaimed.current = false;
@@ -287,6 +293,7 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
           }
         }
       }
+      if (campaignChanged) latest.current.onCampaignChanged?.(null);
       const single = [`${upload.file.name} uploaded.`, madeFeatured ? "It is the featured image." : null, ...notes, ...left];
       const inBatch = [madeFeatured ? `${upload.file.name} is the featured image.` : null, ...notes, ...left];
       report(
@@ -355,6 +362,8 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
       }
       let replaceNote: string | null = null;
       if (replaceId) {
+        // The confirm moved the posts to the new video.
+        latest.current.onCampaignChanged?.(null);
         try {
           const list = await campaignVideosApi.list(campaignId);
           replaceNote = list.items.some((i) => i.id === replaceId) ? REPLACE_KEPT_NOTICE : REPLACE_DONE_NOTICE;

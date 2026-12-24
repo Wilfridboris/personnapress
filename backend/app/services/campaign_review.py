@@ -14,6 +14,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from fastapi import HTTPException
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -28,8 +30,40 @@ logger = logging.getLogger(__name__)
 CATCHUP_MARGIN_SECONDS = 60
 
 
+# Campaign statuses in which its media and its posts' selections may change.
+# failed and partially_published stay editable so unpublished posts can be
+# fixed and retried.
+EDITABLE_STATUSES = frozenset({"pending_approval", "approved", "failed", "partially_published"})
+
+
 def _status_value(status) -> str:
     return status.value if hasattr(status, "value") else str(status)
+
+
+def is_editable(campaign) -> bool:
+    return _status_value(campaign.status) in EDITABLE_STATUSES
+
+
+async def lock_status(db: AsyncSession, campaign) -> None:
+    """Re-read the Campaign's status under its row lock, kept until the caller commits.
+
+    The Campaign may have been approved, published or rejected since the
+    caller loaded it (a video check takes a while, for example), so check the
+    status again after this. Every writer that may call ``return_to_review``
+    takes its locks in one order: the media lock (when it needs it), the
+    Campaign, then the Campaign's posts.
+
+    404 ``CAMPAIGN_NOT_FOUND`` when the Campaign was deleted meanwhile. The
+    lock is ``FOR NO KEY UPDATE``: it stops every other writer of the row, but
+    not an insert that only refers to the Campaign (a rendered PDF's row).
+    """
+    try:
+        await db.refresh(campaign, attribute_names=["status"], with_for_update={"key_share": True})
+    except InvalidRequestError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"code": "CAMPAIGN_NOT_FOUND", "message": "Campaign not found.", "detail": {}}},
+        ) from exc
 
 
 def return_to_review(db: Optional[AsyncSession], campaign) -> bool:

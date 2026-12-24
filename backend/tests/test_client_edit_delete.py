@@ -85,6 +85,56 @@ async def test_get_campaign_count_returns_zero_when_none():
     assert count == 0
 
 
+# ── Website address rules (Story 35-1), through the ASGI app ──────────────────
+
+async def _clients_api(method, path, user_id, client=None, **json):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.core.dependencies import get_current_user
+    from app.db.connection import get_session
+    from app.routers import clients
+
+    app = FastAPI()
+    app.include_router(clients.router)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": str(user_id)}
+    app.dependency_overrides[get_session] = lambda: AsyncMock()
+    names = ("check_trial_not_expired", "check_client_limit", "create_client", "create_job", "update_client",
+             "get_client", "get_active_ingestion_job_for_client", "get_campaign_count", "ingest_worker")
+    mocks = {name: AsyncMock() for name in names}
+    mocks["get_client"].return_value = mocks["update_client"].return_value = client
+    mocks["get_active_ingestion_job_for_client"].return_value = None
+    mocks["get_campaign_count"].return_value = 0
+    with patch.multiple("app.routers.clients", **mocks):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+            return await http.request(method, path, json=json), mocks
+
+
+@pytest.mark.parametrize("url,word", [
+    ("https://user:secret@acme.com/", "password"), ("https://acme.com:8443/", "port"),
+    ("http://127.0.0.1/", "not public"), ("http://2130706433/", "not public"), ("http://[fd00::1]/", "not public"),
+])
+async def test_an_unusable_website_is_refused_on_create_and_on_change(url, word):
+    user_id = uuid.uuid4()
+    client = _make_client(user_id, url="https://acme.com")
+    for method, path in (("POST", "/clients"), ("PATCH", f"/clients/{client.id}")):
+        resp, mocks = await _clients_api(method, path, user_id, client, name="Acme", website_url=url)
+        assert resp.status_code == 422
+        error = resp.json()["detail"]["error"]
+        assert error["code"] == "INVALID_WEBSITE_URL" and word in error["message"] and "secret" not in error["message"]
+        mocks["create_client"].assert_not_awaited()
+        mocks["update_client"].assert_not_awaited()
+
+
+async def test_a_client_with_an_old_unusable_website_can_still_be_renamed():
+    user_id = uuid.uuid4()
+    client = _make_client(user_id, url="http://192.168.1.4:8080/")
+    resp, mocks = await _clients_api("PATCH", f"/clients/{client.id}", user_id, client,
+                                     name="New name", website_url=client.website_url)
+    assert resp.status_code == 200
+    assert mocks["update_client"].await_args.kwargs == {"name": "New name"}
+
+
 # ── Router: PATCH /clients/{client_id} ───────────────────────────────────────
 
 @patch("app.routers.clients.get_client")

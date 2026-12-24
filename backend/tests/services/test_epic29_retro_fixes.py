@@ -382,7 +382,7 @@ async def test_fn3_video_delete_is_refused_while_a_leg_using_it_uploads():
               AsyncMock(return_value=[_using_leg(item.id)])),
     ):
         with pytest.raises(VideoUploadRefused) as exc:
-            await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=True)
+            await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4(), status="approved"), item)
     assert exc.value.status == 409 and exc.value.code == "MEDIA_PUBLISH_IN_PROGRESS"
     strip.assert_not_awaited()
     db.delete.assert_not_awaited()
@@ -396,18 +396,24 @@ async def test_fn3_video_delete_rechecks_ready_after_the_lock():
 
     item = _ready_video(uuid.uuid4(), status="pending")
 
-    async def _confirmed(obj):
-        obj.meta = {**obj.meta, "status": "ready"}
+    async def _confirmed(obj, **_kwargs):
+        if obj is item:
+            obj.meta = {**obj.meta, "status": "ready"}
 
     db = AsyncMock()
     db.refresh = AsyncMock(side_effect=_confirmed)
     with (
         patch.object(video_assets, "lock_campaign_media", AsyncMock()),
         patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()),
+        patch("app.db.repositories.campaign_posts.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
     ):
         with pytest.raises(VideoUploadRefused) as exc:
-            await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=False)
-    assert exc.value.code == "CAMPAIGN_NOT_EDITABLE"
+            await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4(), status="published"), item)
+        assert exc.value.code == "CAMPAIGN_NOT_EDITABLE"
+        # The confirm route only drops an upload that is still pending.
+        await video_assets.delete_video_asset(
+            db, SimpleNamespace(id=uuid.uuid4(), status="published"), item, pending_only=True
+        )
     db.delete.assert_not_awaited()
 
 
@@ -424,7 +430,7 @@ async def test_fn3_cancelling_a_pending_upload_is_always_allowed():
         patch.object(video_assets, "strip_media_ref_from_posts", AsyncMock()),
         patch.object(video_assets, "delete_video_object", remove_object),
     ):
-        await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4()), item, editable=False)
+        await video_assets.delete_video_asset(db, SimpleNamespace(id=uuid.uuid4(), status="published"), item)
     # FN-5: the cancel is honoured as a tombstone; the object is deleted now.
     assert item.meta["status"] == "cancelled"
     remove_object.assert_awaited_once_with("c/v.mp4")
@@ -584,7 +590,7 @@ def test_fn5_sign_route_is_rate_limited_per_session():
 async def test_fn8_confirm_of_a_replacement_moves_unpublished_legs_and_removes_the_old_video():
     from app.services import video_assets
 
-    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4())
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="pending_approval")
     old = _media_video("ready", campaign.id)
     new = _media_video("pending", campaign.id)
     leg = SimpleNamespace(platform="instagram", status="pending", post_format="reel",
@@ -608,7 +614,7 @@ async def test_fn8_confirm_of_a_replacement_moves_unpublished_legs_and_removes_t
 async def test_fn8_replace_keeps_the_old_video_when_a_published_or_in_flight_leg_uses_it():
     from app.services import video_assets
 
-    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4())
+    campaign = SimpleNamespace(id=uuid.uuid4(), client_id=uuid.uuid4(), status="pending_approval")
     old = _media_video("ready", campaign.id)
     new = _media_video("pending", campaign.id)
     published = SimpleNamespace(platform="x", status="published", post_format="video",

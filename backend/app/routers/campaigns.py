@@ -107,6 +107,7 @@ from app.services.post_formats import (
 )
 from app.services.campaign_review import (
     drop_schedule,
+    lock_status,
     return_to_review,
     schedule_time_passed,
     unregister_scheduled_job,
@@ -1614,7 +1615,9 @@ async def set_campaign_post_format(
     refuse_if_format_outside_plan(campaign, platform, body.post_format)
     await refuse_if_plan_post_locked(db, campaign)
 
-    posts = await list_campaign_posts_for_campaign(db, campaign_id)
+    # Lock the Campaign before its posts, and read both as they are now.
+    await lock_status(db, campaign)
+    posts = await list_campaign_posts_for_campaign(db, campaign_id, for_update=True)
     platform_posts = [p for p in posts if p.platform == platform]
     if any(_format_is_locked(p.status) for p in platform_posts):
         raise HTTPException(
@@ -1852,15 +1855,16 @@ async def regenerate_campaign_document(
     if not options:
         raise HTTPException(status_code=404, detail=_POST_FORMAT_PLATFORM_NOT_CONNECTED)
 
+    document_locked = HTTPException(
+        status_code=409,
+        detail={"error": {
+            "code": "DOCUMENT_LOCKED",
+            "message": "The PDF cannot be created again while the campaign is in this state.",
+            "detail": {},
+        }},
+    )
     if campaign.status not in _DOCUMENT_REGENERATE_STATUSES:
-        raise HTTPException(
-            status_code=409,
-            detail={"error": {
-                "code": "DOCUMENT_LOCKED",
-                "message": "The PDF cannot be created again while the campaign is in this state.",
-                "detail": {},
-            }},
-        )
+        raise document_locked
 
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
     row = next(
@@ -1893,6 +1897,10 @@ async def regenerate_campaign_document(
 
     redraft = bool(body and body.redraft)
     try:
+        # The Campaign before its post, like every writer of both.
+        await lock_status(db, campaign)
+        if campaign.status not in _DOCUMENT_REGENERATE_STATUSES:
+            raise document_locked
         # Re-read under the row lock so a render finishing right now cannot
         # overwrite this request's pending state afterwards.
         row = await lock_document_leg(db, campaign_id, platform) or row

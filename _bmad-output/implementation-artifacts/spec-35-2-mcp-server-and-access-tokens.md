@@ -1,0 +1,86 @@
+---
+title: 'MCP server and access tokens'
+type: 'feature'
+created: '2026-12-24'
+status: 'ready-for-dev'
+review_loop_iteration: 0
+context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-context.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-route-reference.md']
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** AI agents cannot operate PersonPress: there is no agent interface and no credential a user can hand to one.
+
+**Approach:** Serve a remote MCP server at `/mcp` inside the API. A user-level access token, "draft" or "full", authenticates it, and each tool calls our existing REST routes in-process as that user.
+
+## Boundaries & Constraints
+
+**Always:**
+- Tools reach data only through the existing REST routes. Each tool names its own fixed method and path; path ids are validated as UUIDs or known platform names.
+- Every request checks the token: hash match, not revoked, not expired, user exists and is verified. Raw tokens are shown once and never stored or logged.
+- Every tool declares its level in one registry, and a test fails if a tool has none. A draft token calling a full tool gets a plain refusal that says a Full access token is needed.
+- Draft-level Campaign writes require `pending_approval` and no `scheduled_at`.
+- Tools that reach the public say so in their description and carry destructive or open-world annotations. Text from articles, sites and posts is returned as data.
+- Results are compact JSON with ids and the next useful step; errors carry our code and plain message, never a traceback.
+
+**Ask First:** changing an existing REST contract; a second process or worker.
+
+**Never:** tools for password, account deletion or export, billing, token management, connecting or disconnecting platforms, or client deletion; a generic "call any route" tool; `revoice`; `post_again_anyway` without an explicit argument described as needing the person's own request.
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----------|--------------|---------------------------|----------------|
+| No, bad, revoked or expired token | any `/mcp` request | 401 with `WWW-Authenticate` | no tool runs |
+| Draft token publishes | `publish_campaign` | refused, inner route never called | plain message |
+| Draft edits a scheduled Campaign | `update_campaign_text` | refused, schedule untouched | plain message |
+| Another user's id | any id tool | same not-found answer as REST | no data leaks |
+| Generation started | `create_campaign` | returns ids at once; the job continues | N/A |
+| Edit while publishing | any Campaign edit with a publish job open | refused at both levels, says to wait | plain message |
+| Approve while generating | active job on the Campaign | refused, says to wait | plain message |
+| Publish without platforms | `platforms` missing | refused: platforms must be named | plain message |
+| Plan or trial limit reached | create tools | our limit message | no retry advice |
+| Too many calls | over 120 a minute per token | 429 with `Retry-After` | other users unaffected |
+| Account deleted, password reset | existing token | stops working at once | 401 |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `epic-35-route-reference.md` -- every route, field, level, sequence and side door. `epic-35-context.md` -- the proven mounting and in-process call design.
+- `backend/app/main.py:28` -- lifespan (add the MCP session manager); mount last so REST routes win.
+- `backend/app/core/security.py` -- `create_session_token` is fixed at 7 days: add a separate short-lived mint.
+- `backend/app/db/repositories/delivery_tokens.py`, `models.py:498` -- token pattern, including the `last_used_at` throttle at `routers/public_articles.py:160`.
+- `backend/app/services/account_service.py:176`, `account_export.py`, `tests/db/account_seed.py` -- must learn the new table. The password reset path is in `services/auth_service.py`.
+- `backend/tests/routers/conftest.py` replaces slowapi with no-ops: put MCP tests outside that folder.
+
+## Tasks & Acceptance
+
+**Execution:**
+- [ ] `backend/requirements.txt` -- pin `mcp==2.4.1`.
+- [ ] `backend/app/db/repositories/models.py`, `agent_tokens.py`, one CLI-generated migration -- `agent_tokens`: user_id, name, token_prefix, unique token_hash, scope, expires_at, revoked_at, last_used_at, created_at. Tokens are `ppa_` plus 32 random bytes.
+- [ ] `backend/app/routers/agent_tokens.py` -- cookie-authenticated `GET`, `POST` and `DELETE /account/agent-tokens`; name 1 to 80, scope default `draft`, `expires_in_days` 30, 90 (default), 365 or null; at most 20 active, expired and revoked ones not counted. Distinct error codes `EMAIL_NOT_VERIFIED` and `TOKEN_LIMIT_REACHED`; the list returns expired tokens too, with their dates.
+- [ ] `backend/app/mcp/` -- `auth.py` (verifier), `caller.py` (in-process ASGI call), `registry.py` (levels), `server.py`, and tool modules: clients and voice; campaigns, formats and content; media (existing uploads plus signed video upload and confirm, media plan and create); week plans; publishing; articles; analytics; jobs (with a wait of up to 25 s).
+- [ ] `backend/app/main.py`, `core/config.py` -- mount, lifespan, `MCP_ENABLED` switch, public resource URL.
+- [ ] `backend/app/services/account_service.py`, `account_export.py`, `auth_service.py` -- delete, export without the hash, revoke on password reset.
+- [ ] `backend/tests/mcp/` -- matrix rows through the real `/mcp` endpoint, plus a check that every tool's method and path exists in the app's route table.
+
+**Acceptance Criteria:**
+- Given a full token and connected accounts, when an agent follows the tool descriptions alone, then it can go from an idea to a published blog and social posts, and from a video file to a published Reel.
+- Given the server instructions, when an agent reads them, then they explain clients, Campaigns, the review rule, both levels and job polling in under 400 words.
+- Given `MCP_ENABLED` is off, when `/mcp` is called, then it answers 404 and nothing else changes.
+
+## Spec Change Log
+
+## Design Notes
+
+List all tools to both levels: a refused call that explains itself lets the agent tell the person what to change. Prefer one tool per user intent over one per route, for example `get_campaign` merges the Campaign with its post formats, and `schedule_campaign` creates or moves a schedule. Aim for at most 45 tools.
+
+## Verification
+
+**Commands:** (from `backend/`)
+- `python -m pytest tests/mcp -q` -- expected: all pass
+- `python -m pytest -q`, split by folder in parallel -- expected: no new failures
+- `alembic heads` -- expected: one head
