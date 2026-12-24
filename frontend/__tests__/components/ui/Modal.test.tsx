@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
+import { Dialog } from "@/components/ui/Dialog";
 import { Modal } from "@/components/ui/Modal";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { UpgradePromptModal } from "@/components/common/UpgradePromptModal";
@@ -61,7 +62,6 @@ describe("Modal mobile full-screen pattern (Story 22.4)", () => {
     const panel = getPanel();
     for (const cls of [
       "max-md:[&_[data-modal-actions]]:sticky",
-      "max-md:[&_[data-modal-actions]]:bottom-[var(--kb-offset,0px)]",
       "max-md:[&_[data-modal-actions]]:mt-auto",
       "max-md:[&_[data-modal-actions]]:-mx-6",
       "max-md:[&_[data-modal-actions]]:-mb-6",
@@ -77,6 +77,27 @@ describe("Modal mobile full-screen pattern (Story 22.4)", () => {
     }
     expect(panel).not.toHaveClass("max-md:pb-[96px]");
     expect(panel.style.getPropertyValue("--kb-offset")).toBe("0px");
+  });
+
+  // `bottom` of a sticky bar counts from inside the panel's padding. Unless it
+  // takes that padding off, scrolled content shows in a gap below the bar.
+  it.each(["dialog", "sheet"] as const)("puts the bar on the bottom edge of a %s, not above its padding", (variant) => {
+    render(
+      <Dialog isOpen onClose={() => {}} title="Example" variant={variant}>
+        <div data-modal-actions>
+          <button type="button">OK</button>
+        </div>
+      </Dialog>
+    );
+    const classes = [...getPanel().classList];
+    const paddings = classes.flatMap((cls) => /^(?:max-md:)?(?:p|pb)-(.+)$/.exec(cls)?.[1] ?? []);
+    expect(paddings).toHaveLength(1);
+    const padding = Number(paddings[0]);
+    const onBar = "max-md:[&_[data-modal-actions]]:";
+    expect(classes.filter((cls) => cls.startsWith(`${onBar}bottom-`))).toEqual([
+      `${onBar}bottom-[calc(var(--kb-offset,0px)-${padding * 0.25}rem)]`,
+    ]);
+    expect(classes).toContain(`${onBar}-mb-${padding}`);
   });
 
   it("locks body scroll while open and restores the previous value", () => {

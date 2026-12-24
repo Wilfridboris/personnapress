@@ -391,13 +391,14 @@ export function PostEditPanel({
       {saveError && <InlineAlert tone="danger">{saveError}</InlineAlert>}
 
       {/* Footer: below md a full-width bar, sticky to the bottom of the
-          full-screen editor and lifted above the keyboard by --kb-offset. */}
+          full-screen editor and lifted above the keyboard by --kb-offset.
+          `bottom` takes off the dialog panel's 1.5rem padding, as in Dialog. */}
       <div
         ref={isNarrow ? stickyFooterRef : undefined}
         data-post-edit-actions
         className={cn(
           "flex gap-2",
-          "max-md:sticky max-md:bottom-[var(--kb-offset,0px)] max-md:z-10 max-md:mt-auto",
+          "max-md:sticky max-md:bottom-[calc(var(--kb-offset,0px)-1.5rem)] max-md:z-10 max-md:mt-auto",
           "max-md:-mx-6 max-md:-mb-6 max-md:gap-3 max-md:p-4",
           "max-md:pb-[calc(1rem+env(safe-area-inset-bottom))]",
           "max-md:border-t max-md:border-ink max-md:bg-white"

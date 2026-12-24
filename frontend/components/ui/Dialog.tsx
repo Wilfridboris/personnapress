@@ -71,7 +71,7 @@ const MOBILE_PANEL_BASE = [
   "max-md:animate-none max-md:rounded-none",
   // 16px form text on mobile so iOS does not zoom on focus.
   "max-md:[&_input]:text-base max-md:[&_textarea]:text-base max-md:[&_select]:text-base",
-  "max-md:[&_[data-modal-actions]]:sticky max-md:[&_[data-modal-actions]]:bottom-[var(--kb-offset,0px)]",
+  "max-md:[&_[data-modal-actions]]:sticky",
   // A field focused under the sticky action bar scrolls clear of it (WCAG 2.4.11).
   // --modal-actions-height is the bar's measured height (Dialog measures it;
   // a panel that does not leaves it at 0).
@@ -89,10 +89,15 @@ const MOBILE_PANEL_BASE = [
 /** The panel variable holding the measured height of its `[data-modal-actions]` bar. */
 export const MODAL_ACTIONS_HEIGHT_VAR = "--modal-actions-height";
 
-/** For panels with `p-6` (the shared `Dialog`): the bar bleeds to the edges. */
+/**
+ * For panels with `p-6` (the shared `Dialog`): the bar bleeds to the edges.
+ * `bottom` counts from inside the panel's padding, so it takes the 1.5rem off
+ * again; without that, scrolled content shows in a gap below the bar.
+ */
 export const MODAL_MOBILE_PANEL_CLASSES = [
   MOBILE_PANEL_BASE,
   "max-md:[&_[data-modal-actions]]:-mx-6 max-md:[&_[data-modal-actions]]:-mb-6",
+  "max-md:[&_[data-modal-actions]]:bottom-[calc(var(--kb-offset,0px)-1.5rem)]",
 ].join(" ");
 
 /**

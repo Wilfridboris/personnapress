@@ -345,7 +345,9 @@ describe("WeekGrid", () => {
 
       const bar = dialog.querySelector<HTMLElement>("[data-post-edit-actions]")!;
       expect(bar.className).toContain("max-md:sticky");
-      expect(bar.className).toContain("max-md:bottom-[var(--kb-offset,0px)]");
+      // On the edge of the Dialog panel (p-6), not 1.5rem above it.
+      expect(dialog.querySelector("[data-dialog-panel]")).toHaveClass("p-6");
+      expect(bar).toHaveClass("max-md:bottom-[calc(var(--kb-offset,0px)-1.5rem)]", "max-md:-mb-6");
       expect(bar.className).toContain("env(safe-area-inset-bottom)");
       const save = within(bar).getByRole("button", { name: "Save changes" });
       const cancel = within(bar).getByRole("button", { name: "Cancel" });
