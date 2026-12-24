@@ -10,6 +10,7 @@ import asyncio
 import logging
 import random
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 
@@ -36,7 +37,12 @@ _IMAGE_REGEN_LIMIT = 3
 
 
 def _slugify(text: str) -> str:
-    """Convert blog title to SEO-friendly filename slug."""
+    """Convert blog title to SEO-friendly filename slug.
+
+    ASCII only: Storage refuses an object path with accented letters, so
+    "Café" becomes "cafe" and a title without Latin letters "featured".
+    """
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
     text = text.lower().strip()
     text = re.sub(r"[^\w\s-]", "", text)
     text = text.replace("_", "-")

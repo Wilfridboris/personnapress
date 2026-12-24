@@ -415,6 +415,18 @@ def test_slugify_converts_underscores_to_hyphens():
     assert result == "hello-world-post"
 
 
+@pytest.mark.parametrize("title,slug", [
+    ("Caf\u00e9 cr\u00e8me : 5 id\u00e9es d\u2019\u00e9t\u00e9", "cafe-creme-5-idees-dete"),
+    ("Cafe\u0301", "cafe"),
+    ("\u65e5\u672c\u8a9e\u306e\u8a18\u4e8b", "featured"),
+    ("\u041f\u0440\u0438\u0432\u0435\u0442 - \u043c\u0438\u0440", "featured"),
+])
+def test_slugify_is_ascii_so_storage_accepts_the_path(title, slug):
+    from app.services.image import _slugify
+
+    assert _slugify(title) == slug
+
+
 def test_slugify_truncates_at_60_chars():
     """80-char title → slug truncated to 60 chars."""
     from app.services.image import _slugify
