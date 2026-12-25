@@ -63,6 +63,11 @@ export async function GET(request: NextRequest) {
 
     const tokenData = await tokenRes.json();
     const accessToken: string = tokenData.access_token;
+    // Signed by Google: the one thing the API believes about who this is.
+    const idToken: unknown = tokenData.id_token;
+    if (typeof idToken !== "string" || idToken === "") {
+      return failed(request);
+    }
 
     const userRes = await fetch(GOOGLE_USERINFO_URL, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -78,6 +83,8 @@ export async function GET(request: NextRequest) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        id_token: idToken,
+        // Only for an API that is still on the release before the ID token check.
         google_sub: profile.sub,
         email: profile.email,
         email_verified: profile.email_verified ?? false,
@@ -97,7 +104,7 @@ export async function GET(request: NextRequest) {
     const response = NextResponse.redirect(`${APP_URL}${redirectPath}`);
     response.cookies.delete("oauth_state");
     if (returnKey && signedInPath === "/onboarding") {
-      response.cookies.set(LOGIN_RETURN_COOKIE, returnKey, loginReturnCookieOptions(SIGN_UP_SECONDS));
+      response.cookies.set(LOGIN_RETURN_COOKIE, returnKey, loginReturnCookieOptions(SIGN_UP_SECONDS, returnKey));
     } else {
       response.cookies.delete(LOGIN_RETURN_COOKIE);
     }

@@ -84,7 +84,7 @@ async def logout() -> JSONResponse:
 async def google_auth(
     request: Request, body: GoogleCallbackRequest, db: AsyncSession = Depends(get_session)
 ) -> JSONResponse:
-    return await auth_google(body.google_sub, body.email, body.email_verified, db)
+    return await auth_google(body.id_token, db)
 
 
 @router.post("/complete-onboarding", response_model=None)

@@ -1029,9 +1029,10 @@ class GitHubConnectRequest(BaseModel):
     @field_validator("installation_id")
     @classmethod
     def validate_numeric(cls, v: str) -> str:
-        if not v.isdigit():
+        if not (v.isascii() and v.isdigit() and len(v) <= 20):
             raise ValueError("installation_id must be numeric")
-        return v
+        # One spelling per number: "0123" is the installation 123 and has to compare equal to it.
+        return str(int(v))
 
 
 class GitHubRepoPatchRequest(BaseModel):
@@ -1105,6 +1106,34 @@ async def get_existing_github_installation_id(
         return {"installation_id": None}
 
 
+async def _belongs_to_somebody_else(db: AsyncSession, installation_id: str, user_id: uuid.UUID) -> bool:
+    """Whether another account uses this GitHub installation.
+
+    The number comes from the browser and our app's key opens every installation, so
+    without this check a typed number would open another customer's repositories.
+    """
+    linked = await db.execute(
+        select(User.id).where(User.github_installation_id == installation_id, User.id != user_id).limit(1)
+    )
+    if linked.scalar_one_or_none() is not None:
+        return True
+    # The account keeps only its latest installation; the connections know the others.
+    others = await db.execute(
+        select(PlatformConnection.encrypted_credentials)
+        .join(Client, PlatformConnection.client_id == Client.id)
+        .where(Client.user_id != user_id, PlatformConnection.platform == "github_pages")
+    )
+    for encrypted in others.scalars().all():
+        try:
+            used = json.loads(decrypt_credential(encrypted)).get("installation_id")
+        except Exception:
+            logger.warning("Unreadable GitHub credential skipped in the installation check")
+            continue
+        if str(used) == installation_id:
+            return True
+    return False
+
+
 @router.post("/clients/{client_id}/connections/github", status_code=201)
 async def connect_github(
     client_id: uuid.UUID,
@@ -1115,6 +1144,16 @@ async def connect_github(
     user_id = _parse_user_id(current_user)
     client = await get_client(db, client_id)
     _check_github_ownership(client, user_id)
+
+    if await _belongs_to_somebody_else(db, body.installation_id, user_id):
+        raise HTTPException(
+            status_code=409,
+            detail={"error": {
+                "code": "GITHUB_INSTALLATION_IN_USE",
+                "message": "This GitHub account is already connected to another PersonPress account.",
+                "detail": {},
+            }},
+        )
 
     try:
         token_data = await github_integration.get_installation_token(body.installation_id)

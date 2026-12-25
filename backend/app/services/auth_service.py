@@ -27,6 +27,11 @@ from app.core.security import (
 from app.db.repositories.agent_tokens import revoke_user_agent_tokens
 from app.db.repositories.oauth import end_user_connections
 from app.db.repositories.models import Subscription, User
+from app.integrations.google_identity import (
+    GoogleIdentityInvalid,
+    GoogleIdentityUnavailable,
+    verify_google_id_token,
+)
 from app.integrations.email import (
     add_contact_to_audience,
     send_password_reset_email,
@@ -364,8 +369,21 @@ async def login_user(email: str, password: str, db: AsyncSession) -> JSONRespons
     return response
 
 
-async def auth_google(google_sub: str, email: str, email_verified: bool, db: AsyncSession) -> JSONResponse:
-    if not email_verified:
+async def auth_google(id_token: str, db: AsyncSession) -> JSONResponse:
+    try:
+        identity = await verify_google_id_token(id_token)
+    except GoogleIdentityInvalid:
+        raise HTTPException(
+            status_code=401,
+            detail=_err("GOOGLE_SIGN_IN_INVALID", "This Google sign-in could not be confirmed. Try again."),
+        )
+    except GoogleIdentityUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail=_err("GOOGLE_SIGN_IN_UNAVAILABLE", "Google sign-in is not available right now. Try again in a minute."),
+        )
+    google_sub, email = identity.sub, identity.email
+    if not identity.email_verified:
         raise HTTPException(
             status_code=400,
             detail=_err("EMAIL_NOT_VERIFIED", "Google account email is not verified."),
@@ -388,10 +406,16 @@ async def auth_google(google_sub: str, email: str, email_verified: bool, db: Asy
         _schedule_add_contact(email, "google_signup")
         _schedule_welcome_email(email)
     else:
-        if not user.google_sub:
-            user.google_sub = google_sub
+        # Found by its email address, which Google just confirmed: that account is the right one now.
+        user.google_sub = google_sub
         if not user.verified:
+            # Nobody has shown that the password came from the owner of this address:
+            # somebody else may have registered it and be waiting for the owner to verify it.
+            user.hashed_password = None
             user.verified = True
+            # Nor any access given to an AI app, as after a password reset.
+            await revoke_user_agent_tokens(db, user.id)
+            await end_user_connections(db, user.id)
         await db.commit()
         await db.refresh(user)
 

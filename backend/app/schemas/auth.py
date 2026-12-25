@@ -49,6 +49,6 @@ class LoginRequest(BaseModel):
 
 
 class GoogleCallbackRequest(BaseModel):
-    google_sub: Annotated[str, Field(min_length=1, max_length=255)]
-    email: EmailStr
-    email_verified: bool
+    """Only what Google signed. A name or address next to it is ignored, never believed."""
+
+    id_token: Annotated[str, Field(min_length=1, max_length=8192)]

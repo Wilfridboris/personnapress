@@ -23,7 +23,7 @@ function stubGoogle(redirect_url: string, fail?: "token" | "profile" | "backend"
       const step = url.includes("oauth2.googleapis.com") ? "token" : url.includes("userinfo") ? "profile" : "backend";
       if (step === fail) return Response.json({}, { status: 400 });
       const headers = step === "backend" ? { "set-cookie": SESSION } : undefined;
-      return Response.json({ access_token: "t", sub: "s", email: "e", redirect_url }, { headers });
+      return Response.json({ access_token: "t", id_token: "signed", sub: "s", email: "e", redirect_url }, { headers });
     }),
   );
 }
@@ -67,6 +67,14 @@ describe("coming back from Google", () => {
     const res = await callback(request(OK, `oauth_state=s; ${cookie}`));
     expect(res.headers.get("location")).toBe(ORIGIN + path);
     expect(setCookies(res)).toEqual({ session: "new-jwt", oauth_state: "", login_return: "" });
+  });
+
+  it("keeps the way back to an app's request no longer than the request lives, for a new account too", async () => {
+    stubGoogle("/onboarding");
+    const res = await callback(request(OK, "oauth_state=s; login_return=connect-app"));
+    const kept = res.headers.getSetCookie().find((c) => c.startsWith("login_return="));
+    expect(kept).toMatch(/^login_return=connect-app;.*Max-Age=600/);
+    expect(setCookies(res).session).toBe("new-jwt");
   });
 
   it("keeps the key for a new account until onboarding is finished", async () => {

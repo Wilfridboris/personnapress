@@ -19,6 +19,7 @@ from app.core.security import create_password_reset_token
 from app.db.repositories import oauth as store
 from app.db.repositories.agent_tokens import hash_token
 from app.db.repositories.models import OAuthApp, OAuthConnection, OAuthRequest, OAuthToken, User, utcnow
+from app.integrations.google_identity import GoogleIdentity
 from app.services import auth_service
 from tests.mcp.conftest import ORIGIN
 from tests.mcp.sign_in_world import (
@@ -377,6 +378,25 @@ async def test_a_password_reset_ends_every_connection_and_every_waiting_code(wor
     assert code_of(await old.allow("full")) == "SIGN_IN_AGAIN"
     old.session = await world.session(user_id)
     assert (await old.look())["state"] == "ready" and (await old.allow()).status_code == 200
+
+
+@pytest.mark.parametrize("verified", [True, False])
+async def test_google_ends_the_access_on_an_account_nobody_had_verified(world, monkeypatch, verified):
+    """Whoever registered the address may not be its owner, who arrives here with Google."""
+    user_id = await person(world, hashed_password=auth_service._hash_password("a-password"))
+    app = await AiApp.register(world)
+    connected, pasted = await app.connect(user_id), await world.token(user_id)
+    async with world.sessions() as s:
+        user = await s.get(User, user_id)
+        user.verified = verified
+        identity = GoogleIdentity(uuid.uuid4().hex, user.email, True)
+        await s.commit()
+    monkeypatch.setattr(auth_service, "verify_google_id_token", AsyncMock(return_value=identity))
+    async with world.sessions() as s:
+        await auth_service.auth_google("signed by Google", s)
+        assert ((await s.get(User, user_id)).hashed_password is not None) is verified
+    assert await _works(world, connected["access_token"]) is verified
+    assert await _works(world, pasted) is verified
 
 
 @pytest.mark.parametrize("step", ["allow", "exchange"])

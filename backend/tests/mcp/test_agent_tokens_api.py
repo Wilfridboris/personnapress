@@ -2,7 +2,7 @@
 import asyncio
 import uuid
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import func, select
@@ -17,6 +17,7 @@ from app.core.security import (
 )
 from app.db.repositories.agent_tokens import MAX_ACTIVE_TOKENS, hash_token, looks_like_agent_token
 from app.db.repositories.models import AgentToken, User, utcnow
+from app.integrations.google_identity import GoogleIdentity
 from app.services import auth_service
 from app.services.account_service import wipe_user
 
@@ -201,11 +202,13 @@ async def test_a_session_without_the_claim_makes_no_token(world):
         await _refused(world, _cookie(refreshed))
 
 
-async def test_a_google_account_makes_tokens_until_a_password_is_set(world):
+async def test_a_google_account_makes_tokens_until_a_password_is_set(world, monkeypatch):
     user_id = await world.user(hashed_password=None, google_sub=f"google-{uuid.uuid4().hex}")
     async with world.sessions() as s:
         user = await s.get(User, user_id)
-    sign_in = {"google_sub": user.google_sub, "email": user.email, "email_verified": True}
+    identity = AsyncMock(return_value=GoogleIdentity(user.google_sub, user.email, True))
+    monkeypatch.setattr(auth_service, "verify_google_id_token", identity)
+    sign_in = {"id_token": "signed by Google"}
     session = _cookie(await _post(world, "/auth/google", sign_in))
     assert (await _create(world, session)).status_code == 201
     async with world.sessions() as s:

@@ -59,6 +59,8 @@ def scrub_agent_event(event: dict[str, Any], hint: Optional[dict[str, Any]] = No
         return event
     request = event.get("request") or {}
     event["request"] = {k: request[k] for k in ("method", "url") if k in request}
+    # Sentry's notes on what it blanked out, for parts that are dropped here.
+    event.pop("_meta", None)
     traces = [event]
     for part in ("exception", "threads"):
         traces += (event.get(part) or {}).get("values") or []

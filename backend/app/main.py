@@ -52,11 +52,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 if settings.SENTRY_DSN:
+    from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
+
     sentry_sdk.init(
         dsn=settings.SENTRY_DSN,
         traces_sample_rate=0.1,
         before_send=scrub_agent_event,
         before_send_transaction=scrub_agent_event,
+        # A Google sign-in is good for an hour: an error report must not hold one.
+        event_scrubber=EventScrubber(denylist=[*DEFAULT_DENYLIST, "id_token"], recursive=True),
     )
 
 app = FastAPI(
