@@ -36,7 +36,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 if settings.SENTRY_DSN:
-    sentry_sdk.init(dsn=settings.SENTRY_DSN, traces_sample_rate=0.1)
+    from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
+
+    sentry_sdk.init(
+        dsn=settings.SENTRY_DSN,
+        traces_sample_rate=0.1,
+        # A Google sign-in is good for an hour: an error report must not hold one.
+        event_scrubber=EventScrubber(denylist=[*DEFAULT_DENYLIST, "id_token"], recursive=True),
+    )
 
 app = FastAPI(
     title="PersonPress API",

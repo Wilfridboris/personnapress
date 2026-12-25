@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.integrations.email import send_welcome_email
+from app.integrations.google_identity import GoogleIdentity
 from app.services.auth_service import auth_google, verify_email_token
 
 
@@ -145,7 +146,9 @@ async def test_auth_google_fires_welcome_for_new_user(
     # Both lookups (by google_sub, then by email) return None → brand-new user
     db.execute.return_value = _db_result(None)
 
-    await auth_google("google-sub-123", "new@example.com", True, db)
+    identity = AsyncMock(return_value=GoogleIdentity("google-sub-123", "new@example.com", True))
+    with patch("app.services.auth_service.verify_google_id_token", identity):
+        await auth_google("token", db)
 
     mock_welcome.assert_called_once_with("new@example.com")
 
@@ -164,6 +167,8 @@ async def test_auth_google_no_welcome_for_returning_user(
     # First call returns the existing user (by google_sub), second call returns sub
     db.execute.side_effect = [_db_result(existing_user), _db_result(sub)]
 
-    await auth_google("google-sub-456", "existing@example.com", True, db)
+    identity = AsyncMock(return_value=GoogleIdentity("google-sub-456", "existing@example.com", True))
+    with patch("app.services.auth_service.verify_google_id_token", identity):
+        await auth_google("token", db)
 
     mock_welcome.assert_not_called()

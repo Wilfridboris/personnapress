@@ -31,7 +31,7 @@ replicate==1.0.7
 
 # Publishing integrations
 stripe
-PyJWT[crypto]>=2.8.0
+PyJWT[crypto]>=2.10.1
 
 # Email
 resend
