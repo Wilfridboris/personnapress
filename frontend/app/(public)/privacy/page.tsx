@@ -21,7 +21,7 @@ export default function PrivacyPage() {
       </p>
 
       <h1>Privacy Policy</h1>
-      <p className="lead">Effective date: July 2026</p>
+      <p className="lead">Effective date: {aiAgentsEnabled() ? "25 December 2026" : "July 2026"}</p>
       <p>{BRAND_NAME} was formerly named {LEGACY_BRAND_NAME}.</p>
 
       <p>

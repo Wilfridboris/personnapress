@@ -17,6 +17,7 @@ describe("AI agents in the legal pages", () => {
     vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "true");
     render(<Page />);
     expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByText("Effective date: 25 December 2026")).toBeInTheDocument();
   });
 
   it("Privacy says what is kept of an app that signs in, how long, and names both cookies", () => {
@@ -41,5 +42,6 @@ describe("AI agents in the legal pages", () => {
     vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "");
     const { container } = render(<Page />);
     expect(container.textContent).not.toMatch(/AI agent|AI app|access key|Draft only|oauth_request|login_return/i);
+    expect(container.textContent).toContain("Effective date: July 2026");
   });
 });
