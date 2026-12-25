@@ -315,6 +315,12 @@ _UNKNOWN_LENGTHS = (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
 _LEGACY_QT_FIRST_BOXES = frozenset({"wide", "free", "skip", "mdat", "moov", "pnot"})
 
 
+def may_be_mp4(head: bytes) -> bool:
+    """True when the first bytes can start an MP4 or MOV file. ``probe_mp4`` decides whether it is one."""
+    kind = _fourcc(head[4:8])
+    return kind == "ftyp" or kind in _LEGACY_QT_FIRST_BOXES
+
+
 def _known_length(value: int) -> bool:
     """A duration that is set: not zero and not the all-ones "unknown" value (32 or 64 bit)."""
     return value > 0 and value not in _UNKNOWN_LENGTHS

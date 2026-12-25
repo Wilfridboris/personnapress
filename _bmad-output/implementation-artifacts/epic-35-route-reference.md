@@ -53,6 +53,22 @@ D = draft is safe. F = must be full. D* = draft with a precondition.
 
 **Media-first** (`routers/media_campaigns.py`, prefix `/clients/{id}`): `media-staging/images` :96, `media-staging/videos/uploads` :119, `media-staging/videos/{sid}/confirm` :146, DELETE `media-staging` :178, `media-campaigns/plan` :200, `media-campaigns` :219. All D.
 
+**Media an agent brings** (`routers/media_imports.py`, added by 35-3): all D, same Campaign rules as a video upload. Nothing here changes a post.
+
+| Route | Fields | Result |
+|---|---|---|
+| POST `/clients/{id}/media-imports` | `link` (public http or https, ≤8192) | 202 `{job_id}`. The finished `media_import` job's `result`: kind, byte_size, media_token, expires_at, and for a video duration_seconds, width, height |
+| POST `/campaigns/{id}/media-imports` | `link` | 202 `{job_id}`. The finished job's `result`: campaign_id, media_id, kind, byte_size, and the video facts. The file is in the Campaign's media and in no post |
+| POST `/clients/{id}/image-uploads`, `/campaigns/{id}/image-uploads` | filename, content_type `image/png`/`image/jpeg`/`image/webp` | 201 `{upload: {method: PUT, url, headers, expires_in_minutes}, upload_token}`. Private bucket `image-uploads` |
+| POST `/clients/{id}/image-uploads/confirm` | upload_token | Same shape as a staged image: `{token, url, name, staged_id, expires_at}` |
+| POST `/campaigns/{id}/image-uploads/confirm` | upload_token | The media item. A repeat returns the same one |
+
+- Imports: 3 open ones per user (429 `TOO_MANY_IMPORTS`), one of them running and the others waiting, 2 running in the whole process. 60 in 24 h per user (429 `DAILY_IMPORT_LIMIT`), 20 starts a minute. A Campaign full of both kinds is refused at the start (422 `MEDIA_FULL`), a full kind once the type is known. A failed job has its plain reason in `error_details`. The link is never stored or logged.
+- An import may take 15 minutes to download and 15 to store, and stops below 1 MB a minute. The server must send the file as it is (no `Content-Encoding`). Files over 6 MB go to Storage in parts of 6 MB.
+- Image uploads: 60 calls a minute per user, and at most 120 starts an hour on each start route. Path `unchecked/{user_id}/{upload_id}`. Wrong type, empty or over 5 MB: 422 and the file is deleted. A full Campaign (422 `MEDIA_POOL_FULL`) and a Storage error (503 `STORAGE_UNAVAILABLE`) keep it, so it can be confirmed again. Not confirmed: swept after about 4 h.
+- A worker writes a sign of life on its job every 30 s. `media_import_recovery` (scheduler, at the start and every 2 minutes) fails imports without one for 3 minutes and deletes what they stored, so after a crash a job can stay open for about 5 minutes. A normal stop ends them at once. The file of a failed import is deleted again 5 minutes later, or until Storage confirms it. Notes for this are in the job's `result` under names that start with `_`; `GET /jobs/{id}` leaves them out. The same clean-up covers confirmed Campaign images, through a short `image_upload` job.
+- Temporary files are in `MEDIA_IMPORT_DIR` (empty: `/var/tmp`). An import is refused when less than 1 GB would stay free there for a video, or 100 MB for an image.
+
 **Publishing** (`routers/publishing.py`): all **F**
 
 | Route | Requires / fields |
@@ -181,6 +197,27 @@ Improve for user tokens: a longer stored prefix (only 4 of 8 characters are rand
 - pytest with `asyncio_mode=auto`. `tests/conftest.py` stubs the scheduler, stripe, resend, sentry and google.
 - `tests/routers/conftest.py` replaces **slowapi in `sys.modules`** with no-ops, so limiter tests need care. Most router tests call handlers directly with `AsyncMock` sessions; `test_account.py:81` uses ASGITransport with a test app.
 - `tests/db` runs on SQLite, plus Postgres when `TEST_POSTGRES_URL` is set (localhost only, migrations applied, backend stopped).
+- **`tests/mcp` and `tests/db` with Postgres in about 10 minutes, not 25.** Each part gets a database of its own on the local server, with the same tables, so locks and jobs of one part never meet another. `tests/db` keeps the main local database, whose rights for later tables are Supabase's own. Every test runs, on both databases. Git Bash, in `backend/`, with the values of `.env.test.local` loaded (never `.env`):
+
+  ```bash
+  DB=supabase_db_PersonnaPress; PY=.venv/Scripts/python.exe
+  set -a; . <(tr -d '\r' < .env.test.local); set +a
+  # Once, and again after a new migration (drop them first, see below). Its errors "already exists" and "default privileges" are normal.
+  docker exec $DB bash -c 'pg_dump -U postgres --schema-only --schema=public postgres > /tmp/s.sql
+    pg_dump -U postgres --data-only --table=public.alembic_version postgres > /tmp/v.sql
+    for n in 1 2 3; do createdb -U postgres pp_test_$n; psql -q -U postgres -d pp_test_$n -f /tmp/s.sql -f /tmp/v.sql; done; rm /tmp/s.sql /tmp/v.sql'
+  part() { TEST_POSTGRES_URL="${DATABASE_URL%/*}/$1" $PY -m pytest -q "${@:3}" > "$2.txt" 2>&1; }   # database, output file, tests
+  B="test_media_import_jobs test_image_uploads test_startup test_turns"
+  part pp_test_1 a tests/mcp/test_media_import.py &
+  part pp_test_2 b $(printf 'tests/mcp/%s.py ' $B) &
+  part pp_test_3 c tests/mcp $(printf -- '--ignore=tests/mcp/%s.py ' test_media_import $B) &
+  part postgres d tests/db &
+  wait; tail -n 3 a.txt b.txt c.txt d.txt
+  # Afterwards
+  docker exec $DB bash -c 'for n in 1 2 3; do dropdb -U postgres pp_test_$n; done'
+  ```
+
+  A new test file in `tests/mcp` lands in part c by itself. Two runs on one database at the same time are still not allowed.
 - `test_alembic_autogenerate_drift.py` exists; I did not check what it requires of a new table.
 
 ## Existing security issues an agent would amplify

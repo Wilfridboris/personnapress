@@ -14,9 +14,10 @@ from app.core.config import settings
 from app.core.logging_setup import quiet_http_client_loggers
 from app.core.rate_limit import limiter
 from app.core.sentry import scrub_agent_event
-from app.routers import account, agent_tokens, analytics, articles, auth, campaign_destinations, campaign_media, campaign_videos, campaigns, clients, clipping_usage, clips, files, health, images, jobs, media_campaigns, publishing, recordings, roadmaps, subscriptions, voice, webhooks
+from app.routers import account, agent_tokens, analytics, articles, auth, campaign_destinations, campaign_media, campaign_videos, campaigns, clients, clipping_usage, clips, files, health, images, jobs, media_campaigns, media_imports, publishing, recordings, roadmaps, subscriptions, voice, webhooks
 from app.routers.public_articles import public_app
 from app.scheduler.scheduler import scheduler
+from app.services.media_import import stop_imports
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,8 +33,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("PersonPress API starting up.")
     scheduler.start()
     try:
+        # Media imports can take many minutes, so they end first, as interrupted. Nothing waits for them.
         if agent_server is None:
             yield
+            await stop_imports()
         else:
             # A mounted app's own lifespan never runs, so the MCP server starts here.
             async with agent_server.running():
@@ -41,6 +44,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 # Its end waits for the work agents started. No scheduled
                 # publish may start in that time and then be cut off.
                 scheduler.pause()
+                await stop_imports()
     finally:
         scheduler.shutdown()
     logger.info("PersonPress API shutting down.")
@@ -98,6 +102,7 @@ app.include_router(clips.router, prefix=API_PREFIX)
 app.include_router(clipping_usage.router, prefix=API_PREFIX)
 app.include_router(campaign_videos.router, prefix=API_PREFIX)
 app.include_router(media_campaigns.router, prefix=API_PREFIX)
+app.include_router(media_imports.router, prefix=API_PREFIX)
 app.include_router(subscriptions.router, prefix=API_PREFIX)
 app.include_router(publishing.router, prefix=API_PREFIX)
 app.include_router(webhooks.router, prefix=API_PREFIX)

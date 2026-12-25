@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     # conservative default in video_constraints; the largest complete
     # platform limit bounds it either way.
     VIDEO_UPLOAD_MAX_BYTES: Optional[int] = None
+    # Story 35-3: the folder for the temporary files of media imports, two
+    # videos at most at a time. It must be on a real disk with a few GB free,
+    # never on a memory file system. Empty uses /var/tmp where there is one.
+    MEDIA_IMPORT_DIR: str = ""
 
     # GitHub App (required in production — register at github.com/settings/apps)
     GITHUB_APP_ID: str = ""

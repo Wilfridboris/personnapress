@@ -26,7 +26,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 import sqlalchemy as sa
@@ -267,6 +267,17 @@ def video_asset_payload(item: MediaItem, keys: list[tuple[str, str]]) -> dict:
 # ── Sign ─────────────────────────────────────────────────────────────────────
 
 
+def _takes_a_place(item: MediaItem) -> bool:
+    """Whether a video counts under the cap: ready, or an upload whose link still works (FN-5: a tombstone too)."""
+    return (item.meta or {}).get("status") == STATUS_READY or not is_expired(item)
+
+
+async def has_place_for_video(db: AsyncSession, campaign_id: uuid.UUID) -> bool:
+    """A first look, without a lock: ``sign_video_upload`` decides."""
+    videos = await list_video_items(db, campaign_id)
+    return sum(_takes_a_place(i) for i in videos) < VIDEO_ASSETS_MAX_PER_CAMPAIGN
+
+
 async def sign_video_upload(
     db: AsyncSession,
     campaign: Campaign,
@@ -275,10 +286,13 @@ async def sign_video_upload(
     content_type: str,
     byte_size: int,
     replaces_id: Optional[str] = None,
+    item_id: Optional[uuid.UUID] = None,
 ) -> tuple[MediaItem, dict]:
     """Create a pending video row and a signed upload ticket for its server-chosen path.
 
-    Commits the row. Raises ``VideoUploadRefused`` with a plain message.
+    Commits the row. Raises ``VideoUploadRefused`` with a plain message. A
+    caller that must find the row again, whatever happens here, chooses its
+    ``item_id``.
     """
     container = _container_for(filename, content_type)
     cap = max_upload_bytes()
@@ -304,12 +318,7 @@ async def sign_video_upload(
         ),
         None,
     )
-    # FN-5: a tombstone counts until its upload link expires.
-    live = [
-        i for i in existing
-        if str(i.id) != replaced
-        and ((i.meta or {}).get("status") == STATUS_READY or not is_expired(i))
-    ]
+    live = [i for i in existing if str(i.id) != replaced and _takes_a_place(i)]
     if len(live) >= VIDEO_ASSETS_MAX_PER_CAMPAIGN:
         message = (
             f"A campaign can hold at most {VIDEO_ASSETS_MAX_PER_CAMPAIGN} videos. Remove one before uploading another."
@@ -318,7 +327,7 @@ async def sign_video_upload(
             message += " A cancelled upload keeps its place until its upload link expires."
         raise VideoUploadRefused("VIDEO_LIMIT_REACHED", message)
 
-    item_id = uuid.uuid4()
+    item_id = item_id or uuid.uuid4()
     path = object_path(campaign.id, item_id, container)
     mime_type = next(m for m, c in VIDEO_UPLOAD_MIME_TYPES.items() if c == container)
     expires_at = utc_now() + PENDING_UPLOAD_TTL
@@ -344,8 +353,9 @@ async def sign_video_upload(
     )
     db.add(item)
     await db.flush()
-    await db.commit()
     await db.refresh(item)
+    # Last: a read after it would open a transaction for as long as Storage takes.
+    await db.commit()
 
     try:
         await supabase_storage.ensure_public_bucket(
@@ -425,14 +435,24 @@ async def delete_video_object(path: str) -> None:
         logger.warning("video object delete failed path=%s: %s", path, type(exc).__name__)
 
 
-async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: MediaItem) -> MediaItem:
+async def confirm_video_upload(
+    db: AsyncSession,
+    campaign: Campaign,
+    item: MediaItem,
+    *,
+    problem: Optional[Callable[[Campaign], Optional[str]]] = None,
+    facts: Optional[dict] = None,
+) -> MediaItem:
     """Verify the stored object and mark the row ready, or delete both and refuse.
 
     A ready row is returned unchanged (idempotent). A temporary storage error
     keeps the pending row so the user can try again. When the Campaign was
     published or rejected while the file was checked, the upload is dropped
     and refused (409), like an upload confirmed after that moment, and no
-    post changes.
+    post changes. ``problem`` adds a caller's own reason to refuse, read from
+    the Campaign under the same lock. ``facts`` are what
+    ``verify_stored_video`` gave a caller that checked the file before it took
+    any lock: then nothing here waits for Storage.
     """
     # Serialize with delete and with a second confirm of the same video:
     # re-read the row under the campaign media lock (held until commit).
@@ -457,17 +477,24 @@ async def confirm_video_upload(db: AsyncSession, campaign: Campaign, item: Media
         await _discard(db, item)
         raise VideoUploadRefused("VIDEO_UPLOAD_EXPIRED", EXPIRED_MESSAGE)
 
-    try:
-        facts = await verify_stored_video(VIDEO_BUCKET, path, declared_bytes=meta.get("declared_bytes"))
-    except VideoUploadRefused as exc:
-        if not exc.retryable:
-            await _discard(db, item)
-        raise
+    if facts is None:
+        try:
+            facts = await verify_stored_video(VIDEO_BUCKET, path, declared_bytes=meta.get("declared_bytes"))
+        except VideoUploadRefused as exc:
+            if not exc.retryable:
+                await _discard(db, item)
+            raise
     # The check above can take a while: read the status again, under its lock.
     await lock_status(db, campaign)
-    if not is_editable(campaign):
+    refusal = None
+    if problem is not None:
+        await db.refresh(campaign, attribute_names=["scheduled_at"])
+        refusal = problem(campaign)
+    if refusal is None and not is_editable(campaign):
+        refusal = NOT_EDITABLE_MESSAGE
+    if refusal is not None:
         await _discard(db, item)
-        raise VideoUploadRefused("CAMPAIGN_NOT_EDITABLE", NOT_EDITABLE_MESSAGE, 409)
+        raise VideoUploadRefused("CAMPAIGN_NOT_EDITABLE", refusal, 409)
     meta.update(facts)
     meta.pop("expires_at", None)
     meta.pop("declared_bytes", None)

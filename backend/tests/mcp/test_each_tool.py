@@ -23,6 +23,7 @@ from app.db.repositories.models import (
     Roadmap,
 )
 from app.mcp.registry import TOOLS
+from tests.mcp.media_world import PNG, MemoryStorage
 from tests.mcp.real_app import router
 from tests.services.test_media_staging import FACTS
 
@@ -346,6 +347,50 @@ async def confirm_video_upload(t: Bench):
     data = await t.call("confirm_video_upload", campaign_id=campaign_id, video_id=started["video_id"])
     assert data["video"]["status"] == "ready" and data["video"]["duration_seconds"] == 20.0
     assert (await t.row(MediaItem, started["video_id"])).meta["status"] == "ready"
+
+
+@case
+async def import_media_from_link(t: Bench):
+    campaign_id = await t.campaign()
+    link = "https://files.example.com/oven.mp4?key=1"
+    for target, about in (({"client_id": t.client_id}, {}), ({"campaign_id": campaign_id}, {"campaign_id": str(campaign_id)})):
+        data = await t.call("import_media_from_link", link=link, **target)
+        job = await t.row(Job, data["job_id"])
+        assert (job.job_type, job.status, job.user_id) == ("media_import", "pending", t.user_id)
+        assert job.result.pop("_alive") and job.result == about
+        job_id, sent, where = t.workers.media_import.call_args.args
+        assert (job_id, sent.get_secret_value(), where.client_id) == (job.id, link, t.client_id)
+        assert where.campaign_id == target.get("campaign_id") and "get_job" in data["next"]
+
+
+async def _uploaded_image(t: Bench, **target) -> str:
+    """Start an image upload and put the file there."""
+    data = await t.call("start_image_upload", filename="oven.png", content_type="image/png", **target)
+    t.storage.files["image-uploads", data["upload"]["url"].split("/image-uploads/")[1].split("?")[0]] = PNG
+    return data["upload_token"]
+
+
+@case
+async def start_image_upload(t: Bench):
+    t.storage = MemoryStorage(t.monkeypatch)
+    for target in ({"client_id": t.client_id}, {"campaign_id": await t.campaign()}):
+        assert await _uploaded_image(t, **target)
+        upload = t.answered["start_image_upload"]["upload"]
+        assert upload["method"] == "PUT" and "/image-uploads/unchecked/" in upload["url"]
+
+
+@case
+async def confirm_image_upload(t: Bench):
+    t.storage = MemoryStorage(t.monkeypatch)
+    campaign_id = await t.campaign()
+    data = await t.call(
+        "confirm_image_upload", campaign_id=campaign_id, upload_token=await _uploaded_image(t, campaign_id=campaign_id)
+    )
+    assert (await t.row(MediaItem, data["media_id"])).url == data["url"]
+    data = await t.call(
+        "confirm_image_upload", client_id=t.client_id, upload_token=await _uploaded_image(t, client_id=t.client_id)
+    )
+    assert data["media_token"] and list(t.storage.files.values()) == [PNG, PNG]
 
 
 async def _staged(t: Bench) -> str:

@@ -1,4 +1,4 @@
-"""Images and videos: what a Campaign holds, video upload, and Campaigns made from the person's own media."""
+"""Images and videos: what a Campaign holds, adding files, and Campaigns made from the person's own media."""
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import quote, urlencode
 from uuid import UUID
@@ -9,7 +9,16 @@ from app.mcp.caller import ApiCaller, ApiError
 from app.mcp.guards import EDIT_READS, campaign_edit
 from app.mcp.registry import tool
 from app.mcp.results import pick, with_next
-from app.mcp.tools._types import WAIT_FOR_JOB, CampaignId, ClientId, Social, SocialPlatform
+from app.mcp.tools._types import (
+    PLAN_MEDIA,
+    USE_IMAGE,
+    USE_VIDEO,
+    WAIT_FOR_JOB,
+    CampaignId,
+    ClientId,
+    Social,
+    SocialPlatform,
+)
 from app.mcp.tools.campaigns import post_view
 from app.mcp.tools.post_formats import PostFormatName
 
@@ -52,7 +61,7 @@ async def list_campaign_media(api: ApiCaller, campaign_id: CampaignId) -> dict[s
         "images": [pick(i, ("id", "url", "alt", "position")) for i in media["items"] if i["media_type"] == "image"],
         "videos": [_video_view(v) for v in videos["items"]],
         "video_upload_rules": pick(videos["upload_limits"], ("max_bytes", "container_summary", "mime_types", "max_items")),
-        "next": "Call set_post_media to use them in a post, or start_video_upload to add a video.",
+        "next": "Call set_post_media to use them in a post, or import_media_from_link to add an image or a video.",
     }
 
 
@@ -120,8 +129,9 @@ async def set_post_media(
     share_to_feed: Annotated[Optional[bool], Field(description="Reels only: also show it in the feed.")] = None,
 ) -> dict[str, Any]:
     """Choose which images or which video one platform's post uses, and its caption. Set the format first with
-    set_post_format: reel, video and story take a video; carousel and multi_image take several images. A video must
-    be ready (confirm_video_upload) and fit the format."""
+    set_post_format: reel and video take one video, story takes one image or one video, carousel takes two or more
+    images, and multi_image one or more on x and two or more on linkedin. A video must be ready (confirm_video_upload
+    or a finished import) and fit the format."""
     body: dict[str, Any] = {
         "items": [{"media_item_id": str(m.media_id), "caption": m.caption} for m in media],
     }
@@ -155,11 +165,10 @@ async def start_video_upload(
     ] = None,
 ) -> dict[str, Any]:
     """Get a private address to upload one MP4 or MOV video to. You need to be able to read the file and send an
-    HTTP PUT request yourself, for example with curl. Give client_id to post the person's own video as a new
-    Campaign, or campaign_id to add it to a Campaign that exists. Then send the file and call
-    confirm_video_upload."""
-    if (client_id is None) == (campaign_id is None):
-        raise ApiError("INVALID_INPUT", "Give either client_id for a new Campaign or campaign_id for one that exists.", status=422)
+    HTTP PUT request yourself, for example with curl. If you cannot send files, use import_media_from_link. Give
+    client_id to post the person's own video as a new Campaign, or campaign_id to add it to a Campaign that exists.
+    Then send the file and call confirm_video_upload."""
+    _one_target(client_id, campaign_id)
     if replaces_video_id is not None and campaign_id is None:
         raise ApiError("INVALID_INPUT", "replaces_video_id works only with campaign_id.", status=422)
     file = {"filename": filename, "content_type": content_type, "byte_size": byte_size}
@@ -177,11 +186,22 @@ async def start_video_upload(
     return {
         **ids,
         "upload": _upload_request(data["upload"]),
-        "next": (
-            f"Send the file within two hours, as the body of one PUT request, for example: curl -T {_shell_name(filename)} "
-            f"-H 'Content-Type: {content_type}' '<upload.url>'. Then call confirm_video_upload with {confirm}."
-        ),
+        "next": _send_then(filename, content_type, f"confirm_video_upload with {confirm}"),
     }
+
+
+def _send_then(filename: str, content_type: str, call: str) -> str:
+    # -f makes curl fail when Storage refuses the file. Without it a refusal looks like success.
+    return (
+        f"Send the file within two hours, as the body of one PUT request, for example: curl -f -T {_shell_name(filename)} "
+        f"-H 'Content-Type: {content_type}' '<upload.url>'. The PUT must answer 200: any other answer means the file "
+        f"was not stored. Then call {call}."
+    )
+
+
+def _one_target(client_id: Optional[UUID], campaign_id: Optional[UUID]) -> None:
+    if (client_id is None) == (campaign_id is None):
+        raise ApiError("INVALID_INPUT", "Give either client_id for a new Campaign or campaign_id for one that exists.", status=422)
 
 
 def _shell_name(filename: str) -> str:
@@ -211,7 +231,7 @@ async def confirm_video_upload(
             )
         return {
             "campaign_id": str(campaign_id), "video": _video_view(data),
-            "next": "Call set_post_format with reel, video or story on a platform it fits, then set_post_media with this id.",
+            "next": USE_VIDEO,
         }
     if client_id and staged_id and upload_token and not (campaign_id or video_id):
         data = await api.post(
@@ -221,7 +241,7 @@ async def confirm_video_upload(
         return {
             "client_id": str(client_id), "media_token": data["token"],
             **pick(data, ("name", "duration_seconds", "width", "height", "expires_at")),
-            "next": "Call plan_media_campaign with this media_token to see which platforms and formats it fits.",
+            "next": PLAN_MEDIA,
         }
     raise ApiError(
         "INVALID_INPUT",
@@ -230,9 +250,103 @@ async def confirm_video_upload(
     )
 
 
+NewCampaignClient = Annotated[Optional[UUID], Field(description="To make a new Campaign from the file: its Client.")]
+ExistingCampaign = Annotated[Optional[UUID], Field(description="To add the file to a Campaign that exists.")]
+
+
+@tool(
+    "Import an image or video from a link", *EDIT_READS, "POST /clients/{client_id}/media-imports",
+    "POST /campaigns/{campaign_id}/media-imports", reaches_web=True,
+)
+async def import_media_from_link(
+    api: ApiCaller,
+    link: Annotated[
+        str,
+        Field(min_length=1, max_length=8192, description="A web address that downloads the file itself, without signing in."),
+    ],
+    client_id: NewCampaignClient = None,
+    campaign_id: ExistingCampaign = None,
+) -> dict[str, Any]:
+    """Bring in one image or video from a public link, without sending the file yourself. PNG, JPG or WEBP up to
+    5 MB, or MP4 or MOV up to {max_video}. The link must open the file, not a page that shows it: a Google Drive or
+    Dropbox share page, YouTube, TikTok and Instagram do not work. Use only files the person may post. Give client_id
+    to make a new Campaign from the file, or campaign_id to add it to a Campaign that exists; it is then in no post
+    until you call set_post_media. It runs in the background, one file after the other, with 3 open and 60 a day at
+    most. A large video can take half an hour, and longer when it has to wait for others."""
+    _one_target(client_id, campaign_id)
+    if campaign_id is not None:
+        async with campaign_edit(api, campaign_id):
+            data = await api.post("/campaigns/{campaign_id}/media-imports", {"link": link}, campaign_id=campaign_id)
+        return {
+            "campaign_id": str(campaign_id), "job_id": data["job_id"],
+            "next": f"{WAIT_FOR_JOB} The finished job gives a media_id for set_post_media.",
+        }
+    data = await api.post("/clients/{client_id}/media-imports", {"link": link}, client_id=client_id)
+    return {
+        "client_id": str(client_id), "job_id": data["job_id"],
+        "next": f"{WAIT_FOR_JOB} The finished job gives a media_token for plan_media_campaign.",
+    }
+
+
+@tool(
+    "Start an image upload", *EDIT_READS, "POST /clients/{client_id}/image-uploads",
+    "POST /campaigns/{campaign_id}/image-uploads",
+)
+async def start_image_upload(
+    api: ApiCaller,
+    filename: Annotated[str, Field(min_length=1, max_length=255, description="The file's name.")],
+    content_type: Annotated[
+        Literal["image/png", "image/jpeg", "image/webp"], Field(description="What the image is. JPG is image/jpeg.")
+    ],
+    client_id: NewCampaignClient = None,
+    campaign_id: ExistingCampaign = None,
+) -> dict[str, Any]:
+    """Get a private address to upload one PNG, JPG or WEBP image to, 5 MB at most. You need to be able to read the
+    file and send an HTTP PUT request yourself, for example with curl. If you cannot send files, use
+    import_media_from_link. Give client_id to make a new Campaign from the image, or campaign_id to add it to a
+    Campaign that exists. Then send the file and call confirm_image_upload."""
+    _one_target(client_id, campaign_id)
+    file = {"filename": filename, "content_type": content_type}
+    if campaign_id is not None:
+        async with campaign_edit(api, campaign_id):
+            data = await api.post("/campaigns/{campaign_id}/image-uploads", file, campaign_id=campaign_id)
+        ids = {"campaign_id": str(campaign_id)}
+    else:
+        data = await api.post("/clients/{client_id}/image-uploads", file, client_id=client_id)
+        ids = {"client_id": str(client_id)}
+    return {
+        **ids, "upload_token": data["upload_token"], "upload": data["upload"],
+        "next": _send_then(filename, content_type, f"confirm_image_upload with {next(iter(ids))} and upload_token"),
+    }
+
+
+@tool(
+    "Finish an image upload", *EDIT_READS, "POST /clients/{client_id}/image-uploads/confirm",
+    "POST /campaigns/{campaign_id}/image-uploads/confirm",
+)
+async def confirm_image_upload(
+    api: ApiCaller,
+    upload_token: Annotated[str, Field(min_length=1, max_length=8192, description="From start_image_upload.")],
+    client_id: Annotated[Optional[UUID], Field(description="The Client, when the upload was started with one.")] = None,
+    campaign_id: Annotated[Optional[UUID], Field(description="The Campaign, when the upload was started with one.")] = None,
+) -> dict[str, Any]:
+    """Check an uploaded image after the PUT request succeeded. A file that is not a real PNG, JPG or WEBP, or is
+    over 5 MB, is refused and removed. Give the same client_id or campaign_id as in start_image_upload."""
+    _one_target(client_id, campaign_id)
+    body = {"upload_token": upload_token}
+    if campaign_id is not None:
+        async with campaign_edit(api, campaign_id):
+            data = await api.post("/campaigns/{campaign_id}/image-uploads/confirm", body, campaign_id=campaign_id)
+        return {"campaign_id": str(campaign_id), "media_id": data["id"], "url": data["url"], "next": USE_IMAGE}
+    data = await api.post("/clients/{client_id}/image-uploads/confirm", body, client_id=client_id)
+    return {
+        "client_id": str(client_id), "media_token": data["token"], **pick(data, ("name", "expires_at")), "next": PLAN_MEDIA,
+    }
+
+
 MediaTokens = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=8192)]],
-    Field(min_length=1, max_length=25, description="The media_token of each confirmed upload, in order."),
+    Field(min_length=1, max_length=25, description="The media_token of each confirmed upload or finished import, in order."),
 ]
 
 
@@ -259,7 +373,7 @@ class MediaPlatform(BaseModel):
     post_format: PostFormatName
 
 
-@tool("Post the person's own media", "POST /clients/{client_id}/media-campaigns")
+@tool("Make a Campaign from your own media", "POST /clients/{client_id}/media-campaigns")
 async def create_media_campaign(
     api: ApiCaller,
     client_id: ClientId,

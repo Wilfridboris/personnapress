@@ -4,10 +4,12 @@ Uses httpx to call the Supabase Storage REST API directly.
 Requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in config.
 """
 
+import asyncio
 import logging
 import re
+from base64 import b64encode
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Awaitable, BinaryIO, Callable, Optional
 from urllib.parse import quote
 
 import httpx
@@ -193,6 +195,154 @@ async def upload_file(bucket: str, path: str, file_bytes: bytes, public: bool = 
         resp.raise_for_status()
 
 
+#: How much of a file is in memory at a time while it is sent.
+_SEND_CHUNK_BYTES = 256 * 1024
+
+
+async def upload_from_file(bucket: str, path: str, file: BinaryIO, size: int, content_type: str) -> None:
+    """Upload ``size`` bytes of an open file, from its start, without reading it whole into memory.
+
+    A file of more than one part goes through the resumable endpoint, part by
+    part, as Supabase advises: a connection that breaks costs one part. The
+    bucket must exist and ``path`` must be new. Raises ``httpx.HTTPError`` on
+    failure. Each request is bounded, the whole upload is not: the caller adds
+    its own limit, and checks what is stored.
+    """
+    _require_configured()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
+        if size > TUS_CHUNK_SIZE:
+            await _upload_in_parts(client, bucket, path, file, size, content_type)
+            return
+        resp = await client.post(
+            _storage_url(f"/object/{_object_ref(bucket, path)}"),
+            content=_pieces(file, 0, size),
+            headers={**_headers(), "Content-Type": content_type, "Content-Length": str(size)},
+        )
+        _raise_unless(resp, resp.is_success)
+
+
+#: Pauses before a request of a resumable upload is made again. They start anew with each part that arrives.
+_PART_PAUSES = (1.0, 3.0, 8.0, 15.0)
+
+
+async def _upload_in_parts(
+    client: httpx.AsyncClient, bucket: str, path: str, file: BinaryIO, size: int, content_type: str
+) -> None:
+    """The TUS protocol, as the web app's ``lib/videoUpload.ts`` speaks it, with our own key."""
+    _object_ref(bucket, path)  # refuses an unsafe path
+    endpoint = httpx.URL(_storage_url("/upload/resumable"))
+    tus = {**_headers(), "Tus-Resumable": "1.0.0"}
+    about = {"bucketName": bucket, "objectName": path, "contentType": content_type, "cacheControl": "3600"}
+    created = await _again(lambda: client.post(endpoint, headers={
+        **tus, "Upload-Length": str(size),
+        "Upload-Metadata": ",".join(f"{k} {b64encode(v.encode()).decode()}" for k, v in about.items()),
+    }))
+    location = created.headers.get("location", "")
+    _raise_unless(created, created.status_code == 201 and bool(location))
+    # Only the path of the answer: our key goes to our own Storage address and nowhere else.
+    upload = endpoint.copy_with(raw_path=endpoint.join(location).raw_path)
+    try:
+        offset, pauses = 0, iter(_PART_PAUSES)
+        while offset < size:
+            part = min(TUS_CHUNK_SIZE, size - offset)
+            try:
+                resp = await client.patch(upload, content=_pieces(file, offset, part), headers={
+                    **tus, "Upload-Offset": str(offset), "Content-Type": "application/offset+octet-stream",
+                    "Content-Length": str(part),
+                })
+                _raise_unless(resp, resp.status_code == 204)
+                arrived = _offset_of(resp, size)
+                if arrived is not None and arrived > offset:
+                    offset, pauses = arrived, iter(_PART_PAUSES)
+                    continue
+                trouble: httpx.HTTPError = httpx.RemoteProtocolError("Storage took no part of the upload")
+            except httpx.HTTPError as exc:
+                if not _may_pass(exc):
+                    raise
+                trouble = exc
+            pause = next(pauses, None)
+            if pause is None:
+                raise trouble
+            logger.info("resumable upload: a part is sent again (%s)", type(trouble).__name__)
+            await asyncio.sleep(pause)
+            seen = await _again(lambda: client.head(upload, headers=tus))
+            if seen.status_code in (404, 410) and offset + part == size:
+                return  # the last part did arrive, and only the answer was lost
+            _raise_unless(seen, seen.is_success)
+            arrived = _offset_of(seen, size)
+            if arrived is not None:
+                if arrived > offset:
+                    pauses = iter(_PART_PAUSES)
+                offset = arrived
+    except Exception:
+        # What arrived is of no use. It would also go by itself, after a day.
+        try:
+            await client.delete(upload, headers=tus)
+        except httpx.HTTPError as exc:
+            logger.info("resumable upload: could not be ended (%s)", type(exc).__name__)
+        raise
+
+
+async def _again(request: Callable[[], Awaitable[httpx.Response]]) -> httpx.Response:
+    """One small request, made again after trouble that may pass. Returns the last answer, good or bad."""
+    for pause in (*_PART_PAUSES, None):
+        try:
+            resp = await request()
+            if pause is None or not _passing_status(resp.status_code):
+                return resp
+        except httpx.TransportError:
+            if pause is None:
+                raise
+        await asyncio.sleep(pause)
+    raise AssertionError("not reached")
+
+
+async def _pieces(file: BinaryIO, offset: int, length: int) -> AsyncIterator[bytes]:
+    """A part of a file, a little at a time: whole parts would stay in memory until Python tidies up."""
+    await asyncio.to_thread(file.seek, offset)
+    while length:
+        piece = await asyncio.to_thread(file.read, min(length, _SEND_CHUNK_BYTES))
+        if not piece:
+            raise RuntimeError("the file is shorter than its size")
+        length -= len(piece)
+        yield piece
+
+
+def _offset_of(resp: httpx.Response, size: int) -> Optional[int]:
+    value = resp.headers.get("upload-offset", "")
+    return int(value) if value.isascii() and value.isdigit() and int(value) <= size else None
+
+
+def _passing_status(status: int) -> bool:
+    return status >= 500 or status in (408, 409, 423, 429)
+
+
+def _may_pass(exc: httpx.HTTPError) -> bool:
+    return _passing_status(exc.response.status_code) if isinstance(exc, httpx.HTTPStatusError) else True
+
+
+def _raise_unless(resp: httpx.Response, good: bool) -> None:
+    if not good:
+        raise httpx.HTTPStatusError(f"Storage answered {resp.status_code}", request=resp.request, response=resp)
+
+
+def answered_status(resp: httpx.Response) -> int:
+    """The status Storage means: it often answers 400 and puts the real one in the body."""
+    try:
+        status = resp.json().get("statusCode")
+        return int(status) if status else resp.status_code
+    except (ValueError, TypeError, AttributeError):
+        return resp.status_code
+
+
+def lasting_refusal(exc: Optional[BaseException]) -> Optional[int]:
+    """413 or 415 when Storage will never take this file, for its size or its type. None for any other trouble."""
+    while exc is not None and not isinstance(exc, httpx.HTTPStatusError):
+        exc = exc.__cause__
+    status = answered_status(exc.response) if exc is not None else None
+    return status if status in (413, 415) else None
+
+
 async def list_files(bucket: str, prefix: str, *, search: Optional[str] = None) -> list[dict[str, Any]]:
     """List files in bucket under prefix (at most 100; ``search`` filters names by a substring).
 
@@ -217,13 +367,14 @@ LIST_PAGE_MAX = 100
 
 
 async def list_objects_page(
-    bucket: str, prefix: str, *, limit: int = LIST_PAGE_MAX, offset: int = 0
+    bucket: str, prefix: str, *, limit: int = LIST_PAGE_MAX, offset: int = 0, oldest_first: bool = False
 ) -> list[dict[str, Any]]:
     """One bounded page of ``POST /object/list/{bucket}`` (Epic 29 retro FN-5).
 
     Same endpoint and body as ``list_files`` (``prefix``, ``limit``,
     ``offset``, ``sortBy``). Entries are ``{name, id, created_at, metadata}``;
     a folder has ``id`` null. ``limit`` is clamped to ``LIST_PAGE_MAX``.
+    By name, or with ``oldest_first`` by the time they were stored.
     Empty when storage is not configured or the bucket or prefix is missing.
     """
     if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
@@ -233,7 +384,7 @@ async def list_objects_page(
         "prefix": _checked_prefix(prefix),
         "limit": max(1, min(int(limit), LIST_PAGE_MAX)),
         "offset": max(0, int(offset)),
-        "sortBy": {"column": "name", "order": "asc"},
+        "sortBy": {"column": "created_at" if oldest_first else "name", "order": "asc"},
     }
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(url, json=payload, headers=_headers())
@@ -369,6 +520,18 @@ async def delete_file(bucket: str, path: str) -> None:
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.delete(url, headers=_headers())
         resp.raise_for_status()
+
+
+async def remove_object(bucket: str, path: str) -> bool:
+    """Delete an object. True once it is gone, also when it was not there; False when that is not known. Never raises."""
+    try:
+        await delete_file(bucket, path)
+        return True
+    except Exception as exc:
+        if isinstance(exc, httpx.HTTPStatusError) and answered_status(exc.response) == 404:
+            return True
+        logger.warning("could not delete an object bucket=%s: %s", bucket, type(exc).__name__)
+        return False
 
 
 # ── Private direct uploads (Story 31.2) ──────────────────────────────────────

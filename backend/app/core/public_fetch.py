@@ -31,7 +31,7 @@ import ipaddress
 import socket
 import zlib
 from itertools import zip_longest
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 import httpx
 
@@ -39,7 +39,8 @@ from app.core.safe_fetch import BLOCKED_ADDRESS, FAILED, NOT_ALLOWED, TOO_LARGE,
 
 __all__ = [
     "BLOCKED_ADDRESS", "FAILED", "NOT_ALLOWED", "NOT_FOUND", "TOO_LARGE",
-    "PublicFetchError", "PublicOnlyTransport", "check_public_url", "decode_text", "public_web_client", "read_capped",
+    "PublicFetchError", "PublicOnlyTransport", "check_public_url", "decode_text", "iter_capped", "public_web_client",
+    "read_capped",
 ]
 
 NOT_FOUND = "not_found"  # the host name has no address; FAILED is content that cannot be read
@@ -182,8 +183,8 @@ def public_web_client(*, timeout: httpx.Timeout, headers: Optional[dict[str, str
 
     Follows at most ``MAX_REDIRECTS`` redirects, each one checked. Proxy
     settings in the environment are ignored: a proxy would do its own lookup.
-    Read bodies with ``client.stream`` and ``read_capped``; ``client.get`` has
-    no size limit. ``timeout`` bounds each connect and each read, not the whole
+    Read bodies with ``client.stream`` and ``read_capped`` (or ``iter_capped``
+    for a body too large for memory); ``client.get`` has no size limit. ``timeout`` bounds each connect and each read, not the whole
     request: put ``asyncio.timeout`` around it (see the module docstring).
     """
     return httpx.AsyncClient(
@@ -227,8 +228,8 @@ class _Gunzip:
         return bytes(out)
 
 
-async def read_capped(response: httpx.Response, max_bytes: int) -> bytes:
-    """Read a streamed body, stopping as soon as it passes ``max_bytes``.
+async def iter_capped(response: httpx.Response, max_bytes: int) -> AsyncIterator[bytes]:
+    """The unpacked body in pieces, raising TOO_LARGE as soon as it passes ``max_bytes``.
 
     The limit counts both the bytes received and the bytes after unpacking,
     and gzip is unpacked with a bounded output, so a small file that unpacks
@@ -245,15 +246,23 @@ async def read_capped(response: httpx.Response, max_bytes: int) -> bytes:
     else:
         raise PublicFetchError(FAILED, "content encoding")
 
-    body = bytearray()
-    received = 0
+    received = unpacked = 0
     async for chunk in response.aiter_raw():
         received += len(chunk)
-        body += gunzip.feed(chunk) if gunzip else chunk
-        if received > max_bytes or len(body) > max_bytes:
+        piece = gunzip.feed(chunk) if gunzip else chunk
+        unpacked += len(piece)
+        if received > max_bytes or unpacked > max_bytes:
             raise PublicFetchError(TOO_LARGE, "body")
+        yield piece
     if gunzip and gunzip.member is not None:
         raise PublicFetchError(FAILED, "gzip ends early")
+
+
+async def read_capped(response: httpx.Response, max_bytes: int) -> bytes:
+    """The whole body in memory, under the rules of ``iter_capped``."""
+    body = bytearray()
+    async for piece in iter_capped(response, max_bytes):
+        body += piece
     return bytes(body)
 
 

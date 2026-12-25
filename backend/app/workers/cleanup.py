@@ -11,6 +11,8 @@ from app.db.repositories.models import Subscription, User
 from app.integrations.email import send_deletion_warning_email
 from app.services.account_service import cleanup_after_wipe, wipe_user
 from app.services.clipping.clip_export import sweep_clip_exports
+from app.services.image_uploads import sweep_image_uploads
+from app.services.media_import import fail_interrupted_imports
 from app.services.media_staging import sweep_media_staging
 from app.services.video_assets import (
     sweep_expired_video_uploads,
@@ -33,7 +35,16 @@ async def subscription_cleanup() -> None:
 
 
 async def video_upload_cleanup() -> None:
-    """Hourly APScheduler job (Story 29.2): sweep unconfirmed video uploads, clip exports and staged media."""
+    """Hourly APScheduler job (Story 29.2): sweep unconfirmed video and image uploads, clip exports and staged media."""
+    # Image uploads agents started (Story 35-3) and never confirmed. First, because they need no database:
+    # no trouble of another sweep can keep unchecked files in our storage.
+    try:
+        unconfirmed = await sweep_image_uploads()
+        if unconfirmed:
+            logger.info("Swept %d unconfirmed image uploads", unconfirmed)
+    except Exception as exc:
+        sentry_sdk.capture_exception(exc)
+        logger.error("Image upload sweep failed: %s", type(exc).__name__)
     async with async_session_factory() as db:
         try:
             removed = await sweep_expired_video_uploads(db)
@@ -66,6 +77,17 @@ async def video_upload_cleanup() -> None:
             await db.rollback()
             sentry_sdk.capture_exception(exc)
             logger.error("Media staging sweep failed: %s", type(exc).__name__)
+
+
+async def media_import_recovery() -> None:
+    """APScheduler job (Story 35-3): end the media imports whose worker is gone, and finish deleting their files."""
+    try:
+        ended = await fail_interrupted_imports()
+        if ended:
+            logger.info("Ended %d interrupted media imports", ended)
+    except Exception as exc:
+        sentry_sdk.capture_exception(exc)
+        logger.error("Media import recovery failed: %s", type(exc).__name__)
 
 
 async def _phase1_warn(db: AsyncSession) -> None:

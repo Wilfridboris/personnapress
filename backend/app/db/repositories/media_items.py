@@ -7,6 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.repositories.models import MediaItem
 
 
+# Upper bound on one Campaign's media pool, so a single campaign cannot grow
+# without limit. Far above every platform's per-post maximum.
+MEDIA_POOL_MAX_ITEMS = 100
+
+
 async def lock_campaign_media(session: AsyncSession, campaign_id: uuid.UUID) -> None:
     """Take the per-campaign media advisory lock for the current transaction.
 

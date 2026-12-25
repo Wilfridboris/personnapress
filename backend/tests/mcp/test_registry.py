@@ -6,6 +6,8 @@ import pytest
 from app.mcp.caller import API_PREFIX, ApiCaller, Route, _build_path
 from app.mcp.registry import TOOL_LEVELS, TOOLS, ToolSpec
 from app.mcp.server import INSTRUCTIONS, AgentServer, AgentTool
+from app.mcp.tools._types import USE_IMAGE
+from app.services.platform_limits import MEDIA_COUNT_RANGES
 from tests.mcp.real_app import app
 
 FULL_TOOLS = {
@@ -34,7 +36,7 @@ def test_every_tool_has_a_level_and_every_level_a_tool():
     assert set(TOOLS) == set(TOOL_LEVELS)
     assert set(TOOL_LEVELS.values()) <= {"draft", "full"}
     assert {name for name, level in TOOL_LEVELS.items() if level == "full"} == FULL_TOOLS
-    assert len(TOOLS) <= 45
+    assert len(TOOLS) <= 48
 
 
 def test_a_tool_without_a_level_cannot_be_built():
@@ -89,11 +91,33 @@ def test_the_descriptions_and_instructions_read_well():
         assert "PersonnaPress" not in text
 
 
+def test_a_title_says_what_the_tool_does_for_the_person_who_reads_it():
+    """The person sees the titles in their AI app and on our website, and an agent's work waits for review."""
+    titles = {name: spec.title for name, spec in TOOLS.items()}
+    assert titles["create_media_campaign"] == "Make a Campaign from your own media"
+    assert len(set(titles.values())) == len(titles)
+    for name, title in titles.items():
+        assert "the person" not in title.lower(), name
+        assert not re.match(r"(Post|Publish)\b", title) or name in PUBLIC_TOOLS, name
+
+
 def test_posting_again_anyway_is_described_as_the_persons_own_request():
     built = AgentTool.build(TOOLS["retry_publish"], app)
     field = built.parameters["properties"]["post_again_anyway"]
     assert field["default"] is False
     assert "Leave false" in field["description"] and "person themselves asks" in field["description"]
+
+
+def test_the_advice_about_images_fits_every_platform():
+    """Which formats take one image and which need more, as the platform limits have it."""
+    enough, more = USE_IMAGE.split("carousel", 1)
+    post_media = TOOLS["set_post_media"].fn.__doc__
+    for (platform, name), counts in MEDIA_COUNT_RANGES.items():
+        label = f"{name} on {platform}" if name == "multi_image" else name
+        assert (label in enough) == (counts.min_items == 1), label
+        assert (label in f"carousel{more}") == (counts.min_items == 2), label
+    assert "story takes one image or one video, carousel takes two or more" in " ".join(post_media.split())
+    assert "one or more on x and two or more on linkedin" in " ".join(post_media.split())
 
 
 @pytest.mark.parametrize("value", ["../users", "1/../../account", "", "x", None])

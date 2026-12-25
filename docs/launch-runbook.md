@@ -224,6 +224,21 @@ TRIAL_DAYS=14
 
 > **Security:** After creating the file, run `chmod 600 /var/www/personnapress/backend/.env`. The file must not be world-readable.
 
+### 3.3b AI agents (MCP): settings and checks
+
+Set these only when the AI agents feature is released. Until then the server answers 404 on `/mcp`.
+
+- `MCP_ENABLED=true` and `MCP_RESOURCE_URL=https://api.personpress.com/mcp`.
+- `MEDIA_IMPORT_DIR`: folder for the temporary files of media imports. Empty uses `/var/tmp`. It must be on a real disk (`findmnt -T /var/tmp` must not say `tmpfs`), writable by `www-data`, with more than 3 GB free (`df -h /var/tmp`).
+- Supabase, Storage settings: the project-wide upload limit must be at least the video limit (1 GB unless `VIDEO_UPLOAD_MAX_BYTES` is set).
+
+After the release, once each:
+
+1. Import a video over 200 MB from a public link, and an image. Watch `curl -w '%{time_total}'` on the health address and `free -m` while two large imports run.
+2. Upload an image through an agent: the bucket `image-uploads` must be private, and a file over 5 MB must be refused.
+3. Restart the service during an import: the restart is quick and the import ends as interrupted within about 5 minutes.
+4. A Sentry event from a failed import holds no link.
+
 ### 3.4 Initialize the Database
 
 ```bash

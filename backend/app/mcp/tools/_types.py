@@ -25,6 +25,14 @@ WaitSeconds = Annotated[
 
 WAIT_FOR_JOB = "Call get_job with this job_id and wait_seconds 25, and repeat until it is complete or failed."
 
+#: What to do with a file that is ready.
+PLAN_MEDIA = "Call plan_media_campaign with this media_token to see which platforms and formats it fits."
+USE_VIDEO = "Call set_post_format with reel, video or story on a platform it fits, then set_post_media with this id."
+USE_IMAGE = (
+    "Call set_post_format, then set_post_media with this id. One image is enough for story, and for multi_image on x. "
+    "carousel, and multi_image on linkedin, need two or more images: add the others first."
+)
+
 
 def require_timezone(value: datetime) -> str:
     if value.tzinfo is None:

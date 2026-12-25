@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -12,8 +13,11 @@ from httpx import ASGITransport
 
 from app.core.config import Settings, settings
 from app.mcp import server
+from app.services.media_import import INTERRUPTED
 from tests.mcp import real_app
 from tests.mcp.conftest import HEADERS, ORIGIN
+from tests.mcp.import_bench import bench  # noqa: F401  (a fixture)
+from tests.mcp.media_world import PNG, reply
 
 BACKEND = Path(__file__).resolve().parents[2]
 IDEA = "We open a second bakery in Lyon this spring."
@@ -56,8 +60,8 @@ print(json.dumps({"on": main.agent_server is not None, "paths": paths,
 class Started:
     """``app.main`` with the switch on, its real lifespan, and a scheduler that only writes down its calls."""
 
-    def __init__(self, world, monkeypatch):
-        monkeypatch.setattr(settings, "MCP_ENABLED", True)
+    def __init__(self, world, monkeypatch, switch=True):
+        monkeypatch.setattr(settings, "MCP_ENABLED", switch)
         loaded = real_app._load()
         self.main, self.campaigns = loaded["app.main"], loaded["app.routers.campaigns"]
         self.events: list[str] = []
@@ -221,3 +225,201 @@ def test_error_reports_hold_no_session_and_no_content_of_an_agent():
     assert (seen["with_content"], seen["with_session"], seen["with_locals"]) == (0, 0, 0)
     # The same crash in a person's own request does hold its variables: this test would see a leak.
     assert seen["person_with_content"] > 0
+
+
+# ── Media imports (Story 35-3) ───────────────────────────────────────────────
+
+
+def test_the_scheduler_ends_interrupted_imports_soon_after_the_start():
+    """The real scheduler module, with its jobs kept in memory."""
+    seen = _python("""
+import json
+from datetime import datetime, timezone
+import apscheduler.jobstores.sqlalchemy as store
+from apscheduler.jobstores.memory import MemoryJobStore
+store.SQLAlchemyJobStore = lambda url: MemoryJobStore()
+from app.scheduler.scheduler import scheduler
+job = next(j for j, *_ in scheduler._pending_jobs if j.id == "media_import_recovery")
+print(json.dumps({"runs": job.func.__name__, "soon": (job.next_run_time - datetime.now(timezone.utc)).total_seconds() < 5,
+                  "every": job.trigger.interval.total_seconds()}))
+""")
+    assert seen == {"runs": "media_import_recovery", "soon": True, "every": 120.0}
+
+
+_IMPORT_REPORTS = """
+import asyncio, json, uuid
+import sentry_sdk
+from sentry_sdk.transport import Transport
+
+reports = []
+
+class Kept(Transport):
+    def capture_envelope(self, envelope):
+        for item in envelope.items:
+            reports.append(json.dumps(item.payload.json, default=str) if item.payload.json else str(item.get_bytes()))
+
+real_init = sentry_sdk.init
+sentry_sdk.init = lambda **options: real_init(**{**options, "transport": Kept, "traces_sample_rate": 1.0})
+
+import httpx
+from app import main
+from app.core import public_fetch
+from app.core.security import create_agent_session_token
+from app.db.connection import get_session
+from app.core.dependencies import get_current_user
+from app.routers import media_imports
+from app.services import image_uploads, media_download, media_import
+
+LINK, TOKEN = "SECRET_LINK", "SECRET_TOKEN"
+
+async def serve(reader, writer):
+    head = await reader.readuntil(b"\\r\\n\\r\\n")
+    body = b"\\x89PNG\\r\\n\\x1a\\n" + b"x" * 2000 if b"/a.png" in head else b"hello"
+    writer.write(b"HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n" % len(body) + body)
+    await writer.drain()
+    writer.close()
+
+async def _no_database():
+    yield None
+
+async def _broken_database():
+    raise RuntimeError("the session breaks")
+    yield
+
+async def _crash(*_, **__):
+    raise RuntimeError("the route breaks")
+
+async def _no_sign_in():  # FastAPI reads a dependency's arguments, so it has none
+    raise RuntimeError("the sign-in check breaks")
+
+async def _no_mark():
+    pass
+
+async def _known(*_, **__):
+    return uuid.uuid4()
+
+async def _nothing(*_, **__):
+    return True
+
+def _all(reports):
+    sentry_sdk.flush()
+    found = list(reports)
+    reports.clear()
+    return found
+
+async def run():
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    public_fetch._is_public = lambda _a: True
+    public_fetch.ALLOWED_PORTS = frozenset({port})
+    link = f"http://127.0.0.1:{port}/a.png?key={LINK}"
+    seen = {}
+
+    # The worker: what it tells the person, and what it tells us.
+    reasons = []
+    async def end(job_id, reason, *_, **__):
+        reasons.append(reason)
+    media_import._OwnJob.save, media_import._end = _nothing, end
+    async def work(address):
+        target = media_import.Target(user_id=uuid.uuid4(), client_id=uuid.uuid4())
+        media_import.start(media_import.run_media_import(uuid.uuid4(), media_import.SecretStr(address), target))
+        while media_import._tasks:
+            await asyncio.sleep(0.01)
+    await work(link.replace("a.png", "text"))
+    seen["refused"] = _all(reports)
+    usage, media_download.shutil.disk_usage = media_download.shutil.disk_usage, lambda _p: type("U", (), {"free": 5})
+    await work(link)
+    seen["disk"] = _all(reports)
+    media_download.shutil.disk_usage = usage
+    receive, media_download._receive = media_download._receive, _crash
+    await work(link)
+    seen["bug"] = _all(reports)
+    media_download._receive = receive
+
+    # Every route here: the session breaks, the sign-in check breaks, the route breaks.
+    cookie = {"Cookie": f"session={create_agent_session_token(uuid.uuid4())}"}
+    transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
+    overrides, codes = main.app.dependency_overrides, []
+    media_imports._owner = media_imports._get_owned_campaign = _crash
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        async def post(path, body):
+            codes.append((await http.post(f"/api/v1/{path}", json=body, headers=cookie)).status_code)
+        for place in ("clients", "campaigns"):
+            for name, body in (("media-imports", {"link": link}), ("image-uploads/confirm", {"upload_token": TOKEN})):
+                for broken in ("session", "sign-in", "route"):
+                    overrides[get_session] = _broken_database if broken == "session" else _no_database
+                    overrides.pop(get_current_user, None)
+                    if broken == "sign-in":
+                        overrides[get_current_user] = _no_sign_in
+                    await post(f"{place}/{uuid.uuid4()}/{name}", body)
+                    seen[f"{place} {name} {broken}"] = _all(reports)
+        overrides.pop(get_current_user, None)
+        media_imports._owner, media_import.open_import = _known, _known
+        media_imports.run_media_import = _nothing
+        await post(f"clients/{uuid.uuid4()}/media-imports", {"link": link})
+        seen["started"] = _all(reports)
+
+        # Two checks that a leak would be seen: a plain request to the link, and a route without the mark.
+        with sentry_sdk.start_transaction(name="watched"):
+            async with httpx.AsyncClient() as plain:
+                await plain.get(link)
+        watched = _all(reports)
+        overrides[media_imports._private] = _no_mark
+        overrides[get_session] = _broken_database
+        await post(f"clients/{uuid.uuid4()}/image-uploads/confirm", {"upload_token": TOKEN})
+        unmarked = _all(reports)
+    server.close()
+    return seen, reasons, codes, watched, unmarked
+
+def holds(reports, text):
+    return any(text in r for r in reports)
+
+seen, reasons, codes, watched, unmarked = asyncio.run(run())
+print(json.dumps({
+    "reasons": reasons, "codes": sorted(set(codes)), "calls": len(codes),
+    "leaks": [name for name, found in seen.items() if holds(found, LINK) or holds(found, TOKEN)],
+    "silent": [name for name, found in seen.items() if name.count(" ") and not holds(found, "RuntimeError")],
+    "refused": holds(seen["refused"], '"level": "error"'),
+    "disk": holds(seen["disk"], "is nearly full"), "bug": holds(seen["bug"], "RuntimeError at"),
+    "watched": holds(watched, LINK), "unmarked": holds(unmarked, TOKEN),
+}))
+"""
+
+
+def test_error_reports_never_hold_the_link_or_the_token_of_an_agents_media():
+    """Checked with the real SDK: the worker and every route, wherever it breaks."""
+    seen = _python(_IMPORT_REPORTS, SENTRY_DSN="http://key@127.0.0.1:9/1")
+    assert seen["leaks"] == [] and seen["watched"] and seen["unmarked"]
+    assert (seen["calls"], seen["codes"], seen["silent"]) == (14, [202, 500], [])
+    assert ["PNG" in seen["reasons"][0], "no room" in seen["reasons"][1], "unexpectedly" in seen["reasons"][2]] == [True] * 3
+    # A full disk and a bug of ours are reported. A wrong file is not.
+    assert (seen["refused"], seen["disk"], seen["bug"]) == (False, True, True)
+
+
+@pytest.mark.parametrize("way", ["agent", "person"])
+@pytest.mark.parametrize("switch", [True, False], ids=["on", "off"])
+async def test_a_stop_does_not_wait_for_a_hanging_import(bench, world, monkeypatch, way, switch):
+    """A deploy takes no longer for it, however the import was started."""
+    if way == "agent" and not switch:
+        pytest.skip("There is no /mcp without the switch")
+    app = Started(world, monkeypatch, switch)
+    bench.web.put("/slow", [reply(PNG)[0], PNG[:2000], None, PNG[2000:]])
+    body = {"link": bench.web.link("/slow")}
+    async with app.main.lifespan(app.main.app):
+        if way == "agent":
+            made = await app.rpc(
+                bench.token, "tools/call", name="import_media_from_link",
+                arguments={**body, "client_id": str(bench.client_id)},
+            )
+            job_id = json.loads(made.json()["result"]["content"][0]["text"])["job_id"]
+        else:
+            headers = await world.session(bench.user_id)
+            path = f"/api/v1/clients/{bench.client_id}/media-imports"
+            job_id = (await app.http.post(path, json=body, headers=headers)).json()["job_id"]
+        await bench.web.waiting.wait()
+        assert (await bench.job(job_id)).status == "in_progress"
+        began = time.monotonic()
+    assert time.monotonic() - began < 5 < server.SHUTDOWN_WAIT_SECONDS
+    job = await bench.job(job_id)
+    assert (job.status, job.error_details) == ("failed", INTERRUPTED)
+    assert not any(bench.folder.iterdir()) and app.events[-1] == "scheduler shut down"

@@ -39,6 +39,7 @@ from app.db.repositories.campaign_posts import (
 from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.clients import get_client
 from app.db.repositories.media_items import (
+    MEDIA_POOL_MAX_ITEMS,
     append_media_item,
     count_media_items,
     delete_media_item,
@@ -87,10 +88,6 @@ from app.routers.plan_post_guard import plan_id, plan_post_decision, refuse_if_p
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/campaigns", tags=["campaign-media"])
-
-# Upper bound on one Campaign's media pool, so a single campaign cannot grow
-# without limit. Far above every platform's per-post maximum.
-MEDIA_POOL_MAX_ITEMS = 100
 
 _INVALID_SESSION = {"error": {"code": "INVALID_SESSION", "message": "Invalid session.", "detail": {}}}
 _NOT_FOUND = {"error": {"code": "CAMPAIGN_NOT_FOUND", "message": "Campaign not found.", "detail": {}}}

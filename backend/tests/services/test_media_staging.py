@@ -351,6 +351,7 @@ async def test_hourly_cleanup_runs_the_media_staging_sweep():
          patch.object(cleanup, "sweep_orphan_video_objects", AsyncMock(return_value=0)), \
          patch.object(cleanup, "sweep_clip_exports", AsyncMock(side_effect=RuntimeError("x"))), \
          patch.object(cleanup, "sweep_media_staging", AsyncMock(return_value=3)) as sweep, \
+         patch.object(cleanup, "sweep_image_uploads", AsyncMock(return_value=0)), \
          patch.object(cleanup, "sentry_sdk"):
         await cleanup.video_upload_cleanup()
     sweep.assert_awaited_once_with(session)

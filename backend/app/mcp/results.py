@@ -7,7 +7,7 @@ from mcp_types import CallToolResult, TextContent
 
 from app.mcp.caller import ApiError
 
-#: Refusals by a plan or a trial. Trying again cannot help, so nothing suggests it.
+#: Refusals by a plan, a trial or a day's limit. Trying again soon cannot help, so nothing suggests it.
 LIMIT_CODES = frozenset({
     "CLIENT_LIMIT_REACHED",
     "CAMPAIGN_LIMIT_EXCEEDED",
@@ -16,6 +16,7 @@ LIMIT_CODES = frozenset({
     "TRIAL_EXPIRED",
     "PAYMENT_DUE",
     "PLAN_CANCELED",
+    "DAILY_IMPORT_LIMIT",
 })
 
 _NAIVE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?")

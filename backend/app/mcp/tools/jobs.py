@@ -11,10 +11,11 @@ from pydantic import Field
 from app.mcp.caller import ApiCaller, ApiError
 from app.mcp.registry import tool
 from app.mcp.results import pick
-from app.mcp.tools._types import WaitSeconds
+from app.mcp.tools._types import PLAN_MEDIA, USE_IMAGE, USE_VIDEO, WaitSeconds
 from app.services.publish_results import job_failure_message, publish_result_message
 
 _PUBLISH_TYPES = ("publish", "scheduled_publish")
+_IMPORT_TYPE = "media_import"
 _OPEN = ("pending", "in_progress")
 # Seconds between looks. Few enough that several waits stay under the jobs limit.
 _STEPS = (1, 2, 3, 4, 5)
@@ -105,6 +106,24 @@ def _github_result(raw: Optional[str], failed: bool) -> dict[str, Any]:
     return pick(details, ("pr_url", "commit_sha", "repo_full_name"))
 
 
+def _import_result(result: Any) -> dict[str, Any]:
+    """The imported file. While the job runs, only the Campaign it is for."""
+    return pick(result or {}, (
+        "campaign_id", "kind", "media_id", "media_token", "byte_size", "duration_seconds", "width", "height", "expires_at",
+    ))
+
+
+def _after_import(job: dict[str, Any]) -> str:
+    if job["status"] == "failed":
+        return "Read failure. If the link can be corrected, or failure says to try again, call import_media_from_link again."
+    file = job.get("result") or {}
+    if "media_token" in file:
+        return PLAN_MEDIA
+    if file.get("kind") == "video":
+        return f"Call list_campaign_media to see which platforms and formats this video fits. {USE_VIDEO}"
+    return USE_IMAGE
+
+
 def _next(job: dict[str, Any]) -> str:
     kind, status = job["job_type"], job["status"]
     campaign = job.get("campaign_id")
@@ -112,6 +131,8 @@ def _next(job: dict[str, Any]) -> str:
         return "Still running. Call get_job again with wait_seconds 25."
     if status == "scheduled":
         return "It waits for its scheduled time. Call get_campaign to see when."
+    if kind == _IMPORT_TYPE:
+        return _after_import(job)
     if kind in ("ingestion", "questionnaire"):
         return (
             "Call get_client to read the voice profile, then preview_voice." if status == "complete"
@@ -133,9 +154,10 @@ async def get_job(
     job_id: Annotated[UUID, Field(description="The job_id a tool returned.")],
     wait_seconds: WaitSeconds = 0,
 ) -> dict[str, Any]:
-    """Follow background work: writing, voice analysis, publishing. Give wait_seconds 25 and call it again until
-    status is complete or failed. A publish job lists the result for each platform. For a week plan use
-    get_week_plan. At most 60 looks a minute: waiting uses about 8 of them, asking again and again uses more."""
+    """Follow background work: writing, voice analysis, media imports, publishing. Give wait_seconds 25 and call it
+    again until status is complete or failed. A publish job lists the result for each platform, and an import gives
+    the media_token or media_id. For a week plan use get_week_plan. At most 60 looks a minute: waiting uses about 8
+    of them, asking again and again uses more."""
     job = await wait_until(
         lambda: api.get("/jobs/{job_id}", job_id=job_id), lambda j: j["status"] in _OPEN, wait_seconds
     )
@@ -148,4 +170,6 @@ async def get_job(
         view.update(_github_result(raw, failed))
     elif failed:
         view["failure"] = _failure_text(raw) or _UNEXPECTED
+    if job["job_type"] == _IMPORT_TYPE:
+        view.update(_import_result(job.get("result")))
     return {**view, "next": _next(job)}

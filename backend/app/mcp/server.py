@@ -38,6 +38,8 @@ from app.mcp.auth import (
 from app.mcp.caller import ApiCaller, ApiError, error_place, wait_for_running_calls
 from app.mcp.registry import TOOL_LEVELS, TOOLS, ToolSpec
 from app.mcp.results import failure, success
+from app.services.video_assets import max_upload_bytes
+from app.services.video_constraints import format_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +69,7 @@ What your access token allows
 A refused call says which access it needs. Tell the person; do not look for a way around it.
 
 Jobs
-Writing, voice analysis and publishing run in the background. The tool returns a job_id at once. Call get_job with wait_seconds 25, and repeat until status is complete or failed. A week plan has no job: use get_week_plan the same way.
+Writing, voice analysis, media imports and publishing run in the background. The tool returns a job_id at once. Call get_job with wait_seconds 25, and repeat until status is complete or failed. A week plan has no job: use get_week_plan the same way.
 
 Working well
 - Each result has a "next" field with the usual next step.
@@ -187,7 +189,7 @@ def _plain_code(outcome: str) -> str:
 
 
 def _description(spec: ToolSpec) -> str:
-    text = " ".join((spec.fn.__doc__ or "").split())
+    text = " ".join((spec.fn.__doc__ or "").split()).replace("{max_video}", format_bytes(max_upload_bytes()))
     return f"{text} Needs a Full access token." if TOOL_LEVELS[spec.name] == "full" else text
 
 

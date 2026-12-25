@@ -14,17 +14,15 @@ import logging
 import math
 import re
 import time
-import traceback
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Coroutine, Mapping, Optional
 from urllib.parse import quote, urlencode
 
 from starlette.types import ASGIApp, Message
 
 from app.core.security import create_agent_session_token
-from app.core.sentry import agent_scope
+from app.core.sentry import agent_scope, error_place
 from app.db.repositories.models import Platform
 
 logger = logging.getLogger(__name__)
@@ -111,17 +109,6 @@ def _error_from(status: int, body: Any) -> ApiError:
     return ApiError("INTERNAL_ERROR" if status >= 500 else code, _GENERIC_ERROR, status=status)
 
 
-def error_place(exc: BaseException) -> str:
-    """The type of an error and the lines it went through, for the log.
-
-    Never the traceback object: error reports would add every frame's
-    variables, and ours hold the agent's session and content. Nor the message,
-    which can quote them.
-    """
-    frames = traceback.extract_tb(exc.__traceback__)[-6:]
-    return f"{type(exc).__name__} at " + " > ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in frames)
-
-
 class ApiCaller:
     """REST calls of one tool call, limited to the routes that tool declares and to one deadline."""
 
@@ -193,7 +180,8 @@ class ApiCaller:
             data = None
         if status >= 400:
             error = _error_from(status, data)
-            if status == 429 and wait:
+            # A route can refuse with a 429 of its own, whose reason must stay.
+            if error.code == "RATE_LIMIT_EXCEEDED" and wait:
                 error.retry_after = wait
                 error.message = f"Too many calls of this kind. Wait {wait} seconds, then try again."
             raise error

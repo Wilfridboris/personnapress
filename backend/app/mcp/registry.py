@@ -46,8 +46,11 @@ TOOL_LEVELS: dict[str, Level] = {
     "update_image_alt": "draft",
     "remove_campaign_media": "draft",
     "set_post_media": "draft",
+    "import_media_from_link": "draft",
     "start_video_upload": "draft",
     "confirm_video_upload": "draft",
+    "start_image_upload": "draft",
+    "confirm_image_upload": "draft",
     "plan_media_campaign": "draft",
     "create_media_campaign": "draft",
     # Week plans

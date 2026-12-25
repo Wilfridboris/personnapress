@@ -9,6 +9,7 @@ from app.core.rate_limit import limiter
 from app.db.connection import get_session
 from app.db.repositories.models import Campaign, Client, Job
 from app.schemas.job import JobResponse
+from app.services.media_import import IMPORT_JOB_TYPES, public_result
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -73,6 +74,6 @@ async def get_job(
         completed_at=job.completed_at,
         attempt_count=job.attempt_count,
         error_details=job.error_details,
-        result=job.result,
+        result=public_result(job.result) if job.job_type in IMPORT_JOB_TYPES else job.result,
         created_at=job.created_at,
     )

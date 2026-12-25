@@ -303,6 +303,7 @@ _WORKERS = {
     "ingest": ("clients", "ingest_worker"),
     "questionnaire": ("clients", "questionnaire_worker"),
     "week_plan": ("roadmaps", "_run_roadmap_generation"),
+    "media_import": ("media_imports", "run_media_import"),
 }
 
 

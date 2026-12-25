@@ -5,7 +5,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.core.config import settings
 from app.workers.analytics import metrics_poll
-from app.workers.cleanup import subscription_cleanup, video_upload_cleanup
+from app.workers.cleanup import media_import_recovery, subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
 from app.workers.recording_cleanup import recording_audio_sweep
 from app.workers.publish_continuation import recover_publish_continuations
@@ -85,6 +85,19 @@ def create_scheduler() -> AsyncIOScheduler:
         trigger="interval",
         minutes=2,
         id="publish_continuation_recovery",
+        replace_existing=True,
+        misfire_grace_time=120,
+        next_run_time=datetime.now(timezone.utc),
+    )
+
+    # Media imports of AI agents (Story 35-3): end the jobs whose worker gave no
+    # sign of life for 3 minutes, in this process or another, and delete the
+    # files of failed ones a second time.
+    scheduler.add_job(
+        media_import_recovery,
+        trigger="interval",
+        minutes=2,
+        id="media_import_recovery",
         replace_existing=True,
         misfire_grace_time=120,
         next_run_time=datetime.now(timezone.utc),

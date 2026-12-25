@@ -2,8 +2,9 @@
 title: 'Images and videos from agents'
 type: 'feature'
 created: '2026-12-24'
-status: 'ready-for-dev'
+status: 'done'
 review_loop_iteration: 0
+baseline_commit: 'da1b79f0f0dedc251befc0a58e23c671765b20d0'
 context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-context.md', '{project-root}/_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md']
 ---
 
@@ -65,13 +66,13 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/services/media_import.py` -- new worker: download to a temporary file, identify, sign, stream to storage, confirm; for images check, then stage or append. At most two downloads at once in the process, the rest wait. Refuse when free disk space would fall under a safe margin. Always delete the temporary file.
-- [ ] `backend/app/integrations/supabase_storage.py` -- streamed upload from a file with a known length.
-- [ ] `backend/app/routers/media_imports.py`, `app/schemas/media_import.py`, `main.py` -- `POST /clients/{client_id}/media-imports` and `POST /campaigns/{campaign_id}/media-imports` (202 with `job_id`), and start and confirm routes for image uploads for both targets. Limits per user.
-- [ ] `backend/app/workers/cleanup.py`, `app/scheduler/scheduler.py` -- fail `media_import` jobs left open by a restart, soon after start-up, without touching running ones; sweep unconfirmed image uploads.
-- [ ] `backend/app/mcp/tools/media.py`, `jobs.py` -- `import_media_from_link`, `start_image_upload`, `confirm_image_upload`; `get_job` returns the media result and the right `next`. `start_video_upload` points agents that cannot send files to the link tool.
-- [ ] `backend/tests/` -- every matrix row, with a local HTTP server or fake transport; tools through `/mcp`; memory stays flat for a large video.
-- [ ] `_bmad-output/implementation-artifacts/epic-35-route-reference.md` -- new routes.
+- [x] `backend/app/services/media_import.py` -- new worker: download to a temporary file, identify, sign, stream to storage, confirm; for images check, then stage or append. At most two downloads at once in the process, the rest wait. Refuse when free disk space would fall under a safe margin. Always delete the temporary file.
+- [x] `backend/app/integrations/supabase_storage.py` -- streamed upload from a file with a known length.
+- [x] `backend/app/routers/media_imports.py`, `app/schemas/media_import.py`, `main.py` -- `POST /clients/{client_id}/media-imports` and `POST /campaigns/{campaign_id}/media-imports` (202 with `job_id`), and start and confirm routes for image uploads for both targets. Limits per user.
+- [x] `backend/app/workers/cleanup.py`, `app/scheduler/scheduler.py` -- fail `media_import` jobs left open by a restart, soon after start-up, without touching running ones; sweep unconfirmed image uploads.
+- [x] `backend/app/mcp/tools/media.py`, `jobs.py` -- `import_media_from_link`, `start_image_upload`, `confirm_image_upload`; `get_job` returns the media result and the right `next`. `start_video_upload` points agents that cannot send files to the link tool.
+- [x] `backend/tests/` -- every matrix row, with a local HTTP server or fake transport; tools through `/mcp`; memory stays flat for a large video.
+- [x] `_bmad-output/implementation-artifacts/epic-35-route-reference.md` -- new routes.
 
 **Acceptance Criteria:**
 - Given a hosted agent and a public MP4 link, when it imports it, plans and creates a media Campaign, then a Reel is ready for review without the agent sending any file.
@@ -96,3 +97,21 @@ One process runs the API, so an open import that this process is not running was
 
 **Manual checks:**
 - On local Supabase: import a real public MP4 of 50 MB or more and an image, both targets, then look at the stored objects, the job row and the temporary folder.
+
+## Suggested Review Order
+
+**Who owns an import**
+- Sign of life, conditional end, then the delete. `backend/app/services/media_import.py:241`
+- One function ends a job; a video that is ready is never taken back. `backend/app/services/media_import.py:585`
+- Clean-up of imports without a sign. `backend/app/workers/cleanup.py:82`
+
+**The download**
+- Guarded fetch, byte, time and speed limits, what the file really is. `backend/app/services/media_download.py:1`
+- Large files to Storage in parts, with resume. `backend/app/integrations/supabase_storage.py:202`
+
+**Uploads by an agent**
+- Private folder per person, confirm, sweep. `backend/app/services/image_uploads.py:1`
+- Tools and what they tell the agent. `backend/app/mcp/tools/media.py:64`
+
+**Release day**
+- Settings and checks. `docs/launch-runbook.md` (3.3b)

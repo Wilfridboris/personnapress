@@ -188,7 +188,7 @@
         },
         {
           "name": "create_media_campaign",
-          "title": "Post the person's own media",
+          "title": "Make a Campaign from your own media",
           "level": "draft",
           "sentence": "Makes a Campaign from your own media, with captions in the brand voice. It waits for your review."
         },

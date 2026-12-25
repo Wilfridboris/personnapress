@@ -590,10 +590,10 @@ development_status:
   epic-35: in-progress
   35-1-harden-what-agents-can-reach: review
   35-2-mcp-server-and-access-tokens: review
-  35-3-media-from-agents-by-public-link: in-progress
+  35-3-media-from-agents-by-public-link: review
   35-4-ai-agents-screen: review
-  35-5-oauth-sign-in-and-consent: ready-for-dev
-  35-6-clipping-studio-tools: ready-for-dev
+  35-5-oauth-sign-in-and-consent: in-progress
+  35-6-clipping-studio-tools: in-progress
   35-7-public-mcp-page-and-setup-docs: review
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"

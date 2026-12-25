@@ -20,6 +20,7 @@ from app.core.public_fetch import (
     PublicOnlyTransport,
     check_public_url,
     decode_text,
+    iter_capped,
     public_web_client,
     read_capped,
 )
@@ -370,3 +371,31 @@ def test_utf16_without_a_byte_order_mark_is_read():
 def test_text_is_decoded_like_httpx_does():
     assert decode_text(_body(b"", content_type="text/html; charset=latin-1"), "café".encode("latin-1")) == "café"
     assert decode_text(_body(b""), "café".encode()) == "café"
+
+
+# ── In pieces ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("packed", [False, True])
+async def test_the_pieces_are_the_body_and_stop_at_the_limit(local, packed):
+    body = bytes(range(256)) * 2000
+    sent = gzip.compress(body) if packed else body
+
+    def reply(head):
+        extra = "Content-Encoding: gzip\r\n" if packed else ""
+        return f"HTTP/1.1 200 OK\r\n{extra}Content-Length: {len(sent)}\r\n\r\n".encode() + sent
+
+    async with _server(CHECKED, reply=reply) as (port, _):
+        local({"site.example.com": [CHECKED]}, port)
+        for limit, whole in ((len(body), True), (len(body) - 1, False)):
+            got = bytearray()
+            async with public_web_client(timeout=TIMEOUT) as c, c.stream("GET", f"http://site.example.com:{port}/") as resp:
+                if whole:
+                    async for piece in iter_capped(resp, limit):
+                        got += piece
+                    assert got == body
+                else:
+                    with pytest.raises(PublicFetchError) as exc:
+                        async for piece in iter_capped(resp, limit):
+                            got += piece
+                    assert exc.value.kind == TOO_LARGE and len(got) <= limit

@@ -346,11 +346,15 @@ async def stage_image(
     filename: Optional[str],
     file_bytes: bytes,
     ext: str,
+    staged_id: Optional[uuid.UUID] = None,
 ) -> StagedImage:
-    """Store already-validated image bytes in the staging folder and sign its token."""
+    """Store already-validated image bytes in the staging folder and sign its token.
+
+    A caller that must find the file again, whatever happens here, chooses its ``staged_id``.
+    """
     from app.routers.images import _slugify_filename
 
-    staged_id = uuid.uuid4()
+    staged_id = staged_id or uuid.uuid4()
     stem = _slugify_filename(Path(filename).stem if filename else "image")
     path = staged_image_path(client_id, staged_id, stem, ext)
     try:
@@ -505,18 +509,20 @@ def _parse_time(value) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-async def _sweep_folder(bucket: str, prefix: str, cutoff: datetime) -> int:
+async def sweep_folder(bucket: str, prefix: str, cutoff: datetime, *, oldest_first: bool = False) -> int:
     """Delete the stale objects of one folder, reading up to ``SWEEP_PAGES_PER_FOLDER`` pages.
 
-    All pages are listed first, then deleted, so deleting never shifts a page
-    that is still to be read.
+    With ``oldest_first`` the stale ones are always in those pages, however
+    many newer ones the folder holds. All pages are listed first, then
+    deleted, so deleting never shifts a page that is still to be read.
     """
     page_size = supabase_storage.LIST_PAGE_MAX
     stale: list[str] = []
     for page in range(SWEEP_PAGES_PER_FOLDER):
         try:
             entries = await supabase_storage.list_objects_page(
-                bucket, prefix, limit=page_size, offset=page * page_size
+                bucket, prefix, limit=page_size, offset=page * page_size,
+                **({"oldest_first": True} if oldest_first else {}),
             )
         except Exception as exc:
             logger.warning("media staging sweep: could not list a folder: %s", type(exc).__name__)
@@ -585,7 +591,7 @@ async def sweep_media_staging(db: AsyncSession, now: Optional[datetime] = None) 
     removed = 0
 
     for name in await _video_folders(now):
-        removed += await _sweep_folder(VIDEO_BUCKET, f"{STAGING_FOLDER}/{name}", cutoff)
+        removed += await sweep_folder(VIDEO_BUCKET, f"{STAGING_FOLDER}/{name}", cutoff)
 
     total = int((await db.execute(sa.select(sa.func.count()).select_from(Client))).scalar_one_or_none() or 0)
     if total:
@@ -594,7 +600,7 @@ async def sweep_media_staging(db: AsyncSession, now: Optional[datetime] = None) 
             sa.select(Client.id).order_by(Client.id).offset(offset).limit(SWEEP_MAX_CLIENTS)
         )
         for client_id in result.scalars().all():
-            removed += await _sweep_folder(IMAGE_BUCKET, image_prefix(client_id), cutoff)
+            removed += await sweep_folder(IMAGE_BUCKET, image_prefix(client_id), cutoff)
     if removed:
         logger.info("media staging sweep removed %d object(s)", removed)
     return removed
