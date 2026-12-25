@@ -141,9 +141,9 @@ export const AI_APPS: readonly AiApp[] = [
     id: "chatgpt",
     label: "ChatGPT",
     method: "sign_in",
-    // Checked 2026-12-25.
-    plan: "needs a Business, Enterprise or Edu workspace",
-    needs: "Needs a Business, Enterprise or Edu workspace, on the web. An admin or owner adds it, or lets others add it on Enterprise and Edu.",
+    // Checked 2026-12-25. OpenAI's help names Business, Enterprise and Edu. A Pro account connected, read and saved a change that day.
+    plan: "needs a Pro, Business, Enterprise or Edu plan",
+    needs: "Needs a Pro, Business, Enterprise or Edu plan, on the web. In a workspace, an admin or owner adds it, or lets others add it on Enterprise and Edu.",
     guideUrl: "https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt",
     // The names of the buttons: https://developers.openai.com/plugins/deploy/connect-chatgpt, checked 2026-12-25.
     steps: [

@@ -1,7 +1,7 @@
 # Customer notice: AI agents
 
-Status: draft, not sent. Needs the owner's yes on the text, the dates and the sending.
-Suggested dates: send Monday 4 January 2027, switch the feature on Monday 18 January 2027.
+Status: text and dates approved by the owner on 2026-12-25, not sent. The sending needs its own yes.
+Dates: send Monday 4 January 2027, switch the feature on Monday 18 January 2027.
 Before sending, set the same date as "Effective date" on the Terms and Privacy pages of that release.
 
 **Subject:** You can soon connect AI apps to PersonPress

@@ -239,7 +239,7 @@ describe("switched on", () => {
   it("says under the first button what each app of the headline takes", async () => {
     const { page } = await load(true);
     render(<page.default />);
-    const line = screen.getByText("Claude works on every plan. ChatGPT needs a Business, Enterprise or Edu workspace.");
+    const line = screen.getByText("Claude works on every plan. ChatGPT needs a Pro, Business, Enterprise or Edu plan.");
     expect(line.compareDocumentPosition(screen.getByRole("heading", { name: "What you can ask for" }))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
