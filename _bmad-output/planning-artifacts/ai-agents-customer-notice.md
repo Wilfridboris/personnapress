@@ -1,14 +1,13 @@
 # Customer notice: AI agents
 
-Status: text and dates approved by the owner on 2026-12-25, not sent. The sending needs its own yes.
-Dates: send Monday 4 January 2027, switch the feature on Monday 18 January 2027.
-Before sending, set the same date as "Effective date" on the Terms and Privacy pages of that release.
+Status: sent on 25 December 2026 to the 5 verified accounts, all delivered. The feature went live the same day, by the owner's decision, instead of the dates planned before (4 and 18 January 2027).
+The Terms and Privacy pages carry the same date.
 
-**Subject:** You can soon connect AI apps to PersonPress
+**Subject:** You can now connect AI apps to PersonPress
 
 Hello,
 
-From 18 January 2027, you can connect AI apps such as Claude and ChatGPT to your PersonPress account and ask them to prepare content for you. Connecting an app is your choice. If you do nothing, your account works as it does today.
+From today, 25 December 2026, you can connect AI apps such as Claude and ChatGPT to your PersonPress account and ask them to prepare content for you. Connecting an app is your choice. If you do nothing, your account works as it does today.
 
 You decide what each app may do:
 
