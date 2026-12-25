@@ -2123,6 +2123,12 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
   summary: Connecting GitHub should prove that the person owns the installation, with GitHub's user authorization.
   evidence: Since `fix/google-sign-in`, an installation that another account uses is refused, but one that nobody connected yet can still be claimed by its number. Needs "Request user authorization during installation" in the GitHub App and a check against `GET /user/installations`.
 
+## Next up (order set with the owner, 2026-12-25)
+
+- source_spec: none
+  summary: 1. Update the LinkedIn version, before mid January 2027. 2. YouTube Shorts (stories 32-1, 32-4, 32-5 and the YouTube part of 32-6). 3. The cover of a video. 4. TikTok (32-2, 32-3 and the TikTok part of 32-6).
+  evidence: Prepare the Google approval together with step 1, because it can take longer than the building: a Google Cloud project with the YouTube Data API, the check of the consent screen, and first whether uploads from an unverified project are forced private. The owner applies with their own accounts. TikTok's audit comes after its posting screen works: until it passes, posts are private and at most 5 people can post in 24 hours. Its required controls are in https://developers.tiktok.com/doc/content-sharing-guidelines (read 2026-12-25).
+
 ## Options for Reels and video posts (asked by the owner, 2026-12-25)
 
 From the official API pages, read on 2026-12-25. Nothing was tried on a real account. In the order to build them. Each one goes in the app and in `set_post_media` for AI agents.
