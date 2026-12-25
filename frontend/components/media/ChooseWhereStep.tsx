@@ -497,7 +497,7 @@ export function ChooseWhereStep({
 
       <div className="flex flex-col gap-3 border-t border-border pt-4">
         <p className="text-sm text-graphite text-pretty">
-          The Campaign waits for your approval. Nothing is published until you approve it.
+          This step does not publish anything. The Campaign waits for approval.
         </p>
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
           {backButton}

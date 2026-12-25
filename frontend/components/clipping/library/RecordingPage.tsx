@@ -53,7 +53,7 @@ const STEP_HELP: Record<StudioStep, string> = {
   3: "Keep the clips worth posting and discard the rest. Choose a clip to preview and edit it.",
   4: "Trim the clip, clean up its pauses, reframe it and add captions.",
   5: "Create the video for this clip.",
-  6: "Make a Campaign that posts this clip. Nothing is published until you approve it.",
+  6: "Make a Campaign that posts this clip. This step does not publish anything.",
 };
 
 /** " · Added 3 Dec 2026" for the header line, or nothing when the date is unknown. */

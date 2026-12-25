@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { BrandLogo } from "@/components/brand/BrandMark";
-import { GOOGLE_FAILED, loginReturnPath } from "@/lib/loginReturn";
+import { GOOGLE_FAILED, knownReturnKey } from "@/lib/loginReturn";
 import { LoginForm } from "./LoginForm";
 
 export const metadata: Metadata = {
@@ -14,7 +14,7 @@ interface LoginPageProps {
 
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const { deleted, next, error } = await searchParams;
-  const returnKey = typeof next === "string" && loginReturnPath(next) ? next : undefined;
+  const returnKey = knownReturnKey(next);
   // With a key the proxy lets signed-in people in, to sign in again.
   const signedIn = returnKey !== undefined && (await cookies()).has("session");
   return (

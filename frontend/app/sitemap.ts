@@ -1,4 +1,6 @@
 import type { MetadataRoute } from "next";
+import { GUIDE_MODIFIED } from "@/components/marketing/mcp/mcp.data";
+import { MCP_GUIDE_HREF, MCP_PAGE_HREF, aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 
 const BASE_URL = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.personpress.com").replace(/\/$/, "");
 
@@ -20,6 +22,14 @@ async function getBlogSlugs(): Promise<string[]> {
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const blogSlugs = await getBlogSlugs();
+
+  // The MCP pages are a 404 while AI agents are switched off.
+  const mcpPages: MetadataRoute.Sitemap = aiAgentsEnabled()
+    ? [
+        { url: `${BASE_URL}${MCP_PAGE_HREF}`, lastModified: GUIDE_MODIFIED, changeFrequency: "monthly", priority: 0.9 },
+        { url: `${BASE_URL}${MCP_GUIDE_HREF}`, lastModified: GUIDE_MODIFIED, changeFrequency: "monthly", priority: 0.7 },
+      ]
+    : [];
 
   return [
     {
@@ -124,6 +134,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       changeFrequency: "weekly",
       priority: 0.9,
     },
+    ...mcpPages,
     ...blogSlugs.map((slug) => ({
       url: `${BASE_URL}/blog/${slug}`,
       lastModified: new Date(),

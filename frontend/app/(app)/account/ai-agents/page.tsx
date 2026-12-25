@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 import { findTokenApp } from "@/lib/aiApps";
-import { SIGN_IN_AGAIN_HREF } from "@/lib/loginReturn";
+import { signInAgainHref } from "@/lib/loginReturn";
 import { AiAgentsClient } from "./AiAgentsClient";
 
 export const metadata: Metadata = {
@@ -19,11 +19,13 @@ interface AiAgentsPageProps {
 export default async function AiAgentsPage({ searchParams }: AiAgentsPageProps) {
   if (!aiAgentsEnabled()) notFound();
 
+  const { app } = await searchParams;
+  const initialApp = findTokenApp(app)?.id ?? null;
+
   const cookieStore = await cookies();
   if (!cookieStore.get("session")?.value) {
-    redirect(SIGN_IN_AGAIN_HREF);
+    redirect(signInAgainHref(initialApp));
   }
 
-  const { app } = await searchParams;
-  return <AiAgentsClient initialApp={findTokenApp(app)?.id ?? null} />;
+  return <AiAgentsClient initialApp={initialApp} />;
 }

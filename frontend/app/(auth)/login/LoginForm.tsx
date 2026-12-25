@@ -198,7 +198,7 @@ export function LoginForm({
       {!signedIn && (
         <p className="text-sm text-graphite text-center">
           No account?{" "}
-          <Link href="/register" className="text-ink underline underline-offset-2 hover:no-underline">
+          <Link href={withLoginReturn("/register", returnKey)} className="text-ink underline underline-offset-2 hover:no-underline">
             Create one.
           </Link>
         </p>

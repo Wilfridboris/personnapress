@@ -27,7 +27,6 @@ import {
   type TokenLifetime,
 } from "@/lib/aiAgents";
 import { APIError, accountApi, agentTokensApi, fetchAPI } from "@/lib/api";
-import { SIGN_IN_AGAIN_HREF } from "@/lib/loginReturn";
 import type { AgentTokenScope } from "@/lib/types";
 
 type LifetimeKey = "30" | "90" | "365" | "none";
@@ -52,6 +51,8 @@ interface CreateTokenDialogProps {
   initialName: string;
   /** What to know before choosing, read out when the dialog opens. */
   note?: string;
+  /** Where "Sign in again" leads. */
+  signInHref: string;
   onClose: () => void;
   /** Gets the raw token, the only time it exists in the browser. */
   onCreated: (token: string) => void;
@@ -59,7 +60,14 @@ interface CreateTokenDialogProps {
 }
 
 /** Mounted only while open, so every open starts from Draft only and 90 days. */
-export function CreateTokenDialog({ initialName, note, onClose, onCreated, triggerRef }: CreateTokenDialogProps) {
+export function CreateTokenDialog({
+  initialName,
+  note,
+  signInHref,
+  onClose,
+  onCreated,
+  triggerRef,
+}: CreateTokenDialogProps) {
   const queryClient = useQueryClient();
   const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initialName);
@@ -136,7 +144,7 @@ export function CreateTokenDialog({ initialName, note, onClose, onCreated, trigg
   }
 
   function failureAction(): ButtonProps | undefined {
-    if (failure === "sign_in") return { children: "Sign in again", href: SIGN_IN_AGAIN_HREF };
+    if (failure === "sign_in") return { children: "Sign in again", href: signInHref };
     if (failure === "verify_email") {
       return {
         children: "Resend email",

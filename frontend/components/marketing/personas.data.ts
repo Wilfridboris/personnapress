@@ -1,3 +1,4 @@
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { BRAND_NAME, LEGACY_BRAND_NAME } from "@/lib/brand";
 
 export interface FaqItem {
@@ -192,7 +193,7 @@ export const PERSONAS: Record<"saas" | "coaches" | "agencies", PersonaPageData> 
       {
         question: "Can AI write about my specific coaching methodology?",
         answer:
-          "Yes. When you provide a topic or a description of the concept you want to cover, PersonPress uses that input alongside your voice profile to write an article grounded in your methodology. It won't invent client results or fabricate specific claims, but it will articulate your frameworks, your perspective on common coaching questions, and your approach to the outcomes your clients seek. You review and approve before anything publishes.",
+          `Yes. When you provide a topic or a description of the concept you want to cover, PersonPress uses that input alongside your voice profile to write an article grounded in your methodology. It won't invent client results or fabricate specific claims, but it will articulate your frameworks, your perspective on common coaching questions, and your approach to the outcomes your clients seek. You review and approve before anything publishes${UNLESS_FULL_ACCESS}.`,
       },
       {
         question: "How much time does it actually save compared to writing myself?",
@@ -263,7 +264,7 @@ export const PERSONAS: Record<"saas" | "coaches" | "agencies", PersonaPageData> 
         iconName: "Share2",
         title: "Scale content without scaling your team",
         description:
-          "PersonPress handles the write-and-publish loop for each client account. You review and approve. You can deliver consistent blog and social content for ten clients with the same team that used to serve three.",
+          `PersonPress handles the write-and-publish loop for each client account. You review and approve${UNLESS_FULL_ACCESS}. You can deliver consistent blog and social content for ten clients with the same team that used to serve three.`,
       },
     ],
     faqItems: [

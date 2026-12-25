@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { loginReturnPath } from "@/lib/loginReturn";
+import { knownReturnKey } from "@/lib/loginReturn";
 import { ForgotPasswordForm } from "./ForgotPasswordForm";
 
 export const metadata: Metadata = {
@@ -15,7 +15,7 @@ export default async function ForgotPasswordPage({ searchParams }: ForgotPasswor
   const { next } = await searchParams;
   return (
     <div className="w-full max-w-sm">
-      <ForgotPasswordForm returnKey={typeof next === "string" && loginReturnPath(next) ? next : undefined} />
+      <ForgotPasswordForm returnKey={knownReturnKey(next)} />
     </div>
   );
 }

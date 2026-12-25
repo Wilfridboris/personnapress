@@ -5,7 +5,7 @@
  */
 import { APIError } from "@/lib/api";
 import { BRAND_NAME } from "@/lib/brand";
-import { TOKEN_APP_NAMES } from "@/lib/aiApps";
+import { AI_APPS, appSteps, notYetLine } from "@/lib/aiApps";
 import { isPaymentDueStatus, isPlanBlockedStatus } from "@/lib/plans/blocked";
 import { EXPIRES_SOON_MS, accessDisplayStatus } from "@/lib/status";
 import type { AgentToken, AgentTokenScope } from "@/lib/types";
@@ -17,6 +17,17 @@ import { asUtcDate } from "@/lib/utcDate";
 export const MAX_ACTIVE_TOKENS = 20;
 export const TOKEN_NAME_MAX_LENGTH = 80;
 
+// How apps connect, read from lib/aiApps.ts. Copy that depends on it follows the data.
+/** True once an app can connect by signing in. */
+export const SIGN_IN_READY = AI_APPS.some((app) => app.method === "sign_in" && appSteps(app));
+/** Names the apps that cannot connect yet, or null when there are none. */
+export const SIGN_IN_PENDING_LINE = notYetLine(AI_APPS);
+/** What "Another app" has to support. */
+export const ANY_APP_NEEDS = `Any app that supports remote MCP servers and lets you ${SIGN_IN_READY ? "sign in or add an access token" : "add an access token"}.`;
+// The rules of spec 35-5 for apps that sign in. Shown only once one does.
+export const MAX_CONNECTED_APPS = 20;
+export const CONNECTION_UNUSED_DAYS = 90;
+
 // What each level allows.
 export const DRAFT_LABEL = "Draft only";
 export const FULL_LABEL = "Full access";
@@ -24,18 +35,20 @@ export const DRAFT_HINT = "Writes and edits work that waits for your review. It 
 export const FULL_HINT = "Can also publish to your real accounts without you checking first.";
 export const FULL_WARNING_TITLE = "This agent can publish without you checking first";
 export const FULL_WARNING =
-  "It can post to your real accounts, schedule posts and change articles that are already live. Choose Full access only for an agent you trust to do that on its own.";
+  "It can publish and schedule posts on your real accounts, write to your GitHub repository, and change or cancel what is approved or scheduled. It can change live articles and hide them. Choose Full access only for an agent you trust to do that on its own.";
 /** What no agent can do, in groups. The access sheet and NEVER_LINE both come from it. */
 const NEVER = [
   ["change your password or billing"],
   ["connect or disconnect a platform"],
   ["create access tokens"],
-  ["export your data", "delete a Client or your account"],
+  ["download your account export", "delete a Client or your account"],
 ];
 const NEVER_ITEMS = NEVER.map((group) => group.join(", or ")).map((s) => s.charAt(0).toUpperCase() + s.slice(1));
 /** The same list as one sentence, for the consent screen (35-5). */
 export const NEVER_LINE = `No agent can ${NEVER.flat().join(", ").replace(/, (?=[^,]*$)/, ", or ")}.`;
 export const ALL_CLIENTS_LINE = "Access covers every Client in your account.";
+/** Goes next to the list of what no agent can do: reading is not on it. */
+export const APP_READS_LINE = "The AI app can read what is in your account, and its maker's terms apply to what it reads.";
 export const ACCESS_QUESTION = "What can this agent do?";
 export const ACCESS_INSTRUCTIONS = "Use the arrow keys to move, then press Enter or Space to choose.";
 
@@ -43,10 +56,11 @@ export function accessLevelLabel(scope: AgentTokenScope): string {
   return scope === "full" ? FULL_LABEL : DRAFT_LABEL;
 }
 
-/** The access sheet, top to bottom. */
-export const ACCESS_SHEET: ReadonlyArray<{ title: string; items: readonly string[] }> = [
+/** The access sheet, top to bottom. `level` marks the group of a level: an agent with that level stops after it. */
+export const ACCESS_SHEET: ReadonlyArray<{ title: string; level?: AgentTokenScope; items: readonly string[] }> = [
   {
     title: DRAFT_LABEL,
+    level: "draft",
     items: [
       "See your Clients, content, articles and results",
       "Add a Client and update a brand voice",
@@ -56,9 +70,12 @@ export const ACCESS_SHEET: ReadonlyArray<{ title: string; items: readonly string
   },
   {
     title: "Full access also",
+    level: "full",
     items: [
       "Approve, schedule and publish to your real accounts without you checking first",
-      "Change articles, including live ones",
+      "Change or cancel what is approved or scheduled",
+      "Publish a blog to your GitHub repository",
+      "Change articles, including live ones, and hide them",
     ],
   },
   {
@@ -66,10 +83,11 @@ export const ACCESS_SHEET: ReadonlyArray<{ title: string; items: readonly string
     items: NEVER_ITEMS,
   },
 ];
-export const ACCESS_SHEET_NOTE = `${ALL_CLIENTS_LINE} What an agent makes counts toward your plan, the same as when you make it.`;
+export const ACCESS_SHEET_NOTE = `${APP_READS_LINE} ${ALL_CLIENTS_LINE} What an agent makes counts toward your plan, the same as when you make it.`;
 
 // Page and Account section.
-export const SECTION_INTRO = `Let ${TOKEN_APP_NAMES} or another AI app work in ${BRAND_NAME} for you. You decide whether it can publish.`;
+const READY_APP_NAMES = AI_APPS.filter((app) => app.id !== "other" && appSteps(app)).map((app) => app.label);
+export const SECTION_INTRO = `Let ${READY_APP_NAMES.join(", ")} or another AI app work in ${BRAND_NAME} for you. You decide whether it can publish.`;
 export const PAGE_SUBTITLE = `Let an AI app work in ${BRAND_NAME} for you.`;
 export const NO_ACCESS_LINE = "No AI app has access yet.";
 export const ACCESS_CHECK_FAILED = "We could not check which AI apps have access.";
@@ -77,12 +95,14 @@ export const ACCESS_STALE = "We could not check for changes, so this may be out 
 
 // Tokens.
 export const TOKENS_INTRO =
-  "An access token is a password for one AI app. Use a different token for each app. Changing your password keeps your AI apps connected. Resetting it turns off every token.";
-export const TOKEN_SAFETY_LINE = "Put the token only in the app's settings. Do not paste it into a chat.";
+  "An access token is a password for one AI app. Use a different token for each app. Changing your password keeps your AI apps connected. Resetting it ends their access.";
+export const TOKEN_SAFETY_LINE = "Use the token only to connect your AI app. Do not paste it into a chat.";
 export const TOKENS_LOAD_FAILED = "We could not load your access tokens.";
 export const TOKENS_STALE = "We could not check for changes, so this list may be out of date.";
-/** Every app that can connect today needs one. 35-5 adds apps that do not. */
-export const TOKENS_EMPTY_LINE = "Your AI app needs one to connect.";
+/** An app that signs in needs no token. */
+export const TOKENS_EMPTY_LINE = SIGN_IN_READY
+  ? "Only an app that does not sign in needs one."
+  : "Your AI app needs one to connect.";
 export const TOKEN_LIMIT_REASON = `You have ${MAX_ACTIVE_TOKENS} active tokens, the most allowed. Revoke one first.`;
 export const TOKEN_EXPIRED_LINE = `This app can no longer reach ${BRAND_NAME}.`;
 export const TOKEN_NAME_REQUIRED = "Enter a name for this token.";
@@ -116,15 +136,15 @@ export function revokeFailure(err: unknown): "check" | "sign_in" | "refused" {
   return err.status === 401 ? "sign_in" : "refused";
 }
 
+export const LOSES_ACCESS = "loses access right away.";
+export const WORK_STAYS_LINE = `Everything it made stays in ${BRAND_NAME}.`;
+export const SCHEDULED_POSTS_LINE =
+  "Posts already scheduled will still go out. To stop one, open its Campaign and select Unschedule.";
+
 /** What revoking a token does, one line each. Only Full access can have posts on the way out. */
 export function revokeConsequences(scope: AgentTokenScope): string[] {
-  const lines = [
-    "The AI app using this token loses access right away.",
-    `Everything it made stays in ${BRAND_NAME}.`,
-  ];
-  if (scope === "full") {
-    lines.push("Posts already scheduled will still go out. To stop one, open its Campaign and select Unschedule.");
-  }
+  const lines = [`The AI app using this token ${LOSES_ACCESS}`, WORK_STAYS_LINE];
+  if (scope === "full") lines.push(SCHEDULED_POSTS_LINE);
   return lines;
 }
 

@@ -12,18 +12,26 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-async function through(path: string, session?: "valid" | "broken") {
+type Session = "valid" | "broken" | "new" | "unverified";
+
+/** Where the proxy sends a request, and the cookies it sets besides the session. */
+async function answer(path: string, session?: Session, returnCookie?: string) {
   const { proxy } = await import("@/proxy");
+  const claims = { verified: session !== "unverified", onboarding_completed: session === "valid", user_id: "u", plan_tier: "growth" };
   const jwt =
-    session === "valid"
-      ? await new SignJWT({ verified: true, onboarding_completed: true, user_id: "u", plan_tier: "growth" })
-          .setProtectedHeader({ alg: "HS256" })
-          .sign(new TextEncoder().encode(SECRET))
-      : "broken";
-  const headers: Record<string, string> = session ? { cookie: `session=${jwt}` } : {};
+    session === "broken"
+      ? "broken"
+      : await new SignJWT(claims).setProtectedHeader({ alg: "HS256" }).sign(new TextEncoder().encode(SECRET));
+  const cookies = [session && `session=${jwt}`, returnCookie && `login_return=${returnCookie}`].filter(Boolean);
+  const headers: Record<string, string> = cookies.length > 0 ? { cookie: cookies.join("; ") } : {};
   const response = await proxy(new NextRequest(new URL(path, ORIGIN), { headers }));
-  return response.headers.get("location")?.replace(ORIGIN, "") ?? null;
+  return {
+    location: response.headers.get("location")?.replace(ORIGIN, "") ?? null,
+    cookies: response.headers.getSetCookie(),
+  };
 }
+
+const through = async (path: string, session?: Session) => (await answer(path, session)).location;
 
 // Creating an access token needs a sign-in newer than the last password reset,
 // so someone still signed in must be able to open /login from that page.
@@ -35,7 +43,11 @@ describe("proxy while signed in", () => {
     ["/login", "/dashboard"],
     ["/forgot-password", "/dashboard"],
     ["/login?next=https://evil.example", "/dashboard"],
-    ["/register?next=ai-agents", "/dashboard"],
+    ["/register?next=ai-agents", "/account/ai-agents"],
+    ["/register?next=https://evil.example", "/dashboard"],
+    ["/register", "/dashboard"],
+    ["/mcp-server", null],
+    ["/mcp-server/docs", null],
   ])("%s redirects to %s", async (path, location) => {
     expect(await through(path, "valid")).toBe(location);
   });
@@ -43,6 +55,66 @@ describe("proxy while signed in", () => {
   it("does not open /login for the key while the feature is switched off", async () => {
     vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "false");
     expect(await through("/login?next=ai-agents", "valid")).toBe("/dashboard");
+    expect(await through("/register?next=ai-agents", "valid")).toBe("/dashboard");
+  });
+});
+
+const KEPT = /^login_return=ai-agents-cursor; Path=\/; Expires=[^;]+; Max-Age=7200; HttpOnly; SameSite=lax$/i;
+const REMOVED = /^login_return=;.*Expires=Thu, 01 Jan 1970/;
+
+describe("the way to AI agents for a new account", () => {
+  it("keeps the app through the login page, only as an id the app list knows", async () => {
+    expect(await through("/account/ai-agents?app=cursor")).toBe("/login?next=ai-agents-cursor");
+    expect(await through("/account/ai-agents?app=cursor", "broken")).toBe("/login?next=ai-agents-cursor");
+    for (const app of ["nope", "", "//evil.example", "cursor%26next=x", "__proto__"]) {
+      expect(await through(`/account/ai-agents?app=${app}`), app).toBe("/login?next=ai-agents");
+    }
+    expect(await through("/register?next=ai-agents-cursor", "valid")).toBe("/account/ai-agents?app=cursor");
+    // No other page has a key, whatever its address says.
+    expect(await answer("/clients?app=cursor")).toEqual({ location: "/login", cookies: [] });
+  });
+
+  it("remembers the page while an email is verified and onboarding is open", async () => {
+    for (const [session, path] of [["new", "/onboarding"], ["unverified", "/verify-email"]] as const) {
+      const { location, cookies } = await answer("/account/ai-agents?app=cursor", session);
+      expect(location).toBe(path);
+      expect(cookies).toEqual([expect.stringMatching(KEPT)]);
+    }
+  });
+
+  it("takes the key from the sign-up form, and removes an old one when there is none", async () => {
+    expect(await answer("/verify-email?next=ai-agents-cursor")).toEqual({ location: null, cookies: [expect.stringMatching(KEPT)] });
+    for (const next of ["", "nope", "//evil.example"]) {
+      const { cookies } = await answer(`/verify-email?next=${next}`, undefined, "ai-agents");
+      expect(cookies, next).toEqual([expect.stringMatching(REMOVED)]);
+    }
+  });
+
+  it("forgets the key on arrival", async () => {
+    expect((await answer("/account/ai-agents", "valid", "ai-agents")).cookies).toEqual([expect.stringMatching(REMOVED)]);
+  });
+
+  it.each([
+    ["/verify-email", undefined, null],
+    ["/verify-email?email=a@example.com", undefined, null],
+    ["/verify-email/confirm?token=t", undefined, null],
+    ["/register", undefined, null],
+    ["/register?next=ai-agents", undefined, null],
+    ["/dashboard", undefined, "/login"],
+    ["/dashboard", "new", "/onboarding"],
+    ["/dashboard", "unverified", "/verify-email"],
+    ["/dashboard", "valid", null],
+    ["/onboarding", "new", null],
+    ["/onboarding", "valid", "/dashboard"],
+    ["/account/ai-agents", "valid", null],
+  ] as const)("%s with session %s sets no cookie", async (path, session, location) => {
+    expect(await answer(path, session)).toEqual({ location, cookies: [] });
+  });
+
+  it("keeps nothing while the feature is switched off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "false");
+    expect(await answer("/account/ai-agents?app=cursor", "new")).toEqual({ location: "/onboarding", cookies: [] });
+    expect(await answer("/account/ai-agents?app=cursor")).toEqual({ location: "/login", cookies: [] });
   });
 });
 
@@ -56,5 +128,14 @@ describe("proxy while signed out", () => {
   it("uses the plain login page while the feature is switched off", async () => {
     vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "false");
     expect(await through("/account/ai-agents")).toBe("/login");
+  });
+
+  // Switched off, the pages are a 404 of their own, not a login page.
+  it.each(["true", "false"])("opens the public MCP pages with the switch %s", async (on) => {
+    vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", on);
+    expect(await through("/mcp-server")).toBeNull();
+    expect(await through("/mcp-server/docs")).toBeNull();
+    expect(await through("/register?next=ai-agents")).toBeNull();
+    expect(await through("/mcp-server-other")).toBe("/login");
   });
 });

@@ -50,7 +50,9 @@ describe("starting with Google", () => {
 describe("coming back from Google", () => {
   it.each([
     ["/dashboard", "login_return=ai-agents", "/account/ai-agents"],
-    ["/onboarding", "login_return=ai-agents", "/onboarding"],
+    ["/dashboard", "login_return=ai-agents-cursor", "/account/ai-agents?app=cursor"],
+    ["/onboarding", "login_return=//evil.example", "/onboarding"],
+    ["/onboarding", "x=1", "/onboarding"],
     ["/dashboard", "login_return=//evil.example", "/dashboard"],
     ["/dashboard", "x=1", "/dashboard"],
   ])("%s with %s leads to %s, signed in", async (redirect_url, cookie, path) => {
@@ -58,6 +60,16 @@ describe("coming back from Google", () => {
     const res = await callback(request(OK, `oauth_state=s; ${cookie}`));
     expect(res.headers.get("location")).toBe(ORIGIN + path);
     expect(setCookies(res)).toEqual({ session: "new-jwt", oauth_state: "", login_return: "" });
+  });
+
+  it("keeps the key for a new account until onboarding is finished", async () => {
+    stubGoogle("/onboarding");
+    const res = await callback(request(OK, "oauth_state=s; login_return=ai-agents-cursor"));
+    expect(res.headers.get("location")).toBe(`${ORIGIN}/onboarding`);
+    expect(setCookies(res)).toEqual({ session: "new-jwt", oauth_state: "", login_return: "ai-agents-cursor" });
+    const kept = res.headers.getSetCookie().find((c) => c.startsWith("login_return="))!;
+    expect(kept).toMatch(/Max-Age=7200/);
+    expect(kept).toMatch(/HttpOnly/i);
   });
 
   it("goes to the Dashboard with a key while the feature is switched off", async () => {

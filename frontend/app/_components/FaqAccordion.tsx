@@ -42,11 +42,18 @@ function FaqPanel({
   }, [isOpen]);
 
   return (
-    <div ref={ref} id={id} hidden={!isOpen} className="px-8 pb-6">
+    <div ref={ref} id={id} data-faq-panel hidden={!isOpen} className="px-8 pb-6">
       {children}
     </div>
   );
 }
+
+/**
+ * Without JavaScript no button works, so every answer shows. The base styles
+ * hide `[hidden]` with `!important` inside a cascade layer, and among
+ * `!important` rules an earlier layer wins: `theme` is Tailwind's first.
+ */
+const NO_SCRIPT_CSS = "@layer theme{[data-faq-panel][hidden]{display:block!important}}";
 
 export function FaqAccordion({ items }: { items: FaqItem[] }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -54,6 +61,9 @@ export function FaqAccordion({ items }: { items: FaqItem[] }) {
 
   return (
     <div className="divide-y divide-border border border-border">
+      <noscript>
+        <style dangerouslySetInnerHTML={{ __html: NO_SCRIPT_CSS }} />
+      </noscript>
       {items.map(({ question, answer }, i) => {
         const panelId = `${baseId}-panel-${i}`;
         const isOpen = open === question;

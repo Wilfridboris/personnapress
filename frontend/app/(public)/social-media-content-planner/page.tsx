@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Image from "next/image";
 import Link from "next/link";
@@ -130,7 +131,7 @@ const FAQ = [
   {
     question: "Does anything publish without my approval?",
     answer:
-      "No. Nothing is scheduled until you approve the week. After approval, each post becomes a Campaign you can still reschedule or cancel before it goes out.",
+      `No. Nothing is scheduled until you approve the week${UNLESS_FULL_ACCESS}. After approval, each post becomes a Campaign you can still reschedule or cancel before it goes out.`,
   },
   {
     question: "Can I schedule Instagram Reels and other formats?",
@@ -138,7 +139,7 @@ const FAQ = [
   },
   {
     question: "Is it an AI social media manager that posts for me?",
-    answer: `It handles the writing and the automated social media posting, and you keep the final say. Once you approve, ${BRAND_NAME} publishes each post from its servers at the scheduled time, so your computer can be off. If the service is down at a scheduled time, it catches up and publishes when it is back.`,
+    answer: `It handles the writing and the automated social media posting, and you keep the final say${UNLESS_FULL_ACCESS}. Once the week is approved, ${BRAND_NAME} publishes each post from its servers at the scheduled time, so your computer can be off. If the service is down at a scheduled time, it catches up and publishes when it is back.`,
   },
   {
     question: "Which networks does it support?",
@@ -198,7 +199,7 @@ const STEPS: Array<{ step: string; icon: typeof NotebookPen; title: string; desc
     icon: CheckCircle2,
     title: "Approve and it schedules",
     description:
-      "Approve the plan and each post becomes a scheduled Campaign. Until then, nothing is booked and nothing goes out.",
+      "Once the plan is approved, each post becomes a scheduled Campaign. Until then, nothing is booked and nothing goes out.",
   },
 ];
 
@@ -228,7 +229,7 @@ const PLANNED = [
   {
     icon: ShieldCheck,
     title: "An approval gate",
-    description: "Nothing publishes without your approval. You read the whole week before a single post is scheduled.",
+    description: `Nothing publishes without your approval${UNLESS_FULL_ACCESS}. You can read the whole week before a single post is scheduled.`,
   },
   {
     icon: CalendarDays,
@@ -329,7 +330,7 @@ export default function SocialMediaContentPlannerPage() {
               What one plan covers
             </h2>
             <p className="text-graphite text-pretty">
-              Think of it as an AI social media manager for the drafting and the timing. You decide what goes out.
+              Think of it as an AI social media manager for the drafting and the timing. You decide what goes out{UNLESS_FULL_ACCESS}.
             </p>
           </header>
           <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px border border-border bg-border">

@@ -1,14 +1,31 @@
 import { jwtVerify } from "jose";
 import { NextRequest, NextResponse } from "next/server";
-import { LOGIN_RETURN_PARAM, loginHrefFor, loginReturnPath } from "@/lib/loginReturn";
+import { MCP_PAGE_HREF } from "@/lib/aiAgentsSwitch";
+import {
+  LOGIN_RETURN_COOKIE,
+  LOGIN_RETURN_PARAM,
+  SIGN_UP_SECONDS,
+  knownReturnKey,
+  loginHrefFor,
+  loginReturnCookieOptions,
+  loginReturnPath,
+  returnKeyFor,
+} from "@/lib/loginReturn";
 
 if (!process.env.JWT_SECRET) {
   throw new Error("JWT_SECRET environment variable is required");
 }
 const secret = new TextEncoder().encode(process.env.JWT_SECRET);
 
+/** Keeps the key until onboarding is finished, or removes an old one when there is no key. */
+function keepReturnKey(response: NextResponse, key: string | undefined): NextResponse {
+  if (key) response.cookies.set(LOGIN_RETURN_COOKIE, key, loginReturnCookieOptions(SIGN_UP_SECONDS));
+  else response.cookies.delete(LOGIN_RETURN_COOKIE);
+  return response;
+}
+
 export async function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, searchParams } = request.nextUrl;
 
   const isPublicRoute =
     pathname === "/" ||
@@ -25,6 +42,9 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/api/email-capture") ||
     pathname.startsWith("/headless-blog-api") ||
     pathname.startsWith("/github-publisher") ||
+    // Public also while AI agents are switched off, so it is a 404 and not a login page.
+    pathname === MCP_PAGE_HREF ||
+    pathname.startsWith(`${MCP_PAGE_HREF}/`) ||
     pathname.startsWith("/brand-voice-generator") ||
     pathname.startsWith("/ai-video-clip-maker") ||
     pathname.startsWith("/social-media-content-planner") ||
@@ -44,20 +64,28 @@ export async function proxy(request: NextRequest) {
   const sessionCookie = request.cookies.get("session")?.value;
 
   if (!isPublicRoute) {
+    const app = searchParams.get("app");
+    // Set only for a page that signing in may lead to; any other page has no key.
+    const returnKey = returnKeyFor(pathname, app);
     if (!sessionCookie) {
-      return NextResponse.redirect(new URL(loginHrefFor(pathname), request.url));
+      return NextResponse.redirect(new URL(loginHrefFor(pathname, app), request.url));
     }
+    // Verifying an email and onboarding come first, then the page that was asked for.
+    const firstTo = (path: string) => {
+      const response = NextResponse.redirect(new URL(path, request.url));
+      return returnKey ? keepReturnKey(response, returnKey) : response;
+    };
     try {
       const { payload } = await jwtVerify(sessionCookie, secret);
       if (!payload.verified) {
-        return NextResponse.redirect(new URL("/verify-email", request.url));
+        return firstTo("/verify-email");
       }
       const onboardingCompleted = Boolean(payload.onboarding_completed);
       if (onboardingCompleted && pathname.startsWith("/onboarding")) {
         return NextResponse.redirect(new URL("/dashboard", request.url));
       }
       if (!onboardingCompleted && !pathname.startsWith("/onboarding")) {
-        return NextResponse.redirect(new URL("/onboarding", request.url));
+        return firstTo("/onboarding");
       }
       const requestHeaders = new Headers(request.headers);
       requestHeaders.set("x-user-id", payload.user_id as string);
@@ -67,9 +95,12 @@ export async function proxy(request: NextRequest) {
       if (payload.onboarding_step != null && (payload.onboarding_step as number) >= 1) {
         requestHeaders.set("x-onboarding-step", String(payload.onboarding_step));
       }
-      return NextResponse.next({ request: { headers: requestHeaders } });
+      const response = NextResponse.next({ request: { headers: requestHeaders } });
+      // Arrived: the key has done its work.
+      if (returnKey && request.cookies.has(LOGIN_RETURN_COOKIE)) response.cookies.delete(LOGIN_RETURN_COOKIE);
+      return response;
     } catch {
-      const response = NextResponse.redirect(new URL(loginHrefFor(pathname), request.url));
+      const response = NextResponse.redirect(new URL(loginHrefFor(pathname, app), request.url));
       response.cookies.delete("session");
       return response;
     }
@@ -78,9 +109,8 @@ export async function proxy(request: NextRequest) {
   // Signing in again while signed in: creating an access token needs a sign-in
   // newer than the last password reset, so /login must open for this key, and
   // so must "Forgot password?" from there.
-  const signsInAgain =
-    (pathname === "/login" || pathname === "/forgot-password") &&
-    loginReturnPath(request.nextUrl.searchParams.get(LOGIN_RETURN_PARAM)) !== null;
+  const returnPath = loginReturnPath(searchParams.get(LOGIN_RETURN_PARAM));
+  const signsInAgain = (pathname === "/login" || pathname === "/forgot-password") && returnPath !== null;
 
   if (
     !signsInAgain &&
@@ -89,10 +119,17 @@ export async function proxy(request: NextRequest) {
   ) {
     try {
       await jwtVerify(sessionCookie, secret);
-      return NextResponse.redirect(new URL("/dashboard", request.url));
+      // "Connect your AI app" on the public pages leads to sign-up with a key:
+      // someone who has an account goes straight to the page it stands for.
+      return NextResponse.redirect(new URL(returnPath ?? "/dashboard", request.url));
     } catch {
       // expired or invalid — let them see the auth page
     }
+  }
+
+  // The sign-up form hands the key over here, and says so when there is none.
+  if (pathname === "/verify-email" && searchParams.has(LOGIN_RETURN_PARAM)) {
+    return keepReturnKey(NextResponse.next(), knownReturnKey(searchParams.get(LOGIN_RETURN_PARAM)));
   }
 
   return NextResponse.next();

@@ -1,4 +1,5 @@
 import { CheckCheck, Lightbulb, Mic } from "lucide-react";
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { SectionHeader } from "./ui";
 
 const STEPS = [
@@ -21,7 +22,7 @@ const STEPS = [
     icon: CheckCheck,
     title: "Approve, then publish or schedule",
     description:
-      "Edit anything you want. Nothing goes live until you approve it. Then publish right away or schedule it to your blog and social accounts.",
+      `Edit anything you want, then publish right away or schedule it to your blog and social accounts. Nothing goes live until you approve it${UNLESS_FULL_ACCESS}.`,
   },
 ];
 

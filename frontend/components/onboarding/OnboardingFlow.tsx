@@ -432,9 +432,11 @@ interface Step1Problem {
 interface OnboardingFlowProps {
   /** Saved step from the session JWT, forwarded by the server component via x-onboarding-step header. */
   initialStep?: number | null;
+  /** Where to go when onboarding is finished, instead of the Dashboard or the new Campaign. */
+  returnPath?: string | null;
 }
 
-export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
+export function OnboardingFlow({ initialStep, returnPath }: OnboardingFlowProps = {}) {
   const router = useRouter();
   // Clamp initialStep to valid range 1-4; fall back to 1 if absent or out of range.
   const clampedInitial = initialStep != null && initialStep >= 1 && initialStep <= 4
@@ -663,10 +665,11 @@ export function OnboardingFlow({ initialStep }: OnboardingFlowProps = {}) {
       } catch {
         // noop
       }
-      router.push(destination);
+      // A plan that refuses a Client comes first: agents could do nothing without it.
+      router.push(destination === CHOOSE_PLAN_HREF ? destination : (returnPath ?? destination));
       return true;
     },
-    [router, cancelPendingDraftSave]
+    [router, cancelPendingDraftSave, returnPath]
   );
 
   /** Runs one Finish later at a time. */

@@ -4,10 +4,13 @@
  * Every claim here is backed by shipped code. No em-dash, no double-dash.
  */
 import { PUBLISHING_LINE, TRIAL_DAYS, TRIAL_PLAN_ID, getPlan, planLimitLines } from "@/components/marketing/plans.data";
+import { UNLESS_FULL_ACCESS, aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 
 export const HOME_TITLE = "AI Content Creator That Writes in Your Voice | PersonPress";
+/** The full exception does not fit in a search result, so this line makes no promise while it exists. */
+const REVIEW_LINE = aiAgentsEnabled() ? "Review it before it goes live." : "You approve everything.";
 export const HOME_DESCRIPTION =
-  `Turn one idea or one recording into a blog post, social posts and video clips in your own voice. You approve everything. Free for ${TRIAL_DAYS} days, no card.`;
+  `Turn one idea or one recording into a blog post, social posts and video clips in your own voice. ${REVIEW_LINE} Free for ${TRIAL_DAYS} days, no card.`;
 
 export interface HomeFaqItem {
   question: string;
@@ -37,14 +40,14 @@ export const HOME_FAQ: readonly HomeFaqItem[] = [
       "Start from one piece of source material and let one tool turn it into each format you need. " +
       "In PersonPress you type an idea or a rough brain dump and get a blog post plus posts for LinkedIn, X, Instagram, Facebook and Threads. " +
       "You can also open a podcast, webinar or call recording: PersonPress suggests the moments worth clipping, captions and reframes them, and drafts the post text for each clip. " +
-      "You approve every piece before it is published or scheduled.",
+      `You approve every piece before it is published or scheduled${UNLESS_FULL_ACCESS}.`,
   },
   {
     question: "Does PersonPress publish without my approval?",
     answer:
-      "No, nothing publishes until you approve it. " +
+      `No, nothing publishes until you approve it${UNLESS_FULL_ACCESS}. ` +
       "Every campaign stops at an approval step where you can read and edit the blog post and each social post. " +
-      "Only after you approve it can you publish it right away or schedule it.",
+      "Once it is approved, it can be published right away or scheduled.",
   },
   {
     question: "Which platforms can it publish to?",
@@ -86,7 +89,7 @@ export const HOME_FEATURE_LIST: readonly string[] = [
   PUBLISHING_LINE,
   "Headless blog API",
   "Scheduled publishing",
-  "Human approval before anything publishes",
+  `Human approval before anything publishes${UNLESS_FULL_ACCESS}`,
   "Analytics for Facebook, Instagram, Threads and LinkedIn company pages",
   `Up to ${agencyClients} client voices on the Agency plan`,
 ];

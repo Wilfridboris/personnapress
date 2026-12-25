@@ -916,6 +916,27 @@ describe("OnboardingFlow -- s35 Back", () => {
   });
 });
 
+describe("OnboardingFlow with a page to return to", () => {
+  const RETURN = "/account/ai-agents?app=cursor";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _activeClientId = null;
+  });
+
+  it.each([
+    ["step 2", advanceToStep2],
+    ["step 3", advanceToStep3],
+    ["step 4 with a Campaign", advanceToStep4],
+  ])("ends there from %s", async (_name, advance) => {
+    vi.mocked(authApi.completeOnboarding).mockResolvedValue(undefined as never);
+    render(<OnboardingFlow returnPath={RETURN} />);
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledExactlyOnceWith(RETURN));
+  });
+});
+
 describe("OnboardingFlow -- s35 step 1 Finish later", () => {
   beforeEach(() => {
     vi.clearAllMocks();

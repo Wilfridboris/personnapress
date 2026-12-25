@@ -1,4 +1,5 @@
 import { TRIAL_DAYS, TRIAL_PLAN_ID, getPlan } from "@/components/marketing/plans.data";
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { PrimaryCta } from "./ui";
 
 export function FinalCta() {
@@ -10,7 +11,7 @@ export function FinalCta() {
           Your next week of content, from one idea
         </h2>
         <p className="text-graphite mb-8 max-w-xl text-pretty">
-          {`Try PersonPress free for ${TRIAL_DAYS} days on ${getPlan(TRIAL_PLAN_ID).name} plan limits. No card required, and nothing goes live until you approve it.`}
+          {`Try PersonPress free for ${TRIAL_DAYS} days on ${getPlan(TRIAL_PLAN_ID).name} plan limits. No card required, and nothing goes live until you approve it${UNLESS_FULL_ACCESS}.`}
         </p>
         <PrimaryCta />
       </div>

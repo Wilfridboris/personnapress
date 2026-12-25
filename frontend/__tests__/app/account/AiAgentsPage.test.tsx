@@ -35,7 +35,9 @@ describe("/account/ai-agents", () => {
 
   it("needs a session", async () => {
     session.value = undefined;
-    await expect(open()).rejects.toThrow("REDIRECT /login?next=ai-agents");
+    await expect(open()).rejects.toThrow(/^REDIRECT \/login\?next=ai-agents$/);
+    await expect(open("cursor")).rejects.toThrow(/^REDIRECT \/login\?next=ai-agents-cursor$/);
+    await expect(open("//evil.example")).rejects.toThrow(/^REDIRECT \/login\?next=ai-agents$/);
   });
 
   it.each([

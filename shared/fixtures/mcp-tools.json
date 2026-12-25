@@ -1,0 +1,348 @@
+{
+  "limits": {
+    "callsPerMinute": 120,
+    "accountCallsPerMinute": 240,
+    "openLinkImports": 3,
+    "imageMb": 5,
+    "videoGb": 1,
+    "activeTokens": 20
+  },
+  "groups": [
+    {
+      "id": "clients",
+      "title": "Know your Clients and their voice",
+      "tools": [
+        {
+          "name": "list_clients",
+          "title": "List Clients",
+          "level": "draft",
+          "sentence": "Lists every Client in your account and how many your plan allows."
+        },
+        {
+          "name": "get_client",
+          "title": "Get a Client",
+          "level": "draft",
+          "sentence": "Shows one Client: its brand voice, its connected platforms, what needs review and what goes out next."
+        },
+        {
+          "name": "create_client",
+          "title": "Create a Client",
+          "level": "draft",
+          "sentence": "Adds a Client. With a website, PersonPress reads it and builds the brand voice."
+        },
+        {
+          "name": "update_client",
+          "title": "Update a Client",
+          "level": "draft",
+          "sentence": "Renames a Client or edits its brand voice."
+        },
+        {
+          "name": "analyze_voice",
+          "title": "Analyze a voice",
+          "level": "draft",
+          "sentence": "Reads the Client's website and files again and builds a new brand voice, which replaces the current one."
+        },
+        {
+          "name": "submit_voice_questionnaire",
+          "title": "Describe a voice",
+          "level": "draft",
+          "sentence": "Builds a brand voice from tone choices and sample texts, for a brand without a useful website. It replaces the current one."
+        },
+        {
+          "name": "preview_voice",
+          "title": "Preview a voice",
+          "level": "draft",
+          "sentence": "Writes a short sample in the brand voice so you can check it. Nothing is saved."
+        }
+      ]
+    },
+    {
+      "id": "campaigns",
+      "title": "Write and edit Campaigns",
+      "tools": [
+        {
+          "name": "create_campaign",
+          "title": "Write a Campaign",
+          "level": "draft",
+          "sentence": "Turns an idea into a Campaign: a blog article with social posts, or posts only. It waits for your review."
+        },
+        {
+          "name": "list_campaigns",
+          "title": "List Campaigns",
+          "level": "draft",
+          "sentence": "Lists Campaigns with their status and times."
+        },
+        {
+          "name": "get_campaign",
+          "title": "Get a Campaign",
+          "level": "draft",
+          "sentence": "Shows one Campaign in full, with each platform's post and whether it is ready to publish."
+        },
+        {
+          "name": "update_campaign_text",
+          "title": "Edit a Campaign's text",
+          "level": "draft",
+          "sentence": "Changes the blog or the text of a post. With Draft only, the Campaign has to need review and have no scheduled time. With Full access, a Campaign that was approved goes back to review."
+        },
+        {
+          "name": "update_campaign_image",
+          "title": "Edit the featured image",
+          "level": "draft",
+          "sentence": "Changes the featured image's description, or uses another image that is already in PersonPress."
+        },
+        {
+          "name": "regenerate_campaign_image",
+          "title": "Make a new featured image",
+          "level": "draft",
+          "sentence": "Makes a new featured image. It counts toward your plan's images."
+        },
+        {
+          "name": "reject_campaign",
+          "title": "Reject a Campaign",
+          "level": "draft",
+          "sentence": "Rejects a Campaign that needs review, so it is not published. Rejecting one that is scheduled needs Full access and cancels its time."
+        },
+        {
+          "name": "restore_campaign",
+          "title": "Restore a week plan post",
+          "level": "draft",
+          "sentence": "Brings back a rejected post of a week plan, until the plan is approved."
+        },
+        {
+          "name": "regenerate_campaign",
+          "title": "Write a rejected Campaign again",
+          "level": "draft",
+          "sentence": "Writes a rejected Campaign again as a new one, from the same notes. It counts toward your plan's Campaigns."
+        }
+      ]
+    },
+    {
+      "id": "formats",
+      "title": "Choose the format for each platform",
+      "tools": [
+        {
+          "name": "set_post_format",
+          "title": "Choose a post format",
+          "level": "draft",
+          "sentence": "Chooses how a post is published, such as a thread, a poll, a carousel or a Reel."
+        },
+        {
+          "name": "set_post_content",
+          "title": "Write a thread or a poll",
+          "level": "draft",
+          "sentence": "Writes the posts of a thread, or a poll's question and options."
+        },
+        {
+          "name": "set_platform_inclusion",
+          "title": "Add or remove a platform",
+          "level": "draft",
+          "sentence": "Leaves a connected platform out of a Campaign, or puts it back."
+        },
+        {
+          "name": "regenerate_document",
+          "title": "Remake a LinkedIn document",
+          "level": "draft",
+          "sentence": "Makes the PDF of a LinkedIn document post again."
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "title": "Use your own images and video",
+      "tools": [
+        {
+          "name": "import_media_from_link",
+          "title": "Import an image or video from a link",
+          "level": "draft",
+          "sentence": "Brings in one image or video from a public link that opens the file itself."
+        },
+        {
+          "name": "start_image_upload",
+          "title": "Start an image upload",
+          "level": "draft",
+          "sentence": "Starts sending an image from the app, when the app can send files."
+        },
+        {
+          "name": "confirm_image_upload",
+          "title": "Finish an image upload",
+          "level": "draft",
+          "sentence": "Checks that the image arrived and is a real image file."
+        },
+        {
+          "name": "start_video_upload",
+          "title": "Start a video upload",
+          "level": "draft",
+          "sentence": "Starts sending a video from the app, when the app can send files."
+        },
+        {
+          "name": "confirm_video_upload",
+          "title": "Finish a video upload",
+          "level": "draft",
+          "sentence": "Checks that the video arrived and is a real video file."
+        },
+        {
+          "name": "plan_media_campaign",
+          "title": "Plan a media Campaign",
+          "level": "draft",
+          "sentence": "Shows which platforms and formats your file fits, before anything is made."
+        },
+        {
+          "name": "create_media_campaign",
+          "title": "Post the person's own media",
+          "level": "draft",
+          "sentence": "Makes a Campaign from your own media, with captions in the brand voice. It waits for your review."
+        },
+        {
+          "name": "write_media_post_text",
+          "title": "Write text for a media Campaign",
+          "level": "draft",
+          "sentence": "Writes the post text that is still missing in a Campaign made from your media or a clip."
+        },
+        {
+          "name": "list_campaign_media",
+          "title": "List a Campaign's media",
+          "level": "draft",
+          "sentence": "Lists the images and videos in a Campaign and where each video fits."
+        },
+        {
+          "name": "set_post_media",
+          "title": "Choose a post's media",
+          "level": "draft",
+          "sentence": "Chooses which images or which video a post uses, and its caption."
+        },
+        {
+          "name": "update_image_alt",
+          "title": "Describe an image",
+          "level": "draft",
+          "sentence": "Writes the description of an image, for people who cannot see it."
+        },
+        {
+          "name": "remove_campaign_media",
+          "title": "Remove an image or video",
+          "level": "draft",
+          "sentence": "Deletes an image or a video from a Campaign for good."
+        }
+      ]
+    },
+    {
+      "id": "weeks",
+      "title": "Plan a week",
+      "tools": [
+        {
+          "name": "create_week_plan",
+          "title": "Plan a week",
+          "level": "draft",
+          "sentence": "Writes a week of posts for LinkedIn, X, Facebook and Instagram from one set of notes, each with a proposed day and time. It can add a blog."
+        },
+        {
+          "name": "list_week_plans",
+          "title": "List week plans",
+          "level": "draft",
+          "sentence": "Lists your week plans and their status."
+        },
+        {
+          "name": "get_week_plan",
+          "title": "Get a week plan",
+          "level": "draft",
+          "sentence": "Shows a week plan with every post, its text and its proposed time."
+        },
+        {
+          "name": "approve_week_plan",
+          "title": "Approve a week plan",
+          "level": "full",
+          "sentence": "Approves a week plan and schedules its posts on your real accounts. A blog also goes on the blog PersonPress serves to your site. It tells you which posts could not be scheduled, and why."
+        }
+      ]
+    },
+    {
+      "id": "publishing",
+      "title": "Approve, schedule and publish",
+      "tools": [
+        {
+          "name": "approve_campaign",
+          "title": "Approve a Campaign",
+          "level": "full",
+          "sentence": "Approves a Campaign, so it can be published. If it still has a scheduled time, it goes out then."
+        },
+        {
+          "name": "publish_campaign",
+          "title": "Publish now",
+          "level": "full",
+          "sentence": "Publishes an approved Campaign to your real accounts right away. If it has a blog, that also goes on the blog PersonPress serves to your site."
+        },
+        {
+          "name": "schedule_campaign",
+          "title": "Schedule a Campaign",
+          "level": "full",
+          "sentence": "Schedules an approved Campaign, or moves it to another time or other platforms. If it has a blog, that also goes on the blog PersonPress serves to your site."
+        },
+        {
+          "name": "cancel_schedule",
+          "title": "Cancel a schedule",
+          "level": "full",
+          "sentence": "Cancels a Campaign's scheduled time, so it does not go out. A blog you scheduled on its own in PersonPress keeps its time."
+        },
+        {
+          "name": "retry_publish",
+          "title": "Retry a failed post",
+          "level": "full",
+          "sentence": "Tries one platform again after a post failed there, with at most three attempts. If PersonPress cannot tell whether the post went out, you look at your account first."
+        },
+        {
+          "name": "publish_blog",
+          "title": "Publish the blog",
+          "level": "full",
+          "sentence": "Publishes only the blog of an approved Campaign: to the blog PersonPress serves to your site, or to GitHub, as a pull request or straight into your repository."
+        }
+      ]
+    },
+    {
+      "id": "articles",
+      "title": "Look after your articles",
+      "tools": [
+        {
+          "name": "list_articles",
+          "title": "List Articles",
+          "level": "draft",
+          "sentence": "Lists a Client's articles, published and hidden."
+        },
+        {
+          "name": "get_article",
+          "title": "Get an Article",
+          "level": "draft",
+          "sentence": "Shows an article with its full text and the earlier versions of that text."
+        },
+        {
+          "name": "update_article",
+          "title": "Edit an Article",
+          "level": "full",
+          "sentence": "Changes, shows or hides an article. A change to a published article goes out without a review. Copies already sent to WordPress, Webflow or GitHub do not change."
+        },
+        {
+          "name": "restore_article_revision",
+          "title": "Restore an Article version",
+          "level": "full",
+          "sentence": "Brings back an earlier version of an article's text."
+        }
+      ]
+    },
+    {
+      "id": "results",
+      "title": "See results and progress",
+      "tools": [
+        {
+          "name": "get_analytics",
+          "title": "Get results",
+          "level": "draft",
+          "sentence": "Shows how published posts did. Results cover Facebook, Instagram, Threads and LinkedIn company pages, not personal profiles. X shares no numbers."
+        },
+        {
+          "name": "get_job",
+          "title": "Get a job",
+          "level": "draft",
+          "sentence": "Checks whether writing a Campaign, building a brand voice, bringing in a file or publishing has finished."
+        }
+      ]
+    }
+  ]
+}

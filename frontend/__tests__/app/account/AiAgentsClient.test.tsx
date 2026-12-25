@@ -125,7 +125,7 @@ describe("the page", () => {
     ]);
     expect(screen.getByRole("link", { name: "Back to Account" })).toHaveAttribute("href", "/account");
     expect(screen.getByText(/No access tokens yet\./)).toBeInTheDocument();
-    expect(container).toHaveTextContent("Changing your password keeps your AI apps connected. Resetting it turns off every token.");
+    expect(container).toHaveTextContent("Changing your password keeps your AI apps connected. Resetting it ends their access.");
     await expectNoSeriousViolations(container);
   }, 20_000);
 
@@ -195,20 +195,29 @@ describe("the page", () => {
 });
 
 describe("connecting an app", () => {
+  it("links to the public setup guide", async () => {
+    await renderPage();
+    const section = screen.getByRole("region", { name: "Connect an AI app" });
+    const link = within(section).getByRole("link", { name: "setup guide (opens in a new tab)" });
+    expect(link).toHaveAttribute("href", "/mcp-server/docs");
+    // In this tab it would leave the page, and lose a token that is shown once.
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
   it("starts with nothing chosen and says Claude and ChatGPT are not available yet", async () => {
     await renderPage();
     const group = screen.getByRole("radiogroup", { name: "Which AI app do you use?" });
     const options = within(group).getAllByRole("radio");
     expect(options.map((o) => o.textContent)).toEqual(["Claude Code", CURSOR, "Another app"]);
     for (const option of options) expect(option).not.toBeChecked();
-    expect(screen.getByText(/Claude and ChatGPT sign in instead/)).toBeInTheDocument();
+    expect(screen.getByText(/Claude and ChatGPT sign in to PersonPress instead/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create access token" })).toBeNull();
   });
 
   it("2h: opens with the steps ?app= names", async () => {
     const { container } = await renderPage([], "cursor");
     const steps = screen.getByRole("list", { name: `Steps for ${CURSOR}` });
-    expect(within(steps).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(steps).getAllByRole("listitem")).toHaveLength(5);
     expect(steps).toHaveTextContent("Bearer YOUR_TOKEN");
     expect(container).toHaveTextContent("Do not paste it into a chat.");
     await expectNoSeriousViolations(container);
@@ -373,6 +382,16 @@ describe("creating a token", () => {
     expect(screen.getByText("You will need to fill in this form again.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login?next=ai-agents");
     expect(screen.getByLabelText("Name")).toHaveValue("Cursor");
+  });
+
+  it("comes back to the app whose steps were open", async () => {
+    api.create.mockRejectedValue(new APIError("x", "SIGN_IN_AGAIN", 403));
+    await renderPage();
+    await user.click(screen.getByRole("radio", { name: CURSOR }));
+    await user.click(button("Create access token"));
+    await user.click(button("Create token"));
+    await alertWith("Sign in again to create a token.");
+    expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login?next=ai-agents-cursor");
   });
 
   it("brings every failure into view, also the same one twice", async () => {

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { BRAND_NAME, BRAND_OG_IMAGE, BRAND_OG_IMAGE_HEIGHT, BRAND_OG_IMAGE_WIDTH, LEGACY_BRAND_NAME } from "@/lib/brand";
 import Link from "next/link";
 import {
@@ -96,7 +97,7 @@ const FAQ = [
   {
     question: "Where can I publish the clips?",
     answer:
-      "Clips publish through the Campaigns you already use: Instagram Reels and Stories, Facebook Reels and Stories, X video posts, LinkedIn video posts and Threads video posts, on the accounts you have connected. You choose the platforms when you make the Campaign, and nothing goes out until you approve it.",
+      `Clips publish through the Campaigns you already use: Instagram Reels and Stories, Facebook Reels and Stories, X video posts, LinkedIn video posts and Threads video posts, on the accounts you have connected. You choose the platforms when you make the Campaign, and nothing goes out until you approve it${UNLESS_FULL_ACCESS}.`,
   },
   {
     question: "How does it find the best moments?",
@@ -294,7 +295,7 @@ export default function AiVideoClipMakerPage() {
               </h2>
               <p className="text-graphite text-pretty">
                 A clip becomes an ordinary Campaign. You tick the platforms it goes to, PersonPress checks the video
-                against each format&apos;s rules, and nothing is published until you approve it.
+                against each format&apos;s rules, and nothing is published until you approve it{UNLESS_FULL_ACCESS}.
               </p>
             </header>
             <ul className="border border-ink shadow-brutal bg-paper divide-y divide-border">

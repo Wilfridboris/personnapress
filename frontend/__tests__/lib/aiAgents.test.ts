@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as copy from "@/lib/aiAgents";
 import { AI_AGENTS_HREF } from "@/lib/aiAgentsSwitch";
-import { AI_APPS, MCP_SERVER_URL, SIGN_IN_PENDING_LINE, TOKEN_APPS, findTokenApp } from "@/lib/aiApps";
+import { AI_APPS, MCP_SERVER_URL, TOKEN_APPS, appSteps, findTokenApp, notYetLine, type AiApp } from "@/lib/aiApps";
+import { AI_APP_IDS } from "@/lib/aiAppIds";
 import { APIError } from "@/lib/api";
-import { LOGIN_RETURN_PARAM, SIGN_IN_AGAIN_HREF, loginHrefFor, loginReturnPath, withLoginReturn } from "@/lib/loginReturn";
+import { LOGIN_RETURN_PARAM, loginHrefFor, loginReturnPath, signInAgainHref, withLoginReturn } from "@/lib/loginReturn";
 import { accessDisplayStatus, statusEntry } from "@/lib/status";
 import type { AgentToken } from "@/lib/types";
 
@@ -39,7 +40,6 @@ describe("copy", () => {
   const all = [
     ...strings(Object.values(copy)),
     ...strings(AI_APPS),
-    SIGN_IN_PENDING_LINE,
     ...copy.revokeConsequences("full"),
     copy.agentsPlanBlockedLine("trial_expired")!,
     copy.agentsPlanBlockedLine("past_due")!,
@@ -58,14 +58,14 @@ describe("copy", () => {
 
   it("says what a password change and a password reset do to tokens", () => {
     expect(copy.TOKENS_INTRO).toContain("Changing your password keeps your AI apps connected.");
-    expect(copy.TOKENS_INTRO).toContain("Resetting it turns off every token.");
+    expect(copy.TOKENS_INTRO).toContain("Resetting it ends their access.");
   });
 
   it("names only apps that can connect today outside the not available yet line", () => {
     expect(copy.SECTION_INTRO).toBe(
       "Let Claude Code, Grok Build (Cursor) or another AI app work in PersonPress for you. You decide whether it can publish.",
     );
-    const others = all.filter((s) => s !== SIGN_IN_PENDING_LINE);
+    const others = all.filter((s) => s !== copy.SIGN_IN_PENDING_LINE);
     // A lone "Claude" and "ChatGPT" are the labels of the two apps held back.
     expect(others.filter((s) => /ChatGPT|Claude(?! Code)/.test(s))).toEqual(["Claude", "ChatGPT"]);
   });
@@ -75,19 +75,64 @@ describe("copy", () => {
       "Change your password or billing",
       "Connect or disconnect a platform",
       "Create access tokens",
-      "Export your data, or delete a Client or your account",
+      "Download your account export, or delete a Client or your account",
     ]);
     expect(copy.NEVER_LINE).toBe(
-      "No agent can change your password or billing, connect or disconnect a platform, create access tokens, export your data, or delete a Client or your account.",
+      "No agent can change your password or billing, connect or disconnect a platform, create access tokens, download your account export, or delete a Client or your account.",
     );
   });
 });
 
+describe("what people are warned about", () => {
+  it("says what Full access reaches, short enough to read", () => {
+    for (const part of [/publish and schedule posts/, /GitHub repository/, /change or cancel/, /approved or scheduled/, /live articles and hide them/]) {
+      expect(copy.FULL_WARNING).toMatch(part);
+    }
+    copy.FULL_WARNING.split(/(?<=\.) /).forEach((s) => expect(s.split(" ").length, s).toBeLessThanOrEqual(30));
+  });
+
+  it("says next to the list of what no agent can do that it can read, under its maker's terms", () => {
+    expect(copy.ACCESS_SHEET_NOTE.startsWith(copy.APP_READS_LINE)).toBe(true);
+    expect(copy.APP_READS_LINE).toMatch(/can read what is in your account.*maker's terms/);
+  });
+});
+
 describe("AI apps", () => {
+  it("has a return key for every app of the list, and no other", () => {
+    expect(AI_APPS.map((app) => app.id)).toEqual([...AI_APP_IDS]);
+  });
+
+  it("counts an empty list of steps as none", () => {
+    const [claude, chatgpt] = AI_APPS as [AiApp, AiApp];
+    const empty = { ...claude, steps: [] } as AiApp;
+    const ready = { ...claude, steps: [{ text: "Sign in." }] } as AiApp;
+    expect(appSteps(empty)).toBeNull();
+    expect(appSteps(ready)).toHaveLength(1);
+    expect(notYetLine([empty])).toBe("Claude signs in to PersonPress instead of using a token. That is not available yet.");
+    expect(notYetLine([ready, chatgpt])).toBe(
+      "ChatGPT signs in to PersonPress instead of using a token. That is not available yet.",
+    );
+    expect(notYetLine([ready])).toBeNull();
+  });
+
+  it("tells people of a terminal app what fits a terminal", () => {
+    const steps = findTokenApp("claude-code")!.steps.map((s) => s.text);
+    expect(steps[1]).toMatch(/in a terminal, not inside Claude Code/);
+    expect(steps[2]).toMatch(/^Type claude in the terminal/);
+    expect(copy.TOKEN_SAFETY_LINE).not.toMatch(/settings/);
+  });
+
+  it("says how to make the settings file of Grok Build (Cursor) and where to check it", () => {
+    const app = findTokenApp("cursor")!;
+    const text = app.steps.map((s) => s.text).join(" ");
+    expect(text).toMatch(/hides it.*create it.*mcp\.json.*or create it.*Customize.*personpress is turned on/);
+    expect(app.tokenSnippets[0].hint).toMatch(/already lists servers/);
+  });
+
   it("offers the token apps and holds back the ones that sign in", () => {
     expect(TOKEN_APPS.map((a) => a.id)).toEqual(["claude-code", "cursor", "other"]);
-    expect(SIGN_IN_PENDING_LINE).toBe(
-      "Claude and ChatGPT sign in instead of using a token. That is not available yet.",
+    expect(copy.SIGN_IN_PENDING_LINE).toBe(
+      "Claude and ChatGPT sign in to PersonPress instead of using a token. That is not available yet.",
     );
     expect(findTokenApp("cursor")?.label).toBe("Grok Build (Cursor)");
     for (const id of ["claude", "nope", undefined, ["cursor"]]) expect(findTokenApp(id)).toBeNull();
@@ -223,7 +268,7 @@ describe("login return", () => {
     for (const key of ["/account/ai-agents", "https://evil.example", "constructor", "", null, undefined]) {
       expect(loginReturnPath(key)).toBeNull();
     }
-    const key = new URL(SIGN_IN_AGAIN_HREF, "https://x.example").searchParams.get(LOGIN_RETURN_PARAM);
+    const key = new URL(signInAgainHref(null), "https://x.example").searchParams.get(LOGIN_RETURN_PARAM);
     expect(loginReturnPath(key)).toBe(AI_AGENTS_HREF);
   });
 });

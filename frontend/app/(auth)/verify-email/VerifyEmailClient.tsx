@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
+import { withLoginReturn } from "@/lib/loginReturn";
 import { readSignupEmail, serverSignupEmail, storeSignupEmail, subscribeSignupEmail } from "@/lib/signupEmail";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -17,7 +18,7 @@ type Outcome = "idle" | "sent" | "rate_limited" | "error";
  * "Check your inbox" after sign-up. The address comes from `?email=` (older
  * links) or from sessionStorage (the sign-up form). Without one, it asks for it.
  */
-export function VerifyEmailClient({ email: queryEmail }: { email?: string }) {
+export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: string; returnKey?: string }) {
   const storedEmail = useSyncExternalStore(subscribeSignupEmail, readSignupEmail, serverSignupEmail);
   // Set once the typed address is sent, so the page switches to "We sent a link to".
   const [confirmedEmail, setConfirmedEmail] = useState<string | null>(null);
@@ -167,7 +168,7 @@ export function VerifyEmailClient({ email: queryEmail }: { email?: string }) {
               {resendLabel}
             </Button>
             <Link
-              href="/register"
+              href={withLoginReturn("/register", returnKey)}
               onClick={() => storeSignupEmail(address)}
               className="inline-flex min-h-11 items-center justify-center text-sm text-graphite underline underline-offset-2 hover:text-ink md:min-h-8"
             >

@@ -4,9 +4,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
 import { CodeBlock } from "@/components/ui/CodeBlock";
-import { ACCESS_INSTRUCTIONS, TOKEN_SAFETY_LINE } from "@/lib/aiAgents";
+import { ACCESS_INSTRUCTIONS, SIGN_IN_PENDING_LINE, TOKEN_SAFETY_LINE } from "@/lib/aiAgents";
 import {
-  SIGN_IN_PENDING_LINE,
   TOKEN_APPS,
   TOKEN_PLACEHOLDER,
   findTokenApp,
@@ -39,7 +38,9 @@ export function ConnectAiApp({ initialApp, onCreateToken, createDisabledReason }
         onChange={setAppId}
         className="max-w-prose"
       />
-      <p className="mt-3 max-w-prose font-body text-sm text-graphite text-pretty">{SIGN_IN_PENDING_LINE}</p>
+      {SIGN_IN_PENDING_LINE && (
+        <p className="mt-3 max-w-prose font-body text-sm text-graphite text-pretty">{SIGN_IN_PENDING_LINE}</p>
+      )}
       <p role="status" className="sr-only">
         {app ? `Steps for ${app.label}` : ""}
       </p>

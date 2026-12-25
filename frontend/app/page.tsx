@@ -7,6 +7,8 @@ import {
   BRAND_OG_IMAGE_HEIGHT,
   BRAND_OG_IMAGE_WIDTH,
   LEGACY_BRAND_NAME,
+  ORGANIZATION_ID,
+  PRODUCT_ID,
 } from "@/lib/brand";
 import { PublicHeader } from "@/components/marketing/PublicHeader";
 import { PublicFooter } from "@/components/marketing/PublicFooter";
@@ -20,6 +22,7 @@ import {
   planOfferJsonLd,
 } from "@/components/marketing/plans.data";
 import { HOME_DESCRIPTION, HOME_FAQ, HOME_FEATURE_LIST, HOME_TITLE } from "@/components/marketing/home/home.data";
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { HERO_POSTER_ALT, HERO_POSTER_SRC, HERO_VIDEO_SRC, Hero } from "@/components/marketing/home/Hero";
 import { ProblemSection } from "@/components/marketing/home/ProblemSection";
 import { HowItWorks } from "@/components/marketing/home/HowItWorks";
@@ -63,7 +66,7 @@ export const metadata: Metadata = {
 };
 
 const PRODUCT_DESCRIPTION =
-  "PersonPress is an AI content creator that learns your brand voice and turns one idea or one recording into a blog post, posts for LinkedIn, X, Instagram, Facebook and Threads, and short video clips. Nothing publishes until you approve it.";
+  `PersonPress is an AI content creator that learns your brand voice and turns one idea or one recording into a blog post, posts for LinkedIn, X, Instagram, Facebook and Threads, and short video clips. Nothing publishes until you approve it${UNLESS_FULL_ACCESS}.`;
 
 const schemaWebsite = {
   "@context": "https://schema.org",
@@ -77,6 +80,7 @@ const schemaWebsite = {
 const schemaSoftwareApp = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
+  "@id": `${APP_URL}${PRODUCT_ID}`,
   name: BRAND_NAME,
   alternateName: LEGACY_BRAND_NAME,
   applicationCategory: "BusinessApplication",
@@ -98,7 +102,7 @@ const schemaSoftwareApp = {
 const schemaOrganization = {
   "@context": "https://schema.org",
   "@type": "Organization",
-  "@id": `${APP_URL}/#organization`,
+  "@id": `${APP_URL}${ORGANIZATION_ID}`,
   name: BRAND_NAME,
   alternateName: LEGACY_BRAND_NAME,
   legalName: LEGACY_BRAND_NAME,

@@ -56,7 +56,7 @@ describe("Homepage", () => {
       "Publishes where your readers already are",
       "Built for people whose expertise is the product",
       "Replace the writing tool, the clip tool and the scheduler",
-      "Your name is on it, so you approve it",
+      "Your name is on it, so the decision is yours",
       "Simple pricing, 14 days free",
       "Questions about AI content creation",
       "Your next week of content, from one idea",

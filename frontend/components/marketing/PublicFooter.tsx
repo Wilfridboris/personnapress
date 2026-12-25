@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BrandLogo } from "@/components/brand/BrandMark";
+import { MCP_GUIDE_HREF, MCP_PAGE_HREF, aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 import { BRAND_NAME } from "@/lib/brand";
 import { CopyrightYear } from "./CopyrightYear";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
@@ -29,13 +30,13 @@ export function PublicFooter() {
 
             {/* Company */}
             <div className="flex flex-col gap-3">
-              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Company</p>
+              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite">Company</p>
               <Link href="/about" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">About</Link>
             </div>
 
             {/* Product */}
             <div className="flex flex-col gap-3">
-              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Product</p>
+              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite">Product</p>
               <Link href="/#how-it-works" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">How it works</Link>
               <Link href="/#platforms" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Platforms</Link>
               <Link href="/#pricing" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Pricing</Link>
@@ -45,12 +46,18 @@ export function PublicFooter() {
               <Link href="/github-publisher" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">GitHub Publisher</Link>
               <Link href="/headless-blog-api" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Headless Blog API</Link>
               <Link href="/headless-blog-api/docs" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">API Docs</Link>
+              {aiAgentsEnabled() && (
+                <>
+                  <Link href={MCP_PAGE_HREF} className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">MCP Server</Link>
+                  <Link href={MCP_GUIDE_HREF} className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">MCP Setup Guide</Link>
+                </>
+              )}
               <Link href="/#faq" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">FAQ</Link>
             </div>
 
             {/* Resources */}
             <div className="flex flex-col gap-3">
-              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Resources</p>
+              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite">Resources</p>
               <Link href="/blog" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Blog</Link>
               <Link
                 href="/blog/how-to-use-ai-to-write-blog-posts"
@@ -66,7 +73,7 @@ export function PublicFooter() {
 
             {/* Use cases */}
             <div className="flex flex-col gap-3">
-              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Use cases</p>
+              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite">Use cases</p>
               <Link href="/ai-blog-writer-for-saas-founders" className="font-mono text-xs text-graphite hover:text-ink transition-colors leading-snug focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">For SaaS founders</Link>
               <Link href="/ai-content-for-coaches" className="font-mono text-xs text-graphite hover:text-ink transition-colors leading-snug focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">For coaches</Link>
               <Link href="/white-label-content-for-agencies" className="font-mono text-xs text-graphite hover:text-ink transition-colors leading-snug focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">For agencies</Link>
@@ -74,7 +81,7 @@ export function PublicFooter() {
 
             {/* Account */}
             <div className="flex flex-col gap-3">
-              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite/50">Account</p>
+              <p className="font-mono text-[10px] uppercase tracking-widest text-graphite">Account</p>
               <Link href="/register" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Sign up</Link>
               <Link href="/login" className="font-mono text-xs text-graphite hover:text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1">Log in</Link>
             </div>

@@ -9,6 +9,8 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+vi.mock("next/headers", () => ({ cookies: async () => ({ has: () => false }) }));
+
 vi.mock("next/link", () => ({
   default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
 }));
@@ -22,8 +24,8 @@ describe("auth pages lead with the PersonPress lockup", () => {
     expect(h1.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("names the register h1 PersonPress", () => {
-    render(<RegisterPage />);
+  it("names the register h1 PersonPress", async () => {
+    render(await RegisterPage({ searchParams: Promise.resolve({}) }));
     expect(screen.getByRole("heading", { level: 1, name: "PersonPress" })).toBeInTheDocument();
   });
 });

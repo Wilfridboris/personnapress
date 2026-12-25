@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { ArrowRight, Menu, X } from "lucide-react";
 import { usePathname } from "next/navigation";
@@ -25,9 +25,16 @@ export function PublicHeader() {
   const isOpen = openOnPath !== null && openOnPath === pathname;
   const setIsOpen = (open: boolean) => setOpenOnPath(open ? pathname : null);
 
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpenOnPath(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpenOnPath(null);
+      // The closed panel is inert, so focus inside it would be lost.
+      menuButtonRef.current?.focus();
+    };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [isOpen]);
@@ -73,6 +80,7 @@ export function PublicHeader() {
 
           {/* Mobile hamburger */}
           <button
+            ref={menuButtonRef}
             type="button"
             onClick={() => setIsOpen(!isOpen)}
             aria-label={isOpen ? "Close navigation menu" : "Open navigation menu"}
@@ -91,6 +99,8 @@ export function PublicHeader() {
         <div
           id="mobile-nav"
           aria-hidden={!isOpen}
+          // The closed panel is only clipped: without this, Tab goes through its links unseen.
+          inert={!isOpen}
           className={[
             "md:hidden border-t border-border bg-paper overflow-hidden",
             "transition-[max-height,opacity] duration-300 ease-in-out",

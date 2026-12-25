@@ -1,4 +1,5 @@
 import { BRAND_TAGLINE } from "@/lib/brand";
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { HeroDemo } from "./HeroDemo";
 import { FOCUS_RING, PrimaryCta } from "./ui";
 
@@ -28,7 +29,7 @@ export function Hero() {
         </h1>
         <p className="text-lg md:text-xl text-graphite leading-relaxed text-pretty mb-8 max-w-2xl">
           One idea or one recording becomes a blog post, posts for LinkedIn, X, Instagram, Facebook and Threads,
-          and short video clips. You approve everything before it goes live.
+          and short video clips. You approve everything before it goes live{UNLESS_FULL_ACCESS}.
         </p>
         <div className="flex items-center gap-x-6 gap-y-4 flex-wrap">
           <PrimaryCta />

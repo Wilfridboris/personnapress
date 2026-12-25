@@ -33,9 +33,10 @@ import {
   revokeFailure,
   type RevokeFailure,
 } from "@/lib/aiAgents";
+import { MCP_GUIDE_HREF } from "@/lib/aiAgentsSwitch";
 import { ANY_APP_SNIPPETS, type AiAppId, type AiAppSnippet } from "@/lib/aiApps";
 import { agentTokensApi } from "@/lib/api";
-import { SIGN_IN_AGAIN_HREF } from "@/lib/loginReturn";
+import { signInAgainHref } from "@/lib/loginReturn";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import type { AgentToken, AgentTokenListResponse } from "@/lib/types";
 
@@ -44,6 +45,8 @@ const NEW_TOKEN_BUTTON_ID = "new-access-token";
 const noopSubscribe = () => () => {};
 
 interface FormState {
+  /** The app whose steps are open, to come back to after signing in again. */
+  app?: AiAppId;
   name: string;
   snippets: readonly AiAppSnippet[];
   note?: string;
@@ -194,10 +197,23 @@ export function AiAgentsClient({ initialApp }: AiAgentsClientProps) {
         </Section>
 
         <Section id="connect-app-heading" title="Connect an AI app">
+          <p className="mb-4 max-w-prose font-body text-sm text-graphite text-pretty">
+            The{" "}
+            {/* A new tab: leaving the page would lose a new token that is shown once. */}
+            <a
+              href={MCP_GUIDE_HREF}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-ink underline underline-offset-2 hover:text-graphite transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+            >
+              setup guide <span className="sr-only">(opens in a new tab)</span>
+            </a>{" "}
+            has example requests, limits and help with common problems.
+          </p>
           <ConnectAiApp
             initialApp={initialApp}
             createDisabledReason={createDisabledReason}
-            onCreateToken={(app) => openForm(CREATE_TOKEN_BUTTON_ID, { name: app.tokenName, snippets: app.tokenSnippets })}
+            onCreateToken={(app) => openForm(CREATE_TOKEN_BUTTON_ID, { app: app.id, name: app.tokenName, snippets: app.tokenSnippets })}
           />
         </Section>
 
@@ -259,6 +275,7 @@ export function AiAgentsClient({ initialApp }: AiAgentsClientProps) {
         <CreateTokenDialog
           initialName={form.name}
           note={form.note}
+          signInHref={signInAgainHref(form.app ?? initialApp)}
           onClose={() => setForm(null)}
           onCreated={handleCreated}
           triggerRef={returnFocusRef}
@@ -290,7 +307,7 @@ export function AiAgentsClient({ initialApp }: AiAgentsClientProps) {
           <InlineAlert
             tone="danger"
             className="mb-6"
-            action={revokeNeedsSignIn ? { children: "Sign in again", href: SIGN_IN_AGAIN_HREF } : undefined}
+            action={revokeNeedsSignIn ? { children: "Sign in again", href: signInAgainHref(initialApp) } : undefined}
           >
             {REVOKE_MESSAGES[revokeProblem]}
           </InlineAlert>

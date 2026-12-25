@@ -1,3 +1,4 @@
+import { UNLESS_FULL_ACCESS } from "@/lib/aiAgentsSwitch";
 import { SectionHeader } from "./ui";
 
 /** Compared by job against generic tool types. No brand names on the homepage. */
@@ -30,7 +31,7 @@ const ROWS = [
   {
     job: "Check it before it goes live",
     stack: "Different in every tool",
-    personpress: "Nothing publishes until you approve it",
+    personpress: `Nothing publishes until you approve it${UNLESS_FULL_ACCESS}`,
   },
 ];
 

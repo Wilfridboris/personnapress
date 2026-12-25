@@ -304,7 +304,7 @@ export function ClipCampaignAction({
               </p>
             )}
           </div>
-          <p className="text-sm text-ink/80">The Campaign waits for your approval. Nothing is published until you approve it.</p>
+          <p className="text-sm text-ink/80">This step does not publish anything. The Campaign waits for approval.</p>
           <div className="flex flex-wrap gap-3">
             <Button
               variant="primary"

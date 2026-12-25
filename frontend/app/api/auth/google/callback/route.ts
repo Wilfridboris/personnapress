@@ -1,5 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { GOOGLE_FAILED, LOGIN_RETURN_COOKIE, loginReturnPath, withLoginReturn } from "@/lib/loginReturn";
+import {
+  GOOGLE_FAILED,
+  LOGIN_RETURN_COOKIE,
+  SIGN_UP_SECONDS,
+  knownReturnKey,
+  loginReturnCookieOptions,
+  loginReturnPath,
+  withLoginReturn,
+} from "@/lib/loginReturn";
 
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
@@ -83,13 +91,17 @@ export async function GET(request: NextRequest) {
     const setCookieHeader = backendRes.headers.get("set-cookie");
     const signedInPath = safeRedirectPath((await backendRes.json()).redirect_url);
     // Onboarding comes first; only the Dashboard gives way to the return path.
-    const returnPath = loginReturnPath(request.cookies.get(LOGIN_RETURN_COOKIE)?.value);
-    const redirectPath = signedInPath === "/dashboard" && returnPath ? returnPath : signedInPath;
+    const returnKey = knownReturnKey(request.cookies.get(LOGIN_RETURN_COOKIE)?.value);
+    const redirectPath = (signedInPath === "/dashboard" && loginReturnPath(returnKey)) || signedInPath;
 
     const response = NextResponse.redirect(`${APP_URL}${redirectPath}`);
     response.cookies.delete("oauth_state");
-    response.cookies.delete(LOGIN_RETURN_COOKIE);
-    // Last: `cookies.delete` rewrites the header and would drop the session.
+    if (returnKey && signedInPath === "/onboarding") {
+      response.cookies.set(LOGIN_RETURN_COOKIE, returnKey, loginReturnCookieOptions(SIGN_UP_SECONDS));
+    } else {
+      response.cookies.delete(LOGIN_RETURN_COOKIE);
+    }
+    // Last: `cookies.set` and `cookies.delete` rewrite the header and would drop the session.
     if (setCookieHeader) {
       response.headers.append("set-cookie", setCookieHeader);
     }

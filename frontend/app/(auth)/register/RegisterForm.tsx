@@ -7,13 +7,21 @@ import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
+import { LOGIN_RETURN_PARAM, withLoginReturn } from "@/lib/loginReturn";
 import { readSignupEmail, serverSignupEmail, storeSignupEmail, subscribeSignupEmail } from "@/lib/signupEmail";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const MIN_PASSWORD = 8;
 const PASSWORD_HINT = "At least 8 characters.";
 
-export function RegisterForm() {
+interface RegisterFormProps {
+  /** Where the new account goes after onboarding (a key from lib/loginReturn); the usual place without it. */
+  returnKey?: string;
+  /** An earlier sign-up left its key in this browser; this one must not use it. */
+  staleKey?: boolean;
+}
+
+export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps = {}) {
   const router = useRouter();
   // "Wrong email?" on the inbox page comes back here with the address kept in
   // sessionStorage, so the form starts with it. Typing replaces it.
@@ -67,7 +75,8 @@ export function RegisterForm() {
       }
 
       storeSignupEmail(address);
-      router.push("/verify-email");
+      // `proxy.ts` keeps the key from this address, or removes an old one when it is empty.
+      router.push(staleKey ? `/verify-email?${LOGIN_RETURN_PARAM}=` : withLoginReturn("/verify-email", returnKey));
     } catch {
       setFormError("PersonPress could not be reached. Check your connection and try again.");
       submittingRef.current = false;
@@ -76,11 +85,17 @@ export function RegisterForm() {
   }
 
   function handleGoogleSignUp() {
-    window.location.href = "/api/auth/google/initiate";
+    window.location.href = withLoginReturn("/api/auth/google/initiate", returnKey);
   }
 
   return (
     <form onSubmit={handleSubmit} noValidate>
+      {returnKey && (
+        <p className="text-sm text-ink border border-ink bg-paper px-4 py-3 mb-6">
+          Create an account to set up AI agents.
+        </p>
+      )}
+
       {formError && (
         <InlineAlert tone="danger" className="mb-5">
           {formError}
@@ -136,7 +151,7 @@ export function RegisterForm() {
 
       <p className="text-center text-sm text-graphite">
         Already have an account?{" "}
-        <Link href="/login" className="text-ink underline underline-offset-2 hover:no-underline">
+        <Link href={withLoginReturn("/login", returnKey)} className="text-ink underline underline-offset-2 hover:no-underline">
           Log in.
         </Link>
       </p>
