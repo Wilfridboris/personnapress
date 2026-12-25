@@ -1015,7 +1015,7 @@ Cross-cutting gaps found while reviewing the post-analytics feature end-to-end (
   summary: Meta Graph API version drift. Code uses v25.0 (backend META_API_VERSION and the frontend OAuth dialog URL); the epic targets v26.0; the latest is v27.0 (2026-11-04).
   evidence: https://developers.facebook.com/docs/graph-api/changelog. v25.0 stays available until 2028-07-29, so nothing breaks now; a bump is a separate, coordinated change (backend constant plus frontend dialog URL plus tests).
 - source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
-  summary: LinkedIn-Version 202602 will sunset roughly one year after release (202601 sunsets 2027-01-15). Plan a LinkedIn version bump before early 2027.
+  summary: LinkedIn-Version 202602 will sunset roughly one year after release (202601 sunsets 2027-01-15). Plan a LinkedIn version bump before early 2027. Deferred again by the owner on 2026-12-25. Do it before mid January 2027: 202602 probably ends about a month after 202601, and then every LinkedIn post fails.
   evidence: Deprecation banner on https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api (checked 2026-11-30). MultiImage docs cover 202601 to 202611, so 28.5 needs no bump.
 - source_spec: `_bmad-output/implementation-artifacts/28-1-pre-phase-verifications-for-linkedin-multi-image-and-meta-sc.md`
   summary: OQ-4 resolved with no remediation. The Facebook Login config uses instagram_basic and instagram_content_publish, which are the current Facebook Login permission family; the instagram_business_* rename applies only to Instagram Login. A regression test (backend/tests/test_pre_phase_verifications.py) blocks a mistaken switch.
@@ -2123,11 +2123,25 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
   summary: Connecting GitHub should prove that the person owns the installation, with GitHub's user authorization.
   evidence: Since `fix/google-sign-in`, an installation that another account uses is refused, but one that nobody connected yet can still be claimed by its number. Needs "Request user authorization during installation" in the GitHub App and a check against `GET /user/installations`.
 
-## Reels (asked by the owner, 2026-12-25)
+## Options for Reels and video posts (asked by the owner, 2026-12-25)
+
+From the official API pages, read on 2026-12-25. Nothing was tried on a real account. In the order to build them. Each one goes in the app and in `set_post_media` for AI agents.
 
 - source_spec: none
-  summary: Choose the cover of an Instagram Reel, in the app and through an AI agent.
-  evidence: `create_instagram_reel_container` in `backend/app/integrations/meta.py` sends no cover, so Instagram shows the first frame. The API takes `thumb_offset` (a moment of the video, in milliseconds) or `cover_url` (an image). Start with the moment: store it in the post's content next to `share_to_feed`, add it to `_reel_fingerprint` in `publishing.py`, to `set_post_media` for agents, and a frame picker in `DestinationCardMedia.tsx`. Not checked for Facebook Reels.
+  summary: 1. Choose the cover of a video on Instagram, Facebook, X and LinkedIn. Today none is sent.
+  evidence: Instagram takes `thumb_offset` (milliseconds) or `cover_url` (JPEG, 8 MB; it wins over the offset) in `create_instagram_reel_container` (`backend/app/integrations/meta.py`). Facebook takes an image with `POST /{video-id}/thumbnails` (`source`, 10 MB, `is_preferred`); its table names `pages_read_user_content` and `pages_manage_engagement`, so check the permissions first. X takes `media.preview_media_id`. LinkedIn takes `uploadThumbnail: true` and a PUT to `thumbnailUploadUrl` (sent as False today in `linkedin.py`). A frame picker that also saves the frame as a JPEG serves all four. Store the choice next to `share_to_feed` and add it to `_reel_fingerprint` in `publishing.py`.
+- source_spec: none
+  summary: 2. A "Made with AI" label on Instagram, Facebook and X, as the user's own choice.
+  evidence: Owner's decision: the user decides, for content that is fully made by AI. Off by default; PersonPress never sets it by itself, also not because it wrote the caption. An AI agent sets it only when the user asked for it. Fields: `is_ai_generated` (Instagram container and Facebook finish call), `made_with_ai` (X). No such field was found for LinkedIn.
+- source_spec: none
+  summary: 3. Collaborators and tagged people on Instagram Reels.
+  evidence: `collaborators` (up to 3 usernames) and `user_tags` (username; x and y are for images only) on the container.
+- source_spec: none
+  summary: 4. A title for the video on Facebook Reels and X.
+  evidence: Facebook takes `title` in the finish call, X takes `media.title`. LinkedIn already gets one (`create_video_post`).
+- source_spec: none
+  summary: Later, if customers ask: location, paid partnership label, reply and reshare limits, audience targeting, Trial Reels, polls, X buttons, LinkedIn subtitles.
+  evidence: Alt text is refused by Instagram for Reels and was not confirmed for video on Facebook, X or LinkedIn. The X subtitles page could not be read.
 
 ## Video storage (asked by the owner, 2026-12-25)
 
