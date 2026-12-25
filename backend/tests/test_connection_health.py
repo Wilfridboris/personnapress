@@ -711,6 +711,7 @@ async def test_github_connect_clears_the_mark():
             "app.routers.publishing.github_integration.get_installation_token": AsyncMock(
                 return_value={"token": "t", "expires_at": "2026-12-11T13:00:00Z"}
             ),
+            "app.routers.publishing._belongs_to_somebody_else": AsyncMock(return_value=False),
         },
     ) as r:
         await connect_github(client.id, GitHubConnectRequest(installation_id="123"), {"user_id": str(user_id)}, AsyncMock())

@@ -52,6 +52,9 @@ async def test_connect_github_success():
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     db = AsyncMock()
+    db.execute.return_value = MagicMock(
+        **{"scalar_one_or_none.return_value": None, "scalars.return_value.all.return_value": []}
+    )
     stored_conn = _make_github_connection(client_id=client.id)
 
     token_data = {"token": "ghs_test_token", "expires_at": "2026-07-09T13:00:00Z"}

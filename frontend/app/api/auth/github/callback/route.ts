@@ -61,7 +61,11 @@ export async function GET(request: NextRequest) {
     );
 
     if (!backendRes.ok) {
-      const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent("GitHub connection failed. Try again.")}`);
+      const message =
+        backendRes.status === 409
+          ? "This GitHub account is already connected to another PersonPress account."
+          : "GitHub connection failed. Try again.";
+      const response = NextResponse.redirect(`${connectionsUrl}?error=${encodeURIComponent(message)}`);
       response.cookies.delete("github_oauth_state");
       return response;
     }
