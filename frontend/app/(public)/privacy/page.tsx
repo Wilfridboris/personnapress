@@ -117,7 +117,7 @@ export default function PrivacyPage() {
         </li>
       </ul>
 
-      {/* Approved by the owner on 2026-12-24, to appear with the AI agents release. */}
+      {/* Approved by the owner on 2026-12-24, connected apps and cookies on 2026-12-25, to appear with the AI agents release. */}
       {aiAgentsEnabled() && (
         <>
           <h3>AI Agents You Connect</h3>
