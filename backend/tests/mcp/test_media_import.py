@@ -540,7 +540,10 @@ async def test_a_post_of_a_week_plan_that_is_scheduled_takes_nothing(bench, monk
         bench.web.go_on.set()
     job = await bench.ended(job_id)
     assert job["status"] == "failed" and message in job["failure"], job
-    assert (bench.store.deleted != []) == (when == "stored")
+    if when == "stored":  # the job fails first, and then its file goes
+        await until(lambda: bench.store.deleted)
+    else:
+        assert bench.store.deleted == []
     await bench.nothing_is_left(campaign_id)
 
 

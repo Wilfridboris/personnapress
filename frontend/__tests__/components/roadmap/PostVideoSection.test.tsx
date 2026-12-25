@@ -324,7 +324,7 @@ describe("PostEditPanel video", () => {
     videos = [video("v6", true, { status: "failed" as never })];
     await act(() => queryClient.invalidateQueries());
     expect(await screen.findByRole("alert")).toHaveTextContent(PROCESSING_FAILED);
-    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-disabled", "true"));
     expect(setSelection).not.toHaveBeenCalled();
   });
 

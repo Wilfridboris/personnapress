@@ -207,7 +207,6 @@ def build() -> dict[str, Any]:
     from app.routers.images import MAX_IMAGE_SIZE  # noqa: PLC0415
     from app.services.media_import import MAX_OPEN_PER_USER  # noqa: PLC0415
     from app.services.clipping_limits import CLIP_MAX_SECONDS, CLIP_MIN_SECONDS  # noqa: PLC0415
-    from app.services.video_constraints import VIDEO_UPLOAD_DEFAULT_MAX_BYTES  # noqa: PLC0415
 
     listed = [name for _, _, sentences in GROUPS for name in sentences]
     missing = [name for name in TOOLS if name not in listed]
@@ -221,7 +220,6 @@ def build() -> dict[str, Any]:
             "accountCallsPerMinute": USER_RATE_LIMIT_CALLS,
             "openLinkImports": MAX_OPEN_PER_USER,
             "imageMb": MAX_IMAGE_SIZE // (1024 * 1024),
-            "videoGb": VIDEO_UPLOAD_DEFAULT_MAX_BYTES // 1_000_000_000,
             "activeTokens": MAX_ACTIVE_TOKENS,
             "clipMinSeconds": int(CLIP_MIN_SECONDS),
             "clipMaxSeconds": int(CLIP_MAX_SECONDS),

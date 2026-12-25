@@ -260,7 +260,14 @@ describe("switched on", () => {
     expect(limits).toHaveTextContent(`Up to ${MCP_LIMITS.openLinkImports} imports from links can be open at a time.`);
     const media = screen.getByRole("region", { name: "Images and video" });
     expect(media).toHaveTextContent(`up to ${MCP_LIMITS.imageMb} MB each`);
-    expect(media).toHaveTextContent(`up to ${MCP_LIMITS.videoGb} GB each`);
+    expect(media).toHaveTextContent("Video: MP4 or MOV, up to 1 GB each");
+  });
+
+  it("names the smaller video limit this site was built with", async () => {
+    vi.stubEnv("NEXT_PUBLIC_VIDEO_MAX_MB", "50");
+    const { guide } = await load(true);
+    render(<guide.default />);
+    expect(screen.getByRole("region", { name: "Images and video" })).toHaveTextContent("Video: MP4 or MOV, up to 50 MB each");
   });
 
   it("says of recordings and clips what the person does and what the app gets", async () => {

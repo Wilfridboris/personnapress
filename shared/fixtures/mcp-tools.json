@@ -4,7 +4,6 @@
     "accountCallsPerMinute": 240,
     "openLinkImports": 3,
     "imageMb": 5,
-    "videoGb": 1,
     "activeTokens": 20,
     "clipMinSeconds": 15,
     "clipMaxSeconds": 90

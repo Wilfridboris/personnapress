@@ -3,7 +3,7 @@ import { probeVideoEncodeMode, readPlanarFloat32 } from "@/lib/clipping/mediabun
 import { writerSpecFor } from "@/lib/clipping/export/exportClip";
 import { getClipOutputSpec } from "@/lib/clipping/outputSpec";
 
-const spec = writerSpecFor(getClipOutputSpec("9:16", "1080p"));
+const spec = writerSpecFor(getClipOutputSpec("9:16", "1080p"), 30);
 
 describe("probeVideoEncodeMode", () => {
   it("prefers hardware, then any encoder, else unsupported", async () => {

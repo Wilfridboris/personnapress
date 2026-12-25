@@ -37,6 +37,7 @@ import { drawCaptions, type CaptionContext } from "../captions/render";
 import type { CaptionLayout } from "../captions/layout";
 import { createFramePicker, planOutputFrames, type PieceFrames } from "./schedule";
 import { createPieceResampler, pieceSampleRanges, type PieceSamples } from "./audioMapping";
+import { videoMaxBytes } from "@/lib/videoLimit";
 
 export type ExportCanvasContext = CaptionContext & {
   fillRect(x: number, y: number, w: number, h: number): void;
@@ -81,13 +82,22 @@ export interface ExportClipResult {
   realtimeFactor: number;
 }
 
-export function writerSpecFor(spec: ClipOutputSpec): ClipWriterSpec {
+/** An encoder may go over its target, and the file has more in it than pictures and sound. */
+const SIZE_MARGIN = 0.85;
+
+/** The picture quality of the spec, lowered only as far as a long clip needs to stay under the upload limit. */
+export function fittingVideoBitrate(spec: ClipOutputSpec, seconds: number, maxBytes = videoMaxBytes()): number {
+  const fits = Math.floor((maxBytes * 8 * SIZE_MARGIN) / seconds) - spec.audio.bitrate;
+  return Math.min(spec.video.bitrate, Math.max(fits, 500_000));
+}
+
+export function writerSpecFor(spec: ClipOutputSpec, seconds: number): ClipWriterSpec {
   return {
     width: spec.width,
     height: spec.height,
     frameRate: spec.frameRate,
     videoCodecString: spec.video.codecString,
-    videoBitrate: spec.video.bitrate,
+    videoBitrate: fittingVideoBitrate(spec, seconds),
     keyFrameIntervalSeconds: spec.video.keyFrameIntervalSeconds,
     audioSampleRate: spec.audio.sampleRate,
     audioChannels: spec.audio.numberOfChannels,
@@ -130,7 +140,7 @@ export async function exportClip(handle: MediaInputHandle, options: ExportClipOp
   const source = { width: probe.video.displayWidth, height: probe.video.displayHeight };
   const crop = options.crop ?? centreCrop(source.width, source.height, "9:16");
   const spec = getClipOutputSpec(crop.aspect, quality);
-  const writerSpec = writerSpecFor(spec);
+  const writerSpec = writerSpecFor(spec, timeline.duration);
 
   const mode = await support.videoEncodeMode(writerSpec);
   if (mode === "unsupported") throw new ClippingError("cannot_encode");

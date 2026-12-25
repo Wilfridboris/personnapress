@@ -37,6 +37,7 @@ import { AI_AGENTS_HREF, MCP_GUIDE_HREF, MCP_PAGE_HREF, aiAgentsEnabled } from "
 import { AI_APPS, MCP_SERVER_URL, TOKEN_PLACEHOLDER, appSteps, notYetLine, type AiApp } from "@/lib/aiApps";
 import { BRAND_NAME } from "@/lib/brand";
 import { MCP_LIMITS, MCP_TOOL_GROUPS } from "@/lib/mcpTools";
+import { videoMaxLabel } from "@/lib/videoLimit";
 
 export const dynamic = "force-static";
 
@@ -273,7 +274,7 @@ export default function McpGuidePage() {
             <ul className={`${LIST} mt-5`}>
               <li>Images: PNG, JPG or WebP, up to {MCP_LIMITS.imageMb} MB each.</li>
               <li>
-                Video: MP4 or MOV, up to {MCP_LIMITS.videoGb} GB each. Some platforms take less, and the agent can check
+                Video: MP4 or MOV, up to {videoMaxLabel()} each. Some platforms take less, and the agent can check
                 that before it makes the post.
               </li>
               <li>
