@@ -387,7 +387,7 @@ async def test_reset_expired_token():
         create_verification_token("a@b.com"),
         jwt.encode(
             {"sub": "not-a-uuid", "type": "password_reset", "pwf": "0123456789abcdef",
-             "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
+             "exp": datetime.now(timezone.utc) + timedelta(days=1)},
             settings.JWT_SECRET,
             algorithm=ALGORITHM,
         ),

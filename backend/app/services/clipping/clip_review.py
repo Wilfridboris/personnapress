@@ -56,6 +56,7 @@ from typing import Literal, Optional
 from app.db.repositories.models import Clip, ClipOrigin, ClipStatus, utcnow
 from app.services.clipping.clip_time import round_time, to_micros
 from app.services.clipping.pause_cleanup import export_exists
+from app.services.clipping.sentences import join_words
 from app.services.clipping.suggestion_validation import HOOK_MAX_CHARS, TITLE_MAX_CHARS, sanitize_text
 from app.services.clipping_limits import CLIP_MAX_SECONDS, CLIP_MIN_SECONDS
 from app.services.transcription.store import StoredTranscript
@@ -236,4 +237,4 @@ def manual_title(value: Optional[str], transcript: StoredTranscript, start: floa
 def first_words_title(transcript: StoredTranscript, start: float, end: float) -> str:
     """A title from the clip's first words (as 31.4 does for an empty suggested title)."""
     words = [w.text for w in transcript.words_between(start, end)[:FALLBACK_TITLE_WORDS]]
-    return sanitize_text(" ".join(words), TITLE_MAX_CHARS) or "Untitled clip"
+    return sanitize_text(join_words(words), TITLE_MAX_CHARS) or "Untitled clip"

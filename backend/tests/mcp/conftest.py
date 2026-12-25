@@ -304,6 +304,9 @@ _WORKERS = {
     "questionnaire": ("clients", "questionnaire_worker"),
     "week_plan": ("roadmaps", "_run_roadmap_generation"),
     "media_import": ("media_imports", "run_media_import"),
+    "transcription": ("recordings", "run_recording_transcription"),
+    "suggestions": ("clips", "run_clip_suggestions"),
+    "clip_campaign_copy": ("clips", "run_clip_copy_generation"),
 }
 
 

@@ -5,7 +5,9 @@
     "openLinkImports": 3,
     "imageMb": 5,
     "videoGb": 1,
-    "activeTokens": 20
+    "activeTokens": 20,
+    "clipMinSeconds": 15,
+    "clipMaxSeconds": 90
   },
   "groups": [
     {
@@ -225,6 +227,84 @@
       ]
     },
     {
+      "id": "clips",
+      "title": "Turn long recordings into clips",
+      "tools": [
+        {
+          "name": "list_recordings",
+          "title": "List recordings",
+          "level": "draft",
+          "sentence": "Lists a Client's long recordings and what each one needs next. Only you can open a new recording, in PersonPress on your computer. The video stays there."
+        },
+        {
+          "name": "transcribe_recording",
+          "title": "Transcribe a recording",
+          "level": "draft",
+          "sentence": "Turns the speech of a recording into text. It uses your plan's transcription minutes."
+        },
+        {
+          "name": "get_transcript",
+          "title": "Read a transcript",
+          "level": "draft",
+          "sentence": "Reads what is said in a recording, with the times."
+        },
+        {
+          "name": "suggest_clips",
+          "title": "Suggest clips",
+          "level": "draft",
+          "sentence": "Finds the best moments of a recording and suggests them as short clips. Runs count toward your plan; the first few that find nothing are given back. Suggestions you did not keep or change are replaced."
+        },
+        {
+          "name": "list_clips",
+          "title": "List clips",
+          "level": "draft",
+          "sentence": "Lists the clips of a recording and what each one still needs, such as your export."
+        },
+        {
+          "name": "create_clip",
+          "title": "Create a clip",
+          "level": "draft",
+          "sentence": "Makes a clip of 15 to 90 seconds from the part of a recording you want."
+        },
+        {
+          "name": "edit_clip",
+          "title": "Edit a clip",
+          "level": "draft",
+          "sentence": "Changes a clip's start, end, title or hook. New times mean you export the clip again."
+        },
+        {
+          "name": "set_clip_status",
+          "title": "Keep, discard or restore a clip",
+          "level": "draft",
+          "sentence": "Keeps or discards a clip, or brings a discarded one back. Nothing is deleted."
+        },
+        {
+          "name": "set_clip_captions",
+          "title": "Set a clip's captions",
+          "level": "draft",
+          "sentence": "Turns the words on the video on or off, and sets their look. You export the clip again after a change."
+        },
+        {
+          "name": "set_clip_pause_cleanup",
+          "title": "Set a clip's pause cleanup",
+          "level": "draft",
+          "sentence": "Cuts the silent pauses out of a clip, or puts them back. You export the clip again after a change."
+        },
+        {
+          "name": "create_campaign_from_clip",
+          "title": "Create a Campaign from a clip",
+          "level": "draft",
+          "sentence": "Makes a Campaign from a clip, with the post text written for you. You export the clip first, in PersonPress on your computer. The Campaign waits for your review and counts toward your plan's Campaigns."
+        },
+        {
+          "name": "get_clipping_usage",
+          "title": "Get clipping usage",
+          "level": "draft",
+          "sentence": "Shows the transcription minutes and clip suggestion runs you have used and have left this month."
+        }
+      ]
+    },
+    {
       "id": "weeks",
       "title": "Plan a week",
       "tools": [
@@ -340,7 +420,7 @@
           "name": "get_job",
           "title": "Get a job",
           "level": "draft",
-          "sentence": "Checks whether writing a Campaign, building a brand voice, bringing in a file or publishing has finished."
+          "sentence": "Checks whether something that takes time has finished: writing a Campaign, building a brand voice, bringing in a file, transcribing a recording, finding clips or publishing."
         }
       ]
     }

@@ -4,6 +4,7 @@ from app.mcp.tools import (  # noqa: F401
     campaigns,
     post_formats,
     media,
+    clips,
     week_plans,
     publishing,
     articles,

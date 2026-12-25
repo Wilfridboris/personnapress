@@ -47,6 +47,7 @@ from app.integrations.generation_prompts import build_clip_source_text
 from app.schemas.content_schemas import validate_content
 from app.services import video_assets
 from app.services.clipping import clip_export
+from app.services.clipping.sentences import join_words
 from app.services.post_formats import (
     PUBLISHABLE_FORMATS_BY_PLATFORM,
     SINGLE_VIDEO_PAIRS,
@@ -313,7 +314,7 @@ async def clip_source_text(db: AsyncSession, clip: Clip) -> str:
             text = corrections.get(str(i), transcript.text[i])
             if isinstance(text, str) and text.strip():
                 words.append(text.strip())
-    return build_clip_source_text(clip.title, clip.hook, " ".join(words))
+    return build_clip_source_text(clip.title, clip.hook, join_words(words))
 
 
 # ── Create ───────────────────────────────────────────────────────────────────

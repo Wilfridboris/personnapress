@@ -9,6 +9,8 @@ from app.mcp.caller import ApiError
 
 ClientId = Annotated[UUID, Field(description="The Client's id, from list_clients.")]
 CampaignId = Annotated[UUID, Field(description="The Campaign's id.")]
+RecordingId = Annotated[UUID, Field(description="The recording's id, from list_recordings.")]
+ClipId = Annotated[UUID, Field(description="The clip's id, from list_clips.")]
 ArticleId = Annotated[UUID, Field(description="The Article's id, from list_articles.")]
 
 SocialPlatform = Literal["x", "linkedin", "instagram", "facebook_page", "threads"]

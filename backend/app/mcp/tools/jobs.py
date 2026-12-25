@@ -3,20 +3,38 @@ import asyncio
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Awaitable, Callable, Optional
 from uuid import UUID
 
 from pydantic import Field
 
 from app.mcp.caller import ApiCaller, ApiError
+from app.mcp.guards import utc_time
 from app.mcp.registry import tool
 from app.mcp.results import pick
 from app.mcp.tools._types import PLAN_MEDIA, USE_IMAGE, USE_VIDEO, WaitSeconds
+from app.mcp.tools.clips import (
+    CLIP_LIMIT_STEP,
+    MAKE_BY_HAND,
+    SUGGESTIONS,
+    TELL_THE_PERSON,
+    TRANSCRIPT,
+    TRANSCRIPTION,
+    after_failed_transcription,
+    why_no_clip,
+)
+from app.services.clipping import suggestion_job
+from app.services.clipping_limits import TRANSCRIPTION_LOST_PENDING_MINUTES
 from app.services.publish_results import job_failure_message, publish_result_message
+from app.services.transcription import job as transcription_job
 
 _PUBLISH_TYPES = ("publish", "scheduled_publish")
 _IMPORT_TYPE = "media_import"
 _OPEN = ("pending", "in_progress")
+_TRANSCRIPTION_TYPE, _SUGGESTION_TYPE = "recording_transcription", "clip_suggestion"
+#: Work on a recording: the route that knows how far it is, and what it counts there.
+_RECORDING_RUNS = {_TRANSCRIPTION_TYPE: (TRANSCRIPTION, "parts"), _SUGGESTION_TYPE: (SUGGESTIONS, "windows")}
 # Seconds between looks. Few enough that several waits stay under the jobs limit.
 _STEPS = (1, 2, 3, 4, 5)
 
@@ -124,15 +142,122 @@ def _after_import(job: dict[str, Any]) -> str:
     return USE_IMAGE
 
 
+async def _read_job(api: ApiCaller, job_id: UUID) -> dict[str, Any]:
+    """The job. For work on a recording also its run, read from the route that ends a run whose worker is gone."""
+    job = await api.get("/jobs/{job_id}", job_id=job_id)
+    recording_id = (job.get("result") or {}).get("recording_id")
+    if job["job_type"] in _RECORDING_RUNS and recording_id and job.get("client_id"):
+        route, _ = _RECORDING_RUNS[job["job_type"]]
+        run = await api.look(route, client_id=job["client_id"], recording_id=recording_id)
+        if run and run.get("job_id") != job["id"]:
+            # The route tells about the newest run only.
+            return {**job, "newer_job_id": run.get("job_id")}
+        if run and run["job_status"] != job["status"]:
+            # That look ended it, or it ended just now.
+            job = await api.look("/jobs/{job_id}", job_id=job_id) or {**job, "status": run["job_status"]}
+        job["run"] = run
+    return job
+
+
+def _run_failure_code(job: dict[str, Any]) -> str:
+    """Why this run failed, in the words of the job itself: a newer run has reasons of its own."""
+    return (job.get("result") or {}).get("failure_code") or job.get("error_details") or "internal"
+
+
+def _run_failure(job: dict[str, Any]) -> str:
+    code, result = _run_failure_code(job), job.get("result") or {}
+    if job["job_type"] == _TRANSCRIPTION_TYPE:
+        return transcription_job.plain_failure_message(code) or _UNEXPECTED
+    # Its own sentence tells people to remove clips, which counts for nothing here.
+    message = (
+        "This recording already holds the most clips it can." if code == "clip_limit"
+        else suggestion_job.plain_failure_message(code) or _UNEXPECTED
+    )
+    counted = result.get("counted")
+    if counted is None:
+        return message
+    return f"{message} This run {'counted' if counted and not result.get('refunded') else 'was not counted'}."
+
+
+def _run_view(job: dict[str, Any]) -> dict[str, Any]:
+    """How far the work on a recording is, and why it failed, in plain words."""
+    view: dict[str, Any] = {"recording_id": (job.get("result") or {}).get("recording_id")}
+    run = job.get("run") or {}
+    _, unit = _RECORDING_RUNS[job["job_type"]]
+    if job["status"] in _OPEN and run.get(f"{unit}_total"):
+        view["progress"] = f"{run[f'{unit}_done']} of {run[f'{unit}_total']} parts done"
+    if job["status"] == "complete" and job["job_type"] == _SUGGESTION_TYPE and run:
+        view["clips_to_review"] = run["suggested_count"]
+    if job["status"] == "failed":
+        view["failure"] = _run_failure(job)
+    return view
+
+
+def _after_transcription(job: dict[str, Any]) -> str:
+    if job["status"] == "complete":
+        if job.get("no_clip"):
+            return f"{job['no_clip']} {TELL_THE_PERSON}"
+        return "Call suggest_clips to let PersonPress find clips, which uses one run, or read it with get_transcript."
+    result = job.get("result") or {}
+    return after_failed_transcription(
+        _run_failure_code(job), job["client_id"], result.get("recording_id"), result.get("language"),
+    )
+
+
+#: After a suggestion run that another one like it would not mend.
+_AFTER_FAILED_SUGGESTIONS = {
+    "no_valid_candidates": MAKE_BY_HAND, "too_long": MAKE_BY_HAND, "not_configured": MAKE_BY_HAND,
+    "clip_limit": CLIP_LIMIT_STEP,
+}
+
+
+def _after_suggestions(job: dict[str, Any]) -> str:
+    if job["status"] == "complete":
+        return "Call list_clips with this recording_id, then set_clip_status to keep or discard each one."
+    code = _run_failure_code(job)
+    if code in _AFTER_FAILED_SUGGESTIONS:
+        return _AFTER_FAILED_SUGGESTIONS[code]
+    # A stop on our side was counted once; going on with the same run is free a few times.
+    free = (
+        code in suggestion_job.RESUMABLE_FAILURES
+        and int((job.get("result") or {}).get("free_retries") or 0) < suggestion_job.FREE_RETRIES
+    )
+    cost = "It goes on where this run stopped and normally uses no new run." if free else "That uses one run."
+    return f"Call suggest_clips to try again. {cost} Or: {MAKE_BY_HAND}"
+
+
+def _newer_run(job: dict[str, Any]) -> str:
+    return f"This is an older run. Do not start another one before you look at the newer: call get_job with job_id {job['newer_job_id']}."
+
+
+def _never_started(job: dict[str, Any]) -> bool:
+    """A transcription the server lost before it began. Starting it again ends this one and frees its minutes."""
+    made = utc_time(job.get("created_at"))
+    return (
+        job["job_type"] == _TRANSCRIPTION_TYPE and job["status"] == "pending" and made is not None
+        and datetime.now(timezone.utc) - made > timedelta(minutes=TRANSCRIPTION_LOST_PENDING_MINUTES)
+    )
+
+
 def _next(job: dict[str, Any]) -> str:
     kind, status = job["job_type"], job["status"]
     campaign = job.get("campaign_id")
+    if job.get("newer_job_id"):
+        return _newer_run(job)
+    if _never_started(job):
+        return "It has not started. Call transcribe_recording again; it starts it anew, and no minutes are used twice."
     if status in _OPEN:
         return "Still running. Call get_job again with wait_seconds 25."
     if status == "scheduled":
         return "It waits for its scheduled time. Call get_campaign to see when."
     if kind == _IMPORT_TYPE:
         return _after_import(job)
+    if kind == _TRANSCRIPTION_TYPE:
+        return _after_transcription(job)
+    if kind == _SUGGESTION_TYPE:
+        return _after_suggestions(job)
+    if kind == "clip_copy_generation" and status == "failed" and campaign:
+        return f"Call write_media_post_text with campaign_id {campaign} to try again."
     if kind in ("ingestion", "questionnaire"):
         return (
             "Call get_client to read the voice profile, then preview_voice." if status == "complete"
@@ -148,19 +273,21 @@ def _next(job: dict[str, Any]) -> str:
     return "Nothing more to wait for."
 
 
-@tool("Get a job", "GET /jobs/{job_id}", read_only=True)
+@tool("Get a job", "GET /jobs/{job_id}", f"GET {TRANSCRIPTION}", f"GET {SUGGESTIONS}", f"GET {TRANSCRIPT}", read_only=True)
 async def get_job(
     api: ApiCaller,
     job_id: Annotated[UUID, Field(description="The job_id a tool returned.")],
     wait_seconds: WaitSeconds = 0,
 ) -> dict[str, Any]:
-    """Follow background work: writing, voice analysis, media imports, publishing. Give wait_seconds 25 and call it
-    again until status is complete or failed. A publish job lists the result for each platform, and an import gives
-    the media_token or media_id. For a week plan use get_week_plan. At most 60 looks a minute: waiting uses about 8
-    of them, asking again and again uses more."""
+    """Follow background work: writing, voice analysis, media imports, publishing, transcribing a recording, suggesting
+    clips. Give wait_seconds 25 and call it again until status is complete or failed. A publish job lists the result
+    for each platform, and an import gives the media_token or media_id. For a week plan use get_week_plan. At most 60
+    looks a minute: waiting uses about 8 of them, asking again and again uses more."""
     job = await wait_until(
-        lambda: api.get("/jobs/{job_id}", job_id=job_id), lambda j: j["status"] in _OPEN, wait_seconds
+        lambda: _read_job(api, job_id), lambda j: j["status"] in _OPEN and not j.get("newer_job_id"), wait_seconds
     )
+    if job["job_type"] == _TRANSCRIPTION_TYPE and job["status"] == "complete" and job.get("run"):
+        job["no_clip"] = await why_no_clip(api, job["client_id"], job["result"]["recording_id"])
     view = pick(job, ("id", "job_type", "status", "campaign_id", "client_id", "scheduled_at", "started_at", "completed_at"))
     raw = job.get("error_details")
     failed = job["status"] == "failed"
@@ -168,6 +295,8 @@ async def get_job(
         view.update(_publish_results(raw, failed))
     elif job["job_type"] == "github_publish":
         view.update(_github_result(raw, failed))
+    elif job["job_type"] in _RECORDING_RUNS:
+        view.update(_run_view(job))
     elif failed:
         view["failure"] = _failure_text(raw) or _UNEXPECTED
     if job["job_type"] == _IMPORT_TYPE:

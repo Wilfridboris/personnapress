@@ -8,18 +8,38 @@ its segments.
 from __future__ import annotations
 
 import re
+from typing import Iterable
 
 from app.services.transcription.store import StoredTranscript
 
-_TERMINAL = (".", "?", "!", "…", "。", "？", "！")
-_OPENERS = "\"'([“‘«¿¡「"
-_CLOSERS = "\"')]”’»」"
+#: Latin, full-width and half-width, Hindi, Urdu and Arabic, Burmese and Khmer. Thai and Lao have no such sign.
+_TERMINAL = (".", "?", "!", "…", "。", "？", "！", "．", "｡", "।", "॥", "۔", "؟", "။", "។")
+_OPENERS = "\"'([“‘«¿¡「『（【《"
+_CLOSERS = "\"')]”’»」』）】》"
 #: More words than this without a sentence end count as unpunctuated.
 MAX_WORDS_WITHOUT_END = 50
 #: Titles whose period is followed by a name, not by a new sentence.
 _TITLES = frozenset({"mr.", "mrs.", "ms.", "dr.", "prof.", "vs."})
 #: Initials and dotted abbreviations: "J.", "U.S.", "p.m.".
 _INITIALS_RE = re.compile(r"(?:[^\W\d_]\.)+")
+
+#: Characters of scripts that put no space between words: Thai, Lao, Burmese, Khmer, Japanese and Chinese, with the
+#: full-width letters, digits and marks of the last two. Korean does put one.
+_UNSPACED_RE = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3000-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\ua9e0-\ua9ff\uaa60-\uaa7f"
+    "\uf900-\ufaff\uff00-\uff9f\U00020000-\U0003ffff]"
+)
+
+
+def join_words(words: Iterable[str]) -> str:
+    """The words as one text. A space goes between two of them, unless both sides are written without spaces."""
+    joined, last = "", None
+    for word in words:
+        if last is not None and not (last and word and _UNSPACED_RE.match(last[-1]) and _UNSPACED_RE.match(word)):
+            joined += " "
+        joined += word
+        last = word
+    return joined
 
 
 def is_terminal(word: str) -> bool:

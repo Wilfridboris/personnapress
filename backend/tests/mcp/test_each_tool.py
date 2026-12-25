@@ -17,6 +17,7 @@ from app.db.repositories.models import (
     Campaign,
     CampaignPost,
     Client,
+    Clip,
     Job,
     MediaItem,
     PostFormat,
@@ -25,6 +26,7 @@ from app.db.repositories.models import (
 from app.mcp.registry import TOOLS
 from tests.mcp.media_world import PNG, MemoryStorage
 from tests.mcp.real_app import router
+from tests.mcp.studio import Studio, real_workers, stored
 from tests.services.test_media_staging import FACTS
 
 IDEA = "We open a second bakery in Lyon this spring."
@@ -75,6 +77,12 @@ class Bench:
             "client_id": self.client_id, "campaign_id": campaign_id, "slug": "hi", "title": "Hi", "html": "<p>Old</p>",
             "status": "published", **fields,
         }))
+
+    async def clip(self, **fields) -> tuple[Studio, dict]:
+        """A clip of a transcribed recording, with the ids its tools take."""
+        studio = Studio(self.world, self.user_id, self.client_id)
+        recording = await studio.recording()
+        return studio, studio.ids(recording, await studio.clip(recording, **fields))
 
     async def week_plan(self) -> uuid.UUID:
         plan = await self.world.add(Roadmap(
@@ -419,6 +427,117 @@ async def create_media_campaign(t: Bench):
     assert row.origin["type"] == "media" and row.origin["platforms"] == ["instagram"]
     assert (await t.post(row.id, "instagram")).post_format == PostFormat.reel
     t.workers.clip_copy.assert_awaited_once()
+
+
+# ── Clipping studio ──────────────────────────────────────────────────────────
+
+START, END = stored(600.0).snap_range(10.8, 38.8)
+
+
+@case
+async def list_recordings(t: Bench):
+    recording = await Studio(t.world, t.user_id, t.client_id).recording(file_name="talk.mp4")
+    [item] = (await t.call("list_recordings", client_id=t.client_id))["recordings"]
+    assert (item["id"], item["file_name"], item["status"]) == (str(recording.id), "talk.mp4", "transcribed")
+
+
+@case
+async def transcribe_recording(t: Bench):
+    real_workers(t.world, t.monkeypatch)
+    t.monkeypatch.setattr(router("recordings"), "run_recording_transcription", t.workers.transcription)
+    recording = await Studio(t.world, t.user_id, t.client_id).recording("audio_ready")
+    data = await t.call("transcribe_recording", client_id=t.client_id, recording_id=recording.id, language="fr")
+    job = await t.row(Job, data["job_id"])
+    assert (job.job_type, job.result["recording_id"], job.result["language"]) == ("recording_transcription", str(recording.id), "fr")
+    t.workers.transcription.assert_awaited_once_with(job.id)
+
+
+@case
+async def get_transcript(t: Bench):
+    recording = await Studio(t.world, t.user_id, t.client_id).recording()
+    data = await t.call("get_transcript", client_id=t.client_id, recording_id=recording.id, start_seconds=0, end_seconds=5)
+    assert data["lines"][0].endswith("] We opened the first bakery with one oven and no plan.")
+    assert data["lines"][0].startswith("[0.347-")
+
+
+@case
+async def suggest_clips(t: Bench):
+    real_workers(t.world, t.monkeypatch)
+    t.monkeypatch.setattr(router("clips"), "run_clip_suggestions", t.workers.suggestions)
+    recording = await Studio(t.world, t.user_id, t.client_id).recording()
+    data = await t.call("suggest_clips", client_id=t.client_id, recording_id=recording.id)
+    job = await t.row(Job, data["job_id"])
+    assert (job.job_type, data["runs_used"]) == ("clip_suggestion", 1)
+    t.workers.suggestions.assert_awaited_once_with(job.id)
+
+
+@case
+async def list_clips(t: Bench):
+    _, ids = await t.clip()
+    clip_id = ids.pop("clip_id")
+    assert [c["id"] for c in (await t.call("list_clips", **ids))["clips"]] == [str(clip_id)]
+
+
+@case
+async def create_clip(t: Bench):
+    recording = await Studio(t.world, t.user_id, t.client_id).recording()
+    data = await t.call(
+        "create_clip", client_id=t.client_id, recording_id=recording.id, start_seconds=START, end_seconds=END,
+        title="A clock", hook="Look",
+    )
+    row = await t.row(Clip, data["id"])
+    assert (row.start_seconds, row.end_seconds, row.title, row.hook) == (START, END, "A clock", "Look")
+
+
+@case
+async def edit_clip(t: Bench):
+    _, ids = await t.clip()
+    await t.call("edit_clip", **ids, start_seconds=START, end_seconds=END, title="A clock", hook="New")
+    row = await t.row(Clip, ids["clip_id"])
+    assert (row.start_seconds, row.end_seconds, row.title, row.hook) == (START, END, "A clock", "New")
+
+
+@case
+async def set_clip_status(t: Bench):
+    _, ids = await t.clip(status="suggested", origin="suggested")
+    for action, status in (("keep", "accepted"), ("discard", "discarded"), ("restore", "accepted")):
+        await t.call("set_clip_status", **ids, action=action)
+        assert (await t.row(Clip, ids["clip_id"])).status == status
+
+
+@case
+async def set_clip_captions(t: Bench):
+    _, ids = await t.clip()
+    await t.call("set_clip_captions", **ids, enabled=True, style="boxed", position="top", size="large", uppercase=True)
+    assert (await t.row(Clip, ids["clip_id"])).captions == {
+        "v": 1, "enabled": True, "style": "boxed", "position": "top", "size": "large", "uppercase": True, "corrections": {},
+    }
+
+
+@case
+async def set_clip_pause_cleanup(t: Bench):
+    _, ids = await t.clip()
+    await t.call("set_clip_pause_cleanup", **ids, enabled=True, threshold_seconds=0.4)
+    row = await t.row(Clip, ids["clip_id"])
+    assert row.pause_threshold == 0.4 and len(row.keep_segments) > 1
+
+
+@case
+async def create_campaign_from_clip(t: Bench):
+    studio, ids = await t.clip()
+    await studio.export(ids["clip_id"])
+    data = await t.call("create_campaign_from_clip", **ids, platforms=["linkedin"])
+    assert str((await t.row(Clip, ids["clip_id"])).campaign_id) == data["campaign_id"]
+    assert (await t.row(Campaign, data["campaign_id"])).status == "pending_approval"
+    assert (await t.post(uuid.UUID(data["campaign_id"]), "linkedin")).post_format == PostFormat.video
+    assert str(t.workers.clip_campaign_copy.call_args.args[0]) == data["job_id"]
+
+
+@case
+async def get_clipping_usage(t: Bench):
+    await Studio(t.world, t.user_id, t.client_id).use_up(seconds=600, runs=2)
+    data = await t.call("get_clipping_usage")
+    assert (data["transcription_minutes"]["used"], data["suggestion_runs"]["used"]) == (10.0, 2)
 
 
 # ── Week plans ───────────────────────────────────────────────────────────────

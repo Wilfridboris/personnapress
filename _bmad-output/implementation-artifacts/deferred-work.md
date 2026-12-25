@@ -2095,3 +2095,15 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-35-3-media-from-agents-by-public-link.md`
   summary: The web app's video confirm can deadlock with deleting the same Client at that moment.
   evidence: `confirm_video_upload` takes the Campaign and then the media row; `delete_client_rows` takes them the other way round. Found by reading, not reproduced; older than Epic 35. The agent import path is fixed by locking its job row first.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-6-clipping-studio-tools.md`
+  summary: In the web app, captions, pause cleanup or framing set on a clip that is still only suggested are lost at the next suggestion run; accept the clip in these routes too.
+  evidence: `_accept_on_edit` in `backend/app/services/clipping/clip_review.py` runs for a new range or text only, and `_REPLACEABLE` in `backend/app/db/repositories/clips.py` looks at status, origin and export only. The MCP tools accept the clip after such a change.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-6-clipping-studio-tools.md`
+  summary: An agent and the person's clip editor can still overwrite each other's captions or times when both save in the same moment.
+  evidence: `PUT .../captions` takes the whole settings and `PUT .../range` both ends, so a caller reads first. Agents take turns per clip and read directly before writing; the editor does not. Closed by a clip version in the answer that both routes check (409 when it is old), or by routes that take only the changed fields.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-6-clipping-studio-tools.md`
+  summary: A last word without a length is left out of a clip's captions and post text, because the stored end is that word's own start.
+  evidence: `snap_range` stores the word's end and `word_range` takes words that start before the end. The MCP tools send an end 0.001 s later, so the times stay right, but the route stores the snapped end. Rare: only when the transcriber gives a word no length.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-6-clipping-studio-tools.md`
+  summary: The recordings route lists the newest 100 of a Client and gives neither a page nor a total.
+  evidence: `limit: int = 100` in `backend/app/db/repositories/source_recordings.py`, not passed by the route. `list_recordings` says "100 or more" and that older ones are in PersonPress; the web app's list has the same cap.

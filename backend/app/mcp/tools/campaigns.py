@@ -63,6 +63,21 @@ def _has_text(campaign: dict[str, Any], posts: list[dict[str, Any]]) -> bool:
     return any(campaign.get(k) for k in _TEXT_KEYS) or any(p.get("content") for p in posts)
 
 
+#: Where a Campaign with its own media came from, and what is left once it is rejected. Its route writes none of them again.
+_AFTER_REJECTION = {
+    "clip": (
+        "It cannot be written again, and its clip stays with it. To use the same moment, make a new clip with the same times "
+        "(create_clip), let the person export it, then call create_campaign_from_clip."
+    ),
+    "media": "It cannot be written again. To use the same media, bring the file in again and call create_media_campaign.",
+}
+
+
+def _once_rejected(campaign: dict[str, Any]) -> str:
+    origin = (campaign.get("origin") or {}).get("type")
+    return _AFTER_REJECTION.get(origin, "Call regenerate_campaign to write it again from the same notes.")
+
+
 def _next_for(campaign: dict[str, Any], posts: list[dict[str, Any]], writing: Optional[str]) -> str:
     status = campaign.get("status")
     publishing = publishing_job_id(campaign)
@@ -88,7 +103,7 @@ def _next_for(campaign: dict[str, Any], posts: list[dict[str, Any]], writing: Op
     if status in ("failed", "partially_published"):
         return "Read publish_error on each post, fix the cause, then call retry_publish for that platform."
     if status == "rejected":
-        return "Call regenerate_campaign to write it again."
+        return _once_rejected(campaign)
     return "It is published. Call get_analytics later to see results."
 
 
@@ -290,13 +305,12 @@ async def reject_campaign(
 ) -> dict[str, Any]:
     """Reject a Campaign that needs review, so it is not published. If it still had a scheduled time, that time
     is canceled (this needs a Full access token). A post of a week plan can be brought back with restore_campaign
-    until its plan is approved."""
+    until its plan is approved. For a Campaign made from a clip or from the person's media this is final."""
     async with campaign_edit(api, campaign_id) as campaign:
         data = await api.post("/campaigns/{campaign_id}/reject", {"reason": reason}, campaign_id=campaign_id)
-    in_plan = bool(campaign.get("roadmap_id"))
     return with_next(
         pick(data, ("id", "status", "rejection_reason")),
-        "Call restore_campaign to undo this." if in_plan else "Call regenerate_campaign to write it again from the same notes.",
+        "Call restore_campaign to undo this." if campaign.get("roadmap_id") else _once_rejected(campaign),
     )
 
 

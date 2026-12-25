@@ -2,9 +2,10 @@
 title: 'Clipping Studio tools for AI agents'
 type: 'feature'
 created: '2026-12-24'
-status: 'ready-for-dev'
+status: done
 review_loop_iteration: 0
-context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/planning-artifacts/epics-mcp.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-context.md', '{project-root}/_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-tokens.md']
+baseline_commit: 'cbf34ab079d8d15c14ceda661b916e61277b9b40'
+context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/planning-artifacts/epics-mcp.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-context.md', '{project-root}/_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md']
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -66,11 +67,11 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/mcp/tools/clips.py` -- the tools above.
-- [ ] `backend/app/mcp/registry.py` -- levels.
-- [ ] `backend/app/mcp/tools/jobs.py` -- transcription, suggestion and clip text jobs.
-- [ ] `backend/app/mcp/server.py` -- one short paragraph on clips in the instructions.
-- [ ] `backend/tests/mcp/test_clips.py` -- every matrix row through the real app, plus the rules every tool must meet.
+- [x] `backend/app/mcp/tools/clips.py` -- the tools above.
+- [x] `backend/app/mcp/registry.py` -- levels.
+- [x] `backend/app/mcp/tools/jobs.py` -- transcription, suggestion and clip text jobs.
+- [x] `backend/app/mcp/server.py` -- one short paragraph on clips in the instructions.
+- [x] `backend/tests/mcp/test_clips.py` -- every matrix row through the real app, plus the rules every tool must meet.
 
 **Acceptance Criteria:**
 - Given an exported clip and a Full access token, when an agent makes a Campaign from it, waits for the text, approves and publishes with the platforms faked, then the clip's video is what each platform receives.
@@ -83,3 +84,25 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 **Commands:** (from `backend/`)
 - `.venv/Scripts/python -m pytest -q` -- expected: all pass
 - `tests/db` and `tests/mcp` with `TEST_POSTGRES_URL` set to the local database -- expected: all pass
+
+## Suggested Review Order
+
+**What an agent is told**
+- One table from refusal to next step, and what to do when no answer came. `backend/app/mcp/tools/clips.py:118`
+- What each recording and each clip still needs. `backend/app/mcp/tools/clips.py:248`, `:582`
+- A finished, failed or older run. `backend/app/mcp/tools/jobs.py:229`
+
+**What a run costs**
+- One run at a time per recording, joined runs, minutes rounded so that "fits" is true. `backend/app/mcp/tools/clips.py:236`, `:359`
+
+**Times and text**
+- Transcript lines whose start and end can be used as clip times. `backend/app/mcp/tools/clips.py:450`
+- Joining words in scripts without spaces, shared with titles and post text. `backend/app/services/clipping/sentences.py:34`
+
+**Changes to a clip**
+- Turns per clip, half-saved edits, keeping a changed suggestion. `backend/app/mcp/tools/clips.py:193`, `:800`, `:836`
+- Rejecting a clip Campaign is final. `backend/app/mcp/tools/campaigns.py:68`
+
+**Tests**
+- The studio stand-ins, then the whole path to published posts. `backend/tests/mcp/studio.py`, `test_clips.py`
+- No test reads a `.env` file. `backend/tests/no_env_file/sitecustomize.py`

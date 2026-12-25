@@ -1,6 +1,19 @@
 """Stub missing optional dependencies so unit tests run without full install."""
+import os
+import runpy
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock
+
+# First of all, before anything imports ``app``: no test and no process a test
+# starts reads a ``.env`` file. backend/.env belongs to the live project. A
+# setting comes from the environment, or it has its default.
+_NO_ENV_FILE = str(Path(__file__).resolve().parent / "no_env_file")
+if "app.core.config" in sys.modules:
+    raise RuntimeError("app was imported before tests/conftest.py, so backend/.env may have been read")
+runpy.run_path(os.path.join(_NO_ENV_FILE, "sitecustomize.py"))
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (_NO_ENV_FILE, os.environ.get("PYTHONPATH"))))
+
 
 def _real_nlp_stack_available() -> bool:
     """True when spaCy, its English model, and textstat are really installed.

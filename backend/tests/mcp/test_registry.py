@@ -19,7 +19,10 @@ PUBLIC_TOOLS = FULL_TOOLS - {"cancel_schedule"}
 # What agents never get, by the route behind it.
 FORBIDDEN = re.compile(
     r"^(DELETE /clients/\{client_id\}$|\S+ /auth|\S+ /account|\S+ /subscriptions|\S+ /billing|\S+ /webhooks|\S+ .*/revoice"
-    r"|(POST|PUT|PATCH|DELETE) .*/connections|\S+ .*/delivery-tokens|\S+ .*oauth)"
+    r"|(POST|PUT|PATCH|DELETE) .*/connections|\S+ .*/delivery-tokens|\S+ .*oauth"
+    # A recording is opened, deleted, framed and exported by the person alone. Its video stays on their computer.
+    r"|(POST|PUT|PATCH|DELETE) /clients/\{client_id\}/recordings(/\{recording_id\})?$"
+    r"|(POST|PUT|PATCH|DELETE) .*/recordings/.*/(audio|export|crop)\b)"
 )
 
 
@@ -36,7 +39,7 @@ def test_every_tool_has_a_level_and_every_level_a_tool():
     assert set(TOOLS) == set(TOOL_LEVELS)
     assert set(TOOL_LEVELS.values()) <= {"draft", "full"}
     assert {name for name, level in TOOL_LEVELS.items() if level == "full"} == FULL_TOOLS
-    assert len(TOOLS) <= 48
+    assert len(TOOLS) <= 60
 
 
 def test_a_tool_without_a_level_cannot_be_built():
@@ -77,7 +80,7 @@ def test_public_tools_say_so_and_carry_the_hints():
 
 
 def test_the_descriptions_and_instructions_read_well():
-    assert len(INSTRUCTIONS.split()) < 400
+    assert len(INSTRUCTIONS.split()) < 480
     server = AgentServer(app).server
     tools = {t.name: t for t in server._tool_manager.list_tools()}
     assert len(tools) == len(TOOLS)
