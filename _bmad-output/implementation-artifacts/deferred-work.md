@@ -2092,3 +2092,6 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-35-4-ai-agents-screen.md`
   summary: After a password reset the email link does not lead back to the AI agents page.
   evidence: The key for the way back travels in the page address, not in the reset email; the person opens AI agents again from Account.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-3-media-from-agents-by-public-link.md`
+  summary: The web app's video confirm can deadlock with deleting the same Client at that moment.
+  evidence: `confirm_video_upload` takes the Campaign and then the media row; `delete_client_rows` takes them the other way round. Found by reading, not reproduced; older than Epic 35. The agent import path is fixed by locking its job row first.

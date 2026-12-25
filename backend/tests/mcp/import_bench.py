@@ -94,6 +94,11 @@ class Bench:
         """The job as if its worker wrote its last sign of life that long ago."""
         await self.change_job(job_id, {"_alive": await self.now() - seconds})
 
+    async def recover(self) -> int:
+        """What two runs of the clean-up end: the first only notes who is silent."""
+        media_import._silent = {}
+        return await media_import.fail_interrupted_imports() + await media_import.fail_interrupted_imports()
+
     async def now(self) -> float:
         async with self.world.sessions() as s:
             return await media_import._now(s)
@@ -128,6 +133,8 @@ async def bench(world, setup, monkeypatch, tmp_path):
     monkeypatch.setattr(router("media_imports"), "run_media_import", media_import.run_media_import)
     monkeypatch.setattr(media_import, "_slots", asyncio.Semaphore(media_import.MAX_AT_ONCE))
     monkeypatch.setattr(media_import, "_CHECK_PAUSES", (0.0, 0.0))
+    monkeypatch.setattr(media_import, "_RETRY_PAUSES", (0.01,))
+    monkeypatch.setattr(media_import, "_silent", {})
     folder = tmp_path / "temporary"
     folder.mkdir()
     monkeypatch.setattr(settings, "MEDIA_IMPORT_DIR", str(folder))

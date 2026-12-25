@@ -272,7 +272,7 @@ async def test_wipe_failure_without_cancel_marks_nothing(stripe_cancel, wipe):
 
 # ── After-commit clean-up ────────────────────────────────────────────────────
 
-async def test_cleanup_removes_all_seven_storage_locations_and_scheduler_jobs():
+async def test_cleanup_removes_all_eight_storage_locations_and_scheduler_jobs():
     from apscheduler.jobstores.base import JobLookupError
 
     client_id, campaign_id, recording_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -301,7 +301,28 @@ async def test_cleanup_removes_all_seven_storage_locations_and_scheduler_jobs():
         ("generated-images", str(campaign_id)),
         ("brand-content", str(client_id)),
         ("article-images", str(client_id)),
+        ("article-images", f"{client_id}/media-staging"),
     }
+
+
+async def test_cleanup_deletes_the_images_a_client_staged(monkeypatch):
+    """With the real ``delete_prefix``, which leaves the folders below a prefix alone."""
+    storage, client_id, other = account_service.supabase_storage, uuid.uuid4(), uuid.uuid4()
+    files = {f"{client_id}/a.png", f"{client_id}/media-staging/b.png", f"{other}/media-staging/c.png"}
+
+    async def list_files(bucket, prefix):
+        below = {f.removeprefix(f"{prefix}/").partition("/") for f in files if f.startswith(f"{prefix}/")}
+        return [{"name": name, "id": None if rest else "1"} for name, _, rest in below] if bucket == "article-images" else []
+
+    async def delete_file(_bucket, path):
+        files.remove(path)
+
+    monkeypatch.setattr(storage, "list_files", list_files)
+    monkeypatch.setattr(storage, "delete_file", delete_file)
+    monkeypatch.setattr(storage.settings, "SUPABASE_URL", "https://store.example")
+    monkeypatch.setattr(storage.settings, "SUPABASE_SERVICE_ROLE_KEY", "key")
+    await cleanup_after_wipe(WipeTargets(client_ids=[client_id]))
+    assert files == {f"{other}/media-staging/c.png"}
 
 
 async def test_cleanup_never_raises_on_storage_or_scheduler_errors():
@@ -321,7 +342,7 @@ async def test_cleanup_never_raises_on_storage_or_scheduler_errors():
     # Each step still ran after the one before it failed.
     videos.assert_awaited_once()
     exports.assert_awaited_once()
-    assert prefix.await_count == 3
+    assert prefix.await_count == 4
 
 
 def test_scheduler_ids_cover_publish_continuation_and_headless_jobs():

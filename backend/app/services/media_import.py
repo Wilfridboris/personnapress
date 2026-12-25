@@ -11,12 +11,15 @@ or ``failed`` with a plain reason:
 Who owns a job is only ever read from its row, because more than one process
 can work on one database (a developer's machine, a server move):
 
-- While it works, a worker writes a sign of life on the job. A job without one
-  for ``LOST_SECONDS`` was cut off, and ``fail_interrupted_imports`` ends it.
+- While it works, a worker writes a sign of life on the job. A job whose sign
+  is older than ``LOST_SECONDS``, and still the same one when the next run of
+  ``fail_interrupted_imports`` looks, was cut off, and that run ends it.
 - Where a file goes is on the job before anything is stored. It stays there
   until the file is in use, or is known to be deleted.
 - Nobody deletes a file before the job is failed, and only one can make an
   open job fail. A worker that lost its job stops.
+- Whoever needs the job's row and others in one transaction locks the job
+  first: the delete of a Client or an account takes them in that order too.
 
 The link can hold a secret. It lives only in the worker's call: never in the
 job, a log line, an error report or a file name.
@@ -25,19 +28,23 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import itertools
 import logging
 import uuid
 import weakref
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any, Awaitable, BinaryIO, Callable, Coroutine, Optional
+from typing import Any, Awaitable, BinaryIO, Callable, Coroutine, Iterator, Optional, TypeVar
 
+import asyncpg
 import httpx
 import sqlalchemy as sa
 from fastapi import HTTPException
 from pydantic import SecretStr
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.sentry import agent_scope, error_place
@@ -63,6 +70,7 @@ from app.services.video_assets import VideoUploadRefused
 from app.services.video_constraints import VIDEO_UPLOAD_MIME_TYPES
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 JOB_TYPE = "media_import"
 #: An uploaded image on its way into a Campaign. Nobody is told of this job: it is there for the clean-up.
@@ -77,6 +85,17 @@ STORE_SECONDS = 15 * 60.0
 IMAGE_STORE_SECONDS = 90.0
 #: Pauses before a stored video is checked again after a storage error.
 _CHECK_PAUSES = (1.0, 5.0)
+#: Everything one import does while it has its turn. More than the limits of its parts together.
+TURN_SECONDS = 45 * 60.0
+
+#: How long one step with the database may take, and one that asks Storage as well.
+DB_SECONDS = 20.0
+DB_AND_STORAGE_SECONDS = 90.0
+#: How long a step that was given up may take to close its session. Then nobody waits for it any more.
+LET_GO_SECONDS = 2.0
+#: No new try of a step begins later than this after the first, and the pauses between them. The last one repeats.
+RETRY_SECONDS = 45.0
+_RETRY_PAUSES = (1.0, 2.0, 5.0)
 
 #: How often a worker writes its sign of life, and how old one may be.
 ALIVE_SECONDS = 30.0
@@ -123,6 +142,10 @@ class _AlreadyThere(Exception):
         self.item = item
 
 
+class _NoAnswer(Exception):
+    """The database did not answer in time."""
+
+
 @dataclass(frozen=True)
 class Target:
     """Who imports, and where the file goes. For a Campaign, also how it was when the import began."""
@@ -157,6 +180,69 @@ class Target:
 
 def _status(campaign: Campaign) -> str:
     return getattr(campaign.status, "value", campaign.status)
+
+
+# ── Steps with the database ──────────────────────────────────────────────────
+
+#: Only to hold the tasks.
+_steps: set[asyncio.Task] = set()
+
+
+async def _in_time(work: Callable[[], Awaitable[T]], seconds: Optional[float] = None) -> T:
+    """Do one step, or raise ``_NoAnswer`` after ``seconds``. ``work`` opens its own session.
+
+    In a task of its own: when the database hangs, closing the session hangs
+    as well, and a plain timeout would wait for that.
+    """
+    task = asyncio.ensure_future(work())
+    _steps.add(task)
+    task.add_done_callback(_step_done)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds or DB_SECONDS)
+        if done:
+            return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=LET_GO_SECONDS)
+    if task.done() and not task.cancelled() and task.exception() is None:
+        return task.result()  # it was ready at the last moment
+    raise _NoAnswer
+
+
+def _step_done(task: asyncio.Task) -> None:
+    _steps.discard(task)
+    if not task.cancelled():
+        task.exception()  # seen, also when nobody waited for it
+
+
+async def _patiently(step: Callable[[], Awaitable[T]]) -> T:
+    """Do a step again while the connection to the database has trouble, for ``RETRY_SECONDS``.
+
+    The step must be safe to repeat: the answer to a commit may be all that was lost.
+    """
+    clock = asyncio.get_running_loop().time
+    until = clock() + RETRY_SECONDS
+    for pause in itertools.chain(_RETRY_PAUSES, itertools.repeat(_RETRY_PAUSES[-1])):
+        try:
+            return await step()
+        except Exception as exc:
+            if not _may_pass(exc) or clock() + pause > until:
+                raise
+            logger.warning("media import: the database has trouble (%s)", type(exc).__name__)
+        await asyncio.sleep(pause)
+
+
+def _may_pass(exc: Exception) -> bool:
+    """Whether it was the connection, or the state the database was in, and not what we asked."""
+    if isinstance(exc, (_NoAnswer, OSError, asyncpg.InterfaceError, sa_exc.InterfaceError, sa_exc.TimeoutError)):
+        return True
+    if isinstance(exc, sa_exc.DBAPIError):
+        if exc.connection_invalidated:
+            return True
+        exc = exc.orig
+    # Connection, deadlock, no room, stopping. The pooler reports its own trouble as an internal error.
+    return (getattr(exc, "sqlstate", None) or "")[:2] in ("08", "40", "53", "57", "XX")
 
 
 # ── What a job's row holds ───────────────────────────────────────────────────
@@ -215,13 +301,18 @@ class _OwnJob:
 
     async def save(self, **values: Any) -> None:
         """Write the notes with a new sign of life. Raises ``_JobTaken`` when the job is not ours any more."""
+        await _patiently(partial(self._sign, values))
+
+    async def _sign(self, values: dict[str, Any]) -> None:
         async with self._turn:
-            if self._done:
-                return
-            async with get_session_context() as db:
-                if not await _change(db, self.id, _OPEN, result=self.notes(await _now(db)), **values):
-                    raise _JobTaken
-                await db.commit()
+            if not self._done:
+                await _in_time(partial(self._write, values))
+
+    async def _write(self, values: dict[str, Any]) -> None:
+        async with get_session_context() as db:
+            if not await _change(db, self.id, _OPEN, result=self.notes(await _now(db)), **values):
+                raise _JobTaken
+            await db.commit()
 
     async def will_store(self, bucket: str, path: str, item_id: Optional[uuid.UUID] = None) -> None:
         """Note where the file goes, before it goes there: it is then found again however this process ends."""
@@ -230,20 +321,39 @@ class _OwnJob:
 
     async def complete(self, result: dict[str, Any], add: Optional[Callable[[AsyncSession], Awaitable[dict]]] = None) -> None:
         """End the job. ``add`` makes the last change to the data, which then counts only together with that end."""
-        async with self._turn:
-            async with get_session_context() as db:
-                more = await add(db) if add else {}
-                if not await _change(db, self.id, _OPEN, **_ending({**self.about, **result, **more})):
-                    raise _JobTaken
-                await db.commit()
-            self._done = True
+        async def once() -> None:
+            async with self._turn:
+                await _in_time(partial(self._finish, result, add))
+                self._done = True
+
+        await _patiently(once)
+
+    async def _finish(self, result: dict[str, Any], add: Optional[Callable[[AsyncSession], Awaitable[dict]]]) -> None:
+        async with get_session_context() as db:
+            if await self.hold(db) == "complete":
+                return  # an earlier try did it, and only its answer was lost
+            more = await add(db) if add else {}
+            if not await _change(db, self.id, _OPEN, **_ending({**self.about, **result, **more})):
+                raise _JobTaken
+            await db.commit()
+
+    async def hold(self, db: AsyncSession) -> str:
+        """Lock the job's row until the caller commits, before any other row, and return its status.
+
+        Raises ``_JobTaken`` when somebody else made it fail or deleted it.
+        """
+        row = await db.execute(sa.select(Job.status).where(Job.id == self.id).with_for_update())
+        status = row.scalar_one_or_none()
+        if status not in (*_OPEN, "complete"):
+            raise _JobTaken
+        return status
 
     async def stay_alive(self, work: asyncio.Task) -> None:
         """Write a sign of life now and then. Stops the work when the job was taken from it."""
         while True:
             await asyncio.sleep(ALIVE_SECONDS)
             try:
-                await self.save()
+                await self._sign({})
             except _JobTaken:
                 self.taken = True
                 work.cancel()
@@ -267,6 +377,7 @@ async def open_import(db: AsyncSession, target: Target) -> uuid.UUID:
             "TOO_MANY_IMPORTS",
             f"{MAX_OPEN_PER_USER} files are already being imported. Wait until one of them is done.", 429,
         )
+    # The jobs go with their Client, so deleting one gives its imports of today back. That is accepted.
     if (await db.execute(mine.where(Job.created_at > utcnow() - timedelta(days=1)))).scalar_one() >= MAX_PER_DAY:
         raise StagingRefused(
             "DAILY_IMPORT_LIMIT",
@@ -354,7 +465,7 @@ async def _import(job: _OwnJob, link: SecretStr) -> None:
     target = job.target
     turn = _turns.setdefault(target.user_id, asyncio.Lock())
     # The slot is held until the file is stored: that also bounds the temporary files.
-    async with turn, _slots:
+    async with turn, _slots, asyncio.timeout(TURN_SECONDS):
         await job.save(status="in_progress", started_at=utcnow())
         with temporary_file() as file:
             on_type = partial(_check_place, target) if target.campaign_id else None
@@ -365,12 +476,15 @@ async def _import(job: _OwnJob, link: SecretStr) -> None:
 
 async def _check_place(target: Target, image_ext: Optional[str]) -> None:
     """Whether the Campaign still takes a file of this kind, before the rest of it is downloaded."""
-    async with get_session_context() as db:
-        await _campaign(db, target)
-        if image_ext and not await has_place_for_image(db, target.campaign_id):
-            raise ImportFailed(IMAGES_FULL)
-        if not image_ext and not await video_assets.has_place_for_video(db, target.campaign_id):
-            raise ImportFailed(VIDEOS_FULL)
+    async def check() -> None:
+        async with get_session_context() as db:
+            await _campaign(db, target)
+            if image_ext and not await has_place_for_image(db, target.campaign_id):
+                raise ImportFailed(IMAGES_FULL)
+            if not image_ext and not await video_assets.has_place_for_video(db, target.campaign_id):
+                raise ImportFailed(VIDEOS_FULL)
+
+    await _in_time(check)
 
 
 async def _campaign(db: AsyncSession, target: Target, *, keep_lock: bool = False) -> Campaign:
@@ -441,7 +555,7 @@ async def _image_into_campaign(
         return {"media_id": str(item.id)}
 
     await job.complete({"kind": "image", "byte_size": len(data)}, add)
-    return added[0]
+    return added[-1]  # of the try that counted
 
 
 async def add_uploaded_image(target: Target, data: bytes, ext: str, name: str, upload_id: str) -> MediaItem:
@@ -456,8 +570,16 @@ async def add_uploaded_image(target: Target, data: bytes, ext: str, name: str, u
     job = _OwnJob(uuid.uuid4(), target)
     path = _image_path(target.client_id, _slugify_filename(Path(name).stem), ext)
     job.stored = {"bucket": BUCKET, "path": path}
-    async with get_session_context() as db:
-        await _add_row(db, job, UPLOAD_JOB_TYPE, "in_progress")
+
+    async def open_job() -> None:
+        async with get_session_context() as db:
+            await _add_row(db, job, UPLOAD_JOB_TYPE, "in_progress")
+
+    async def known() -> Optional[MediaItem]:
+        async with get_session_context() as db:
+            return await confirmed_item(db, target.campaign_id, upload_id)
+
+    await _in_time(open_job)
     try:
         return await _image_into_campaign(job, data, path, upload_id=upload_id)
     except BaseException as exc:
@@ -470,11 +592,10 @@ async def add_uploaded_image(target: Target, data: bytes, ext: str, name: str, u
             return exc.item
         if not isinstance(exc, Exception) or isinstance(exc, (StagingRefused, HTTPException)):
             raise
-        async with get_session_context() as db:
-            item = await confirmed_item(db, target.campaign_id, upload_id)
+        item = await _in_time(known)
         if item is not None:
             return item
-        if isinstance(exc, (httpx.HTTPError, TimeoutError, _JobTaken)):
+        if isinstance(exc, (httpx.HTTPError, TimeoutError, _JobTaken, _NoAnswer)):
             raise StagingRefused("STORAGE_UNAVAILABLE", _reason(job.id, exc, NOT_STORED), 503) from exc
         raise
 
@@ -501,14 +622,24 @@ async def _add_video(job: _OwnJob, file: BinaryIO, found: Found) -> None:
     item_id = uuid.uuid4()
     bucket, path = video_assets.VIDEO_BUCKET, video_assets.object_path(target.campaign_id, item_id, container)
     await job.will_store(bucket, path, item_id)
-    async with get_session_context() as db:
-        item, _ = await video_assets.sign_video_upload(db, await _campaign(db, target), item_id=item_id, **upload)
+
+    async def sign() -> MediaItem:
+        async with get_session_context() as db:
+            return (await video_assets.sign_video_upload(db, await _campaign(db, target), item_id=item_id, **upload))[0]
+
+    item = await _in_time(sign, DB_AND_STORAGE_SECONDS)
     await _send(job, file, found.size, mime_type)
     facts = await _checked(lambda: video_assets.verify_stored_video(bucket, path, declared_bytes=found.size))
-    async with get_session_context() as db:
-        # Every rule once more, under the locks that also stop a change: the week plan, the media, the Campaign.
-        campaign = await _campaign(db, target, keep_lock=True)
-        item = await video_assets.confirm_video_upload(db, campaign, item, problem=target.problem, facts=facts)
+
+    async def confirm() -> MediaItem:
+        async with get_session_context() as db:
+            await job.hold(db)
+            # Every rule once more, under the locks that also stop a change: the week plan, the media, the Campaign.
+            campaign = await _campaign(db, target, keep_lock=True)
+            return await video_assets.confirm_video_upload(db, campaign, item, problem=target.problem, facts=facts)
+
+    # Safe to repeat: a video that is ready is returned as it is.
+    item = await _patiently(partial(_in_time, confirm, DB_AND_STORAGE_SECONDS))
     await job.complete(_media_facts(item))
 
 
@@ -589,10 +720,17 @@ async def _end(
 
     Failed, and what it stored is deleted. But complete when the video is in
     the Campaign already and only the last step was missing. ``lost_before``:
-    only a job whose last sign of life is older than that.
+    only a job whose last sign of life is older than that. A worker tries for
+    a while when the database is away, so its reason is not lost; the clean-up
+    comes again anyway.
     """
-    async with get_session_context() as db:
-        job, now = await db.get(Job, job_id), await _now(db)
+    step = _in_time if lost_before is not None else lambda work: _patiently(partial(_in_time, work))
+
+    async def look() -> tuple[Optional[Job], float]:
+        async with get_session_context() as db:
+            return await db.get(Job, job_id), await _now(db)
+
+    job, now = await step(look)
     if job is None:
         # Its Client or account was deleted, so nothing can be noted any more: this process deletes both times.
         if stored:
@@ -602,15 +740,19 @@ async def _end(
     if job.status in _OPEN:
         stored, about = stored or (job.result or {}).get("_stored"), public_result(job.result) or {}
         still = (sa.func.coalesce(_noted("_alive"), 0.0) < lost_before,) if lost_before is not None else ()
-        video = await _ready_video(stored)
+        video = await step(partial(_ready_video, stored))
         values = _ending({**about, **_media_facts(video)}) if video else {
             "status": "failed", "completed_at": utcnow(), "error_details": reason,
             "result": {**about, **({"_stored": stored, "_again": now + LATE_SECONDS} if stored else {})} or None,
         }
-        async with get_session_context() as db:
-            ended = await _change(db, job_id, _OPEN, *still, **values)
-            await db.commit()
-        if not ended:
+
+        async def claim() -> bool:
+            async with get_session_context() as db:
+                ended = await _change(db, job_id, _OPEN, *still, **values)
+                await db.commit()
+            return ended
+
+        if not await step(claim):
             # Somebody was faster. The worker looks again at how it ended; the clean-up leaves it to them.
             return False if still else await _end(job_id, reason, stored)
         if video:
@@ -625,20 +767,25 @@ async def _end(
 async def _clean(job_id: uuid.UUID, stored: dict[str, str], *, last: bool = False) -> None:
     """Delete what a failed job stored. ``last`` clears its note, once the file is known to be gone."""
     gone = await _take_back(stored)
-    video = await _ready_video(stored)
-    async with get_session_context() as db:
-        job = await db.get(Job, job_id)
-        if job is None or not (video or last):
-            return
-        result = public_result(job.result)
-        if video:  # it became ready between the two looks
-            await _change(db, job_id, ("failed",), **_ending({**(result or {}), **_media_facts(video)}))
-        elif gone:
-            await _change(db, job_id, ("failed",), result=result)
-        else:
-            again = {**job.result, "_again": await _now(db) + LATE_SECONDS}
-            await _change(db, job_id, ("failed",), result=again)
-        await db.commit()
+    video = await _in_time(partial(_ready_video, stored))
+
+    async def note() -> None:
+        async with get_session_context() as db:
+            job = await db.get(Job, job_id)
+            if job is None:
+                return
+            result = public_result(job.result)
+            if video:  # it became ready between the look and the claim
+                await _change(db, job_id, ("failed",), **_ending({**(result or {}), **_media_facts(video)}))
+            elif gone:
+                await _change(db, job_id, ("failed",), result=result)
+            else:
+                again = {**job.result, "_again": await _now(db) + LATE_SECONDS}
+                await _change(db, job_id, ("failed",), result=again)
+            await db.commit()
+
+    if video or last:
+        await _in_time(note)
 
 
 async def _ready_video(stored: Optional[dict[str, str]]) -> Optional[MediaItem]:
@@ -656,18 +803,24 @@ async def _take_back(stored: dict[str, str]) -> bool:
     A video that is ready stays, file and row. No signed upload was handed
     out, so the row of one that is not need not stay.
     """
-    if stored.get("item_id"):
-        async with get_session_context() as db:
-            item = await db.get(MediaItem, uuid.UUID(stored["item_id"]))
-            if item is not None:
-                await lock_campaign_media(db, item.campaign_id)
-                item = await db.get(MediaItem, item.id, populate_existing=True)
-            if item is not None:
-                if not video_assets.is_pending(item):
-                    return False
-                await db.delete(item)
-                await db.commit()
+    if stored.get("item_id") and not await _in_time(partial(_drop_row, uuid.UUID(stored["item_id"]))):
+        return False
     return await supabase_storage.remove_object(stored["bucket"], stored["path"])
+
+
+async def _drop_row(item_id: uuid.UUID) -> bool:
+    """Delete the row of a video that is not ready. False when the video is ready."""
+    async with get_session_context() as db:
+        item = await db.get(MediaItem, item_id)
+        if item is not None:
+            await lock_campaign_media(db, item.campaign_id)
+            item = await db.get(MediaItem, item.id, populate_existing=True)
+        if item is not None:
+            if not video_assets.is_pending(item):
+                return False
+            await db.delete(item)
+            await db.commit()
+    return True
 
 
 async def _take_back_later(stored: dict[str, str]) -> None:
@@ -675,25 +828,49 @@ async def _take_back_later(stored: dict[str, str]) -> None:
     await _take_back(stored)
 
 
+#: The open jobs with an old sign of life that the last run saw, and that sign.
+_silent: dict[uuid.UUID, float] = {}
+
+
 async def fail_interrupted_imports() -> int:
-    """End the imports whose worker is gone, and delete once more what failed ones stored. Returns how many it ended."""
-    async with get_session_context() as db:
-        now = await _now(db)
-        lost_before = now - LOST_SECONDS
-        ours = sa.select(Job.id, Job.status, Job.result).where(Job.job_type.in_(IMPORT_JOB_TYPES))
-        rows = (await db.execute(
-            ours.where(sa.or_(
-                sa.and_(Job.status.in_(_OPEN), sa.func.coalesce(_noted("_alive"), 0.0) < lost_before),
-                sa.and_(Job.status == "failed", _noted("_again") <= now),
-            )).order_by(Job.created_at).limit(RECOVERY_BATCH)
-        )).all()
+    """End the imports whose worker is gone, and delete once more what failed ones stored. Returns how many it ended.
+
+    Only when two runs in a row saw the same old sign: after an outage, or on
+    a machine that slept, this may look before the workers can sign again.
+    """
+    global _silent
+    before, _silent = _silent, {}  # a run that fails remembers nothing
+
+    async def look() -> tuple[float, list, list]:
+        async with get_session_context() as db:
+            now, sign = await _now(db), sa.func.coalesce(_noted("_alive"), 0.0)
+            ours = Job.job_type.in_(IMPORT_JOB_TYPES)
+            # Two lists, so files that Storage cannot delete now never keep an interrupted job open.
+            silent = sa.select(Job.id, sign).where(ours, Job.status.in_(_OPEN), sign < now - LOST_SECONDS)
+            left = sa.select(Job.id, Job.result).where(ours, Job.status == "failed", _noted("_again") <= now)
+            return (
+                now - LOST_SECONDS,
+                (await db.execute(silent.order_by(Job.created_at).limit(RECOVERY_BATCH))).all(),
+                (await db.execute(left.order_by(_noted("_again")).limit(RECOVERY_BATCH))).all(),
+            )
+
+    lost_before, silent, left = await _in_time(look)
+    _silent = {job_id: sign for job_id, sign in silent}
     ended = 0
-    for job_id, status, result in rows:
-        try:
-            if status == "failed":
-                await _clean(job_id, result["_stored"], last=True)
-            else:
+    for job_id, sign in silent:
+        if before.get(job_id) == sign:
+            with _logged(job_id):
                 ended += await _end(job_id, INTERRUPTED, lost_before=lost_before)
-        except Exception as exc:
-            logger.error("media import clean-up failed job=%s: %s", job_id, error_place(exc))
+    for job_id, result in left:
+        with _logged(job_id):
+            await _clean(job_id, result["_stored"], last=True)
     return ended
+
+
+@contextmanager
+def _logged(job_id: uuid.UUID) -> Iterator[None]:
+    """One job that makes trouble does not hold back the others."""
+    try:
+        yield
+    except Exception as exc:
+        logger.error("media import clean-up failed job=%s: %s", job_id, error_place(exc))

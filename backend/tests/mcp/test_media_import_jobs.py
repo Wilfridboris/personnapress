@@ -2,6 +2,7 @@
 
 A second process on the same database is played by ``fail_interrupted_imports``
 or by a change of the job's row, and once by a real process that is killed.
+Trouble with the database itself is in ``test_media_import_database``.
 """
 import asyncio
 import json
@@ -20,7 +21,7 @@ from sqlalchemy.exc import DBAPIError
 from app.db.repositories.models import Campaign, Job, MediaItem
 from app.integrations import supabase_storage
 from app.services import media_import, video_assets
-from app.services.media_import import INTERRUPTED, LOST_SECONDS, NOT_STORED, Target, fail_interrupted_imports
+from app.services.media_import import INTERRUPTED, LOST_SECONDS, NOT_STORED, Target
 from app.workers import cleanup
 from tests.mcp.import_bench import bench, until  # noqa: F401  (bench is a fixture)
 from tests.mcp.media_world import PNG, reply, video
@@ -71,7 +72,7 @@ async def test_running_and_waiting_imports_write_signs_of_life(bench, monkeypatc
                 await asyncio.sleep(0.05)
     assert [(await bench.job(j)).status for j in (running, waiting)] == ["in_progress", "pending"]
     assert await bench.now() - (await bench.job(waiting)).result["_alive"] < 5
-    assert await fail_interrupted_imports() == 0
+    assert await bench.recover() == 0
     bench.web.go_on.set()
     for job_id in (running, waiting):
         assert (await bench.closed(job_id)).status == "complete"
@@ -93,14 +94,14 @@ async def test_only_jobs_without_a_sign_for_three_minutes_are_ended(bench):
     other = await bench.world.add(Job(
         user_id=bench.user_id, client_id=bench.client_id, job_type="campaign_generation", status="in_progress",
     ))
-    assert await fail_interrupted_imports() == 4
+    assert await bench.recover() == 4
     for (status, name), job_id in jobs.items():
         job = await bench.job(job_id)
         ended = name in ("lost", "old")
         assert (job.status, job.error_details) == (("failed", INTERRUPTED) if ended else (status, None)), name
         assert bool(job.completed_at) == ended
     assert (await bench.job(other.id)).status == "in_progress"
-    assert await fail_interrupted_imports() == 0
+    assert await bench.recover() == 0
 
 
 @pytest.mark.parametrize("how", ["ended", "deleted"])
@@ -166,7 +167,7 @@ async def test_the_clean_up_deletes_nothing_when_somebody_was_faster(bench, monk
         return await real(stored_)
 
     monkeypatch.setattr(media_import, "_ready_video", look)
-    assert await fail_interrupted_imports() == 0
+    assert await bench.recover() == 0
     assert looks and bench.store.deleted == [] and list(bench.store.files) == [("article-images", path)]
     assert (await bench.job(job.id)).status == ("in_progress" if meanwhile == "alive again" else meanwhile)
 
@@ -179,7 +180,7 @@ async def test_a_worker_whose_job_was_claimed_adds_nothing(bench, kind, where, w
 
     async def claimed(*_):
         await bench.silent(job_id)
-        assert await fail_interrupted_imports() == 1
+        assert await bench.recover() == 1
 
     job_id = await _blocked(bench, target, kind)
     if when == "stored":
@@ -197,14 +198,13 @@ async def test_a_worker_whose_job_was_claimed_adds_nothing(bench, kind, where, w
 async def test_a_claim_just_before_the_last_step_wins(bench, monkeypatch):
     """The new image and the end of the job are one change: without the job there is no image."""
     target = await _target(bench, "campaign")
-    real = media_import.append_campaign_image
+    real = media_import._OwnJob.complete
 
-    async def claimed_first(*args, **kwargs):
-        [job_id] = [j.id for j in await _jobs(bench)]
-        await bench.change_job(job_id, status="failed", error_details=INTERRUPTED)
-        return await real(*args, **kwargs)
+    async def claimed_first(self, *args):
+        await bench.change_job(self.id, status="failed", error_details=INTERRUPTED)
+        await real(self, *args)
 
-    monkeypatch.setattr(media_import, "append_campaign_image", claimed_first)
+    monkeypatch.setattr(media_import._OwnJob, "complete", claimed_first)
     job = await bench.bring(bench.web.put("/f", reply(PNG)), **target)
     await until(_no_task)
     assert (job["status"], job["failure"]) == ("failed", INTERRUPTED)
@@ -243,7 +243,7 @@ async def test_a_video_that_is_ready_is_never_taken_back(bench, monkeypatch, tro
         monkeypatch.setattr(media_import, "_end", end)
         assert (await bench.job(job_id)).status == "in_progress"
         await bench.silent(job_id)
-        assert await fail_interrupted_imports() == 1
+        assert await bench.recover() == 1
     job = await bench.ended(job_id)
     [item] = await _media(bench, target)
     assert (job["status"], job["media_id"], job["kind"]) == ("complete", str(item.id), "video") and calls
@@ -252,18 +252,47 @@ async def test_a_video_that_is_ready_is_never_taken_back(bench, monkeypatch, tro
     assert list(bench.store.files) == [("campaign-videos", item.meta["storage_path"])]
 
 
-async def test_a_video_that_becomes_ready_during_the_clean_up_stays(bench, monkeypatch):
+async def test_a_claim_just_before_a_video_is_ready_wins(bench, monkeypatch):
     target = await _target(bench, "campaign")
-    real = video_assets.confirm_video_upload
+    real = video_assets.verify_stored_video
 
-    async def claimed_then_ready(*args, **kwargs):
+    async def claimed(*args, **kwargs):
+        facts = await real(*args, **kwargs)
         [job] = await _jobs(bench)
         await bench.change_job(job.id, status="failed", error_details=INTERRUPTED)
-        return await real(*args, **kwargs)
+        return facts
 
-    monkeypatch.setattr(video_assets, "confirm_video_upload", claimed_then_ready)
+    monkeypatch.setattr(video_assets, "verify_stored_video", claimed)
+    job = await bench.bring(bench.web.put("/f", reply(video())), **target)
+    await until(_no_task)
+    assert (job["status"], job["failure"]) == ("failed", INTERRUPTED)
+    assert await _media(bench, target) == [] and bench.store.files == {}
+
+
+async def test_a_video_that_becomes_ready_during_the_clean_up_stays(bench, monkeypatch):
+    """The clean-up looked, the worker made the video ready, and the clean-up ended the job."""
+    target = await _target(bench, "campaign")
+    real, looks = media_import._ready_video, []
+
+    async def too_early(stored):
+        looks.append(stored)
+        return None if len(looks) == 1 else await real(stored)
+
+    async def _nothing(*_args, **_kwargs):
+        return False
+
+    async def killed(self, *args):
+        monkeypatch.setattr(media_import, "_end", _nothing)
+        raise asyncio.CancelledError
+
+    end = media_import._end
+    monkeypatch.setattr(media_import._OwnJob, "complete", killed)
     job_id = await bench.start(bench.web.put("/f", reply(video())), **target)
     await until(_no_task)
+    monkeypatch.setattr(media_import, "_end", end)
+    monkeypatch.setattr(media_import, "_ready_video", too_early)
+    await bench.silent(job_id)
+    assert await bench.recover() == 1 and len(looks) == 2
     job = await bench.ended(job_id)
     [item] = await _media(bench, target)
     assert (job["status"], job["media_id"]) == ("complete", str(item.id))
@@ -295,19 +324,19 @@ async def test_a_file_that_could_not_be_deleted_is_deleted_later(bench, monkeypa
 
     # Not before its time.
     monkeypatch.setattr(supabase_storage, "delete_file", delete_file)
-    assert await fail_interrupted_imports() == 0
+    assert await bench.recover() == 0
     assert len(bench.store.files) == 1
 
     # Storage still has trouble: the note stays for another time.
     monkeypatch.setattr(supabase_storage, "delete_file", broken)
     await _again_now(bench, job_id)
-    await fail_interrupted_imports()
+    await bench.recover()
     job = await bench.job(job_id)
     assert job.result["_stored"] and job.result["_again"] > await bench.now()
 
     monkeypatch.setattr(supabase_storage, "delete_file", delete_file)
     await _again_now(bench, job_id)
-    await fail_interrupted_imports()
+    await bench.recover()
     job = await bench.job(job_id)
     assert bench.store.files == {} and job.status == "failed" and "can no longer be changed" in job.error_details
     assert job.result == {"campaign_id": str(target["campaign_id"])}
@@ -330,7 +359,7 @@ async def test_an_upload_storage_finishes_after_our_timeout(bench, monkeypatch, 
     bench.store.files.update(late)
     job_id = (await _jobs(bench))[0].id
     await _again_now(bench, job_id)
-    await fail_interrupted_imports()
+    await bench.recover()
     assert bench.store.files == {} and await _media(bench, target) == []
     # Not found counts as deleted, so nothing is left to do.
     assert "_stored" not in ((await bench.job(job_id)).result or {})
@@ -422,7 +451,7 @@ async def test_an_uploaded_image_that_was_not_added_leaves_no_public_file(bench,
         assert len(bench.store.files) == 1
         monkeypatch.setattr(media_import, "_end", end)
         await bench.silent((await _jobs(bench))[0].id)
-        assert await fail_interrupted_imports() == 1
+        assert await bench.recover() == 1
     assert bench.store.files == {} and await bench.media(campaign_id) == []
     assert (await _jobs(bench))[0].status == "failed"
 
@@ -485,6 +514,8 @@ async def test_a_job_that_was_cut_off_is_ended_with_all_it_left(bench, kind):
     assert (await bench.job(job.id)).status == "in_progress"
     await bench.silent(job.id)
     await cleanup.media_import_recovery()
+    assert (await bench.job(job.id)).status == "in_progress"
+    await cleanup.media_import_recovery()
     seen = (await bench.world.call("get_job", bench.token, job_id=job.id)).data
     assert (seen["status"], seen["failure"]) == ("failed", INTERRUPTED)
     assert list(bench.store.files) == [(bucket, "another/file")] and await bench.media(campaign_id) == []
@@ -502,7 +533,7 @@ async def test_one_job_that_cannot_be_ended_does_not_hold_back_the_others(bench,
         return await real(job_id, *args, **kwargs)
 
     monkeypatch.setattr(media_import, "_end", end)
-    assert await fail_interrupted_imports() == 2
+    assert await bench.recover() == 2
     assert [(await bench.job(j)).status for j in jobs] == ["in_progress", "failed", "failed"]
     assert f"clean-up failed job={jobs[0]}" in caplog.text
 
@@ -558,7 +589,7 @@ async def test_a_stop_while_the_upload_is_signed_leaves_no_pending_video(bench, 
         await media_import.stop_imports()
         monkeypatch.setattr(media_import, "_end", end)
         await bench.silent(job_id)
-        assert await fail_interrupted_imports() == 1
+        assert await bench.recover() == 1
     else:
         await media_import.stop_imports()
     assert (await bench.job(job_id)).status == "failed"
@@ -619,9 +650,9 @@ async def test_a_process_that_is_killed_during_a_download(bench):
         await asyncio.to_thread(process.communicate)
     assert not any(bench.folder.iterdir())
     # It may still be alive for all this process knows.
-    assert await fail_interrupted_imports() == 0
+    assert await bench.recover() == 0
     await bench.silent(job_id)
-    assert await fail_interrupted_imports() == 1
+    assert await bench.recover() == 1
     assert (await bench.job(job_id)).error_details == INTERRUPTED
 
 

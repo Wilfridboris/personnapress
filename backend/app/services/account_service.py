@@ -44,6 +44,7 @@ from app.db.repositories.models import (
 from app.integrations import supabase_storage
 from app.integrations.email import send_account_deleted_email
 from app.scheduler.job_ids import headless_job_id
+from app.services import media_staging
 from app.services.auth_service import _dummy_verify, _hash_password, _verify_password, session_token_for
 from app.services.clipping.clip_export import delete_recording_exports
 from app.services.document_render import delete_campaign_documents
@@ -244,6 +245,8 @@ async def cleanup_after_wipe(targets: WipeTargets) -> None:
     for client_id in targets.client_ids:
         await _delete_prefix(BRAND_CONTENT_BUCKET, str(client_id))
         await _delete_prefix(ARTICLE_IMAGES_BUCKET, str(client_id))
+        # Images nobody used yet are in a folder below it. Their sweep only visits Clients that exist.
+        await _delete_prefix(media_staging.IMAGE_BUCKET, media_staging.image_prefix(client_id))
 
 
 # Strong references so fire-and-forget tasks are not garbage collected mid-flight.
