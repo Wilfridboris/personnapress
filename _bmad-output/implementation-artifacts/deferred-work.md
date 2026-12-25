@@ -2122,3 +2122,9 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
   summary: Connecting GitHub should prove that the person owns the installation, with GitHub's user authorization.
   evidence: Since `fix/google-sign-in`, an installation that another account uses is refused, but one that nobody connected yet can still be claimed by its number. Needs "Request user authorization during installation" in the GitHub App and a check against `GET /user/installations`.
+
+## Reels (asked by the owner, 2026-12-25)
+
+- source_spec: none
+  summary: Choose the cover of an Instagram Reel, in the app and through an AI agent.
+  evidence: `create_instagram_reel_container` in `backend/app/integrations/meta.py` sends no cover, so Instagram shows the first frame. The API takes `thumb_offset` (a moment of the video, in milliseconds) or `cover_url` (an image). Start with the moment: store it in the post's content next to `share_to_feed`, add it to `_reel_fingerprint` in `publishing.py`, to `set_post_media` for agents, and a frame picker in `DestinationCardMedia.tsx`. Not checked for Facebook Reels.
