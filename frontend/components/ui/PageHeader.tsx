@@ -110,7 +110,7 @@ export function PageHeader({
               ref={headingRef}
               id={titleId}
               tabIndex={-1}
-              className="min-w-0 break-words font-display text-[2.25rem] font-bold leading-[1.15] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
+              className="min-w-0 font-display text-[2.25rem] font-bold leading-[1.15] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
             >
               {title}
             </h1>

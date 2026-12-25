@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
-import { LOGIN_RETURN_PARAM, withLoginReturn } from "@/lib/loginReturn";
+import { CONNECT_APP_KEY, LOGIN_RETURN_PARAM, withLoginReturn } from "@/lib/loginReturn";
 import { readSignupEmail, serverSignupEmail, storeSignupEmail, subscribeSignupEmail } from "@/lib/signupEmail";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -92,7 +92,9 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
     <form onSubmit={handleSubmit} noValidate>
       {returnKey && (
         <p className="text-sm text-ink border border-ink bg-paper px-4 py-3 mb-6">
-          Create an account to set up AI agents.
+          {returnKey === CONNECT_APP_KEY
+            ? "Create an account to connect your AI app."
+            : "Create an account to set up AI agents."}
         </p>
       )}
 

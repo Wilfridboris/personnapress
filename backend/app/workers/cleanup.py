@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.connection import async_session_factory
+from app.db.repositories import oauth
 from app.db.repositories.models import Subscription, User
 from app.integrations.email import send_deletion_warning_email
 from app.services.account_service import cleanup_after_wipe, wipe_user
@@ -32,6 +33,18 @@ async def subscription_cleanup() -> None:
     async with async_session_factory() as db:
         await _phase1_warn(db)
         await _phase2_delete(db)
+
+
+async def oauth_cleanup() -> None:
+    """Hourly APScheduler job (Story 35-5): old sign-in requests, tokens and connections, and apps nobody connected."""
+    async with async_session_factory() as db:
+        try:
+            await oauth.clean_up(db)
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            # By type only: the text of a database error holds the values.
+            logger.error("Sign-in clean-up failed: %s", type(exc).__name__)
 
 
 async def video_upload_cleanup() -> None:

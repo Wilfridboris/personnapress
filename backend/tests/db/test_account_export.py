@@ -19,6 +19,7 @@ from app.services.account_export import (
     ACCOUNT_KEYS,
     AGENT_TOKEN_KEYS,
     CLIP_EXPORT_KEYS,
+    CONNECTED_APP_KEYS,
     CLIP_KEYS,
     OMITTED_FIELDS,
     export_account,
@@ -66,6 +67,11 @@ async def test_full_export_has_every_section_and_no_secret(db):
     [agent_token] = parsed["agent_tokens"]
     assert set(agent_token) == set(AGENT_TOKEN_KEYS)
     assert agent_token["name"] == "My agent" and agent_token["scope"] == "draft"
+
+    [connected] = parsed["connected_apps"]
+    assert set(connected) == set(CONNECTED_APP_KEYS)
+    assert (connected["name"], connected["scope"]) == ("My AI app", "full")
+    assert connected["redirect_uri"] == "https://ai.example/callback" and connected["ended_at"] is None
 
     [client] = parsed["clients"]
     assert client["id"] == str(ids["client_id"])
@@ -120,6 +126,7 @@ def _sections(parsed: dict) -> dict[str, list[dict]]:
     if parsed["subscription"]:
         out["subscription"].append(parsed["subscription"])
     out["agent_tokens"] += parsed["agent_tokens"]
+    out["connected_apps"] += parsed["connected_apps"]
     for client in parsed["clients"]:
         out["connections"] += client["connections"]
         out["delivery_tokens"] += client["delivery_tokens"]

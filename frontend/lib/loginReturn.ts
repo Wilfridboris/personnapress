@@ -2,6 +2,9 @@ import { AI_AGENTS_HREF, aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
 import { AI_APP_IDS, type AiAppId } from "@/lib/aiAppIds";
 
 const AI_AGENTS_KEY = "ai-agents";
+/** Back to the app that waits for an answer (35-5). The request itself is in a cookie of its own. */
+export const CONNECT_APP_KEY = "connect-app";
+export const CONSENT_HREF = "/oauth/consent";
 
 /**
  * Where signing in may lead besides the Dashboard. The address carries a key,
@@ -10,6 +13,7 @@ const AI_AGENTS_KEY = "ai-agents";
  */
 const LOGIN_RETURNS: Record<string, string> = {
   [AI_AGENTS_KEY]: AI_AGENTS_HREF,
+  [CONNECT_APP_KEY]: CONSENT_HREF,
   ...Object.fromEntries(AI_APP_IDS.map((id) => [`${AI_AGENTS_KEY}-${id}`, `${AI_AGENTS_HREF}?app=${id}`])),
 };
 
@@ -24,13 +28,20 @@ export const SIGN_IN_SECONDS = 10 * 60;
 /** Long enough to verify an email address and finish onboarding. */
 export const SIGN_UP_SECONDS = 2 * 60 * 60;
 
-/** Cookie options for the key. Only the server reads it. */
-export function loginReturnCookieOptions(maxAge: number) {
+/** As long as an app's request to sign in lives. Keep it equal to REQUEST_LIFETIME in backend/app/db/repositories/oauth.py. */
+export const REQUEST_SECONDS = 10 * 60;
+
+/**
+ * Cookie options for the key. Only the server reads it. The way back to an
+ * app's request lasts no longer than a request does: after that it would end
+ * someone's sign-up on "This request has expired".
+ */
+export function loginReturnCookieOptions(maxAge: number, key?: string) {
   return {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
-    maxAge,
+    maxAge: key === CONNECT_APP_KEY ? Math.min(maxAge, REQUEST_SECONDS) : maxAge,
     path: "/",
   } as const;
 }

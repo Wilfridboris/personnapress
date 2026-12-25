@@ -8,10 +8,18 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchAPI, APIError } from "@/lib/api";
 import { clearAccountData } from "@/lib/auth";
-import { loginReturnPath, withLoginReturn } from "@/lib/loginReturn";
+import { CONNECT_APP_KEY, loginReturnPath, withLoginReturn } from "@/lib/loginReturn";
 import { clearSignupEmail } from "@/lib/signupEmail";
 
 const GOOGLE_FAILED_MESSAGE = "Signing in with Google did not finish. Try again.";
+
+/** Why this page is open, for a sign-in that leads somewhere. */
+function returnNotice(returnKey: string, signedIn: boolean): string {
+  if (returnKey === CONNECT_APP_KEY) {
+    return `${signedIn ? "Sign in again" : "Log in"} to finish connecting your AI app.`;
+  }
+  return signedIn ? "Sign in again to create an access token." : "Log in to set up AI agents.";
+}
 
 interface LoginFormProps {
   /** True after an account delete (`/login?deleted=1`). */
@@ -108,7 +116,7 @@ export function LoginForm({
 
       {returnKey && (
         <p className="text-sm text-ink border border-ink bg-paper px-4 py-3 mb-6">
-          {signedIn ? "Sign in again to create an access token." : "Log in to set up AI agents."}
+          {returnNotice(returnKey, signedIn)}
         </p>
       )}
 

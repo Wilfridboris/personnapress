@@ -118,6 +118,26 @@ describe("the way to AI agents for a new account", () => {
   });
 });
 
+// Story 35-5. The page shows its own signed-out, unverified and unfinished states.
+describe("the way to the consent page", () => {
+  const PATHS = ["/oauth/start?request=x", "/oauth/consent", "/oauth/request", "/oauth/allow", "/oauth/cancel"];
+
+  it.each([undefined, "valid", "new", "unverified", "broken"] as const)("is open with session %s, and touches no cookie", async (session) => {
+    for (const path of PATHS) expect(await answer(path, session, "connect-app"), path).toEqual({ location: null, cookies: [] });
+    expect(await through("/oauthx", undefined)).toBe("/login");
+  });
+
+  it("opens the login page for someone signed in, and sends the sign-up link of one to consent", async () => {
+    expect(await through("/login?next=connect-app", "valid")).toBeNull();
+    expect(await through("/register?next=connect-app", "valid")).toBe("/oauth/consent");
+  });
+
+  it("is kept through sign-up", async () => {
+    const { cookies } = await answer("/verify-email?next=connect-app");
+    expect(cookies).toEqual([expect.stringMatching(/^login_return=connect-app; Path=\/; .*Max-Age=600; HttpOnly/i)]);
+  });
+});
+
 describe("proxy while signed out", () => {
   it.each([undefined, "broken"] as const)("brings the AI agents page back after a sign-in, session %s", async (session) => {
     expect(await through("/account/ai-agents", session)).toBe("/login?next=ai-agents");

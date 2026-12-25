@@ -6,6 +6,7 @@ import { Plus } from "lucide-react";
 
 import { AgentTokenList, replaceButtonId } from "@/components/agents/AgentTokenList";
 import { CREATE_TOKEN_BUTTON_ID, ConnectAiApp } from "@/components/agents/ConnectAiApp";
+import { ConnectedApps } from "@/components/agents/ConnectedApps";
 import { CreateTokenDialog } from "@/components/agents/CreateTokenDialog";
 import { RevealTokenDialog } from "@/components/agents/RevealTokenDialog";
 import { Button } from "@/components/ui/Button";
@@ -41,6 +42,7 @@ import { useUIStore } from "@/lib/stores/useUIStore";
 import type { AgentToken, AgentTokenListResponse } from "@/lib/types";
 
 const NEW_TOKEN_BUTTON_ID = "new-access-token";
+const CONNECTED_HEADING_ID = "connected-apps-heading";
 
 const noopSubscribe = () => () => {};
 
@@ -59,11 +61,20 @@ class RevokeError extends Error {
   }
 }
 
-function Section({ id, title, action, children }: { id: string; title: string; action?: ReactNode; children: ReactNode }) {
+interface SectionProps {
+  id: string;
+  title: string;
+  action?: ReactNode;
+  /** Focus moves to the heading when what had it is gone. */
+  focusable?: boolean;
+  children: ReactNode;
+}
+
+function Section({ id, title, action, focusable, children }: SectionProps) {
   return (
     <section aria-labelledby={id}>
       <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <h2 id={id} className="font-display text-2xl font-bold leading-[1.2] text-ink">
+        <h2 id={id} tabIndex={focusable ? -1 : undefined} className="font-display text-2xl font-bold leading-[1.2] text-ink">
           {title}
         </h2>
         {action}
@@ -215,6 +226,10 @@ export function AiAgentsClient({ initialApp }: AiAgentsClientProps) {
             createDisabledReason={createDisabledReason}
             onCreateToken={(app) => openForm(CREATE_TOKEN_BUTTON_ID, { app: app.id, name: app.tokenName, snippets: app.tokenSnippets })}
           />
+        </Section>
+
+        <Section id={CONNECTED_HEADING_ID} title="Connected apps" focusable>
+          <ConnectedApps headingId={CONNECTED_HEADING_ID} signInHref={signInAgainHref(initialApp)} />
         </Section>
 
         <Section

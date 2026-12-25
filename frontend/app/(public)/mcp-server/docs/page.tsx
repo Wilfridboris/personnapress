@@ -329,6 +329,15 @@ export default function McpGuidePage() {
                 few calls.
               </li>
               <li>Up to {MCP_LIMITS.openLinkImports} imports from links can be open at a time.</li>
+              <li>
+                Transcribing a recording uses your plan&apos;s transcription minutes, and a search for clips uses one of
+                its suggestion runs. The first few searches that find nothing are given back. A clip is{" "}
+                {MCP_LIMITS.clipMinSeconds} to {MCP_LIMITS.clipMaxSeconds} seconds long.
+              </li>
+              <li>
+                An agent cannot open a new recording or export a clip. You do both in {BRAND_NAME}, in Chrome or Edge on
+                your computer.
+              </li>
               <li>{ACCESS_LIMIT_LINE}</li>
               <li>{RESULTS_LINE}</li>
             </ul>

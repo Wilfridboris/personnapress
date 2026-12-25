@@ -1,4 +1,4 @@
-import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo, ThreadContent } from "./types";
+import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo, ThreadContent } from "./types";
 import { API_ORIGIN } from "./apiOrigin";
 
 const API_BASE = `${API_ORIGIN}/api/v1`;
@@ -430,6 +430,19 @@ export const agentTokensApi = {
     }),
   revoke: (id: string) =>
     apiFetch<void>(`/account/agent-tokens/${id}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(AGENT_TOKEN_TIMEOUT_MS),
+    }),
+};
+
+/** AI apps that signed in to the account. */
+export const connectedAppsApi = {
+  list: () =>
+    apiFetch<ConnectedAppListResponse>("/account/connected-apps", {
+      signal: AbortSignal.timeout(AGENT_TOKEN_LIST_TIMEOUT_MS),
+    }),
+  disconnect: (id: string) =>
+    apiFetch<void>(`/account/connected-apps/${id}`, {
       method: "DELETE",
       signal: AbortSignal.timeout(AGENT_TOKEN_TIMEOUT_MS),
     }),

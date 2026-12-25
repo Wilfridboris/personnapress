@@ -23,7 +23,8 @@ from starlette.routing import BaseRoute, Match, NoMatchFound
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
-from app.core.sentry import agent_scope
+from app.core.sentry import agent_scope, mark_private
+from app.db.repositories.agent_tokens import AGENT_TOKEN_SCOPES
 from app.mcp import tools as _tools  # noqa: F401  (registers every tool)
 from app.mcp.auth import (
     Agent,
@@ -34,8 +35,10 @@ from app.mcp.auth import (
     current_agent,
     hash_bearer,
     too_many,
+    watch_known,
 )
 from app.mcp.caller import ApiCaller, ApiError, error_place, wait_for_running_calls
+from app.mcp.oauth import SignIn
 from app.mcp.registry import TOOL_LEVELS, TOOLS, ToolSpec
 from app.mcp.results import failure, success
 from app.services.video_assets import max_upload_bytes
@@ -154,6 +157,9 @@ class AgentTool(Tool):
         if not agent.full_access and TOOL_LEVELS.get(self.name) != "draft":
             raise ApiError(
                 "FULL_ACCESS_REQUIRED",
+                f"This app was connected with Draft only, and {self.name} needs Full access. To change that, the "
+                "person disconnects the app in PersonPress, under Account, AI agents, and connects it again."
+                if agent.signed_in else
                 f"This access token is Draft only, and {self.name} needs a Full access token. "
                 "The person can create one in PersonPress, under Account, AI agents.",
                 status=403,
@@ -193,23 +199,26 @@ def _plain_code(outcome: str) -> str:
 
 def _description(spec: ToolSpec) -> str:
     text = " ".join((spec.fn.__doc__ or "").split()).replace("{max_video}", format_bytes(max_upload_bytes()))
-    return f"{text} Needs a Full access token." if TOOL_LEVELS[spec.name] == "full" else text
+    return f"{text} Needs Full access." if TOOL_LEVELS[spec.name] == "full" else text
 
 
 class _ExactPaths(BaseRoute):
-    """Serves only the MCP paths, so every other unknown path keeps its usual 404.
+    """Serves only the MCP paths and those of sign-in, so every other unknown path keeps its usual 404.
 
     A ``Mount`` at "/" would answer all of them. It has no ``endpoint``, so the
     app's per-address limit skips it: ``TokenRateLimit`` counts per token and
-    user, and ``FailedTokens`` counts bad tokens per address.
+    user, ``FailedTokens`` counts unknown tokens per address, and ``SignIn``
+    has limits of its own.
     """
 
     def __init__(self, app: ASGIApp):
         self.app = app
         self._failed = FailedTokens()
+        self._sign_in = SignIn(self._failed)
+        self._paths = {MCP_PATH, f"{MCP_PATH}/", METADATA_PATH, *self._sign_in.paths}
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
-        if scope["type"] == "http" and scope["path"] in (MCP_PATH, f"{MCP_PATH}/", METADATA_PATH):
+        if scope["type"] == "http" and scope["path"] in self._paths:
             return Match.FULL, {}
         return Match.NONE, {}
 
@@ -217,6 +226,11 @@ class _ExactPaths(BaseRoute):
         raise NoMatchFound(name, path_params)
 
     async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["path"] in self._sign_in.paths:
+            # The whole request, its trace as well: the address holds the app's state.
+            mark_private()
+            await self._sign_in(scope, receive, send)
+            return
         scope = {**scope, "headers": hash_bearer(scope["headers"])}
         if scope["path"] == f"{MCP_PATH}/":
             scope.update(path=MCP_PATH, raw_path=MCP_PATH.encode())
@@ -228,11 +242,11 @@ class _ExactPaths(BaseRoute):
 
         async def counted(message: Message) -> None:
             if message["type"] == "http.response.start":
-                self._failed.note(scope, bearer)
+                self._failed.note(scope, bearer, known=bool(known))
             await send(message)
 
         try:
-            with agent_scope():
+            with agent_scope(), watch_known() as known:
                 await self.app(scope, receive, counted)
         except Exception as exc:
             # The inner app has already answered 500. It stops here, without its trace:
@@ -267,8 +281,10 @@ class AgentServer:
             version=app.version,
             token_verifier=AgentTokenVerifier(),
             auth=AuthSettings(
-                issuer_url=AnyHttpUrl(_origin(resource_url)),
+                # As text: the address an app finds here must equal the ``issuer`` it reads there.
+                issuer_url=_origin(resource_url),
                 resource_server_url=AnyHttpUrl(resource_url),
+                scopes_supported=list(AGENT_TOKEN_SCOPES),
                 # Our tokens carry no audience: they are only ever valid here.
                 validate_token_resource=False,
             ),
@@ -301,7 +317,7 @@ class AgentServer:
 
 
 def mount_agent_server(app: FastAPI) -> AgentServer:
-    """Serve ``/mcp`` from ``app``, after every route it has."""
+    """Serve ``/mcp`` and sign-in for AI apps from ``app``, after every route it has."""
     agent_server = AgentServer(app)
     app.router.routes.append(agent_server.route)
     return agent_server

@@ -37,6 +37,11 @@ afterEach(() => {
 });
 
 describe("starting with Google", () => {
+  it("keeps the way back to an app's request no longer than the request lives", async () => {
+    const kept = await initiate(request("/api/auth/google/initiate?next=connect-app"));
+    expect(kept.cookies.get("login_return")).toMatchObject({ value: "connect-app", maxAge: 600 });
+  });
+
   it("keeps a known key and clears an old one otherwise", async () => {
     const kept = await initiate(request("/api/auth/google/initiate?next=ai-agents"));
     expect(kept.cookies.get("login_return")).toMatchObject({ value: "ai-agents", httpOnly: true });
@@ -51,6 +56,8 @@ describe("coming back from Google", () => {
   it.each([
     ["/dashboard", "login_return=ai-agents", "/account/ai-agents"],
     ["/dashboard", "login_return=ai-agents-cursor", "/account/ai-agents?app=cursor"],
+    ["/dashboard", "login_return=connect-app", "/oauth/consent"],
+    ["/dashboard", "login_return=/oauth/consent", "/dashboard"],
     ["/onboarding", "login_return=//evil.example", "/onboarding"],
     ["/onboarding", "x=1", "/onboarding"],
     ["/dashboard", "login_return=//evil.example", "/dashboard"],

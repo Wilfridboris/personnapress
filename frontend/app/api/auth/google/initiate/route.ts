@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
   // Set or cleared on every start, so an abandoned sign-in never redirects a later one.
   const returnKey = knownReturnKey(request.nextUrl.searchParams.get(LOGIN_RETURN_PARAM));
   if (returnKey) {
-    response.cookies.set(LOGIN_RETURN_COOKIE, returnKey, loginReturnCookieOptions(SIGN_IN_SECONDS));
+    response.cookies.set(LOGIN_RETURN_COOKIE, returnKey, loginReturnCookieOptions(SIGN_IN_SECONDS, returnKey));
   } else {
     response.cookies.delete(LOGIN_RETURN_COOKIE);
   }

@@ -23,6 +23,9 @@ from app.db.repositories.models import (
     GenerationLog,
     Job,
     MediaItem,
+    OAuthConnection,
+    OAuthRequest,
+    OAuthToken,
     PlatformConnection,
     PostMetric,
     PublishedPost,
@@ -130,9 +133,14 @@ async def test_account_delete_removes_every_row_and_anonymizes_the_user(db):
     async with sessions() as session:
         ids = await _seed(session, seeded)
         article_id = (await session.execute(select(Article.id).where(Article.client_id == ids["client_id"]))).scalar_one()
+        connected = (await session.execute(
+            select(OAuthConnection.id).where(OAuthConnection.user_id == ids["user_id"])
+        )).scalar_one()
+        assert await _count(session, OAuthToken, OAuthToken.connection_id, connected) == 1
         targets = await wipe_user(session, ids["user_id"])
         await session.commit()
 
+        assert await _count(session, OAuthToken, OAuthToken.connection_id, connected) == 0
         assert targets.client_ids == [ids["client_id"]]
         assert targets.campaign_ids == [ids["campaign_id"]]
         assert len(targets.recording_keys) == 1
@@ -149,6 +157,7 @@ async def test_account_delete_removes_every_row_and_anonymizes_the_user(db):
             (GenerationLog, GenerationLog.user_id), (Subscription, Subscription.user_id),
             (SourceRecording, SourceRecording.user_id), (TranscriptionUsage, TranscriptionUsage.user_id),
             (ClipSuggestionUsage, ClipSuggestionUsage.user_id),
+            (OAuthConnection, OAuthConnection.user_id), (OAuthRequest, OAuthRequest.user_id),
         ):
             assert await _count(session, model, column, uid) == 0, model.__tablename__
 

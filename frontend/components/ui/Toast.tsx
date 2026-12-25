@@ -126,7 +126,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
         type === "info" && "bg-paper text-ink border-ink"
       )}
     >
-      <span className="flex-1 py-2">{message}</span>
+      <span className="min-w-0 flex-1 py-2 [overflow-wrap:anywhere]">{message}</span>
       {action &&
         (action.href !== undefined ? (
           <Link

@@ -415,7 +415,7 @@ Account, AI agents.                       +-------------------------------+
 | Allow failed | page stays | `InlineAlert danger`: "The app was not connected. Try again." | Allow |
 | Allowed | You are connected | "Go back to the app to continue. You can close this tab." | Link "Continue to {host}" (local apps: "Open the app") |
 | Canceled | Nothing was connected | "You can close this tab." | same link |
-| Expired or already used | This request has expired | "Go back to your AI app and connect again. Nothing was connected." | "Go to PersonPress" |
+| Expired or already used | This request has expired | "Go back to your AI app and connect again." | "Go to PersonPress" |
 | Invalid | This request is not valid | "PersonPress cannot tell which app sent you here. Go back to your AI app and connect again." | "Go to PersonPress" |
 | Signed out | login page | Notice above the form: "Log in to finish connecting your AI app." | Log in, then back to consent |
 | Email not verified | Verify your email first | "Open the link we sent to {email}. Then go back to your AI app and connect again." | "Resend email" |

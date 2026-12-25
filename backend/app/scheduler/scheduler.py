@@ -5,7 +5,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.core.config import settings
 from app.workers.analytics import metrics_poll
-from app.workers.cleanup import media_import_recovery, subscription_cleanup, video_upload_cleanup
+from app.workers.cleanup import media_import_recovery, oauth_cleanup, subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
 from app.workers.recording_cleanup import recording_audio_sweep
 from app.workers.publish_continuation import recover_publish_continuations
@@ -101,6 +101,17 @@ def create_scheduler() -> AsyncIOScheduler:
         replace_existing=True,
         misfire_grace_time=120,
         next_run_time=datetime.now(timezone.utc),
+    )
+
+    # Sign-in for AI apps (Story 35-5): old requests, tokens and connections,
+    # and registered apps nobody connected. Also while the switch is off.
+    scheduler.add_job(
+        oauth_cleanup,
+        trigger="interval",
+        hours=1,
+        id="oauth_cleanup",
+        replace_existing=True,
+        misfire_grace_time=1800,
     )
 
     if settings.ANALYTICS_ENABLED:

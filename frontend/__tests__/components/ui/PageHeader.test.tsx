@@ -61,6 +61,9 @@ describe("PageHeader (Kit 4.5)", () => {
     expect(h1.className).toContain("font-display");
     // Wraps, never truncates.
     expect(h1.className).not.toMatch(/\btruncate\b|line-clamp/);
+    // An app may call itself 80 letters without a space. break-words beats anywhere and leaves the H1 as wide as the word.
+    expect(h1).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+    expect(h1).not.toHaveClass("break-words");
   });
 
   it("renders the back link on its own line above the title, with an aria-hidden arrow", () => {

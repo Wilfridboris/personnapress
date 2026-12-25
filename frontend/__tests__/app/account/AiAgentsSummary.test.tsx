@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { APIError } from "@/lib/api";
 import type { AgentToken } from "@/lib/types";
 import { AccountClient } from "@/app/(app)/account/AccountClient";
 import { expectNoSeriousViolations } from "../../a11y/axe";
@@ -8,10 +9,11 @@ import { expectNoSeriousViolations } from "../../a11y/axe";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
-const api = vi.hoisted(() => ({ list: vi.fn(), plan: vi.fn(), me: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), apps: vi.fn(), plan: vi.fn(), me: vi.fn() }));
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   agentTokensApi: { list: api.list },
+  connectedAppsApi: { list: api.apps },
   subscriptionsApi: { getMe: api.plan },
   accountApi: { getMe: api.me },
   fetchAPI: vi.fn().mockRejectedValue(new Error("not stubbed")),
@@ -42,6 +44,7 @@ function renderAccount() {
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "true");
   api.list.mockReset().mockResolvedValue({ items: [] });
+  api.apps.mockReset().mockResolvedValue({ items: [] });
   api.plan.mockResolvedValue({
     plan_tier: "growth",
     status: "active",
@@ -83,6 +86,31 @@ describe("AI agents on Account", () => {
       await screen.findByText("1 token has access. 1 can publish without your review."),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Manage AI agents" })).toBeInTheDocument();
+  });
+
+  it("counts the apps that signed in", async () => {
+    const app = { id: "c", name: "ChatGPT", redirect: { kind: "web", host: "chatgpt.com" }, scope: "draft", created_at: "2026-12-01T00:00:00", last_used_at: null, expired: false };
+    api.list.mockResolvedValue({ items: [FULL] });
+    api.apps.mockResolvedValue({ items: [app, { ...app, id: "d" }] });
+    renderAccount();
+    expect(
+      await screen.findByText("2 apps and 1 token have access. 1 can publish without your review."),
+    ).toBeInTheDocument();
+  });
+
+  it("does not call it no access when only one of the two lists loaded", async () => {
+    api.apps.mockRejectedValue(new Error("boom"));
+    renderAccount();
+    expect(await screen.findByText("We could not check which AI apps have access.")).toBeInTheDocument();
+    expect(screen.queryByText("No AI app has access yet.")).toBeNull();
+  });
+
+  it("says nothing while the server has the feature off", async () => {
+    api.apps.mockRejectedValue(new APIError("Not Found", "UNKNOWN", 404));
+    renderAccount();
+    expect(await screen.findByRole("link", { name: "Manage AI agents" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByLabelText("Loading who has access")).toBeNull());
+    expect(screen.queryByText(/We could not check|has access|No AI app/)).toBeNull();
   });
 
   it("1c: a failed check is plain text and leaves the rest of Account alone", async () => {
@@ -147,5 +175,6 @@ describe("AI agents on Account", () => {
     await act(async () => {});
     expect(screen.queryByRole("heading", { name: "AI agents" })).toBeNull();
     expect(api.list).not.toHaveBeenCalled();
+    expect(api.apps).not.toHaveBeenCalled();
   });
 });

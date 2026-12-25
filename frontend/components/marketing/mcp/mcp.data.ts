@@ -109,6 +109,19 @@ export const REQUESTS: readonly AgentRequest[] = [
     tools: ["import_media_from_link", "plan_media_campaign", "create_media_campaign"],
   },
   {
+    ask: "Find the three best moments in Acme's last recording and make clips of them.",
+    result: `It reads the recording, picks the moments and sets the titles and captions. You export the clips in ${BRAND_NAME} on your computer. Then it can make a Campaign from each one, and that waits for your review.`,
+    tools: [
+      "list_recordings",
+      "transcribe_recording",
+      "suggest_clips",
+      "list_clips",
+      "edit_clip",
+      "set_clip_captions",
+      "create_campaign_from_clip",
+    ],
+  },
+  {
     ask: "Which of our posts did best, and what should we write next?",
     result: `It compares your published posts and suggests what to write. ${RESULTS_LINE}`,
     tools: ["get_analytics"],
@@ -142,7 +155,7 @@ export const STOP_LINES = [`The app ${LOSES_ACCESS}`, WORK_STAYS_LINE, SCHEDULED
 export const LIFETIME_LINE = [
   `An access token lasts ${DEFAULT_TOKEN_LIFETIME} days unless you choose another time.`,
   SIGN_IN_READY &&
-    `An app that signs in stays connected until you disconnect it or do not use it for ${CONNECTION_UNUSED_DAYS} days.`,
+    `An app that signs in stays connected until you disconnect it, reset your password or do not use it for ${CONNECTION_UNUSED_DAYS} days. It is also disconnected when one of its keys is used a second time, because someone may have copied it.`,
 ]
   .filter(Boolean)
   .join(" ");
@@ -200,7 +213,7 @@ export const MCP_FAQ: readonly McpFaqItem[] = [
   },
   {
     question: "What does the AI app see?",
-    answer: `It can read your Clients, their brand voices, your Campaigns, your articles, your results, the names of your connected accounts and your plan. ${ALL_CLIENTS_LINE} What it reads goes to the company that makes the app, under that company's terms. It does not get your password or the logins of your connected platforms.`,
+    answer: `It can read your Clients, their brand voices, your Campaigns, your articles, what is said in your recordings, your results, the names of your connected accounts and your plan. It does not get the video or the sound of a recording, but it can open a clip you exported once that clip is in a Campaign. ${ALL_CLIENTS_LINE} What it reads goes to the company that makes the app, under that company's terms. It does not get your password or the logins of your connected platforms.`,
   },
   {
     question: "How do I stop an agent?",
@@ -210,7 +223,7 @@ export const MCP_FAQ: readonly McpFaqItem[] = [
 
 // The setup guide (`/mcp-server/docs`).
 /** The day the guide's content last changed. Set it by hand with every change to the guide, its data or the app steps. */
-export const GUIDE_MODIFIED = "2026-12-24";
+export const GUIDE_MODIFIED = "2026-12-25";
 
 export const GUIDE_H1 = `Set Up the ${BRAND_NAME} MCP Server in ${CLAUDE}, ${CHATGPT} and ${EDITOR}`;
 export const GUIDE_TITLE = `MCP Server Setup: Connect ${CLAUDE} and ${CHATGPT} | ${BRAND_NAME}`;
@@ -245,6 +258,10 @@ export const PROBLEMS: ReadonlyArray<{ see: string; fix: string }> = [
     fix: "Its access has expired or was removed, or you reset your password, which ends all access. Connect the app again with the steps above.",
   },
   {
+    see: `${BRAND_NAME} says "This request has expired".`,
+    fix: "A sign-in works once, for ten minutes. Go back to your AI app and connect again.",
+  },
+  {
     see: `The agent says it needs ${FULL_LABEL}.`,
     fix: `It has ${DRAFT_LABEL}. Do that step yourself in ${BRAND_NAME}, or remove the access and connect the app again with ${FULL_LABEL}.`,
   },
@@ -255,6 +272,10 @@ export const PROBLEMS: ReadonlyArray<{ see: string; fix: string }> = [
   {
     see: `The agent says ${BRAND_NAME} could not open your link.`,
     fix: "The link opens a page instead of the file, or it asks for a sign-in. Open it in a private browser window: the image or video itself should show or download.",
+  },
+  {
+    see: "The agent says a clip is not exported, or that its video is out of date.",
+    fix: "Open the address it gives you in Chrome or Edge, on the computer that has the recording file, and export the clip there. Then tell the agent to go on. A clip has to be exported again when its times, captions, pauses or framing change.",
   },
   {
     see: "The agent says you have reached a limit of your plan.",

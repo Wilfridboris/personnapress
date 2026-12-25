@@ -2,8 +2,9 @@
 title: 'Sign-in for AI apps, with a consent page'
 type: 'feature'
 created: '2026-12-24'
-status: 'ready-for-dev'
+status: done
 review_loop_iteration: 0
+baseline_commit: 'cbf34ab079d8d15c14ceda661b916e61277b9b40'
 context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/planning-artifacts/ux-ai-agents-2026-12-24.md', '{project-root}/_bmad-output/implementation-artifacts/epic-35-context.md', '{project-root}/_bmad-output/implementation-artifacts/spec-35-2-mcp-server-and-access-tokens.md', '{project-root}/_bmad-output/implementation-artifacts/spec-35-4-ai-agents-screen.md']
 ---
 
@@ -60,12 +61,12 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/alembic/versions/`, `models.py`, `app/db/repositories/` -- apps, pending requests, connections and their tokens; clean-up of old requests, tokens and apps nobody connected.
-- [ ] `backend/app/mcp/oauth.py`, `auth.py`, `server.py` -- provider, routes, discovery documents, verifier for both token kinds, limits for register and token.
-- [ ] `backend/app/routers/` -- read a pending request, allow, cancel; list and disconnect connected apps.
-- [ ] `frontend/app/oauth/` -- entry route that puts the request id in a short httpOnly cookie, and the consent page with every state; `proxy.ts`, login and Google return.
-- [ ] `frontend/app/(app)/account/ai-agents/`, `lib/aiApps.ts` -- Connected apps; sign-in steps for Claude, ChatGPT, Grok Build and Claude Code, checked against current vendor documentation. "Another app" keeps both ways. The Account summary counts apps too.
-- [ ] Tests -- every matrix row and acceptance item; the full flow with the SDK's own OAuth client against the real app.
+- [x] `backend/alembic/versions/`, `models.py`, `app/db/repositories/` -- apps, pending requests, connections and their tokens; clean-up of old requests, tokens and apps nobody connected.
+- [x] `backend/app/mcp/oauth.py`, `auth.py`, `server.py` -- provider, routes, discovery documents, verifier for both token kinds, limits for register and token.
+- [x] `backend/app/routers/` -- read a pending request, allow, cancel; list and disconnect connected apps.
+- [x] `frontend/app/oauth/` -- entry route that puts the request id in a short httpOnly cookie, and the consent page with every state; `proxy.ts`, login and Google return.
+- [x] `frontend/app/(app)/account/ai-agents/`, `lib/aiApps.ts` -- Connected apps; sign-in steps for Claude, ChatGPT, Grok Build and Claude Code, checked against current vendor documentation. "Another app" keeps both ways. The Account summary counts apps too.
+- [x] Tests -- every matrix row and acceptance item; the full flow with the SDK's own OAuth client against the real app.
 
 **Acceptance Criteria:**
 - Given the SDK's OAuth client, when it is given only the server URL, then it finds the sign-in, registers, and after Allow calls a tool.
@@ -93,3 +94,27 @@ A signed-out tab, an expired token and a fresh token all come from shared vendor
 **Manual checks:**
 - Browser at 1280 and 375 px against the local backend: the full flow with an MCP client, every state in 4.3, sign-in by password.
 - Real Claude, ChatGPT and Grok Build: only after release or through the user's tunnel, with the user.
+
+## Suggested Review Order
+
+**Who may answer a request**
+- One use link, a key in the browser, the account and app shown must be the ones answered for. `backend/app/routers/oauth.py:150`, `:205`
+- The cookie and the calls to the API from our own web server. `frontend/lib/oauthRequest.ts`
+
+**Codes and tokens**
+- Exchange, refresh with two minutes of grace, reuse ends the connection. `backend/app/db/repositories/oauth.py:249`, `:314`
+- What is counted, and that junk never holds up a real code. `backend/app/mcp/oauth.py:357`
+
+**What an app may call itself and where it may live**
+- Names and addresses. `backend/app/services/oauth_apps.py:39`, `:95`
+
+**What the person sees**
+- The consent page and every end state. `frontend/app/oauth/consent/ConsentClient.tsx`, `frontend/lib/consent.ts`
+- Connected apps. `frontend/components/agents/ConnectedApps.tsx`
+
+**What is kept, and for how long**
+- Clean-up, then the Privacy words that a test ties to it. `backend/app/db/repositories/oauth.py:439`, `frontend/app/(public)/privacy/page.tsx`
+- Migration with row level security. `backend/alembic/versions/20261224_2141_9ac297d38b03_add_oauth_sign_in.py`
+
+**Attacks, as tests**
+- `backend/tests/mcp/test_sign_in_attacks.py`, `test_sign_in_rules.py`

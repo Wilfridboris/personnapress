@@ -26,6 +26,11 @@ describe("Toast", () => {
     vi.useRealTimers();
   });
 
+  it("wraps a message without spaces", () => {
+    addToast(`${"x".repeat(80)} disconnected.`, "success");
+    expect(screen.getByText(/disconnected\./)).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+  });
+
   it("keeps the two-argument call working and closes a success toast after 6 s", () => {
     addToast("Saved.", "success");
     expect(screen.getByRole("status")).toHaveTextContent("Saved.");

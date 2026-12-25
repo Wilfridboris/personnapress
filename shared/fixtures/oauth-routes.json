@@ -1,0 +1,10 @@
+{
+  "_comment": "What the web app and the API agree on for AI apps that sign in. Checked from both halves: backend/tests/mcp/test_sign_in_rules.py and frontend/__tests__/app/oauth/routes.test.ts, frontend/__tests__/lib/connectedAppsApi.test.ts.",
+  "claim": ["POST", "/oauth/claim"],
+  "request": ["GET", "/oauth/request"],
+  "allow": ["POST", "/oauth/allow"],
+  "cancel": ["POST", "/oauth/cancel"],
+  "connected_apps": ["GET", "/account/connected-apps"],
+  "disconnect": ["DELETE", "/account/connected-apps/{connection_id}"],
+  "request_seconds": 600
+}

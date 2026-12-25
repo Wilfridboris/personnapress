@@ -45,7 +45,7 @@ interface AiAppBase {
   guideUrl?: string;
 }
 
-/** Signs in to the account; needs no token. Its steps arrive with the consent screen. */
+/** Signs in to the account on the consent page (35-5); needs no token. */
 export interface SignInAiApp extends AiAppBase {
   method: "sign_in";
   /** Without steps the app cannot connect yet, and the public pages say so. */
@@ -63,24 +63,29 @@ export interface TokenAiApp extends AiAppBase {
 
 export type AiApp = SignInAiApp | TokenAiApp;
 
-const CREATE_TOKEN_STEP: AiAppStep = {
-  text: "Create an access token. You will see it once.",
-  createToken: true,
-};
-
 function checkStep(app: string): AiAppStep {
   return {
     text: `Ask ${app} to list your ${BRAND_NAME} Clients. If it names them, you are connected.`,
   };
 }
 
+const SERVER_URL: AiAppSnippet = { label: "Server URL", build: () => MCP_SERVER_URL };
+
+/** What the browser shows next. The person sees the consent page, whatever the app. */
+const ALLOW = `${BRAND_NAME} opens in your browser. Log in if it asks, choose what the agent can do and select Allow.`;
+
+// ChatGPT's form has a field for it. The first page below calls it optional.
+const CHATGPT_DESCRIPTION: AiAppSnippet = {
+  label: "Description",
+  hint: "Optional.",
+  build: () => `Writes, schedules and checks posts and articles for your Clients in ${BRAND_NAME}.`,
+};
+
 // https://code.claude.com/docs/en/mcp, checked 2026-12-24. `--scope user`: the
-// default scope works only in the folder where the command ran. `--header`
-// takes several values, so it stays last.
+// default scope works only in the folder where the command ran.
 const CLAUDE_CODE_COMMAND: AiAppSnippet = {
   label: "Command for Claude Code",
-  build: (token) =>
-    `claude mcp add --transport http --scope user personpress ${MCP_SERVER_URL} --header "Authorization: Bearer ${token}"`,
+  build: () => `claude mcp add --transport http --scope user personpress ${MCP_SERVER_URL}`,
 };
 
 // `claude mcp add` refuses a name that is already there. Checked against
@@ -90,29 +95,19 @@ const CLAUDE_CODE_REMOVE: AiAppSnippet = {
   hint: "Only if Claude Code already has personpress: run this first, then the command above.",
   build: () => "claude mcp remove personpress --scope user",
 };
-const CLAUDE_CODE_SNIPPETS = [CLAUDE_CODE_COMMAND, CLAUDE_CODE_REMOVE];
 
 // Checked 2026-12-24 against https://docs.grok.com/build/agents-window/mcp. The
 // address is right: since the maker renamed Cursor to Grok Build,
 // cursor.com/docs/mcp sends readers there. The file kept its old name.
 const CURSOR_SETTINGS: AiAppSnippet = {
   label: `Settings for ${CURSOR_NAME}`,
-  hint: "The file is .cursor/mcp.json in your home folder. If it already lists servers, add only the personpress part inside mcpServers, with a comma between the servers. If personpress is already there, change its Authorization value.",
-  build: (token) =>
-    JSON.stringify(
-      {
-        mcpServers: {
-          personpress: { url: MCP_SERVER_URL, headers: { Authorization: `Bearer ${token}` } },
-        },
-      },
-      null,
-      2,
-    ),
+  hint: "The file is .cursor/mcp.json in your home folder. If it already lists servers, add only the personpress part inside mcpServers, with a comma between the servers. If personpress is already there, put this in its place.",
+  build: () => JSON.stringify({ mcpServers: { personpress: { url: MCP_SERVER_URL } } }, null, 2),
 };
 
 /** For any app without steps of its own: what its settings can ask for. */
 export const ANY_APP_SNIPPETS: readonly AiAppSnippet[] = [
-  { label: "Server URL", build: () => MCP_SERVER_URL },
+  SERVER_URL,
   { label: "Authorization header", build: (token) => `Authorization: Bearer ${token}` },
   {
     label: "Header value",
@@ -130,15 +125,38 @@ export const AI_APPS: readonly AiApp[] = [
     plan: "works on every plan",
     needs: "Works on every plan. The free plan allows one custom connector. On a Team or Enterprise plan, an Owner adds it first.",
     guideUrl: "https://claude.com/docs/connectors/custom/add-unlisted",
+    steps: [
+      {
+        text: "Open claude.ai/customize/connectors in your browser. On a Team or Enterprise plan, an Owner adds it first, in Organization settings under Connectors. You then find it in your list and go straight to Connect.",
+      },
+      { text: "Select Add, then Add custom connector." },
+      { text: `Paste the server URL. If there is a field for a name, type ${BRAND_NAME}. Select Continue.`, snippets: [SERVER_URL] },
+      { text: "Keep the options marked Detected and select Add." },
+      { text: `Select Connect. ${ALLOW}` },
+      { text: "In a chat, select the plus button, then Connectors, and turn on the one you added." },
+      checkStep("Claude"),
+    ],
   },
   {
     id: "chatgpt",
     label: "ChatGPT",
     method: "sign_in",
-    // Checked 2026-12-24.
+    // Checked 2026-12-25.
     plan: "needs a Business, Enterprise or Edu workspace",
     needs: "Needs a Business, Enterprise or Edu workspace, on the web. An admin or owner adds it, or lets others add it on Enterprise and Edu.",
     guideUrl: "https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt",
+    // The names of the buttons: https://developers.openai.com/plugins/deploy/connect-chatgpt, checked 2026-12-25.
+    steps: [
+      { text: "Open chatgpt.com in your browser. Select Plugins, then the plus button, then Add custom MCP server." },
+      {
+        text: `Type ${BRAND_NAME} as the name and paste the description. Under Connection, paste the server URL.`,
+        snippets: [CHATGPT_DESCRIPTION, SERVER_URL],
+      },
+      { text: "Choose OAuth for the authentication. Tick I understand and want to continue, then select Create as a plugin." },
+      { text: ALLOW },
+      { text: `Install the plugin. Then start a new chat, type @ and choose ${BRAND_NAME}.` },
+      checkStep("ChatGPT"),
+    ],
   },
   {
     id: "claude-code",
@@ -146,38 +164,39 @@ export const AI_APPS: readonly AiApp[] = [
     // The shared settings: https://code.claude.com/docs/en/desktop and /vs-code-settings, checked 2026-12-24.
     needs: "You set it up in a terminal, so the claude command has to be installed. The desktop app and the VS Code extension on the same computer then use the same connection.",
     guideUrl: "https://code.claude.com/docs/en/mcp",
-    method: "token",
-    tokenName: "Claude Code",
-    tokenSnippets: CLAUDE_CODE_SNIPPETS,
+    method: "sign_in",
     steps: [
-      CREATE_TOKEN_STEP,
       {
-        text: `Run this command in a terminal, not inside Claude Code, with your token in place of ${TOKEN_PLACEHOLDER}.`,
-        snippets: CLAUDE_CODE_SNIPPETS,
+        text: "Run this command in a terminal, not inside Claude Code.",
+        snippets: [CLAUDE_CODE_COMMAND, CLAUDE_CODE_REMOVE],
       },
       { text: "Type claude in the terminal and press Enter to start Claude Code. If it was already open, close it first." },
+      {
+        text: `Type /mcp, choose personpress and follow the steps to sign in. ${ALLOW} If the browser does not open, copy the address that Claude Code shows and open it there.`,
+      },
       checkStep("Claude Code"),
     ],
   },
   {
-    // 35-5 makes this a sign-in app: it ignores a token header when the server offers sign-in.
+    // It ignores a token header when the server offers sign-in.
     id: "cursor",
     label: CURSOR_NAME,
     needs: "Works in the desktop app, through its MCP settings file.",
     guideUrl: "https://docs.grok.com/build/agents-window/mcp",
-    method: "token",
-    tokenName: CURSOR_NAME,
-    tokenSnippets: [CURSOR_SETTINGS],
+    method: "sign_in",
     steps: [
-      CREATE_TOKEN_STEP,
       {
         text: "Open your home folder, then the folder .cursor in it. A Mac hides it: press Command, Shift and the period key in Finder to see it. If the folder is not there, create it.",
       },
       {
-        text: `Open the file mcp.json in that folder with a text editor, or create it. Paste this into it, with your token in place of ${TOKEN_PLACEHOLDER}, and save it.`,
+        text: "Open the file mcp.json in that folder with a text editor, or create it. Paste this into it and save it.",
         snippets: [CURSOR_SETTINGS],
       },
       { text: `Restart ${CURSOR_NAME}. Then open Customize in the sidebar and check that personpress is turned on.` },
+      {
+        // Where to look: the same page, checked 2026-12-25. A token is no way out here, see above.
+        text: `When it asks you to sign in, do so. ${ALLOW} If it does not ask, open the Output panel with Ctrl, Shift and U, or Command, Shift and U on a Mac. Then select MCP Logs to see why.`,
+      },
       checkStep(CURSOR_NAME),
     ],
   },
@@ -189,18 +208,16 @@ export const AI_APPS: readonly AiApp[] = [
     tokenSnippets: ANY_APP_SNIPPETS,
     steps: [
       { text: "Your app needs to support remote MCP servers. Look for that name in its settings." },
+      { text: `Add the server URL. If the app then lets you sign in, you do not need a token. ${ALLOW}`, snippets: [SERVER_URL] },
       {
-        text: `If it asks for a header, create a token. Add the server URL and the header, with your token in place of ${TOKEN_PLACEHOLDER}.`,
+        text: `If it asks for a header instead, create an access token. Add the header, with your token in place of ${TOKEN_PLACEHOLDER}.`,
         createToken: true,
-        snippets: ANY_APP_SNIPPETS,
+        snippets: ANY_APP_SNIPPETS.filter((snippet) => snippet !== SERVER_URL),
       },
       checkStep("your app"),
     ],
   },
 ];
-
-/** The apps that can connect today. */
-export const TOKEN_APPS: readonly TokenAiApp[] = AI_APPS.filter((app): app is TokenAiApp => app.method === "token");
 
 /** "a, b and c" */
 export function joinNames(names: readonly string[]): string {
@@ -224,7 +241,10 @@ export function notYetLine(apps: readonly AiApp[]): string | null {
   return `${joinNames(names)} ${names.length === 1 ? "signs" : "sign"} in to ${BRAND_NAME} instead of using a token. That is not available yet.`;
 }
 
+/** The apps that can connect today. */
+export const READY_APPS: readonly AiApp[] = AI_APPS.filter(appSteps);
+
 /** The app `?app=` names, when it can connect today. */
-export function findTokenApp(id: unknown): TokenAiApp | null {
-  return TOKEN_APPS.find((app) => app.id === id) ?? null;
+export function findReadyApp(id: unknown): AiApp | null {
+  return READY_APPS.find((app) => app.id === id) ?? null;
 }

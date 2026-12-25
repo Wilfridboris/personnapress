@@ -25,6 +25,7 @@ from app.core.security import (
     set_session_cookie,
 )
 from app.db.repositories.agent_tokens import revoke_user_agent_tokens
+from app.db.repositories.oauth import end_user_connections
 from app.db.repositories.models import Subscription, User
 from app.integrations.email import (
     add_contact_to_audience,
@@ -310,9 +311,10 @@ async def reset_password(token: str, password: str, db: AsyncSession) -> JSONRes
     newly_verified = not user.verified
     user.hashed_password = _hash_password(password)
     user.verified = True
-    # A reset turns off every access token given to an AI agent, in the same
+    # A reset turns off every access token and every connected AI app, in the same
     # transaction: someone who lost control of the account gets it back whole.
     await revoke_user_agent_tokens(db, user.id)
+    await end_user_connections(db, user.id)
     await db.commit()
     await db.refresh(user)
     if newly_verified:

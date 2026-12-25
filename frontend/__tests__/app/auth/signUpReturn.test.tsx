@@ -52,9 +52,13 @@ function googleAddress(button: string): string {
 }
 
 describe("signing up with a key", () => {
-  it.each(["ai-agents", "ai-agents-cursor"])("%s goes to the inbox page, Google and Log in", async (key) => {
+  it.each([
+    ["ai-agents", "Create an account to set up AI agents."],
+    ["ai-agents-cursor", "Create an account to set up AI agents."],
+    ["connect-app", "Create an account to connect your AI app."],
+  ])("%s goes to the inbox page, Google and Log in", async (key, notice) => {
     render(await RegisterPage(params(key)));
-    expect(screen.getByText("Create an account to set up AI agents.")).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Log in." })).toHaveAttribute("href", `/login?next=${key}`);
     await signUp();
     expect(nav.push).toHaveBeenCalledExactlyOnceWith(`/verify-email?next=${key}`);
@@ -79,6 +83,7 @@ describe("signing up with a key", () => {
   it("gives onboarding the page to end on, never an address from the cookie", async () => {
     for (const [cookie, path] of [
       ["ai-agents-cursor", "/account/ai-agents?app=cursor"],
+      ["connect-app", "/oauth/consent"],
       ["//evil.example", "null"],
       ["/account/ai-agents", "null"],
     ]) {

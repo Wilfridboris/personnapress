@@ -45,6 +45,8 @@ async function submit() {
 describe("signing in again to create a token", () => {
   it.each([
     ["ai-agents", "/account/ai-agents"],
+    ["connect-app", "/oauth/consent"],
+    ["/oauth/consent", "/dashboard"],
     [undefined, "/dashboard"],
     ["https://evil.example", "/dashboard"],
     ["/account/ai-agents", "/dashboard"],
@@ -53,6 +55,17 @@ describe("signing in again to create a token", () => {
     await open({ next });
     await submit();
     expect(nav.push).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
+  it.each([
+    [false, "Log in to finish connecting your AI app."],
+    [true, "Sign in again to finish connecting your AI app."],
+  ])("says why the page is open for an app that waits, signed in: %s", async (session, notice) => {
+    nav.session = session;
+    await open({ next: "connect-app" });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.queryByText(/access token|set up AI agents/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Forgot password?" })).toHaveAttribute("href", "/forgot-password?next=connect-app");
   });
 
   it("ignores the key while the feature is switched off", async () => {

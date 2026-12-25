@@ -11,7 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.core.config import settings
-from app.core.logging_setup import quiet_http_client_loggers
+from app.core.logging_setup import keep_private_queries_out_of_the_access_log, quiet_http_client_loggers
 from app.core.rate_limit import limiter
 from app.core.sentry import scrub_agent_event
 from app.routers import account, agent_tokens, analytics, articles, auth, campaign_destinations, campaign_media, campaign_videos, campaigns, clients, clipping_usage, clips, files, health, images, jobs, media_campaigns, media_imports, publishing, recordings, roadmaps, subscriptions, voice, webhooks
@@ -25,6 +25,7 @@ logging.basicConfig(
 )
 # httpx logs full request URLs at INFO; keep tokens out of the logs (FN-2).
 quiet_http_client_loggers()
+keep_private_queries_out_of_the_access_log()
 logger = logging.getLogger(__name__)
 
 
@@ -110,6 +111,12 @@ app.include_router(articles.router, prefix=API_PREFIX)
 app.include_router(roadmaps.router, prefix=API_PREFIX)
 app.include_router(voice.router, prefix=API_PREFIX)
 app.include_router(analytics.router, prefix=API_PREFIX)
+
+# Sign-in for AI apps: the consent page's calls and the connected apps (Story 35-5).
+if settings.MCP_ENABLED:
+    from app.routers import oauth
+
+    app.include_router(oauth.router, prefix=API_PREFIX)
 
 # public_app is a fully isolated sub-application: it has its own CORS, rate limiter,
 # and exception handlers. Middleware added to `app` does NOT apply to /public routes.

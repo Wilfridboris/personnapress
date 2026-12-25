@@ -87,7 +87,7 @@ def test_the_descriptions_and_instructions_read_well():
     texts = [INSTRUCTIONS]
     for name, built in tools.items():
         assert built.description and len(built.description) < 900, name
-        assert ("Full access token" in built.description) or name not in FULL_TOOLS, name
+        assert ("Needs Full access." in built.description) or name not in FULL_TOOLS, name
         texts += [built.description, built.title, str(built.parameters)]
     for text in texts:
         assert "—" not in text and "–" not in text and "--" not in text

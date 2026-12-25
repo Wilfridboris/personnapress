@@ -13,6 +13,7 @@ import { expectNoSeriousViolations } from "../../a11y/axe";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(),
+  apps: vi.fn(),
   create: vi.fn(),
   revoke: vi.fn(),
   plan: vi.fn(),
@@ -22,6 +23,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/api", async (original) => ({
   ...(await original<typeof import("@/lib/api")>()),
   agentTokensApi: { list: api.list, create: api.create, revoke: api.revoke },
+  connectedAppsApi: { list: api.apps },
   subscriptionsApi: { getMe: api.plan },
   accountApi: { getMe: api.me },
   fetchAPI: api.fetchAPI,
@@ -99,6 +101,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   api.create.mockResolvedValue({ ...token("new", { name: "Cursor" }), token: RAW });
   api.revoke.mockResolvedValue(undefined);
+  api.apps.mockResolvedValue({ items: [] });
   api.plan.mockResolvedValue({ status: "active" });
   api.me.mockResolvedValue({ email: "owner@example.com", has_password: true });
   api.fetchAPI.mockResolvedValue({});
@@ -121,6 +124,7 @@ describe("the page", () => {
       "Full access also",
       "No agent can",
       "Connect an AI app",
+      "Connected apps",
       "Access tokens",
     ]);
     expect(screen.getByRole("link", { name: "Back to Account" })).toHaveAttribute("href", "/account");
@@ -204,13 +208,13 @@ describe("connecting an app", () => {
     expect(link).toHaveAttribute("target", "_blank");
   });
 
-  it("starts with nothing chosen and says Claude and ChatGPT are not available yet", async () => {
+  it("starts with nothing chosen and offers every app", async () => {
     await renderPage();
     const group = screen.getByRole("radiogroup", { name: "Which AI app do you use?" });
     const options = within(group).getAllByRole("radio");
-    expect(options.map((o) => o.textContent)).toEqual(["Claude Code", CURSOR, "Another app"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Claude", "ChatGPT", "Claude Code", CURSOR, "Another app"]);
     for (const option of options) expect(option).not.toBeChecked();
-    expect(screen.getByText(/Claude and ChatGPT sign in to PersonPress instead/)).toBeInTheDocument();
+    expect(screen.queryByText(/not available yet/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Create access token" })).toBeNull();
   });
 
@@ -218,8 +222,11 @@ describe("connecting an app", () => {
     const { container } = await renderPage([], "cursor");
     const steps = screen.getByRole("list", { name: `Steps for ${CURSOR}` });
     expect(within(steps).getAllByRole("listitem")).toHaveLength(5);
-    expect(steps).toHaveTextContent("Bearer YOUR_TOKEN");
-    expect(container).toHaveTextContent("Do not paste it into a chat.");
+    expect(steps).toHaveTextContent("select Allow.");
+    // Signing in takes no token: neither the snippet nor a button for one.
+    expect(steps).not.toHaveTextContent(/Bearer|YOUR_TOKEN/);
+    expect(screen.queryByRole("button", { name: "Create access token" })).toBeNull();
+    expect(container).toHaveTextContent("You do not need an access token for this app.");
     await expectNoSeriousViolations(container);
   }, 20_000);
 
@@ -244,13 +251,13 @@ describe("connecting an app", () => {
     expect(screen.getAllByRole("button", { name: "Create access token" })).toHaveLength(1);
   });
 
-  it("says how to replace a token an app already has", async () => {
+  it("says how to replace an entry an app already has", async () => {
     await renderPage([], "claude-code");
     expect(screen.getByRole("figure", { name: "Command to remove an old entry" })).toHaveTextContent(
       "claude mcp remove personpress --scope user",
     );
     await user.click(screen.getByRole("radio", { name: CURSOR }));
-    expect(screen.getByText(/If personpress is already there, change its Authorization value\./)).toBeInTheDocument();
+    expect(screen.getByText(/If personpress is already there, put this in its place\./)).toBeInTheDocument();
   });
 
   it("shows another app's new token with the server URL and both forms of the header", async () => {
@@ -271,13 +278,13 @@ describe("connecting an app", () => {
     expect(await dialog("Close without copying the token?")).toBeInTheDocument();
   });
 
-  it("prefills the name and fills the token into that app's snippet", async () => {
-    await renderPage([], "claude-code");
+  it("goes back to the app's own button after a token was copied", async () => {
+    await renderPage([], "other");
     await user.click(button("Create access token"));
-    expect(screen.getByLabelText("Name")).toHaveValue("Claude Code");
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+    await user.type(screen.getByLabelText("Name"), "My app");
     await user.click(button("Create token"));
-    const reveal = await dialog("Copy your token now");
-    expect(within(reveal).getByRole("figure", { name: "Command for Claude Code" })).toHaveTextContent(`Bearer ${RAW}`);
+    await dialog("Copy your token now");
     await user.click(button("Copy access token"));
     await user.click(button("Done"));
     expect(button("Create access token")).toHaveFocus();
@@ -387,11 +394,12 @@ describe("creating a token", () => {
   it("comes back to the app whose steps were open", async () => {
     api.create.mockRejectedValue(new APIError("x", "SIGN_IN_AGAIN", 403));
     await renderPage();
-    await user.click(screen.getByRole("radio", { name: CURSOR }));
+    await user.click(screen.getByRole("radio", { name: "Another app" }));
     await user.click(button("Create access token"));
+    await user.type(screen.getByLabelText("Name"), "My app");
     await user.click(button("Create token"));
     await alertWith("Sign in again to create a token.");
-    expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login?next=ai-agents-cursor");
+    expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login?next=ai-agents-other");
   });
 
   it("brings every failure into view, also the same one twice", async () => {
@@ -538,7 +546,7 @@ describe("the token list", () => {
   const LIMIT = "You have 20 active tokens, the most allowed. Revoke one first.";
 
   it("2e: blocks both create buttons at 20 active tokens, and says why", async () => {
-    await renderPage(twenty, "cursor");
+    await renderPage(twenty, "other");
     for (const name of ["New token", "Create access token"]) {
       const el = button(name);
       expect(el).toHaveAttribute("aria-disabled", "true");

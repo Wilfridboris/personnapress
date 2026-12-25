@@ -4,11 +4,12 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
 import { CodeBlock } from "@/components/ui/CodeBlock";
-import { ACCESS_INSTRUCTIONS, SIGN_IN_PENDING_LINE, TOKEN_SAFETY_LINE } from "@/lib/aiAgents";
+import { ACCESS_INSTRUCTIONS, NO_TOKEN_LINE, SIGN_IN_PENDING_LINE, TOKEN_SAFETY_LINE } from "@/lib/aiAgents";
 import {
-  TOKEN_APPS,
+  READY_APPS,
   TOKEN_PLACEHOLDER,
-  findTokenApp,
+  appSteps,
+  findReadyApp,
   type AiAppId,
   type TokenAiApp,
 } from "@/lib/aiApps";
@@ -25,7 +26,7 @@ interface ConnectAiAppProps {
 /** Starts from the app the person uses, then shows only that app's steps. */
 export function ConnectAiApp({ initialApp, onCreateToken, createDisabledReason }: ConnectAiAppProps) {
   const [appId, setAppId] = useState<AiAppId | null>(initialApp);
-  const app = findTokenApp(appId);
+  const app = findReadyApp(appId);
 
   return (
     <>
@@ -33,7 +34,7 @@ export function ConnectAiApp({ initialApp, onCreateToken, createDisabledReason }
         layout="segmented"
         label="Which AI app do you use?"
         instructions={ACCESS_INSTRUCTIONS}
-        options={TOKEN_APPS.map(({ id, label }) => ({ value: id, label }))}
+        options={READY_APPS.map(({ id, label }) => ({ value: id, label }))}
         value={appId}
         onChange={setAppId}
         className="max-w-prose"
@@ -50,7 +51,7 @@ export function ConnectAiApp({ initialApp, onCreateToken, createDisabledReason }
             aria-label={`Steps for ${app.label}`}
             className="mt-8 max-w-prose list-decimal space-y-6 pl-5 font-body text-sm text-ink marker:font-semibold"
           >
-            {app.steps.map((step) => (
+            {appSteps(app)?.map((step) => (
               <li key={`${app.id}-${step.text}`} className="pl-1">
                 <p className="text-pretty">{step.text}</p>
                 {step.snippets?.map((snippet) => (
@@ -62,7 +63,7 @@ export function ConnectAiApp({ initialApp, onCreateToken, createDisabledReason }
                     className="mt-3"
                   />
                 ))}
-                {step.createToken && (
+                {step.createToken && app.method === "token" && (
                   <div className="mt-3">
                     <Button
                       id={CREATE_TOKEN_BUTTON_ID}
@@ -77,7 +78,7 @@ export function ConnectAiApp({ initialApp, onCreateToken, createDisabledReason }
               </li>
             ))}
           </ol>
-          <p className="mt-6 max-w-prose font-body text-sm text-ink text-pretty">{TOKEN_SAFETY_LINE}</p>
+          <p className="mt-6 max-w-prose font-body text-sm text-ink text-pretty">{app.method === "token" ? TOKEN_SAFETY_LINE : NO_TOKEN_LINE}</p>
         </>
       )}
     </>

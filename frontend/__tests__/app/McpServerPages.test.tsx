@@ -23,7 +23,7 @@ async function load(on: boolean, changeApps?: (apps: readonly AiApp[]) => AiApp[
     vi.doMock("@/lib/aiApps", async (original) => {
       const real = await original<typeof import("@/lib/aiApps")>();
       const AI_APPS = changeApps(real.AI_APPS);
-      return { ...real, AI_APPS, TOKEN_APPS: AI_APPS.filter((app) => app.method === "token") };
+      return { ...real, AI_APPS };
     });
   }
   // One after the other: imports that start together can miss the mock above.
@@ -36,11 +36,11 @@ async function load(on: boolean, changeApps?: (apps: readonly AiApp[]) => AiApp[
   return { page, guide, data, copy, tools: tools.MCP_TOOL_GROUPS.flatMap((g) => g.tools), apps: apps.AI_APPS };
 }
 
-/** These apps connect by signing in, as story 35-5 will have it. */
+/** Only these of the apps that sign in have steps; the others wait. */
 const signedIn = (...ids: string[]) => (apps: readonly AiApp[]) =>
   apps.map((app) =>
-    ids.includes(app.id)
-      ? ({ id: app.id, label: app.label, plan: app.plan, needs: app.needs, method: "sign_in", steps: [{ text: `Open ${app.id} and sign in.` }] } as AiApp)
+    app.method === "sign_in"
+      ? { ...app, steps: ids.includes(app.id) ? [{ text: `Open ${app.id} and sign in.` }] : undefined }
       : app,
   );
 
@@ -105,28 +105,23 @@ describe("switched off", () => {
 });
 
 describe("a production build with the switch on", () => {
-  const steps = [{ text: "Sign in." }];
-  const withSteps = (...ids: string[]) => (apps: readonly AiApp[]) =>
-    apps.map((app) => (ids.includes(app.id) ? ({ ...app, steps } as AiApp) : app));
-
   it("stops while a headline names an app nobody can connect", async () => {
     vi.stubEnv("NEXT_PHASE", "phase-production-build");
-    await expect(load(true)).rejects.toThrow(/Claude and ChatGPT cannot connect yet.*lib\/aiApps\.ts/);
-    await expect(load(true, withSteps("claude"))).rejects.toThrow(/but ChatGPT cannot connect yet/);
-    const empty = (apps: readonly AiApp[]) => withSteps("claude")(apps).map((app) => (app.id === "cursor" ? ({ ...app, steps: [] } as AiApp) : app));
+    await expect(load(true, signedIn("cursor"))).rejects.toThrow(/Claude and ChatGPT cannot connect yet.*lib\/aiApps\.ts/);
+    await expect(load(true, signedIn("claude", "cursor"))).rejects.toThrow(/but ChatGPT cannot connect yet/);
+    const empty = (apps: readonly AiApp[]) => signedIn("claude")(apps).map((app) => (app.id === "cursor" ? ({ ...app, steps: [] } as AiApp) : app));
     await expect(load(true, empty)).rejects.toThrow(/but ChatGPT and Grok Build \(Cursor\) cannot connect yet/);
   });
 
-  it("goes on once they have steps, and always with the switch off", async () => {
+  it("goes on with the steps we have, and always with the switch off", async () => {
     vi.stubEnv("NEXT_PHASE", "phase-production-build");
-    await expect(load(true, withSteps("claude", "chatgpt"))).resolves.toBeDefined();
-    vi.doUnmock("@/lib/aiApps");
-    await expect(load(false)).resolves.toBeDefined();
+    await expect(load(true)).resolves.toBeDefined();
+    await expect(load(false, signedIn())).resolves.toBeDefined();
   });
 
   it("does not stop local development", async () => {
     vi.stubEnv("NEXT_PHASE", "phase-development-server");
-    await expect(load(true)).resolves.toBeDefined();
+    await expect(load(true, signedIn())).resolves.toBeDefined();
   });
 
   it("knows every app its headlines name", async () => {
@@ -268,6 +263,24 @@ describe("switched on", () => {
     expect(media).toHaveTextContent(`up to ${MCP_LIMITS.videoGb} GB each`);
   });
 
+  it("says of recordings and clips what the person does and what the app gets", async () => {
+    const { guide, data } = await load(true);
+    const answer = data.MCP_FAQ.find((q) => q.question === "What does the AI app see?")!.answer;
+    expect(answer).toContain("your articles, what is said in your recordings, your results");
+    expect(answer).toContain(
+      "It does not get the video or the sound of a recording, but it can open a clip you exported once that clip is in a Campaign.",
+    );
+    expect(data.REQUESTS.find((r) => r.tools.includes("suggest_clips"))!.result).toMatch(
+      /You export the clips in PersonPress on your computer\. Then it can make a Campaign.*waits for your review/,
+    );
+    render(<guide.default />);
+    const limits = screen.getByRole("region", { name: "Limits" });
+    expect(limits).toHaveTextContent("a search for clips uses one of its suggestion runs. The first few searches that find nothing are given back. A clip is 15 to 90 seconds long.");
+    expect(limits).toHaveTextContent("An agent cannot open a new recording or export a clip.");
+    const problems = screen.getByRole("region", { name: "Common problems" });
+    expect(problems).toHaveTextContent("exported again when its times, captions, pauses or framing change.");
+  });
+
   it("explains a blocked plan in the words of the account page", async () => {
     const { guide, copy } = await load(true);
     render(<guide.default />);
@@ -375,8 +388,8 @@ describe("switched on", () => {
     expect(screen.getByRole("link", { name: `See the steps for ${label}` })).toBeInTheDocument();
     expect(appsAnswer(data).split(". ")[0]).toContain(label);
     // The line names the apps that still wait, and only those.
-    const waiting = ["Claude", "ChatGPT"].filter((name) => name !== label);
-    expect(copy.SIGN_IN_PENDING_LINE!.split(" sign")[0]).toBe(waiting.join(" and "));
+    const waiting = apps.filter((app) => app.method === "sign_in" && app.id !== id).map((app) => app.label);
+    expect(copy.SIGN_IN_PENDING_LINE!.split(" sign")[0]).toBe(`${waiting.slice(0, -1).join(", ")} and ${waiting.at(-1)}`);
     unmount();
     render(<guide.default />);
     const block = screen.getByRole("region", { name: label });
@@ -384,8 +397,8 @@ describe("switched on", () => {
     expect(block).not.toHaveTextContent(/token|not available yet/i);
   });
 
-  it("speaks of tokens only while every app uses one", async () => {
-    const { page, guide, copy } = await load(true);
+  it("speaks of tokens only while no app can sign in", async () => {
+    const { page, guide, copy } = await load(true, signedIn());
     expect(copy.TOKENS_EMPTY_LINE).toBe("Your AI app needs one to connect.");
     expect(copy.ANY_APP_NEEDS).toBe("Any app that supports remote MCP servers and lets you add an access token.");
     for (const Page of [page.default, guide.default]) {
@@ -396,7 +409,7 @@ describe("switched on", () => {
   });
 
   it("is right about both kinds of access once all four apps sign in", async () => {
-    const { page, guide, copy, data } = await load(true, signedIn(...FOUR));
+    const { page, guide, copy, data } = await load(true);
     expect(copy.SIGN_IN_PENDING_LINE).toBeNull();
     expect(copy.TOKENS_EMPTY_LINE).toBe("Only an app that does not sign in needs one.");
     expect(copy.SECTION_INTRO).toMatch(/^Let Claude, ChatGPT, Claude Code, Grok Build \(Cursor\) or another AI app work/);
@@ -412,7 +425,7 @@ describe("switched on", () => {
     const { container } = render(<guide.default />);
     expect(visibleText(container)).not.toMatch(/not available yet/);
     expect(screen.getByRole("region", { name: "Choose what it can do" })).toHaveTextContent(
-      "An access token lasts 90 days unless you choose another time. An app that signs in stays connected until you disconnect it or do not use it for 90 days.",
+      "An access token lasts 90 days unless you choose another time. An app that signs in stays connected until you disconnect it, reset your password or do not use it for 90 days. It is also disconnected when one of its keys is used a second time, because someone may have copied it.",
     );
     expect(screen.getByRole("region", { name: "Limits" })).toHaveTextContent("20 active access tokens and 20 connected apps");
     expect(screen.getByRole("region", { name: "Stop access" })).toHaveTextContent(

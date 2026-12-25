@@ -18,18 +18,22 @@ export const agentTokensQuery = queryOptions<AgentTokenListResponse>({
   networkMode: "always",
 });
 
-/** Every access token of the account, newest first, expired and revoked ones included. */
-export function useAgentTokens() {
-  const query = useQuery({ ...agentTokensQuery, refetchOnWindowFocus: true, refetchOnReconnect: true });
-  const { refetch } = query;
-
-  // TanStack Query only notices a hidden tab. Coming back from a terminal or
-  // an editor next to the browser is a plain focus event.
+/**
+ * TanStack Query only notices a hidden tab. Coming back from a terminal or an
+ * editor next to the browser is a plain focus event.
+ */
+export function useRefetchOnFocus(refetch: (options: { cancelRefetch: boolean }) => unknown) {
   useEffect(() => {
     const onFocus = () => void refetch({ cancelRefetch: false });
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [refetch]);
+}
+
+/** Every access token of the account, newest first, expired and revoked ones included. */
+export function useAgentTokens() {
+  const query = useQuery({ ...agentTokensQuery, refetchOnWindowFocus: true, refetchOnReconnect: true });
+  useRefetchOnFocus(query.refetch);
 
   const now = useAccessClock(query.data?.items, Math.max(query.dataUpdatedAt, query.errorUpdatedAt));
   return { query, now };

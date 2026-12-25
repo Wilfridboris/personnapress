@@ -9,6 +9,8 @@ import importlib
 import sys
 from types import ModuleType
 
+from app.core.config import settings
+
 
 def _is_private(name: str) -> bool:
     return (
@@ -28,10 +30,13 @@ def _take_out() -> dict[str, ModuleType]:
     return taken
 
 
-def _load() -> dict[str, ModuleType]:
+def _load(sign_in: bool = False) -> dict[str, ModuleType]:
+    """``sign_in``: with the routes ``app.main`` leaves out while the switch is off."""
     before = _take_out()
     try:
-        importlib.import_module("app.main")
+        main = importlib.import_module("app.main")
+        if sign_in and not settings.MCP_ENABLED:
+            main.app.include_router(importlib.import_module("app.routers.oauth").router, prefix=main.API_PREFIX)
     finally:
         loaded = _take_out()
         # Taking a package out also took its parts off it.
@@ -48,7 +53,7 @@ def _load() -> dict[str, ModuleType]:
     return loaded
 
 
-_loaded = _load()
+_loaded = _load(sign_in=True)
 main = _loaded["app.main"]
 app = main.app
 

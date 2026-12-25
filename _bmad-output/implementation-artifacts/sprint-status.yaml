@@ -592,7 +592,7 @@ development_status:
   35-2-mcp-server-and-access-tokens: review
   35-3-media-from-agents-by-public-link: review
   35-4-ai-agents-screen: review
-  35-5-oauth-sign-in-and-consent: in-progress
+  35-5-oauth-sign-in-and-consent: review
   35-6-clipping-studio-tools: review
   35-7-public-mcp-page-and-setup-docs: review
 action_items:

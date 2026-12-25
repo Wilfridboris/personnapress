@@ -51,6 +51,18 @@ const nextConfig: NextConfig = {
         source: "/vendor/mediapipe/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
       },
+      // The page where someone lets an AI app in (35-5): never in a frame, never
+      // kept, and no address of it handed to another site.
+      {
+        source: "/oauth/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'none'; object-src 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Cache-Control", value: "no-store" },
+        ],
+      },
     ];
   },
   images: {

@@ -2107,3 +2107,18 @@ Earlier sign-offs walked locally on 2026-12-14 (local database only; each change
 - source_spec: `_bmad-output/implementation-artifacts/spec-35-6-clipping-studio-tools.md`
   summary: The recordings route lists the newest 100 of a Client and gives neither a page nor a total.
   evidence: `limit: int = 100` in `backend/app/db/repositories/source_recordings.py`, not passed by the route. `list_recordings` says "100 or more" and that older ones are in PersonPress; the web app's list has the same cap.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
+  summary: If a thief and the app both use the same refresh token within two minutes, two valid chains go on unnoticed.
+  evidence: The grace period in `exchange_refresh_token` is on purpose (two windows, lost answers). Closed by a `parent_id` on tokens, and ending the connection when a second child of one parent is refreshed. Accepted for now.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
+  summary: Sign-in looks up every code, token, app id and consent key before it counts, so a flood of unknown ones costs one indexed read each, also when it is answered 429.
+  evidence: No upper limit per address in the app; `backend/deploy/nginx.conf` has no `limit_req`. Add one on `/token` and `/api/v1/oauth/`, high enough for AI vendors and our web app, which send many people's calls from a few addresses.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
+  summary: The nginx access log holds the query of `/authorize` (the app's state and challenge, never a code or token).
+  evidence: `backend/deploy/nginx.conf` uses the default log format. uvicorn's own log leaves it out.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
+  summary: Email verification keeps the password of whoever registered the address, who may not be its owner.
+  evidence: `verify_email_token` in `backend/app/services/auth_service.py`; found in the review of the Google sign-in fix. Ask for the password at verification.
+- source_spec: `_bmad-output/implementation-artifacts/spec-35-5-oauth-sign-in-and-consent.md`
+  summary: Connecting GitHub should prove that the person owns the installation, with GitHub's user authorization.
+  evidence: Since `fix/google-sign-in`, an installation that another account uses is refused, but one that nobody connected yet can still be claimed by its number. Needs "Request user authorization during installation" in the GitHub App and a check against `GET /user/installations`.

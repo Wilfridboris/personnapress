@@ -1,5 +1,6 @@
 "use client";
 
+import { AccessFacts, AccessLevelTag } from "@/components/agents/AccessRow";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Disclosure } from "@/components/ui/Disclosure";
@@ -8,7 +9,6 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import {
   TOKENS_EMPTY_LINE,
   TOKEN_EXPIRED_LINE,
-  accessLevelLabel,
   formatAgentDate,
   groupAgentTokens,
   lastUsedText,
@@ -26,20 +26,6 @@ interface TokenActions {
   createDisabledReason?: string;
   /** The time every date is judged by. */
   now: Date;
-}
-
-/** Facts on one line with full stops from md up, one per line below. */
-function Facts({ items }: { items: string[] }) {
-  return (
-    <p className="mt-1 font-body text-[0.8125rem] leading-normal text-graphite">
-      {items.map((item) => (
-        <span key={item} className="block md:inline">
-          {item}
-          <span className="max-md:hidden">. </span>
-        </span>
-      ))}
-    </p>
-  );
 }
 
 function tokenFacts(token: AgentToken, status: string | undefined, now: Date): string[] {
@@ -68,13 +54,11 @@ function TokenRow({ token, onRevoke, onReplace, createDisabledReason, now }: Tok
             {token.name}
           </h3>
           <span className="flex flex-wrap items-center gap-2">
-            <span className="border border-ink px-1.5 font-body text-xs leading-5 text-ink">
-              {accessLevelLabel(token.scope)}
-            </span>
+            <AccessLevelTag scope={token.scope} />
             {status && <StatusBadge domain="access" status={status} />}
           </span>
         </div>
-        <Facts items={tokenFacts(token, status, now)} />
+        <AccessFacts items={tokenFacts(token, status, now)} />
         {status === "expired" && <p className="mt-1 font-body text-sm text-ink">{TOKEN_EXPIRED_LINE}</p>}
       </div>
       {usable && (

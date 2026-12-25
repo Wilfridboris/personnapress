@@ -126,11 +126,23 @@ export default function PrivacyPage() {
             content of your account: your Clients, brand voices, Campaigns,
             articles, results, recording transcripts, and the names of your
             connected accounts. The app&apos;s provider handles that data under
-            its own terms and privacy policy. We store the name and access
-            level you choose for each connection, a hashed access key, and when
-            it was last used. An agent cannot see your password, card details
-            or the credentials of your connected platforms. You can end its
-            access at any time in your Account.
+            its own terms and privacy policy. For each access token you
+            create, we store the name and access level you choose, a hashed
+            access key and its first characters, when you created it, when it
+            expires or was revoked, and when it was last used. An agent cannot
+            see your password, card details or the credentials of your
+            connected platforms. You can end its access at any time in your Account.
+          </p>
+          {/* The times come from backend/app/db/repositories/oauth.py; tests/mcp/test_sign_in_rules.py compares them. */}
+          <p>
+            When you connect an AI app by signing in, we store the name the app
+            gives itself, the addresses it sends you back to, the access level
+            you choose, when you connected it, last used it and disconnected
+            it, and hashed keys. We delete this 30 days after you disconnect
+            the app, or after about four months without use. The app&apos;s
+            own registration, with its name and addresses, stays until 30 days
+            after we delete the last person&apos;s connection to it, or 90 days
+            if nobody connected it. Each sign-in request is deleted after about a day.
           </p>
         </>
       )}
@@ -302,6 +314,21 @@ export default function PrivacyPage() {
           cross-site request forgery. Deleted immediately after the OAuth flow
           completes.
         </li>
+        {aiAgentsEnabled() && (
+          <>
+            <li>
+              <strong>AI app request cookie</strong> (<code>oauth_request</code>,
+              httpOnly, 10-minute expiry): remembers which AI app asked to
+              connect while you decide
+            </li>
+            <li>
+              <strong>Return cookie</strong> (<code>login_return</code>,
+              httpOnly, expires after 10 minutes, or 2 hours when you sign up):
+              remembers which page to open after you log in or finish setting
+              up your account
+            </li>
+          </>
+        )}
       </ul>
       <p>
         We do not use tracking cookies, advertising cookies, or any third-party

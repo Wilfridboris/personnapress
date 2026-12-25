@@ -30,6 +30,10 @@ from app.db.repositories.models import (
     GenerationLog,
     Job,
     MediaItem,
+    OAuthApp,
+    OAuthConnection,
+    OAuthRequest,
+    OAuthToken,
     PlatformConnection,
     Subscription,
     PostMetric,
@@ -43,7 +47,7 @@ from app.db.repositories.models import (
 _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording,
-    AgentToken, Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
+    AgentToken, OAuthApp, OAuthConnection, OAuthRequest, OAuthToken, Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
 ]
 
 

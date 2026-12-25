@@ -8,7 +8,7 @@ import { BRAND_NAME } from "@/lib/brand";
 import { AI_APPS, appSteps, notYetLine } from "@/lib/aiApps";
 import { isPaymentDueStatus, isPlanBlockedStatus } from "@/lib/plans/blocked";
 import { EXPIRES_SOON_MS, accessDisplayStatus } from "@/lib/status";
-import type { AgentToken, AgentTokenScope } from "@/lib/types";
+import type { AgentToken, AgentTokenScope, ConnectedApp, RedirectPlace } from "@/lib/types";
 import { asUtcDate } from "@/lib/utcDate";
 
 // The server enforces both. Keep them equal to MAX_ACTIVE_TOKENS in
@@ -24,7 +24,8 @@ export const SIGN_IN_READY = AI_APPS.some((app) => app.method === "sign_in" && a
 export const SIGN_IN_PENDING_LINE = notYetLine(AI_APPS);
 /** What "Another app" has to support. */
 export const ANY_APP_NEEDS = `Any app that supports remote MCP servers and lets you ${SIGN_IN_READY ? "sign in or add an access token" : "add an access token"}.`;
-// The rules of spec 35-5 for apps that sign in. Shown only once one does.
+// The rules for apps that sign in. The server enforces both: keep them equal to
+// backend/app/db/repositories/oauth.py. Shown only once an app signs in.
 export const MAX_CONNECTED_APPS = 20;
 export const CONNECTION_UNUSED_DAYS = 90;
 
@@ -49,6 +50,7 @@ export const NEVER_LINE = `No agent can ${NEVER.flat().join(", ").replace(/, (?=
 export const ALL_CLIENTS_LINE = "Access covers every Client in your account.";
 /** Goes next to the list of what no agent can do: reading is not on it. */
 export const APP_READS_LINE = "The AI app can read what is in your account, and its maker's terms apply to what it reads.";
+export const PLAN_USE_LINE = "What an agent makes counts toward your plan, the same as when you make it.";
 export const ACCESS_QUESTION = "What can this agent do?";
 export const ACCESS_INSTRUCTIONS = "Use the arrow keys to move, then press Enter or Space to choose.";
 
@@ -65,6 +67,7 @@ export const ACCESS_SHEET: ReadonlyArray<{ title: string; level?: AgentTokenScop
       "See your Clients, content, articles and results",
       "Add a Client and update a brand voice",
       "Write Campaigns and week plans, and add images and video",
+      "Transcribe your recordings, and find and edit clips",
       "Edit a Campaign that needs review and is not scheduled",
     ],
   },
@@ -83,7 +86,7 @@ export const ACCESS_SHEET: ReadonlyArray<{ title: string; level?: AgentTokenScop
     items: NEVER_ITEMS,
   },
 ];
-export const ACCESS_SHEET_NOTE = `${APP_READS_LINE} ${ALL_CLIENTS_LINE} What an agent makes counts toward your plan, the same as when you make it.`;
+export const ACCESS_SHEET_NOTE = `${APP_READS_LINE} ${ALL_CLIENTS_LINE} ${PLAN_USE_LINE}`;
 
 // Page and Account section.
 const READY_APP_NAMES = AI_APPS.filter((app) => app.id !== "other" && appSteps(app)).map((app) => app.label);
@@ -97,6 +100,8 @@ export const ACCESS_STALE = "We could not check for changes, so this may be out 
 export const TOKENS_INTRO =
   "An access token is a password for one AI app. Use a different token for each app. Changing your password keeps your AI apps connected. Resetting it ends their access.";
 export const TOKEN_SAFETY_LINE = "Use the token only to connect your AI app. Do not paste it into a chat.";
+/** Under the steps of an app that signs in. */
+export const NO_TOKEN_LINE = "You do not need an access token for this app.";
 export const TOKENS_LOAD_FAILED = "We could not load your access tokens.";
 export const TOKENS_STALE = "We could not check for changes, so this list may be out of date.";
 /** An app that signs in needs no token. */
@@ -113,6 +118,47 @@ export const UNCOPIED_CONSEQUENCES = [
   "You will not be able to see this token again.",
   `It stays active and counts toward your ${MAX_ACTIVE_TOKENS} tokens until you revoke it.`,
 ];
+
+// Connected apps: the ones that signed in.
+export const CONNECTED_INTRO = `AI apps you allowed by signing in to ${BRAND_NAME}. Resetting your password disconnects every app.`;
+export const CONNECTED_LOAD_FAILED = "We could not load your connected apps.";
+export const CONNECTED_EMPTY = { title: "No connected apps.", body: "Choose your AI app above to connect one." };
+export const CONNECTED_LEVEL_LINE = "To change what an app can do, disconnect it and connect it again.";
+export const CONNECT_AGAIN_LINE = "Connect again from the app.";
+
+/** An app's name for a sentence or a button. It is what the app calls itself. */
+export function connectedAppName(app: ConnectedApp): string {
+  return app.name || "Unnamed app";
+}
+
+/** Where an app sends the browser back to. The name is a claim, so this is always shown with it. */
+export function sendsBackText(place: RedirectPlace): string {
+  if (place.kind === "computer") return "Sends you back to an app on this computer";
+  if (place.kind === "app") return `Sends you back to an app on this device (${place.host})`;
+  return `Sends you back to ${place.host}`;
+}
+
+export type DisconnectFailure = "sign_in" | "other_account" | "unconfirmed" | "refused";
+
+export function disconnectFailure(err: unknown): DisconnectFailure {
+  if (!wasAnswered(err)) return "unconfirmed";
+  if (err.status === 401) return "sign_in";
+  // The server also answers for an app that is disconnected already, so this one is somebody else's.
+  return err.code === "APP_NOT_FOUND" ? "other_account" : "refused";
+}
+
+export function disconnectMessage(failure: DisconnectFailure, name: string): string {
+  switch (failure) {
+    case "sign_in":
+      return "Sign in again to disconnect this app.";
+    case "other_account":
+      return "This app is not in the account that is signed in now. Sign in to the account that has it, then disconnect it.";
+    case "unconfirmed":
+      return `We could not confirm that ${name} was disconnected. Try again.`;
+    default:
+      return `${name} was not disconnected. It still has access. Try again.`;
+  }
+}
 
 // Revoking a token: why it did not work, as far as the browser can know.
 export type RevokeFailure = "sign_in" | "other_account" | "unconfirmed" | "refused";
@@ -144,6 +190,13 @@ export const SCHEDULED_POSTS_LINE =
 /** What revoking a token does, one line each. Only Full access can have posts on the way out. */
 export function revokeConsequences(scope: AgentTokenScope): string[] {
   const lines = [`The AI app using this token ${LOSES_ACCESS}`, WORK_STAYS_LINE];
+  if (scope === "full") lines.push(SCHEDULED_POSTS_LINE);
+  return lines;
+}
+
+/** What disconnecting an app does. The person can connect it again, so nothing here is final. */
+export function disconnectConsequences(scope: AgentTokenScope): string[] {
+  const lines = [`It ${LOSES_ACCESS}`, WORK_STAYS_LINE, "Your connected platforms do not change."];
   if (scope === "full") lines.push(SCHEDULED_POSTS_LINE);
   return lines;
 }
@@ -225,11 +278,15 @@ export function nextAccessChange(tokens: AgentToken[], now: Date): Date | null {
 }
 
 /** The status line of the Account section: who has access, who can publish, what ends soon. */
-export function accessSummary(tokens: AgentToken[], now: Date = new Date()): string {
+export function accessSummary(tokens: AgentToken[], apps: ConnectedApp[], now: Date = new Date()): string {
   const { active } = groupAgentTokens(tokens, now);
-  if (active.length === 0) return NO_ACCESS_LINE;
-  const lines = [active.length === 1 ? "1 token has access." : `${active.length} tokens have access.`];
-  const full = active.filter((t) => t.scope === "full").length;
+  const connected = apps.filter((app) => !app.expired);
+  const total = active.length + connected.length;
+  if (total === 0) return NO_ACCESS_LINE;
+  const count = (n: number, word: string) => (n > 0 ? [`${n} ${word}${n === 1 ? "" : "s"}`] : []);
+  const who = [...count(connected.length, "app"), ...count(active.length, "token")].join(" and ");
+  const lines = [`${who} ${total === 1 ? "has" : "have"} access.`];
+  const full = [...active, ...connected].filter((access) => access.scope === "full").length;
   if (full > 0) lines.push(`${full} can publish without your review.`);
   const ending = active.filter((t) => accessDisplayStatus(t, now)?.key === "expires_soon");
   if (ending.length === 1) {

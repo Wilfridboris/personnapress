@@ -22,6 +22,11 @@ afterEach(() => {
   document.body.style.overflow = "";
 });
 
+it("wraps a title without spaces, so the Close button stays on screen", () => {
+  render(<Dialog isOpen onClose={() => {}} title={`Disconnect ${"x".repeat(80)}?`}>x</Dialog>);
+  expect(screen.getByRole("heading", { level: 2 })).toHaveClass("min-w-0", "[overflow-wrap:anywhere]");
+});
+
 /** A button that opens a Dialog, with no triggerRef wired. */
 function Opener({ withH1 = false }: { withH1?: boolean }) {
   const [open, setOpen] = useState(false);

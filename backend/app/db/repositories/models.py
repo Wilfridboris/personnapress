@@ -537,6 +537,89 @@ class AgentToken(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class OAuthApp(SQLModel, table=True):
+    """An AI app that registered itself for sign-in (Story 35-5). It has no access of its own.
+
+    ``name`` and the addresses are what the app claims. ``id`` is its client id.
+    A client secret is derived from the id, never stored (``app.mcp.oauth``).
+    """
+
+    __tablename__ = "oauth_apps"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    name: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    redirect_uris: list = Field(sa_column=Column(JSONB, nullable=False))
+    auth_method: str = Field(sa_column=Column(Text, nullable=False))
+    #: When it last got or lost a connection. Null: nobody ever connected it. Without one it is deleted after a while.
+    connected_at: Optional[datetime] = Field(default=None, nullable=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class OAuthConnection(SQLModel, table=True):
+    """An AI app a person allowed in, at the level they chose (Story 35-5).
+
+    It is made when the app fetches its first tokens. ``name`` and
+    ``redirect_uri`` are what the consent page showed. ``ended_at`` is set by a
+    disconnect, a password reset or a replayed code or refresh token.
+    """
+
+    __tablename__ = "oauth_connections"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(foreign_key="users.id", index=True)
+    app_id: uuid.UUID = Field(foreign_key="oauth_apps.id", index=True)
+    name: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    redirect_uri: str = Field(sa_column=Column(Text, nullable=False))
+    scope: str = Field(sa_column=Column(Text, nullable=False))
+    last_used_at: Optional[datetime] = Field(default=None, nullable=True)
+    ended_at: Optional[datetime] = Field(default=None, nullable=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class OAuthRequest(SQLModel, table=True):
+    """One sign-in an app asked for, from the link to the code (Story 35-5).
+
+    ``ticket_hash``: the value in the link, good for one browser.
+    ``browser_hash``: the value that browser then holds in its cookie.
+    ``user_id``, ``scope`` and ``code_hash`` are set by Allow. Only SHA-256
+    hashes of the three secrets are stored.
+    """
+
+    __tablename__ = "oauth_requests"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    app_id: uuid.UUID = Field(foreign_key="oauth_apps.id", index=True)
+    ticket_hash: str = Field(sa_column=Column(Text, nullable=False, unique=True))
+    browser_hash: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True, unique=True))
+    redirect_uri: str = Field(sa_column=Column(Text, nullable=False))
+    #: False when the app left the address out because it registered only one.
+    redirect_uri_sent: bool = Field(default=True, sa_column=Column(Boolean, nullable=False))
+    state: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    code_challenge: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    decided_at: Optional[datetime] = Field(default=None, nullable=True)
+    user_id: Optional[uuid.UUID] = Field(default=None, foreign_key="users.id", index=True)
+    scope: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    code_hash: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True, unique=True))
+    code_used_at: Optional[datetime] = Field(default=None, nullable=True)
+    connection_id: Optional[uuid.UUID] = Field(default=None, foreign_key="oauth_connections.id", index=True)
+
+
+class OAuthToken(SQLModel, table=True):
+    """An access or refresh token of a connection (Story 35-5). Only its SHA-256 is stored."""
+
+    __tablename__ = "oauth_tokens"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    connection_id: uuid.UUID = Field(foreign_key="oauth_connections.id", index=True)
+    #: ``access`` or ``refresh``.
+    kind: str = Field(sa_column=Column(Text, nullable=False))
+    token_hash: str = Field(sa_column=Column(Text, nullable=False, unique=True))
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    #: When a refresh token was first exchanged for a new one.
+    replaced_at: Optional[datetime] = Field(default=None, nullable=True)
+
+
 class ArticleRevision(SQLModel, table=True):
     __tablename__ = "article_revisions"
     __table_args__ = (UniqueConstraint("article_id", "revision_number"),)

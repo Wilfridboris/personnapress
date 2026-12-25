@@ -42,7 +42,8 @@ describe("/account/ai-agents", () => {
 
   it.each([
     ["cursor", "cursor"],
-    ["claude", "null"],
+    ["claude", "claude"],
+    ["nope", "null"],
     ["<script>", "null"],
     [["cursor", "other"], "null"],
     [undefined, "null"],

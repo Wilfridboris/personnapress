@@ -229,8 +229,11 @@ TRIAL_DAYS=14
 Set these only when the AI agents feature is released. Until then the server answers 404 on `/mcp`.
 
 - `MCP_ENABLED=true` and `MCP_RESOURCE_URL=https://api.personpress.com/mcp`.
+- `NEXT_PUBLIC_AI_AGENTS_ENABLED=true` on the web app. It is read while the site is built, so it takes a new build.
 - `MEDIA_IMPORT_DIR`: folder for the temporary files of media imports. Empty uses `/var/tmp`. It must be on a real disk (`findmnt -T /var/tmp` must not say `tmpfs`), writable by `www-data`, with more than 3 GB free (`df -h /var/tmp`).
 - Supabase, Storage settings: the project-wide upload limit must be at least the video limit (1 GB unless `VIDEO_UPLOAD_MAX_BYTES` is set).
+
+**Order.** Turn on: first the server (`MCP_ENABLED`, then restart), then the web app's build. Turn off: first the web app's build, then the server. The pages then never offer something the server does not have. Between the two steps the server is on alone. An app that asks for a sign-in then ends on a page that says "AI apps cannot connect right now", and nothing is connected. The other way round, the AI agents page would show steps and errors for something that does not work. Turning off keeps all connections and tokens. They work again after the next turn on, so ask people to disconnect their apps if they should not.
 
 After the release, once each:
 

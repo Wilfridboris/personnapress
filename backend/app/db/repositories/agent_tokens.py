@@ -111,6 +111,12 @@ async def get_active_agent_token(session: AsyncSession, token_hash: str) -> Opti
     return result.scalar_one_or_none()
 
 
+async def agent_token_exists(session: AsyncSession, token_hash: str) -> bool:
+    """True for every token we gave out and still list, working or not."""
+    found = await session.execute(select(AgentToken.id).where(AgentToken.token_hash == token_hash))
+    return found.scalar_one_or_none() is not None
+
+
 async def revoke_agent_token(session: AsyncSession, record: AgentToken) -> AgentToken:
     if record.revoked_at is None:
         record.revoked_at = utcnow()

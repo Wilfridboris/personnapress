@@ -1097,6 +1097,31 @@ export interface AgentTokenCreateResponse extends AgentToken {
   token: string;
 }
 
+/** Where an AI app sends the browser back to. For "app", `host` is the scheme of its link. */
+export interface RedirectPlace {
+  kind: "web" | "computer" | "app";
+  host: string;
+  /** Only for "app": what follows the scheme, when a person can read something in it. */
+  path?: string;
+}
+
+/** An AI app that signed in to the account (35-5). */
+export interface ConnectedApp {
+  id: string;
+  /** What the app calls itself. */
+  name: string | null;
+  redirect: RedirectPlace;
+  scope: AgentTokenScope;
+  created_at: string;
+  last_used_at: string | null;
+  /** Unused for too long: it has no access. */
+  expired: boolean;
+}
+
+export interface ConnectedAppListResponse {
+  items: ConnectedApp[];
+}
+
 export interface Subscription {
   id: string;
   user_id: string;

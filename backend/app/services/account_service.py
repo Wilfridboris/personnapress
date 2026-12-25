@@ -41,6 +41,7 @@ from app.db.repositories.models import (
     TranscriptionUsage,
     User,
 )
+from app.db.repositories.oauth import delete_user_connections
 from app.integrations import supabase_storage
 from app.integrations.email import send_account_deleted_email
 from app.scheduler.job_ids import headless_job_id
@@ -184,6 +185,7 @@ async def wipe_user(db: AsyncSession, user_id: uuid.UUID) -> WipeTargets:
     # Rows tied to the user rather than to a Client. The users row stays, so an
     # access token would keep working if it were not deleted here.
     await db.execute(delete(AgentToken).where(AgentToken.user_id == user_id))
+    await delete_user_connections(db, user_id)
     await db.execute(delete(Roadmap).where(Roadmap.user_id == user_id))
     await db.execute(delete(Job).where(Job.user_id == user_id))
     await db.execute(delete(GenerationLog).where(GenerationLog.user_id == user_id))

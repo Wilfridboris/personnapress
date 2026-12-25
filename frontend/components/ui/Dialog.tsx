@@ -373,7 +373,7 @@ export function Dialog({
         }
       >
         <div className="flex items-start justify-between mb-4 gap-4">
-          <h2 id={resolvedTitleId} className="font-display text-xl font-bold text-ink">
+          <h2 id={resolvedTitleId} className="min-w-0 font-display text-xl font-bold text-ink [overflow-wrap:anywhere]">
             {title}
           </h2>
           <button

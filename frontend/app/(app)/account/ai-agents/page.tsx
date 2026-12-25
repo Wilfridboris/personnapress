@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
 import { aiAgentsEnabled } from "@/lib/aiAgentsSwitch";
-import { findTokenApp } from "@/lib/aiApps";
+import { findReadyApp } from "@/lib/aiApps";
 import { signInAgainHref } from "@/lib/loginReturn";
 import { AiAgentsClient } from "./AiAgentsClient";
 
@@ -20,7 +20,7 @@ export default async function AiAgentsPage({ searchParams }: AiAgentsPageProps) 
   if (!aiAgentsEnabled()) notFound();
 
   const { app } = await searchParams;
-  const initialApp = findTokenApp(app)?.id ?? null;
+  const initialApp = findReadyApp(app)?.id ?? null;
 
   const cookieStore = await cookies();
   if (!cookieStore.get("session")?.value) {

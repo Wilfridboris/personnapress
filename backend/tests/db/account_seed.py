@@ -37,6 +37,10 @@ from app.db.repositories.models import (
     GenerationLog,
     Job,
     MediaItem,
+    OAuthApp,
+    OAuthConnection,
+    OAuthRequest,
+    OAuthToken,
     PlatformConnection,
     PostMetric,
     PublishedPost,
@@ -54,7 +58,7 @@ _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording, SourceTranscript, Clip,
     Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
-    AgentToken,
+    AgentToken, OAuthApp, OAuthConnection, OAuthRequest, OAuthToken,
 ]
 
 TEST_POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL", "")
@@ -69,6 +73,9 @@ PLANTED = {
     "encrypted_credentials": "PLANTED_ENCRYPTED_CREDENTIALS_7f3a",
     "token_hash": "PLANTED_TOKEN_HASH_7f3a",
     "agent_token_hash": "PLANTED_AGENT_TOKEN_HASH_7f3a",
+    "oauth_token_hash": "PLANTED_OAUTH_TOKEN_HASH_7f3a",
+    "oauth_code_hash": "PLANTED_OAUTH_CODE_HASH_7f3a",
+    "oauth_state": "PLANTED_OAUTH_STATE_7f3a",
     "media_storage_path": "PLANTED_MEDIA_STORAGE_PATH_7f3a",
     "pending_media_url": "https://storage.example/PLANTED_PENDING_VIDEO_7f3a.mp4",
     "metric_raw": "PLANTED_METRIC_RAW_7f3a",
@@ -156,6 +163,22 @@ async def _seed(session, seeded: list, email: str | None = None) -> dict:
     session.add(AgentToken(
         user_id=user.id, name="My agent", token_prefix="ppa_seed", scope="draft",
         token_hash=f"{PLANTED['agent_token_hash']}-{uuid.uuid4().hex}",
+    ))
+    app = OAuthApp(name="My AI app", redirect_uris=["https://ai.example/callback"], auth_method="none", connected_at=now)
+    session.add(app)
+    await session.flush()
+    connected = OAuthConnection(
+        user_id=user.id, app_id=app.id, name=app.name, redirect_uri=app.redirect_uris[0], scope="full",
+    )
+    session.add(connected)
+    await session.flush()
+    session.add(OAuthRequest(
+        app_id=app.id, ticket_hash=uuid.uuid4().hex, redirect_uri=app.redirect_uris[0], state=PLANTED["oauth_state"],
+        code_challenge="x", user_id=user.id, scope="full", decided_at=now, code_used_at=now,
+        code_hash=f"{PLANTED['oauth_code_hash']}-{uuid.uuid4().hex}", connection_id=connected.id,
+    ))
+    session.add(OAuthToken(
+        connection_id=connected.id, kind="refresh", token_hash=f"{PLANTED['oauth_token_hash']}-{uuid.uuid4().hex}",
     ))
     client = Client(user_id=user.id, name="Rich client", voice_samples=[{"text": "Voice sample text"}])
     session.add(client)

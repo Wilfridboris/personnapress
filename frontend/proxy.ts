@@ -19,7 +19,7 @@ const secret = new TextEncoder().encode(process.env.JWT_SECRET);
 
 /** Keeps the key until onboarding is finished, or removes an old one when there is no key. */
 function keepReturnKey(response: NextResponse, key: string | undefined): NextResponse {
-  if (key) response.cookies.set(LOGIN_RETURN_COOKIE, key, loginReturnCookieOptions(SIGN_UP_SECONDS));
+  if (key) response.cookies.set(LOGIN_RETURN_COOKIE, key, loginReturnCookieOptions(SIGN_UP_SECONDS, key));
   else response.cookies.delete(LOGIN_RETURN_COOKIE);
   return response;
 }
@@ -40,6 +40,8 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/api/auth/") ||
     pathname.startsWith("/api/webhooks/") ||
     pathname.startsWith("/api/email-capture") ||
+    // The consent page for AI apps shows its own signed-out, unverified and unfinished states.
+    pathname.startsWith("/oauth/") ||
     pathname.startsWith("/headless-blog-api") ||
     pathname.startsWith("/github-publisher") ||
     // Public also while AI agents are switched off, so it is a 404 and not a login page.
