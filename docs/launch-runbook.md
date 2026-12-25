@@ -222,7 +222,7 @@ SUPABASE_SERVICE_ROLE_KEY=<from Supabase Dashboard → Settings → API>
 TRIAL_DAYS=14
 ```
 
-> **Security:** After creating the file, run `chmod 600 /var/www/personnapress/backend/.env`. The file must not be world-readable.
+> **Security:** After creating the file, run `chown root:www-data /var/www/personnapress/backend/.env && chmod 640 /var/www/personnapress/backend/.env`. The file must not be world-readable. The app opens it as `www-data`, so with mode 600 and owner root it does not start.
 
 ### 3.3b AI agents (MCP): settings and checks
 
