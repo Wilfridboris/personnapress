@@ -331,7 +331,8 @@ async def test_our_own_mistakes_are_not_called_a_bad_link(bench, monkeypatch, ca
     assert len([r for r in caplog.records if r.levelname == "ERROR" and "ValueError" in r.message]) == 3
 
 
-def test_a_reason_is_always_given(caplog):
+def test_a_reason_is_always_given(caplog, monkeypatch):
+    monkeypatch.setattr(media_import.supabase_storage, "storage_configured", lambda: True)
     class Odd(Exception):
         def __str__(self):
             raise RuntimeError("no text")
