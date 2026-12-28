@@ -600,9 +600,9 @@ development_status:
   epic-36: in-progress
   36-1-direct-articles-with-their-own-schedule: in-progress
   36-2-linkedin-version-in-one-place: review
-  36-3-account-and-github-ownership: backlog
+  36-3-account-and-github-ownership: in-progress
   36-4-safe-restarts: backlog
-  36-4b-monthly-usage-resets: backlog
+  36-4b-monthly-usage-resets: in-progress
   36-5-analytics-for-every-format: backlog
   36-6-separate-time-per-platform: backlog
   36-7-article-scheduling-for-ai-agents: backlog

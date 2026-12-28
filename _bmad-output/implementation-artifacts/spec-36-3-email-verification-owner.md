@@ -2,7 +2,8 @@
 title: 'Verifying an email no longer keeps a password chosen by somebody else'
 type: 'bugfix'
 created: '2026-12-28'
-status: 'ready-for-dev'
+status: 'in-progress'
+baseline_commit: 'b8d73653c412a9e029655308de3770bc0572ff39'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md']
 ---
