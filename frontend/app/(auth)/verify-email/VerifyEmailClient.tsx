@@ -8,24 +8,36 @@ import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
 import { withLoginReturn } from "@/lib/loginReturn";
 import { readSignupEmail, serverSignupEmail, storeSignupEmail, subscribeSignupEmail } from "@/lib/signupEmail";
+import { AlreadyConfirmed } from "./AlreadyConfirmed";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 export const RESEND_COOLDOWN_MS = 60_000;
 
 type Outcome = "idle" | "sent" | "rate_limited" | "error";
 
+interface Props {
+  email?: string;
+  returnKey?: string;
+  /** No link was sent just now (the last one no longer works): ask for the address, filled in when it is known. */
+  askFirst?: boolean;
+}
+
 /**
  * "Check your inbox" after sign-up. The address comes from `?email=` (older
- * links) or from sessionStorage (the sign-up form). Without one, it asks for it.
+ * links) or from sessionStorage (the sign-up form). Without one, it asks for it
+ * and never says that a link went out: the server does not tell whether one did.
  */
-export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: string; returnKey?: string }) {
+export function VerifyEmailClient({ email: queryEmail, returnKey, askFirst = false }: Props) {
   const storedEmail = useSyncExternalStore(subscribeSignupEmail, readSignupEmail, serverSignupEmail);
-  // Set once the typed address is sent, so the page switches to "We sent a link to".
-  const [confirmedEmail, setConfirmedEmail] = useState<string | null>(null);
   // An empty or blank `?email=` falls back to the address kept by the sign-up form.
-  const address = (confirmedEmail || queryEmail?.trim() || storedEmail).trim();
+  const knownEmail = (queryEmail?.trim() || storedEmail).trim();
+  // The address a new link was asked for on this page, null while the form shows.
+  const [askedEmail, setAskedEmail] = useState<string | null>(null);
+  const address = askedEmail ?? (askFirst ? "" : knownEmail);
 
-  const [typedEmail, setTypedEmail] = useState("");
+  // null until something is typed: the field starts with the known address.
+  const [typed, setTyped] = useState<string | null>(null);
+  const typedEmail = typed ?? knownEmail;
   const [typedError, setTypedError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>("idle");
@@ -35,6 +47,14 @@ export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: st
   // Two quick clicks run before a re-render, so the guard cannot read state.
   const sendingRef = useRef(false);
   const typedRef = useRef<HTMLInputElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const moveFocus = useRef(false);
+
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    headingRef.current?.focus();
+  }, [askedEmail]);
 
   const secondsLeft = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
   const coolingDown = secondsLeft > 0;
@@ -111,18 +131,32 @@ export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: st
     }
     setTypedError(null);
     if (await send(target)) {
-      storeSignupEmail(target);
-      setConfirmedEmail(target);
+      // The new text says what happens now.
+      setOutcome("idle");
+      moveFocus.current = true;
+      setAskedEmail(target);
     }
   }
 
+  function askAgain() {
+    setOutcome("idle");
+    moveFocus.current = true;
+    setAskedEmail(null);
+  }
+
   const resendLabel = coolingDown ? `Resend in ${secondsLeft}s` : "Resend email";
+
+  const shownAddress = <span className="wrap-anywhere font-medium text-ink">{address}</span>;
+  const quietLink =
+    "inline-flex min-h-11 cursor-pointer items-center justify-center text-sm text-graphite underline underline-offset-2 hover:text-ink md:min-h-8";
 
   const alerts = (
     <>
       {outcome === "sent" && (
         <InlineAlert tone="info" live className="mb-4 text-left">
-          Sent. It can take a minute to arrive.
+          {askedEmail === null
+            ? "Sent. It can take a minute to arrive."
+            : "Request sent. An email can take a minute to arrive."}
         </InlineAlert>
       )}
       {outcome === "rate_limited" && (
@@ -143,13 +177,22 @@ export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: st
 
   return (
     <div>
-      <h1 className="mb-4 font-display text-3xl font-bold text-ink">Check your inbox</h1>
+      <h1
+        ref={headingRef}
+        tabIndex={-1}
+        className="mb-4 font-display text-3xl font-bold text-ink text-balance outline-none!"
+      >
+        {address ? "Check your inbox" : "Get a new link"}
+      </h1>
 
       {address ? (
         <>
           <p className="mb-8 text-sm text-graphite text-pretty">
-            We sent a link to <span className="break-all font-medium text-ink">{address}</span>. Open it to finish
-            signing up.
+            {askedEmail === null ? (
+              <>We sent a link to {shownAddress}. Open it to finish signing up.</>
+            ) : (
+              <>If {shownAddress} still needs confirming, a new link is on its way. It works for 24 hours.</>
+            )}
           </p>
           {alerts}
           <div className="flex flex-col items-stretch gap-3">
@@ -167,14 +210,17 @@ export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: st
             >
               {resendLabel}
             </Button>
-            <Link
-              href={withLoginReturn("/register", returnKey)}
-              onClick={() => storeSignupEmail(address)}
-              className="inline-flex min-h-11 items-center justify-center text-sm text-graphite underline underline-offset-2 hover:text-ink md:min-h-8"
-            >
-              Wrong email?
-            </Link>
+            {askedEmail === null ? (
+              <Link href={withLoginReturn("/register", returnKey)} onClick={() => storeSignupEmail(address)} className={quietLink}>
+                Wrong email?
+              </Link>
+            ) : (
+              <button type="button" onClick={askAgain} className={quietLink}>
+                Use another email
+              </button>
+            )}
           </div>
+          {askedEmail !== null && <AlreadyConfirmed returnKey={returnKey} />}
         </>
       ) : (
         <>
@@ -190,14 +236,13 @@ export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: st
                 autoComplete="email"
                 value={typedEmail}
                 onChange={(e) => {
-                  setTypedEmail(e.target.value);
+                  setTyped(e.target.value);
                   if (typedError) setTypedError(null);
                 }}
               />
             </Field>
             <Button
               type="submit"
-              variant="secondary"
               fullWidth
               loading={sending}
               loadingLabel="Sending"
@@ -207,6 +252,7 @@ export function VerifyEmailClient({ email: queryEmail, returnKey }: { email?: st
               {coolingDown ? `Send in ${secondsLeft}s` : "Send the link"}
             </Button>
           </form>
+          <AlreadyConfirmed returnKey={returnKey} />
         </>
       )}
     </div>

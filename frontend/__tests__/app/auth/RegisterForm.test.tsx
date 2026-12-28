@@ -50,6 +50,8 @@ describe("RegisterForm (s34)", () => {
 
     expect(fetchMock.mock.calls[0][1]).toMatchObject({
       method: "POST",
+      // Without it the browser drops the sign-up cookie.
+      credentials: "include",
       body: JSON.stringify({ email: "new@example.com", password: "longenough" }),
     });
     expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBe("new@example.com");
@@ -68,6 +70,29 @@ describe("RegisterForm (s34)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(password).toHaveAttribute("aria-invalid", "true");
     expect(password).toHaveFocus();
+  });
+
+  it("refuses a password over 72 bytes, as the reset page does", async () => {
+    render(<RegisterForm />);
+    fill("new@example.com", "é".repeat(37));
+    await submit();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByText("Use a shorter password.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toHaveFocus();
+  });
+
+  it("puts the server's refusal of a password next to the password", async () => {
+    fetchMock.mockResolvedValue(
+      response(422, { detail: [{ loc: ["body", "password"], type: "value_error", msg: "Value error, password_too_long" }] })
+    );
+    render(<RegisterForm />);
+    fill("new@example.com", "longenough");
+    await submit();
+
+    expect(screen.getByText("Use a shorter password.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toHaveAttribute("aria-invalid", "true");
+    expect(push).not.toHaveBeenCalled();
   });
 
   it("asks for the email when it is empty", async () => {
@@ -92,6 +117,33 @@ describe("RegisterForm (s34)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("An account with this email already exists.");
     expect(push).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBeNull();
+  });
+
+  it("offers a new link when the address still waits to be confirmed", async () => {
+    fetchMock.mockResolvedValue(
+      response(400, {
+        detail: {
+          error: {
+            code: "EMAIL_ALREADY_EXISTS",
+            message: "An account with this email already exists.",
+            detail: { awaiting_confirmation: true },
+          },
+        },
+      })
+    );
+    render(<RegisterForm />);
+    fill("new@example.com", "longenough");
+    await submit();
+
+    expect(await screen.findByRole("status")).toHaveTextContent("This email still needs confirming");
+    expect(screen.queryByRole("alert")).toBeNull();
+    const link = screen.getByRole("link", { name: "Get a new link" });
+    expect(link).toHaveAttribute("href", "/verify-email?new=1");
+    fireEvent.click(link);
+    expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBe("new@example.com");
+
+    fill("other@example.com", "longenough");
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("says the server could not be reached on a network error", async () => {

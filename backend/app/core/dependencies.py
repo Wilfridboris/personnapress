@@ -13,6 +13,9 @@ async def get_current_user(request: Request) -> dict:
         )
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
+        # Links in emails carry tokens signed with the same key: they name no ``user_id``.
+        if not isinstance(payload.get("user_id"), str):
+            raise JWTError("Not a session")
         return payload
     except JWTError:
         raise HTTPException(

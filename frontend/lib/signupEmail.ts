@@ -5,6 +5,10 @@
  */
 export const SIGNUP_EMAIL_KEY = "pp:signup-email";
 
+/** On the inbox page: no link was sent just now, so it asks for the address first, filled in when it is known. */
+export const NEW_LINK_PARAM = "new";
+export const NEW_LINK_HREF = `/verify-email?${NEW_LINK_PARAM}=1`;
+
 export function readSignupEmail(): string {
   try {
     return window.sessionStorage.getItem(SIGNUP_EMAIL_KEY) ?? "";

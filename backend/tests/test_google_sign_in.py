@@ -23,7 +23,6 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 
 from app.core.config import settings
-from app.core.rate_limit import limiter
 from app.core.security import decode_session_token
 from app.db.connection import get_session
 from app.db.repositories.models import Subscription, User
@@ -75,7 +74,7 @@ def google(monkeypatch):
 async def world(db, google):  # noqa: F811
     sessions, _ = db
     app = FastAPI()
-    app.state.limiter = limiter
+    app.state.limiter = auth.limiter
     app.include_router(auth.router, prefix="/api/v1")
 
     async def _session():
@@ -102,7 +101,8 @@ async def world(db, google):  # noqa: F811
                 return (await s.execute(select(User).where(User.email == email))).scalar_one_or_none()
 
         async def post(self, path: str, body: dict):
-            limiter.reset()
+            # Not a name imported above: test_password_reset.py loads the limiter again.
+            auth.limiter.reset()
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://api") as http:
                 return await http.post(f"/api/v1/auth{path}", json=body)
 

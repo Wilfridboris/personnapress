@@ -19,6 +19,8 @@ AGENT_SESSION_EXPIRY_SECONDS = 60
 VERIFICATION_EXPIRY_HOURS = 24
 PASSWORD_RESET_EXPIRY_MINUTES = 60
 PASSWORD_RESET_TOKEN_TYPE = "password_reset"
+#: Tells the browser that signed up apart from every other one that opens the link in the email.
+SIGNUP_COOKIE_TYPE = "signup_browser"
 
 
 def create_session_token(
@@ -97,23 +99,38 @@ def decode_session_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Invalid session token.")
 
 
-def create_verification_token(email: str) -> str:
+def create_verification_token(email: str, user_id: uuid.UUID) -> str:
+    """The token of the link in the verification email.
+
+    The id is under ``uid``, never ``user_id``: that is the claim a session is
+    read by, and this token must not pass for one.
+    """
     payload = {
         "sub": email,
+        "uid": str(user_id),
         "type": "email_verification",
         "exp": datetime.now(timezone.utc) + timedelta(hours=VERIFICATION_EXPIRY_HOURS),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=ALGORITHM)
 
 
-def decode_verification_token(token: str) -> str:
+def decode_verification_token(token: str) -> tuple[str, uuid.UUID | None]:
+    """Return (email, user id). The id is None in a link sent before it was added.
+
+    Raises ExpiredSignatureError when expired, JWTError for any other problem.
+    """
     payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[ALGORITHM])
     if payload.get("type") != "email_verification":
         raise JWTError("Invalid token type")
     sub: str | None = payload.get("sub")
     if not sub:
         raise JWTError("Missing subject")
-    return sub
+    if "uid" not in payload:
+        return sub, None
+    try:
+        return sub, uuid.UUID(payload["uid"])
+    except (ValueError, TypeError, AttributeError):
+        raise JWTError("Invalid user id")
 
 
 _FINGERPRINT_KEY_PURPOSE = b"password-reset-fingerprint-v1"
@@ -162,6 +179,62 @@ def decode_password_reset_token(token: str) -> tuple[str, str]:
 
 def password_fingerprint_matches(hashed_password: str, pwf: str) -> bool:
     return hmac.compare_digest(password_fingerprint(hashed_password), pwf)
+
+
+def create_signup_cookie(user_id: uuid.UUID, hashed_password: str) -> str:
+    """What the browser that signed up keeps: which account, and under which password."""
+    payload = {
+        "sub": str(user_id),
+        "type": SIGNUP_COOKIE_TYPE,
+        "pwf": password_fingerprint(hashed_password),
+        "exp": datetime.now(timezone.utc) + timedelta(hours=VERIFICATION_EXPIRY_HOURS),
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=ALGORITHM)
+
+
+def decode_signup_cookie(value: str | None) -> tuple[str, str] | None:
+    """Return (user id, password fingerprint), or None for no cookie and for any that is not valid."""
+    if not value:
+        return None
+    try:
+        payload = jwt.decode(value, settings.JWT_SECRET, algorithms=[ALGORITHM])
+    except JWTError:
+        return None
+    sub, pwf = payload.get("sub"), payload.get("pwf")
+    if payload.get("type") != SIGNUP_COOKIE_TYPE or not isinstance(sub, str) or not isinstance(pwf, str):
+        return None
+    return sub, pwf
+
+
+def _signup_cookie_is_secure() -> bool:
+    return settings.APP_URL.startswith("https://")
+
+
+def signup_cookie_name() -> str:
+    """``__Host-`` makes the browser refuse this cookie from any other host, a sibling subdomain included.
+
+    It needs https, so on http the name is plain.
+    """
+    return "__Host-signup_browser" if _signup_cookie_is_secure() else "signup_browser"
+
+
+def _signup_cookie_options() -> dict:
+    # No domain: only the API's own host reads it.
+    return {
+        "key": signup_cookie_name(),
+        "path": "/",
+        "httponly": True,
+        "secure": _signup_cookie_is_secure(),
+        "samesite": "lax",
+    }
+
+
+def set_signup_cookie(response: JSONResponse, value: str) -> None:
+    response.set_cookie(value=value, max_age=60 * 60 * VERIFICATION_EXPIRY_HOURS, **_signup_cookie_options())
+
+
+def clear_signup_cookie(response: JSONResponse) -> None:
+    response.delete_cookie(**_signup_cookie_options())
 
 
 def set_session_cookie(response: JSONResponse, token: str) -> None:

@@ -2154,3 +2154,9 @@ From the official API pages, read on 2026-12-25. Nothing was tried on a real acc
 - source_spec: none
   summary: Delete a video from storage 7 days after it is posted everywhere it was meant to go.
   evidence: A confirmed video stays in the bucket `campaign-videos` until someone removes it or deletes the Campaign or account; the sweeps in `backend/app/services/video_assets.py` take only unconfirmed and orphan files. Supabase Free holds 1 GB in all, about 20 videos of 50 MB. Keep the video while any post that uses it is scheduled, publishing or failed. The app must then show that the video is gone instead of a broken player, and refuse to post it again with a plain reason. Do this before storage fills up; moving to Supabase Pro (100 GB) makes it less urgent.
+
+## From Story 36-3 (2026-12-28)
+
+- source_spec: spec-36-3-email-verification-owner.md
+  summary: One person can still have two accounts when Google and sign-up use different capitals.
+  evidence: `users.email` is unique by exact spelling and `auth_google` looks for the exact spelling. A unique index on `lower(email)` needs the existing doubles found and joined first.

@@ -136,9 +136,11 @@ describe("VerifyEmailClient (s34)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(FAILED);
   });
 
-  it("without an address asks for it, sends the link and then shows it", async () => {
+  it("without an address asks for it, and then claims no more than the server said", async () => {
     fetchMock.mockResolvedValue(response(200));
     render(<VerifyEmailClient />);
+    expect(screen.getByRole("heading", { level: 1, name: "Get a new link" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Log in." })).toHaveAttribute("href", "/login");
     const input = screen.getByLabelText("Email");
     fireEvent.change(input, { target: { value: "  b@example.com " } });
     await act(async () => {
@@ -146,9 +148,31 @@ describe("VerifyEmailClient (s34)", () => {
     });
 
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ body: JSON.stringify({ email: "b@example.com" }) });
-    expect(await screen.findByText(SENT)).toBeInTheDocument();
-    expect(screen.getByText(/We sent a link to/)).toHaveTextContent("b@example.com");
-    expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBe("b@example.com");
+    expect(await screen.findByRole("heading", { level: 1, name: "Check your inbox" })).toHaveFocus();
+    expect(screen.getByText(/still needs confirming/)).toHaveTextContent(
+      "If b@example.com still needs confirming, a new link is on its way. It works for 24 hours."
+    );
+    expect(screen.queryByText(/We sent a link to|^Sent\./)).toBeNull();
+    // Not kept: a reload would say that a link was sent to it.
+    expect(window.sessionStorage.getItem(SIGNUP_EMAIL_KEY)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use another email" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Get a new link" })).toHaveFocus();
+    expect(screen.getByLabelText("Email")).toHaveValue("  b@example.com ".trim());
+  });
+
+  it("from a link that no longer works starts with the known address and claims nothing", async () => {
+    window.sessionStorage.setItem(SIGNUP_EMAIL_KEY, "s@example.com");
+    fetchMock.mockResolvedValue(response(200));
+    render(<VerifyEmailClient askFirst />);
+    expect(screen.getByRole("heading", { level: 1, name: "Get a new link" })).toBeInTheDocument();
+    expect(screen.queryByText(/We sent a link to/)).toBeNull();
+    expect(screen.getByLabelText("Email")).toHaveValue("s@example.com");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send the link" }));
+    });
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ body: JSON.stringify({ email: "s@example.com" }) });
+    expect(screen.getByText(/still needs confirming/)).toHaveTextContent("s@example.com");
   });
 
   it("without an address sends nothing for an empty field and says why", async () => {

@@ -1,22 +1,37 @@
 from typing import Annotated
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
+
+
+BCRYPT_MAX_BYTES = 72
+
+
+def _fits_bcrypt(v: str) -> str:
+    # bcrypt rejects input over 72 bytes; refuse it here as a 422, never a 500.
+    if len(v.encode("utf-8")) > BCRYPT_MAX_BYTES:
+        raise ValueError("password_too_long")
+    return v
+
+
+#: The one rule for a password somebody chooses: sign-up, reset and email verification.
+NewPassword = Annotated[str, Field(min_length=8, max_length=128), AfterValidator(_fits_bcrypt)]
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    password: str
-
-    @field_validator("password")
-    @classmethod
-    def password_min_length(cls, v: str) -> str:
-        if len(v) < 8:
-            raise ValueError("Password must be at least 8 characters")
-        return v
+    password: NewPassword
 
 
 class RegisterResponse(BaseModel):
     message: str
+
+
+class VerifyEmailRequest(BaseModel):
+    """``password``: the one chosen at sign-up. ``new_password``: one to put in its place, which wins."""
+
+    token: Annotated[str, Field(min_length=1, max_length=2048)]
+    password: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    new_password: NewPassword | None = None
 
 
 class ResendVerificationRequest(BaseModel):
@@ -27,20 +42,9 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 
-BCRYPT_MAX_BYTES = 72
-
-
 class ResetPasswordRequest(BaseModel):
     token: Annotated[str, Field(min_length=1, max_length=2048)]
-    password: Annotated[str, Field(min_length=8, max_length=128)]
-
-    @field_validator("password")
-    @classmethod
-    def password_fits_bcrypt(cls, v: str) -> str:
-        # bcrypt rejects input over 72 bytes; refuse it here as a 422, never a 500.
-        if len(v.encode("utf-8")) > BCRYPT_MAX_BYTES:
-            raise ValueError("password_too_long")
-        return v
+    password: NewPassword
 
 
 class LoginRequest(BaseModel):

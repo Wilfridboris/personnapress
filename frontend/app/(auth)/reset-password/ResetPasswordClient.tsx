@@ -7,6 +7,7 @@ import { ArrowLeft, CircleCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchAPI, APIError } from "@/lib/api";
+import { MISMATCH, TOO_LONG, TOO_SHORT, classify422, passwordProblem } from "@/lib/passwordRules";
 
 const ALLOWED_REDIRECT_PATHS = new Set(["/dashboard", "/onboarding"]);
 
@@ -15,46 +16,9 @@ function safeRedirectPath(path: string | undefined | null): string {
   return "/dashboard";
 }
 
-const MIN_CHARS = 8;
-// bcrypt only reads the first 72 bytes; the server refuses anything longer.
-const MAX_BYTES = 72;
-const TOO_SHORT = "Use at least 8 characters.";
-const TOO_LONG = "Use a shorter password.";
-const MISMATCH = "The passwords do not match.";
 const LINK_DEAD = "This reset link no longer works. Request a new one.";
 const RATE_LIMITED = "Too many attempts. Wait a minute and try again.";
 const SAVE_FAILED = "We could not save your password. Try again.";
-
-/** Length in characters as a person counts them (code points, not UTF-16 units). */
-function charCount(value: string): number {
-  return [...value].length;
-}
-
-function byteLength(value: string): number {
-  return new TextEncoder().encode(value).length;
-}
-
-function passwordProblem(value: string): string {
-  if (charCount(value) < MIN_CHARS) return TOO_SHORT;
-  if (byteLength(value) > MAX_BYTES) return TOO_LONG;
-  return "";
-}
-
-type ValidationIssue = { loc?: unknown[]; type?: string };
-
-/** Map a FastAPI 422 to what the person can act on. */
-function classify422(err: APIError): "token" | "short" | "long" | null {
-  const issues = (err.detail?.errors as ValidationIssue[] | undefined) ?? [];
-  for (const issue of issues) {
-    const loc = Array.isArray(issue.loc) ? issue.loc : [];
-    if (loc.includes("token")) return "token";
-  }
-  for (const issue of issues) {
-    const loc = Array.isArray(issue.loc) ? issue.loc : [];
-    if (loc.includes("password")) return issue.type === "string_too_short" ? "short" : "long";
-  }
-  return null;
-}
 
 type View =
   | { kind: "form" }

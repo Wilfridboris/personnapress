@@ -2,7 +2,7 @@
 title: 'Verifying an email no longer keeps a password chosen by somebody else'
 type: 'bugfix'
 created: '2026-12-28'
-status: 'in-progress'
+status: 'in-review'
 baseline_commit: 'b8d73653c412a9e029655308de3770bc0572ff39'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md']
@@ -58,12 +58,12 @@ context: ['{project-root}/_bmad-output/project-context.md']
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/core/security.py` -- put the user id in the email token; add a signed sign-up cookie value (user id, password fingerprint, 24 h)
-- [ ] `backend/app/services/auth_service.py` -- one verify function for the matrix, under a row lock; look up emails without regard to case in register, login and resend, as reset does
-- [ ] `backend/app/routers/auth.py`, `schemas/auth.py` -- `POST /auth/verify-email` {token, password?, new_password?}, 10 a minute; GET made inert; register sets the cookie (httpOnly, lax, secure in production, `COOKIE_DOMAIN`), verify clears it; 72-byte rule; resend cooldown per address like reset
-- [ ] `backend/app/integrations/email.py` -- add "If you did not sign up, ignore this email."
-- [ ] `frontend/app/(auth)/**`, `frontend/app/api/auth/verify-email/route.ts` -- "Confirm your email" button; on `PASSWORD_REQUIRED` a form titled "Enter the password you chose", with "Set a new password instead"; verified accounts get a Log in link; no-referrer and token removed from the address. Load the `bmad-agent-ux-designer` and `frontend-design:frontend-design` skills and use the existing kit components
-- [ ] tests -- every matrix row at route level, and the page states
+- [x] `backend/app/core/security.py` -- put the user id in the email token; add a signed sign-up cookie value (user id, password fingerprint, 24 h)
+- [x] `backend/app/services/auth_service.py` -- one verify function for the matrix, under a row lock; look up emails without regard to case in register, login and resend, as reset does
+- [x] `backend/app/routers/auth.py`, `schemas/auth.py` -- `POST /auth/verify-email` {token, password?, new_password?}, 10 a minute; GET made inert; register sets the cookie (httpOnly, lax, secure in production, `COOKIE_DOMAIN`), verify clears it; 72-byte rule; resend cooldown per address like reset
+- [x] `backend/app/integrations/email.py` -- add "If you did not sign up, ignore this email."
+- [x] `frontend/app/(auth)/**`, `frontend/app/api/auth/verify-email/route.ts` -- "Confirm your email" button; on `PASSWORD_REQUIRED` a form titled "Enter the password you chose", with "Set a new password instead"; verified accounts get a Log in link; no-referrer and token removed from the address. Load the `bmad-agent-ux-designer` and `frontend-design:frontend-design` skills and use the existing kit components
+- [x] tests -- every matrix row at route level, and the page states
 
 **Acceptance Criteria:**
 - Given a stranger registered my address, when I open the link and set a password, then the stranger's password is refused.
@@ -72,8 +72,35 @@ context: ['{project-root}/_bmad-output/project-context.md']
 
 ## Spec Change Log
 
+## Design Notes
+
+- The page posts straight to the API, as the reset page does. Through the Next.js route every person would share one address in the limit of 10 a minute. That route now only answers GET with 410 and "Reload this page to confirm your email.", for a page still open from the earlier release.
+- **Release order: backend first, website straight after.** In between, the old page calls GET on the API, which answers 410 with "Reload this page in a minute." and changes nothing. The other way round, the new page would post to an API that has no such route.
+- The sign-up cookie belongs to the API's host alone, not to `COOKIE_DOMAIN` as the task above says: a sibling subdomain could plant one. On https it is named `__Host-signup_browser`, on http `signup_browser`. `APP_URL` decides which.
+- Sign-ups for one address, whatever its capitals, wait for each other on a Postgres advisory lock. No migration, so the database itself still accepts two spellings.
+- A sign-up for an address that nobody confirmed yet still answers 400 `EMAIL_ALREADY_EXISTS`, with `detail.awaiting_confirmation`. The form then offers a new link.
+- `get_current_user` refuses a token without `user_id`, so a link or a cookie signed with the same key is no session anywhere.
+- `/verify-email?new=1` asks for the address first, and never says that a link was sent before one was asked for.
+- A new password wins over a password, and a password over the cookie: what the person types is always checked.
+- The cookie is cleared only when it names the account of the link. A sign-up for another account in the same browser keeps its one click.
+- The id in the link is the claim `uid`, never `user_id`, which is what a session is read by.
+- The 403 `PASSWORD_REQUIRED` carries the address, which the link names already, so the page can say whose password it asks for.
+- Should two accounts differ only by case, the one written as typed comes first, then a verified one. A login takes one with a password before all that. New accounts keep the address as typed; Google sign-in still looks for the exact address.
+- A failed verification email logs the user id and the error class only. The old log line put the link's variables in error reports.
+
 ## Verification
 
 **Commands:**
 - `cd backend && .venv/Scripts/python -m pytest -q -p no:cacheprovider tests/test_welcome_email.py tests/test_password_reset.py tests/test_google_sign_in.py` plus the new file -- expected: all pass
 - `cd frontend && npx tsc --noEmit && npx vitest run __tests__/app/auth __tests__/proxyLoginReturn.test.ts` -- expected: all pass
+
+## Suggested Review Order
+
+1. `backend/app/services/auth_service.py` -- `verify_email`: the order new password, password, sign-up cookie, under the row lock
+2. `backend/app/core/security.py` -- the link token (`uid`, never `user_id`) and the host-only sign-up cookie
+3. `backend/app/core/dependencies.py` -- a session must carry `user_id`
+4. `backend/app/services/auth_service.py` -- register (lock, waiting accounts), login lookup, resend after the response
+5. `frontend/app/(auth)/verify-email/confirm/VerifyEmailConfirmClient.tsx` -- the states, checked by Sally
+6. `backend/tests/test_verify_email.py`
+
+Release: backend first, website straight after.

@@ -123,7 +123,7 @@ def test_reset_token_round_trip_and_claims():
 
 def test_decode_rejects_verification_token():
     with pytest.raises(JWTError):
-        decode_password_reset_token(create_verification_token("a@b.com"))
+        decode_password_reset_token(create_verification_token("a@b.com", uuid.uuid4()))
 
 
 @pytest.mark.parametrize("missing", ["sub", "pwf"])
@@ -384,7 +384,7 @@ async def test_reset_expired_token():
     "token",
     [
         "garbage",
-        create_verification_token("a@b.com"),
+        create_verification_token("a@b.com", uuid.uuid4()),
         jwt.encode(
             {"sub": "not-a-uuid", "type": "password_reset", "pwf": "0123456789abcdef",
              "exp": datetime.now(timezone.utc) + timedelta(days=1)},
@@ -771,6 +771,17 @@ async def test_reset_password_eleventh_request_in_a_minute_is_429(rate_limited_a
 
     assert statuses[:10] == [200] * 10
     assert statuses[10] == 429
+    assert last.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+
+async def test_verify_email_eleventh_request_in_a_minute_is_429(rate_limited_app):
+    from fastapi.responses import JSONResponse
+
+    test_app, auth_mod, _ = rate_limited_app
+    with patch.object(auth_mod, "verify_email", new=AsyncMock(return_value=JSONResponse({"redirect_url": "/dashboard"}))):
+        statuses, last = await _post_n(test_app, "/api/v1/auth/verify-email", {"token": "t"}, 11)
+
+    assert statuses == [200] * 10 + [429]
     assert last.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
 
 

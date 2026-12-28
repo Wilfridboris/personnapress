@@ -339,11 +339,16 @@ async def test_a_staging_token_used_as_a_session_is_refused_with_401():
     from starlette.requests import Request as StarletteRequest
 
     from app.core.dependencies import get_current_user
+    from app.core.security import decode_session_token
     from app.routers.media_campaigns import plan_media_campaign
 
     token = image_token()
     scope = {"type": "http", "headers": [(b"cookie", f"session={token}".encode())], "method": "POST", "path": "/"}
-    claims = await get_current_user(StarletteRequest(scope))
+    with pytest.raises(HTTPException) as exc:
+        await get_current_user(StarletteRequest(scope))
+    assert exc.value.status_code == 401
+    # The route itself refuses such claims too.
+    claims = decode_session_token(token)
     with pytest.raises(HTTPException) as exc:
         await plan_media_campaign(CLIENT, MediaPlanRequest(items=[token]), claims, _db())
     assert exc.value.status_code == 401

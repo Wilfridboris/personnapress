@@ -7,11 +7,18 @@ import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Input } from "@/components/ui/Input";
+import { apiErrorFromBody } from "@/lib/api";
 import { CONNECT_APP_KEY, LOGIN_RETURN_PARAM, withLoginReturn } from "@/lib/loginReturn";
-import { readSignupEmail, serverSignupEmail, storeSignupEmail, subscribeSignupEmail } from "@/lib/signupEmail";
+import { TOO_LONG, TOO_SHORT, classify422, passwordProblem } from "@/lib/passwordRules";
+import {
+  NEW_LINK_HREF,
+  readSignupEmail,
+  serverSignupEmail,
+  storeSignupEmail,
+  subscribeSignupEmail,
+} from "@/lib/signupEmail";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const MIN_PASSWORD = 8;
 const PASSWORD_HINT = "At least 8 characters.";
 
 interface RegisterFormProps {
@@ -32,6 +39,8 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
   const [emailError, setEmailError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  // The address has an account whose link nobody opened yet.
+  const [waiting, setWaiting] = useState(false);
   const [loading, setLoading] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -42,10 +51,11 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
     e.preventDefault();
     if (submittingRef.current) return;
     setFormError(null);
+    setWaiting(false);
 
     const address = email.trim();
     const nextEmailError = address ? null : "Enter your email address.";
-    const nextPasswordError = password.length < MIN_PASSWORD ? PASSWORD_HINT : null;
+    const nextPasswordError = passwordProblem(password) || null;
     setEmailError(nextEmailError);
     setPasswordError(nextPasswordError);
     if (nextEmailError) {
@@ -62,13 +72,20 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
     try {
       const res = await fetch(`${API_BASE}/api/v1/auth/register`, {
         method: "POST",
+        // Keeps the cookie that lets this browser confirm the email with one click.
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: address, password }),
       });
 
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        setFormError(data?.detail?.error?.message ?? "The account was not created. Try again.");
+        const refused = res.status === 422 ? classify422(apiErrorFromBody(data, res.status)) : null;
+        if (refused === "short" || refused === "long") {
+          setPasswordError(refused === "short" ? TOO_SHORT : TOO_LONG);
+          passwordRef.current?.focus();
+        } else if (data?.detail?.error?.detail?.awaiting_confirmation === true) setWaiting(true);
+        else setFormError(data?.detail?.error?.message ?? "The account was not created. Try again.");
         submittingRef.current = false;
         setLoading(false);
         return;
@@ -103,6 +120,21 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
           {formError}
         </InlineAlert>
       )}
+      {waiting && (
+        <InlineAlert
+          tone="act"
+          live
+          title="This email still needs confirming"
+          className="mb-5"
+          action={{
+            children: "Get a new link",
+            href: returnKey || staleKey ? `${NEW_LINK_HREF}&${LOGIN_RETURN_PARAM}=${returnKey ?? ""}` : NEW_LINK_HREF,
+            onClick: () => storeSignupEmail(email.trim()),
+          }}
+        >
+          Someone signed up with it already. Open the link in the email we sent, or get a new one.
+        </InlineAlert>
+      )}
 
       <Field id="email" label="Email address" error={emailError} className="mb-5">
         <Input
@@ -113,6 +145,7 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
           onChange={(e) => {
             setTypedEmail(e.target.value);
             if (emailError) setEmailError(null);
+            if (waiting) setWaiting(false);
           }}
         />
       </Field>
@@ -125,7 +158,7 @@ export function RegisterForm({ returnKey, staleKey = false }: RegisterFormProps 
           value={password}
           onChange={(e) => {
             setPassword(e.target.value);
-            if (passwordError && e.target.value.length >= MIN_PASSWORD) setPasswordError(null);
+            if (passwordError && !passwordProblem(e.target.value)) setPasswordError(null);
           }}
         />
       </Field>

@@ -167,19 +167,20 @@ def send_verification_email(to_email: str, token: str) -> None:
     safe_url = _html.escape(verification_url, quote=True)
     html = build_email_html(
         body_html=(
-            f"<p>Click the link below to verify your email address. "
-            f"This link expires in 24 hours.</p>"
+            f"<p>Open the link below, then select Confirm your email. "
+            f"The link works for 24 hours.</p>"
             f"<p style=\"font-size: 13px; color: #555555; word-break: break-all;\">"
             f"<a href=\"{safe_url}\" style=\"color: #555555;\">{safe_url}</a></p>"
+            f"<p>If you did not sign up, ignore this email.</p>"
         ),
-        cta_text="Verify email address",
+        cta_text="Confirm your email",
         cta_url=verification_url,
     )
     resend.Emails.send({
         "from": settings.EMAIL_FROM,
         "to": [to_email],
         "reply_to": "support@personnapress.com",
-        "subject": "Verify your email address",
+        "subject": "Confirm your email",
         "html": html,
     })
 
