@@ -575,9 +575,35 @@ async def handle_stripe_webhook(event: dict, db: AsyncSession) -> None:
         logger.info("Unhandled Stripe event type: %s", event_type)
 
 
+def _from_stripe_time(seconds: int | None) -> datetime | None:
+    return None if seconds is None else datetime.fromtimestamp(seconds, tz=timezone.utc).replace(tzinfo=None)
+
+
+def _store_billing_period(sub: Subscription, start: datetime | None, end: datetime | None) -> None:
+    """Store the period Stripe reports; a later start is a new month, so usage starts at 0 again.
+
+    A trial that becomes a paid plan also gets a later start. The same event
+    twice changes nothing, and an older one arriving late is ignored.
+    """
+    current = sub.billing_cycle_start
+    if start is not None and current is not None and start < current:
+        logger.info("ignored an older billing period for subscription %s", sub.id)
+        return
+    if start is not None:
+        if current is None or start > current:
+            sub.campaigns_used = 0
+            sub.roadmaps_used = 0
+            sub.image_gen_used = 0
+        sub.billing_cycle_start = start
+    if end is not None:
+        sub.billing_cycle_end = end
+
+
 async def _handle_subscription_updated(sub_obj: dict, db: AsyncSession) -> None:
     stripe_sub_id = sub_obj.get("id")
-    result = await db.execute(select(Subscription).where(Subscription.stripe_sub_id == stripe_sub_id))
+    result = await db.execute(
+        select(Subscription).where(Subscription.stripe_sub_id == stripe_sub_id).with_for_update()
+    )
     sub = result.scalar_one_or_none()
     if not sub:
         # Trial users have stripe_sub_id=NULL — fall back to matching by Stripe customer ID
@@ -586,7 +612,9 @@ async def _handle_subscription_updated(sub_obj: dict, db: AsyncSession) -> None:
             user_result = await db.execute(select(User).where(User.stripe_customer_id == customer_id))
             user = user_result.scalar_one_or_none()
             if user:
-                sub_result = await db.execute(select(Subscription).where(Subscription.user_id == user.id))
+                sub_result = await db.execute(
+                    select(Subscription).where(Subscription.user_id == user.id).with_for_update()
+                )
                 sub = sub_result.scalar_one_or_none()
         if not sub:
             logger.warning(
@@ -613,10 +641,7 @@ async def _handle_subscription_updated(sub_obj: dict, db: AsyncSession) -> None:
     # Stripe API 2026-06-24.dahlia moved billing periods from subscription root to item level
     period_start = first_item.get("current_period_start") or sub_obj.get("current_period_start")
     period_end = first_item.get("current_period_end") or sub_obj.get("current_period_end")
-    if period_start is not None:
-        sub.billing_cycle_start = datetime.fromtimestamp(period_start, tz=timezone.utc).replace(tzinfo=None)
-    if period_end is not None:
-        sub.billing_cycle_end = datetime.fromtimestamp(period_end, tz=timezone.utc).replace(tzinfo=None)
+    _store_billing_period(sub, _from_stripe_time(period_start), _from_stripe_time(period_end))
     sub.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     await db.commit()
 

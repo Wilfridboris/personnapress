@@ -545,3 +545,84 @@ async def test_check_image_limit_batch_zero_remaining():
 
     assert allowed == 0
     assert blocked == 5
+
+
+# ---------------------------------------------------------------------------
+# Usage starts again each billing period (Story 36-4b)
+# ---------------------------------------------------------------------------
+
+_PERIOD_START = datetime(2026, 7, 6)
+
+
+def _sub_with_usage(period_start: datetime | None, status: str = "active"):
+    sub = _make_sub(status=status)
+    sub.billing_cycle_start = period_start
+    sub.billing_cycle_end = None if period_start is None else period_start + timedelta(days=30)
+    sub.campaigns_used, sub.roadmaps_used, sub.image_gen_used = 10, 1, 25
+    return sub
+
+
+def _usage(sub) -> tuple[int, int, int]:
+    return sub.campaigns_used, sub.roadmaps_used, sub.image_gen_used
+
+
+@pytest.mark.parametrize(
+    "stored_start, stored_status, event_status",
+    [
+        (_PERIOD_START - timedelta(days=30), "active", "active"),
+        (_PERIOD_START - timedelta(days=3, microseconds=5), "trialing", "active"),
+        (_PERIOD_START - timedelta(days=20), "trial_expired", "active"),
+        (_PERIOD_START - timedelta(days=30), "active", "past_due"),
+    ],
+    ids=["renewal", "trial-to-paid", "expired-trial-to-paid", "payment-failed-at-renewal"],
+)
+async def test_a_new_billing_period_starts_usage_at_zero(stored_start, stored_status, event_status):
+    sub = _sub_with_usage(stored_start, stored_status)
+
+    await handle_stripe_webhook(
+        _make_event("customer.subscription.updated", status=event_status), _db_with_sub(sub)
+    )
+
+    assert _usage(sub) == (0, 0, 0)
+    assert sub.billing_cycle_start == _PERIOD_START
+    assert sub.billing_cycle_end == _PERIOD_START + timedelta(days=30)
+    assert sub.status == event_status
+
+
+async def test_the_same_period_again_keeps_usage():
+    """Covers a repeated webhook and a plan change inside the period."""
+    sub = _sub_with_usage(_PERIOD_START)
+
+    await handle_stripe_webhook(_make_event("customer.subscription.updated"), _db_with_sub(sub))
+
+    assert _usage(sub) == (10, 1, 25)
+    assert sub.billing_cycle_start == _PERIOD_START
+
+
+async def test_an_older_period_arriving_late_changes_neither_usage_nor_period():
+    current = _PERIOD_START + timedelta(days=30)
+    sub = _sub_with_usage(current)
+
+    await handle_stripe_webhook(_make_event("customer.subscription.updated"), _db_with_sub(sub))
+
+    assert _usage(sub) == (10, 1, 25)
+    assert sub.billing_cycle_start == current
+    assert sub.billing_cycle_end == current + timedelta(days=30)
+
+
+async def test_the_webhook_locks_the_subscription_row():
+    """A Campaign counted at the same moment must not be lost."""
+    db = _db_with_sub(_sub_with_usage(_PERIOD_START))
+
+    await handle_stripe_webhook(_make_event("customer.subscription.updated"), db)
+
+    assert "FOR UPDATE" in str(db.execute.await_args_list[0].args[0])
+
+
+async def test_a_starter_customer_at_the_limit_can_create_again_after_renewal():
+    sub = _sub_with_usage(_PERIOD_START - timedelta(days=30))
+    sub.campaigns_used = PLAN_LIMITS["starter"]["campaigns"]
+
+    await handle_stripe_webhook(_make_event("customer.subscription.updated"), _db_with_sub(sub))
+
+    assert sub.campaigns_used < PLAN_LIMITS["starter"]["campaigns"]
