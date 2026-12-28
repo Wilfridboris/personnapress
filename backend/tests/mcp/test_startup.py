@@ -246,6 +246,19 @@ print(json.dumps({"runs": job.func.__name__, "soon": (job.next_run_time - dateti
     assert seen == {"runs": "media_import_recovery", "soon": True, "every": 120.0}
 
 
+def test_the_scheduler_checks_the_linkedin_version_every_day():
+    seen = _python("""
+import json
+import apscheduler.jobstores.sqlalchemy as store
+from apscheduler.jobstores.memory import MemoryJobStore
+store.SQLAlchemyJobStore = lambda url: MemoryJobStore()
+from app.scheduler.scheduler import scheduler
+job = next(j for j, *_ in scheduler._pending_jobs if j.id == "linkedin_version_check")
+print(json.dumps({"runs": job.func.__name__, "when": str(job.trigger)}))
+""")
+    assert seen == {"runs": "linkedin_version_check", "when": "cron[hour='8', minute='0']"}
+
+
 _IMPORT_REPORTS = """
 import asyncio, json, uuid
 import sentry_sdk

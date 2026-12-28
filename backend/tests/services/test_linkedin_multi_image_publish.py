@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from app.integrations.linkedin_version import LINKEDIN_API_VERSION
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import (
     CampaignPost,
@@ -180,7 +181,7 @@ async def test_create_multi_image_post_sends_ordered_images_with_alt_text_in_one
     assert len(_FakeClient.calls) == 1
     url, headers, body = _FakeClient.calls[0]
     assert url == "https://api.linkedin.com/rest/posts"
-    assert headers["LinkedIn-Version"] == "202602"
+    assert headers["LinkedIn-Version"] == LINKEDIN_API_VERSION
     assert body["author"] == "urn:li:organization:9"
     assert body["commentary"] == "Hello"
     assert body["lifecycleState"] == "PUBLISHED"

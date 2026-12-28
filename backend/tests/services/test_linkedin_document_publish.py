@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from app.integrations.linkedin_version import LINKEDIN_API_VERSION
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, PostFormat
 from app.services.document_pdf import content_fingerprint
@@ -202,7 +203,7 @@ async def test_upload_document_initializes_then_puts_the_pdf():
     (m1, url1, h1, body1), (m2, url2, h2, body2) = _FakeClient.calls
     assert (m1, url1) == ("POST", "https://api.linkedin.com/rest/documents?action=initializeUpload")
     assert body1 == {"initializeUploadRequest": {"owner": "urn:li:organization:9"}}
-    assert h1["LinkedIn-Version"] == "202602" and h1["X-Restli-Protocol-Version"] == "2.0.0"
+    assert h1["LinkedIn-Version"] == LINKEDIN_API_VERSION and h1["X-Restli-Protocol-Version"] == "2.0.0"
     assert (m2, url2, body2) == ("PUT", "https://www.linkedin.com/dms-uploads/x", PDF_BYTES)
     assert h2["Content-Type"] == "application/pdf"
 

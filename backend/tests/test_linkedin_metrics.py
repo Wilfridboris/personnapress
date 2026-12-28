@@ -26,6 +26,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from app.integrations.linkedin_version import LINKEDIN_API_VERSION
+
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
 def _published_post(
@@ -414,7 +416,7 @@ def test_supports_metrics_flag():
 
 @pytest.mark.asyncio
 async def test_fetch_one_sends_linkedin_version_header():
-    """_fetch_org_stats sends LinkedIn-Version: 202608 and X-Restli-Protocol-Version: 2.0.0."""
+    """_fetch_org_stats sends the shared LinkedIn-Version and X-Restli-Protocol-Version: 2.0.0."""
     from app.integrations.linkedin_metrics import _fetch_one
 
     post = _published_post()
@@ -431,7 +433,7 @@ async def test_fetch_one_sends_linkedin_version_header():
 
     assert captured_headers, "No HTTP request was made"
     h = captured_headers[0]
-    assert h.get("LinkedIn-Version") == "202608"
+    assert h.get("LinkedIn-Version") == LINKEDIN_API_VERSION
     assert h.get("X-Restli-Protocol-Version") == "2.0.0"
 
 
@@ -1003,7 +1005,7 @@ async def test_member_fetch_sends_linkedin_version_header():
         await _fetch_one(client, post, _MEMBER_CREDS, _NOW)
 
     assert captured_headers
-    assert captured_headers[0].get("LinkedIn-Version") == "202608"
+    assert captured_headers[0].get("LinkedIn-Version") == LINKEDIN_API_VERSION
     assert captured_headers[0].get("X-Restli-Protocol-Version") == "2.0.0"
 
 

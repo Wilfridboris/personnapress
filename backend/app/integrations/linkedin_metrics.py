@@ -46,11 +46,10 @@ URN routing:
        Store unavailable_reason=None since aggregate data is still useful; the raw
        payload notes that it is org-level.
 
-Version header: LinkedIn-Version: 202608 (202508 sunset Aug 17 2026)
 X-Restli-Protocol-Version: 2.0.0
 12-month rolling window; no pagination; no new packages.
 
-Version header: LinkedIn-Version: 202608 (li-lms-2026-08). Applies to both branches.
+Version header: the shared LINKEDIN_API_VERSION (linkedin_version.py), on both branches.
 """
 
 import asyncio
@@ -63,6 +62,7 @@ import httpx
 import sentry_sdk
 
 from app.core.config import settings
+from app.integrations.linkedin_version import LINKEDIN_API_VERSION
 from app.integrations.meta_metrics import MetricSnapshot  # reuse dataclass
 
 logger = logging.getLogger(__name__)
@@ -70,12 +70,9 @@ logger = logging.getLogger(__name__)
 SUPPORTS_METRICS = True
 platform = "linkedin"
 
-# LinkedIn-Version: 202608 is the current version as of 2026-08-30.
-# 202508 was sunset Aug 17 2026; never use 202602 for new code here.
-_LI_VERSION = "202608"
 _LI_BASE = "https://api.linkedin.com/rest"
 _LI_HEADERS = {
-    "LinkedIn-Version": _LI_VERSION,
+    "LinkedIn-Version": LINKEDIN_API_VERSION,
     "X-Restli-Protocol-Version": "2.0.0",
 }
 

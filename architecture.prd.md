@@ -13,7 +13,7 @@
   * Thinking budget tuned per task: 0 (social posts), 512 (blog drafts), 1024 (brand voice extraction).
   * API key via `GEMINI_API_KEY` env var. Model overridable via `GEMINI_MODEL`.
 * **Image Generation:** Replicate API (`black-forest-labs/flux-dev`).
-* **Direct Post APIs:** WP REST API, Webflow CMS API v2, Twitter API v2 (Tweepy), LinkedIn UGC Posts API (version 202602).
+* **Direct Post APIs:** WP REST API, Webflow CMS API v2, Twitter API v2 (Tweepy), LinkedIn UGC Posts API (version in backend/app/integrations/linkedin_version.py).
 
 ## 3. Database Schema (SQLite)
 ```sql

@@ -106,9 +106,9 @@ X (Twitter) API v2
 
 LinkedIn REST API
 
-    Latest Version: 202602 (February 2026) — versioned via LinkedIn-Version: 202602 request header
+    Version we send: LINKEDIN_API_VERSION in backend/app/integrations/linkedin_version.py (202611, ends 2027-11-16), as the LinkedIn-Version request header
 
-    The latest stable version header is 2026-03-10 per their versioning cycle
+    LinkedIn ends each version about a year after its release
 
     For personal profile posts: use the UGC Posts API (/v2/ugcPosts) with OAuth 2.0 w_member_social scope
 

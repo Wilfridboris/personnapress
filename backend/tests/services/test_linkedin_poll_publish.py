@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from app.integrations.linkedin_version import LINKEDIN_API_VERSION
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, PostFormat
 
@@ -291,7 +292,7 @@ async def test_create_poll_post_sends_one_non_sponsored_poll():
     assert len(_FakeClient.calls) == 1
     url, headers, body = _FakeClient.calls[0]
     assert url == "https://api.linkedin.com/rest/posts"
-    assert headers["LinkedIn-Version"] == "202602"
+    assert headers["LinkedIn-Version"] == LINKEDIN_API_VERSION
     assert headers["X-Restli-Protocol-Version"] == "2.0.0"
     assert body["author"] == "urn:li:person:42"
     assert body["commentary"] == "Which?"

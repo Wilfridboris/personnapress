@@ -4,6 +4,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.core.config import settings
+from app.integrations.linkedin_version import linkedin_version_check
 from app.workers.analytics import metrics_poll
 from app.workers.cleanup import media_import_recovery, oauth_cleanup, subscription_cleanup, video_upload_cleanup
 from app.workers.publish_catchup import scheduled_publish_catchup
@@ -48,6 +49,18 @@ def create_scheduler() -> AsyncIOScheduler:
         hour=9,
         minute=0,
         id="trial_reengagement_check",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+    # LinkedIn ends each API version after about a year (Story 36-2): warn 60
+    # days ahead, once a day, before posts start to fail.
+    scheduler.add_job(
+        linkedin_version_check,
+        trigger="cron",
+        hour=8,
+        minute=0,
+        id="linkedin_version_check",
         replace_existing=True,
         misfire_grace_time=3600,
     )

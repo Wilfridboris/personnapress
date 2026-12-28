@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from app.integrations.linkedin_version import LINKEDIN_API_VERSION
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, MediaItem, PostFormat
 from tests.services.fake_video_platform import FakeClock, FakeFile, LegStore, publish_once
@@ -128,7 +129,7 @@ async def test_initialize_sends_owner_and_size_and_reads_the_parts(fake_http):
         "initializeUploadRequest": {"owner": ORG, "fileSizeBytes": 10, "uploadCaptions": False, "uploadThumbnail": False}
     }
     assert call["headers"]["Authorization"] == f"Bearer {TOKEN}"
-    assert call["headers"]["LinkedIn-Version"] == "202602"
+    assert call["headers"]["LinkedIn-Version"] == LINKEDIN_API_VERSION
     assert started["video"] == "urn:li:video:V1"
     assert [(a, b) for a, b, _ in started["parts"]] == [(0, 3), (4, 7), (8, 9)]
     assert started["expires_at_ms"] == 1_900_000_000_000

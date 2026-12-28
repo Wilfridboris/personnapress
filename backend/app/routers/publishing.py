@@ -520,7 +520,7 @@ async def list_linkedin_organizations(
     access_token = cred.get("access_token", "")
     li_headers = {
         "Authorization": f"Bearer {access_token}",
-        "LinkedIn-Version": "202602",
+        "LinkedIn-Version": linkedin_integration.LINKEDIN_API_VERSION,
         "X-Restli-Protocol-Version": "2.0.0",
     }
     try:

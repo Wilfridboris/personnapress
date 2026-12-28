@@ -325,8 +325,8 @@ X_POLL_SUGGESTED_DURATIONS: dict[int, str] = {
 
 # LinkedIn Poll (Story 28.8). Verified 2026-11-30 against
 # https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/poll-post-api
-# (page versions li-lms-2026-01 to 2026-11, updated 2026-04-30; LinkedIn-Version
-# 202602 is in range): question max 140 characters, 2 to 4 options, option text
+# (page versions li-lms-2026-01 to 2026-11, updated 2026-04-30; the version we
+# send, LINKEDIN_API_VERSION, is in range): question max 140 characters, 2 to 4 options, option text
 # max 30 characters, duration ONE_DAY, THREE_DAYS, SEVEN_DAYS, or FOURTEEN_DAYS,
 # non-sponsored only, w_member_social (member) or w_organization_social
 # (organization), and poll content cannot be updated after publishing.
@@ -417,7 +417,7 @@ def nearest_poll_duration(platform: str, duration_minutes) -> int:
 
 # LinkedIn Document posts (Story 28.9). Verified 2026-11-30 against the
 # LinkedIn Documents API page on learn.microsoft.com (versions li-lms-2026-01
-# to 2026-11, so the code's 202602 is in range; page updated 2026-06-24):
+# to 2026-11, so LINKEDIN_API_VERSION is in range; page updated 2026-06-24):
 # "The file size can't exceed 100MB and 300 pages. The following file types
 # are supported: PPT, PPTX, DOC, DOCX, and PDF." The post is
 # ``POST /rest/posts`` with ``content.media {title, id: urn:li:document:...}``.

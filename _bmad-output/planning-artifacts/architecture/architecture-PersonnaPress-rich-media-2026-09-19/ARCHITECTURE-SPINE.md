@@ -154,7 +154,7 @@ graph TD
 | Meta Graph API | v26.0 (target; v25.0 is the current in-code floor, one major behind since v26.0 shipped 2026-07-29) |
 | Threads | on Graph API v26.0 (there is no standalone "v1.0" path) |
 | X API | v2 |
-| LinkedIn API | 202602 (posts) / 202608 (metrics) — confirm 202602 not sunset and consider aligning both versions |
+| LinkedIn API | 202611 for posts and metrics, one constant in backend/app/integrations/linkedin_version.py (since Story 36-2) |
 
 _(Verify each platform API version is still current at the start of the phase that uses it. The Meta v25 to v26 move interacts with the 2026 FB reach-metric retirement, which touches the AD-3 `meta_metrics.py` repoint. No video render vendor: video is user-uploaded per AD-7.)_
 
