@@ -4,6 +4,7 @@ Intent (Boris, 2026-12-28): build items 1 to 9 of the agreed order, take the bes
 
 ## Standing decisions
 
+- Every screen is designed with Sally (`bmad-agent-ux-designer`) and the `frontend-design:frontend-design` skill, loaded before any UI is written. After the build, Sally checks each changed screen again, on desktop and phone width, before the story is committed (Boris, 2026-12-28).
 - "Directly" for an article means: created in Blog with no Campaign, then published or scheduled there. The first version covers the PersonPress Blog only.
 - New direct articles start hidden. Statuses stay published or hidden; a scheduled article is a hidden article with a time. The word "draft" is not used for them.
 - Nothing is posted to a real social account while building. Real-account checks stay with Boris.
