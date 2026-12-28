@@ -13,7 +13,7 @@ context: ['{project-root}/_bmad-output/project-context.md']
 
 **Problem:** Every video goes out with the cover the platform picks, and an Instagram Reel cannot be tried on people who do not follow the account.
 
-**Approach:** A video post stores three choices next to `share_to_feed`: `cover_media_id` (a JPEG in the Campaign's image pool), `cover_offset_ms` (the frame it came from) and `trial` (`manual`, `auto` or null). Instagram takes all three in its container. X and LinkedIn take the cover in an extra step before the post step. Facebook does the same behind a setting that is off.
+**Approach:** A video post stores three choices next to `share_to_feed`: `cover_media_id` (a JPEG in the Campaign's image pool), `cover_offset_ms` (the frame it came from) and `trial` (`manual`, `auto` or null). Instagram takes all three in its container. X and LinkedIn take the cover in an extra step before the post step. Facebook has no cover: it needs `pages_manage_engagement`, which Boris decided on 2026-12-28 not to request.
 
 ## Boundaries & Constraints
 
@@ -23,7 +23,7 @@ context: ['{project-root}/_bmad-output/project-context.md']
 - No retry after a timeout or an unknown result.
 - When cover and trial are not set, requests and fingerprints are byte for byte what they are today, so a post in progress during the release keeps its container.
 - In the PUT, a field left out keeps its value; an explicit null clears it. Saving a caption keeps all three. Choosing another video clears the cover.
-- `trial` exists on Instagram Reels only. Threads and Stories have no cover.
+- `trial` exists on Instagram Reels only. Facebook, Threads and Stories have no cover.
 
 **Ask First:** nothing; decide and record in Design Notes.
 
@@ -37,7 +37,7 @@ context: ['{project-root}/_bmad-output/project-context.md']
 | Trial Reel | `manual` or `auto` | `trial_params` with `MANUAL` or `SS_PERFORMANCE`, JSON encoded in the form | Too few followers, or limit reached (matched on text, at container or publish): plain reasons below |
 | X | Cover | Uploaded as `tweet_image` before the post; `media.preview_media_id` | Upload fails: post without it. Definite 4xx naming the preview: once more without it |
 | LinkedIn | Cover | `uploadThumbnail: true`; PUT to `thumbnailUploadUrl` between upload and finalize, no Authorization, `media-type-family: STILLIMAGE` | Fails or no URL: finalize without it |
-| Facebook | Setting off (default) | Cover not sent, and the API says so for this post | Setting on: step before finish; a refusal posts without it |
+| Facebook, Threads, Story | Cover sent in the PUT | Not stored | 422 with a plain message |
 | Bad cover on save | Not in this Campaign, not JPEG, over 5 MB, offset outside the video | Nothing saved | 422 with a plain message |
 | Cover image deleted | Pending post uses it | Cover cleared | Published or in-flight post uses it: 409 |
 | Resume after a restart | Cover changed on X | Video not uploaded again | N/A |
@@ -51,8 +51,8 @@ context: ['{project-root}/_bmad-output/project-context.md']
 - `backend/app/schemas/content_schemas.py` -- version 6 near 32, `ReelContent` near 171, `VideoContent`; `extra="forbid"`
 - `backend/app/schemas/campaign.py:459-469`; `backend/app/routers/campaign_media.py` 369-531 (**rebuilds content from two keys at 519-531**), image delete 283-330
 - `backend/app/routers/campaigns.py:1714`, `backend/app/services/clipping/clip_copy.py` 141 and 235-280 (exact comparison with the seed)
-- `backend/app/services/publishing.py` -- engine 530-1040, `_reel_fingerprint` 2483, Instagram 2498-2660, Facebook Reel 3783 and 3903, X video 4342 and 4460, LinkedIn video 5471 and 5627
-- `backend/app/services/publish_dispatch.py` -- 634-674, 1166, 1479, 1628-1641 (JPEG helpers), 2125-2134 (sealed session), 2249
+- `backend/app/services/publishing.py` -- engine 530-1040, `_reel_fingerprint` 2483, Instagram 2498-2660, X video 4342 and 4460, LinkedIn video 5471 and 5627
+- `backend/app/services/publish_dispatch.py` -- 634-674, 1479, 1628-1641 (JPEG helpers), 2125-2134 (sealed session), 2249
 - `backend/app/integrations/meta.py` 340-418, `twitter.py:204`, `linkedin.py:419-438`
 - `backend/app/db/repositories/campaign_posts.py:661` -- `set_publish_meta`
 - `backend/app/mcp/tools/media.py:129-141`; tool list made by `python -m scripts.mcp_tools_file`
@@ -62,7 +62,7 @@ context: ['{project-root}/_bmad-output/project-context.md']
 **Execution:**
 - [ ] schemas, selection route, image delete, seeds -- as in the matrix; content schema version 7
 - [ ] Instagram -- container fields and longer fingerprint only when set; the rebuild without cover sits in the publisher, not in a step
-- [ ] X (cover in the post fingerprint only), LinkedIn (cover in the upload fingerprint; thumbnail URL optional in the sealed session), Facebook (own step name, `FACEBOOK_REEL_COVER_ENABLED=False`)
+- [ ] X (cover in the post fingerprint only), LinkedIn (cover in the upload fingerprint; thumbnail URL optional in the sealed session); no Facebook code
 - [ ] API -- post detail returns the three fields, whether this platform takes a cover, and whether the cover was left out
 - [ ] AI agents -- `set_post_media` takes `cover_image_id` and `trial_reel` (`manual`, `auto`, `off`); tool files made again
 - [ ] tests -- every matrix row; also: an unknown X result is never retried

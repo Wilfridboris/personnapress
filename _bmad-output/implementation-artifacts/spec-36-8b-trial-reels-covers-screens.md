@@ -21,7 +21,7 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 
 **Ask First:** nothing.
 
-**Never:** Do not use the clip engine for this. Do not show a cover control for Threads, Stories, or Facebook while its setting is off. No em-dashes, double dashes or emojis in copy.
+**Never:** Do not use the clip engine for this. Do not show a cover control for Facebook, Threads or Stories. "Use this cover for all video posts" says which platforms take it. No em-dashes, double dashes or emojis in copy.
 
 ## I/O & Edge-Case Matrix
 

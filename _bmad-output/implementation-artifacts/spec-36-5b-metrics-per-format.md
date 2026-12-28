@@ -21,7 +21,7 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 
 **Ask First:** nothing; decide and record in Design Notes.
 
-**Never:** No new permission is requested. No X metrics. No LinkedIn `videoAnalytics` (needs a permission we do not have). No call to a real account.
+**Never:** No new permission is requested. The app has `instagram_manage_insights` and `read_insights`; Boris decided on 2026-12-28 not to ask for `pages_manage_engagement`, which Meta lists for the Reel edge, so a refusal there is expected and must not tell the customer to reconnect. No X metrics. No LinkedIn `videoAnalytics` (needs a permission we do not have). No call to a real account.
 
 ## I/O & Edge-Case Matrix
 
@@ -32,7 +32,7 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 | Instagram Story | Under 24 h old | `views,reach,replies,shares,total_interactions`; replies stored as comments | Code 10 with "Not enough viewers": `not_enough_viewers` |
 | Story over | Over 24 h old | Not read; last numbers stay | `story_ended` when there are none |
 | Facebook post, multi-image | Published | `post_media_view`, reach from `post_total_media_view_unique` | Core only on refusal |
-| Facebook Reel | Video id | `/{video_id}/video_insights`: `blue_reels_play_count`, average watch, likes and social actions (maps are summed) | `permission_missing` when refused |
+| Facebook Reel | Video id | `/{video_id}/video_insights`: `blue_reels_play_count`, average watch, likes and social actions (maps are summed) | Refused: read the video's own basic fields with `pages_read_engagement` when the docs list them (views, likes, comments); nothing there either: `reel_stats_unsupported` |
 | Facebook Story | Published | Best effort | Plain reason |
 | Threads, all formats | Published | `views,likes,replies,reposts,quotes`, `shares` optional | Core only on refusal |
 | LinkedIn member video | Setting on, `post_format='video'` | Watch time divided by plays | Never called for other formats |
@@ -52,8 +52,8 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 
 **Execution:**
 - [ ] a metric table module used by both metrics files -- core, optional, endpoint, column mapping (plays and views to `impressions`)
-- [ ] fallback, reasons (`metric_unsupported`, `not_enough_viewers`, `story_ended`, `post_stats_unsupported`), Story cadence
-- [ ] `docs/meta-app-setup-and-approval.md` -- which permission each number needs: `instagram_manage_insights`, `read_insights`, `pages_manage_engagement`
+- [ ] fallback, reasons (`metric_unsupported`, `not_enough_viewers`, `story_ended`, `post_stats_unsupported`, `reel_stats_unsupported`), Story cadence
+- [ ] `docs/meta-app-setup-and-approval.md` -- which permission each number needs: `instagram_manage_insights`, `read_insights`; and that `pages_manage_engagement` is not requested, with what is lost without it
 - [ ] tests -- every matrix row, asserting the exact requested names
 
 **Acceptance Criteria:**

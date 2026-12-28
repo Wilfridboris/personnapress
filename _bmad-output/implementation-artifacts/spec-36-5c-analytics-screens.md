@@ -33,6 +33,7 @@ context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bma
 | Story over | Over 24 h | "Ended" instead of a live link; last numbers stay | No numbers: "This Story ended before its numbers were ready." |
 | Trial Reel | Post content says trial | "Trial" next to the format | N/A |
 | Permission missing | Any platform | Names that platform, with a link to reconnect it | N/A |
+| Facebook Reel refused | `reel_stats_unsupported` | "Facebook does not share numbers for this Reel with PersonPress." No reconnect link | N/A |
 | X post | Published | "X does not give post numbers in PersonPress yet." | N/A |
 | No posts | New Client | Text that fits all platforms, not only Meta | N/A |
 | Old numbers, new problem | Numbers and a reason | Numbers shown, reason as a note | N/A |
