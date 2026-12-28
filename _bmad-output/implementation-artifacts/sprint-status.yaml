@@ -595,6 +595,18 @@ development_status:
   35-5-oauth-sign-in-and-consent: review
   35-6-clipping-studio-tools: review
   35-7-public-mcp-page-and-setup-docs: review
+
+  # Epic 36: Scheduling, analytics for every format, safer publishing (planning-artifacts/epics-scheduling-analytics.md)
+  epic-36: in-progress
+  36-1-direct-articles-with-their-own-schedule: backlog
+  36-2-linkedin-version-in-one-place: backlog
+  36-3-account-and-github-ownership: backlog
+  36-4-safe-restarts: backlog
+  36-5-analytics-for-every-format: backlog
+  36-6-separate-time-per-platform: backlog
+  36-7-article-scheduling-for-ai-agents: backlog
+  36-8-trial-reels-and-video-covers: backlog
+  36-9-delete-posted-videos-after-seven-days: backlog
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27
