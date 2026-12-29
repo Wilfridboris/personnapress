@@ -20,13 +20,23 @@ rows that show what was filtered for:
   no publish result yet, unless its platform was removed from the Campaign;
   once it has one, a pending post only when that publish tried its platform.
   So a published row lists where it actually went, never the connections.
-- A Campaign published before ``campaign_posts`` existed (no rows at all)
-  gets its social posts from the publish job results (``_legacy_posts`` /
+- A platform without a post row (a plain X Post, or a Campaign from before
+  ``campaign_posts``) gets its post from the publish job results (``_legacy_posts`` /
   ``_legacy_feed_condition``).
 - The first publish time is the earliest published post; without one, when
   the first successful publish job finished (blog-only and legacy Campaigns).
-- A scheduled time counts unless the Campaign will not go out, or it is
-  Approved and the time has passed.
+- Each run of a schedule has its own time and platforms (Story 36-6a). A time
+  counts unless the Campaign will not go out, or it is Approved and the time has passed.
+- While runs of a schedule still wait, the Campaign has no publish status yet, but
+  the runs that ended have results: those count (``_result_counts`` / ``_load_publish_results``),
+  and a platform that waits is shown with its time also without a post row
+  (``_waiting_post`` / ``_waiting_posts``).
+- A post with an unknown result (Story 36-8a) counts by the time it was sent
+  (``load_unknown_results``), and is shown while its attempt is open.
+- The Blog's time is its article's, and a row carries it as long as the article
+  has it, also a passed one: the article is held or about to go out. The
+  filters count it the same way (``blog_time_counts``), except for a rejected
+  Campaign, whose row shows no time.
 
 Publish results live in ``jobs.error_details`` as ``json.dumps`` text; SQL
 reads them through a guarded cast to jsonb (``_job_results``), so a job with
@@ -48,24 +58,29 @@ from sqlalchemy.orm import aliased
 from app.db.repositories.dashboard import (
     NOT_GOING_OUT_STATUSES,
     WRITING_JOB_STATUSES,
-    scheduled_jobs_by_campaign,
     stored_job_platforms,
 )
-from app.db.repositories.jobs import SCHEDULED_PLATFORMS_KEY
+from app.db.repositories.jobs import SCHEDULED_PLATFORMS_KEY, last_finished, waiting_runs_by_campaign
 from app.db.repositories.models import (
+    Article,
     Campaign,
     CampaignPost,
     CampaignPostStatus,
     CampaignStatus,
+    Client,
     Job,
     MediaItem,
     Platform,
     PlatformConnection,
     PostFormat,
 )
+from app.services.campaign_schedule import SCHEDULE_ID_KEY, SETTLED_KEY, is_unsettled
 from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE
 from app.services.clipping.clip_copy import STALE_COPY_JOB
+from app.services.confirm_live import unknown_results_by_campaign
 from app.services.post_formats import excluded_platforms
+from app.services.publish_results import OUTCOME_UNKNOWN_RESULT, is_failed_result, job_failure_message
+from app.services.video_cover import cover_only_ids
 
 # ---------------------------------------------------------------------------
 # Vocabulary
@@ -82,6 +97,11 @@ DISPLAY_STATUS_KEYS = (
     "rejected",
     "writing",
 )
+
+#: One more key, no filter of the Content list: a post may be live and waits for the person's
+#: answer (Story 36-8a), in any stored status, or a post failed while the Campaign is still
+#: Approved, because other posts wait (Story 36-6a). The Calendar's "Needs your attention" asks for it.
+MAY_BE_LIVE_KEY = "may_be_live"
 
 #: Stored statuses, still accepted for older callers (the Calendar sent these).
 STORED_STATUSES = tuple(s.value for s in CampaignStatus)
@@ -102,6 +122,9 @@ PUBLISHED_RESULT_STATUSES = (
     CampaignStatus.failed.value,
 )
 
+#: Campaign statuses in which a schedule can go on after its first run (Story 36-6a).
+GOING_ON_STATUSES = (CampaignStatus.approved.value, CampaignStatus.pending_approval.value)
+
 #: Job types whose ``error_details`` hold a per-platform publish result.
 PUBLISH_JOB_TYPES = ("publish", "scheduled_publish")
 
@@ -120,12 +143,11 @@ _LIKE_ESCAPE = "\\"
 _SUCCESS_PATH = literal_column(
     "'$.* ? (" + " || ".join(f'@ == "{r}"' for r in SUCCESS_RESULTS) + ")'::jsonpath"
 )
-_LEGACY_SOCIAL_PATH = literal_column(
-    "'$.keyvalue() ? (("
-    + " || ".join(f'@.key == "{p}"' for p in SOCIAL_PLATFORMS)
-    + f') && @.value != "{SKIPPED_RESULT}")\'::jsonpath'
-)
 _STRING_VALUES_PATH = literal_column("'strict $.** ? (@.type() == \"string\")'::jsonpath")
+
+
+#: Per Campaign the platforms whose post may be live, each with the time it was sent.
+UnknownResults = dict[uuid.UUID, dict[str, Optional[datetime]]]
 
 
 class ListFilterError(ValueError):
@@ -220,6 +242,20 @@ def _job_results():
     return type_coerce(case((looks_like_object, cast(Job.error_details, JSONB)), else_=None), JSONB)
 
 
+def _result_counts():
+    """This finished job's results are shown: its Campaign has a publish status, or it
+    is a run of a schedule that goes on (mirrors ``_load_publish_results``)."""
+    noted = type_coerce(Job.result, JSONB)
+    return or_(
+        Campaign.status.in_(PUBLISHED_RESULT_STATUSES),
+        and_(
+            Campaign.status.in_(GOING_ON_STATUSES),
+            func.coalesce(noted.has_key(SCHEDULE_ID_KEY), False),
+            not_(func.coalesce(noted.has_key(SETTLED_KEY), False)),
+        ),
+    )
+
+
 def _finished_publish_job(*conditions, correlate=(Campaign,)):
     return (
         exists()
@@ -236,8 +272,8 @@ def _finished_publish_job(*conditions, correlate=(Campaign,)):
 def successful_publish_job_condition():
     """This job sent at least one post (mirrors ``_job_succeeded``).
 
-    A retry that succeeds stores no results, so a complete job without any
-    counts as a success.
+    A retry that succeeded stored no results before Story 36-4, so a complete
+    job without any counts as a success.
     """
     return or_(
         and_(Job.status == "complete", or_(Job.error_details.is_(None), Job.error_details == "")),
@@ -285,8 +321,12 @@ def visible_post_condition():
         ),
         and_(
             Campaign.status.in_(PUBLISHED_RESULT_STATUSES),
-            _finished_publish_job(
-                _job_results().has_key(CampaignPost.platform), correlate=(Campaign, CampaignPost)
+            or_(
+                _finished_publish_job(
+                    _job_results().has_key(CampaignPost.platform), correlate=(Campaign, CampaignPost)
+                ),
+                # Sent, and nobody wrote down how it ended.
+                func.coalesce(CampaignPost.meta.has_key("publish_attempt"), False),
             ),
         ),
     )
@@ -306,41 +346,161 @@ def _shown_post(*conditions):
     )
 
 
-def _no_post_rows():
-    return not_(exists().where(CampaignPost.campaign_id == Campaign.id).correlate(Campaign))
+def _has_legacy_post(platform: str):
+    """``platform`` has a publish result and no post row (mirrors ``_legacy_posts``)."""
+    result = _job_results().op("->>")(platform)
+    return and_(
+        _no_row(platform),
+        or_(
+            _finished_publish_job(result.in_(SUCCESS_RESULTS), _result_counts()),
+            and_(
+                not_(Campaign.excluded_platforms.has_key(platform)),
+                _finished_publish_job(
+                    _job_results().has_key(platform), result.is_distinct_from(SKIPPED_RESULT), _result_counts()
+                ),
+            ),
+        ),
+    )
+
+
+def _legacy_post_published(platform: str, start: Optional[datetime], end: Optional[datetime]):
+    """A post without a row first went out in ``[start, end)`` (the ``published_at`` of ``_legacy_posts``)."""
+    first = (
+        select(func.min(Job.completed_at))
+        .where(
+            Job.campaign_id == Campaign.id,
+            Job.job_type.in_(PUBLISH_JOB_TYPES),
+            Job.status.in_(FINISHED_PUBLISH_JOB_STATUSES),
+            _job_results().op("->>")(platform).in_(SUCCESS_RESULTS),
+            _result_counts(),
+        )
+        .correlate(Campaign)
+        .scalar_subquery()
+    )
+    return and_(_no_row(platform), _in_range(first, start, end))
+
+
+def _no_row(platform: str):
+    return not_(
+        exists()
+        .where(CampaignPost.campaign_id == Campaign.id, CampaignPost.platform == platform)
+        .correlate(Campaign)
+    )
 
 
 def _legacy_feed_condition():
-    """A Campaign without post rows that has social publish results (its posts are feed posts)."""
-    return and_(
-        _no_post_rows(),
-        Campaign.status.in_(PUBLISHED_RESULT_STATUSES),
-        _finished_publish_job(func.coalesce(func.jsonb_path_exists(_job_results(), _LEGACY_SOCIAL_PATH), False)),
-    )
+    """The Campaign has a feed post without a row: a plain Post keeps none once its result is known."""
+    return or_(*(_has_legacy_post(platform) for platform in SOCIAL_PLATFORMS))
 
 
-def scheduled_time_counts(now: datetime):
-    """The Campaign's ``scheduled_at`` is a time it will still go out (mirrors ``_scheduled_for``)."""
+def _time_counts(at, now: datetime):
+    """``at`` is a time at which social posts of the Campaign will still go out."""
     return and_(
         Campaign.scheduled_at.is_not(None),
         Campaign.status.not_in(NOT_GOING_OUT_STATUSES),
-        not_(and_(Campaign.status == CampaignStatus.approved.value, Campaign.scheduled_at <= now)),
+        or_(Campaign.status != CampaignStatus.approved.value, at > now),
     )
 
 
-def _status_condition(key: str, now: datetime):
+def _waiting_run(now: datetime, *conditions, job=Job):
+    """A run waits whose time counts and that matches ``conditions`` (mirrors ``_waiting_times``)."""
+    return (
+        exists()
+        .where(
+            job.campaign_id == Campaign.id,
+            job.job_type == "scheduled_publish",
+            job.status == "scheduled",
+            _time_counts(func.coalesce(job.scheduled_at, Campaign.scheduled_at), now),
+            *conditions,
+        )
+        .correlate(Campaign)
+    )
+
+
+def scheduled_time_counts(now: datetime, start: Optional[datetime] = None, end: Optional[datetime] = None):
+    """Social posts of the Campaign still go out at a time, one in ``[start, end)``: that of any
+    waiting run, or its own when it has no run (an old row)."""
+    without_run = not_(
+        exists()
+        .where(Job.campaign_id == Campaign.id, Job.job_type == "scheduled_publish", Job.status == "scheduled")
+        .correlate(Campaign)
+    )
+    return or_(
+        _waiting_run(now, _in_range(func.coalesce(Job.scheduled_at, Campaign.scheduled_at), start, end)),
+        and_(without_run, _time_counts(Campaign.scheduled_at, now), _in_range(Campaign.scheduled_at, start, end)),
+    )
+
+
+def _waiting_post(platform: str, now: datetime):
+    """A post without a row that waits in one of several runs (mirrors ``_waiting_posts``)."""
+    waiting, other = aliased(Job), aliased(Job)
+    noted = type_coerce(other.result, JSONB)
+    one_of_several = (
+        exists()
+        .where(
+            other.campaign_id == Campaign.id,
+            other.job_type.in_(PUBLISH_JOB_TYPES),
+            other.id != waiting.id,
+            or_(
+                and_(other.job_type == "scheduled_publish", other.status == "scheduled"),
+                and_(
+                    other.status.in_(FINISHED_PUBLISH_JOB_STATUSES),
+                    func.coalesce(noted.has_key(SCHEDULE_ID_KEY), False),
+                    not_(func.coalesce(noted.has_key(SETTLED_KEY), False)),
+                ),
+            ),
+        )
+        .correlate(Campaign, waiting)
+    )
+    return and_(
+        Campaign.status.in_(GOING_ON_STATUSES),
+        _no_row(platform),
+        not_(Campaign.excluded_platforms.has_key(platform)),
+        _waiting_run(
+            now,
+            type_coerce(waiting.result.op("->")(SCHEDULED_PLATFORMS_KEY), JSONB).has_key(platform),
+            one_of_several,
+            job=waiting,
+        ),
+    )
+
+
+def blog_time_counts(*conditions):
+    """The Campaign's article has a time, matching ``conditions``.
+
+    A passed time still counts: publishing clears it, so the article still waits.
+    """
+    return and_(
+        Campaign.status != CampaignStatus.rejected.value,
+        exists()
+        .where(
+            Article.campaign_id == Campaign.id,
+            Article.scheduled_at.is_not(None),
+            *conditions,
+        )
+        .correlate(Campaign),
+    )
+
+
+def _status_condition(key: str, now: datetime, unknown: UnknownResults):
     """One status key; every key but ``writing`` leaves out Campaigns being written (the badge rule)."""
     if key == "writing":
         return writing_condition(now)
+    if key == MAY_BE_LIVE_KEY:
+        return Campaign.id.in_(sorted(unknown, key=str))
     if key == "needs_review":
         condition = Campaign.status == CampaignStatus.pending_approval.value
     elif key == "approved":
         condition = and_(
             Campaign.status == CampaignStatus.approved.value,
-            or_(Campaign.scheduled_at.is_(None), Campaign.scheduled_at <= now),
+            not_(scheduled_time_counts(now)),
+            not_(blog_time_counts()),
         )
     elif key == "scheduled":
-        condition = and_(Campaign.status == CampaignStatus.approved.value, Campaign.scheduled_at > now)
+        condition = and_(
+            Campaign.status == CampaignStatus.approved.value,
+            or_(scheduled_time_counts(now), blog_time_counts()),
+        )
     elif key in STORED_STATUSES:
         # Display keys published, partially_published, failed and rejected are
         # stored statuses too; pending_approval is the older callers' key.
@@ -363,16 +523,8 @@ def _platform_condition(platform: str, now: datetime):
         .correlate(Campaign),
     )
     in_run = and_(
-        scheduled_time_counts(now),
         not_(Campaign.excluded_platforms.has_key(platform)),
-        exists()
-        .where(
-            Job.campaign_id == Campaign.id,
-            Job.job_type == "scheduled_publish",
-            Job.status == "scheduled",
-            or_(type_coerce(stored, JSONB).has_key(platform), every_connection),
-        )
-        .correlate(Campaign),
+        _waiting_run(now, or_(type_coerce(stored, JSONB).has_key(platform), every_connection)),
     )
     return or_(
         _shown_post(CampaignPost.platform == platform),
@@ -381,10 +533,12 @@ def _platform_condition(platform: str, now: datetime):
     )
 
 
-def _post_format_condition(post_formats: list[str]):
+def _post_format_condition(post_formats: list[str], now: datetime):
     condition = _shown_post(CampaignPost.post_format.in_(post_formats))
     if PostFormat.feed.value in post_formats:
-        condition = or_(condition, _legacy_feed_condition())
+        condition = or_(
+            condition, _legacy_feed_condition(), *(_waiting_post(platform, now) for platform in SOCIAL_PLATFORMS)
+        )
     return condition
 
 
@@ -430,7 +584,7 @@ def _in_range(column, start: Optional[datetime], end: Optional[datetime]):
 
 
 def _range_condition(start: Optional[datetime], end: Optional[datetime], now: datetime):
-    """A post published, or the Campaign scheduled, in ``[start, end)``.
+    """A post published, or a run of the Campaign's posts or its Blog scheduled, in ``[start, end)``.
 
     Without a published post time, the Campaign counts by when its first
     successful publish job finished: the same fallback as ``published_at``.
@@ -442,14 +596,17 @@ def _range_condition(start: Optional[datetime], end: Optional[datetime], now: da
     post_published = (
         exists().where(published_row, _in_range(CampaignPost.published_at, start, end)).correlate(Campaign)
     )
-    scheduled = and_(scheduled_time_counts(now), _in_range(Campaign.scheduled_at, start, end))
+    scheduled = scheduled_time_counts(now, start, end)
+    without_row = [_legacy_post_published(platform, start, end) for platform in SOCIAL_PLATFORMS]
     has_post_time = exists().where(published_row, CampaignPost.published_at.is_not(None)).correlate(Campaign)
     fallback = and_(
         not_(has_post_time),
-        Campaign.status.in_(PUBLISHED_RESULT_STATUSES),
-        _finished_publish_job(successful_publish_job_condition(), _in_range(Job.completed_at, start, end)),
+        _finished_publish_job(
+            successful_publish_job_condition(), _in_range(Job.completed_at, start, end), _result_counts()
+        ),
     )
-    return or_(post_published, scheduled, fallback)
+    blog_scheduled = blog_time_counts(_in_range(Article.scheduled_at, start, end))
+    return or_(post_published, *without_row, scheduled, blog_scheduled, fallback)
 
 
 def list_filter_conditions(
@@ -462,51 +619,144 @@ def list_filter_conditions(
     start: Optional[datetime] = None,
     end: Optional[datetime] = None,
     now: Optional[datetime] = None,
+    unknown: Optional[UnknownResults] = None,
 ) -> list:
     """SQL conditions for the given filters, to AND onto the owner-scoped query.
 
     Each comma list is ORed within itself. Raises ``ListFilterError`` for a
-    value the list does not know.
+    value the list does not know. ``unknown`` is ``load_unknown_results``, for the
+    filters that need it (``needs_unknown_results``).
     """
     now = now or _now()
+    unknown = unknown or {}
     conditions: list = []
 
     statuses = split_values(status)
     if statuses:
-        conditions.append(or_(*(_status_condition(key, now) for key in statuses)))
+        conditions.append(or_(*(_status_condition(key, now, unknown) for key in statuses)))
 
     platforms = split_values(platform)
     if platforms:
-        unknown = [p for p in platforms if p not in PLATFORM_KEYS]
-        if unknown:
-            raise ListFilterError(f"Unknown platform filter: {unknown[0]}.")
+        wrong = [p for p in platforms if p not in PLATFORM_KEYS]
+        if wrong:
+            raise ListFilterError(f"Unknown platform filter: {wrong[0]}.")
         conditions.append(or_(*(_platform_condition(p, now) for p in platforms)))
 
     formats = split_values(post_format)
     if formats:
-        unknown = [f for f in formats if f not in POST_FORMAT_KEYS]
-        if unknown:
-            raise ListFilterError(f"Unknown format filter: {unknown[0]}.")
-        conditions.append(_post_format_condition(formats))
+        wrong = [f for f in formats if f not in POST_FORMAT_KEYS]
+        if wrong:
+            raise ListFilterError(f"Unknown format filter: {wrong[0]}.")
+        conditions.append(_post_format_condition(formats, now))
 
     sources = split_values(source)
     if sources:
-        unknown = [s for s in sources if s not in SOURCE_KEYS]
-        if unknown:
-            raise ListFilterError(f"Unknown source filter: {unknown[0]}.")
+        wrong = [s for s in sources if s not in SOURCE_KEYS]
+        if wrong:
+            raise ListFilterError(f"Unknown source filter: {wrong[0]}.")
         conditions.append(source_expression().in_(sources))
 
     text = (q or "").strip()
     if text:
         conditions.append(_search_condition(text))
 
-    start, end = to_naive_utc(start), to_naive_utc(end)
+    try:
+        start, end = to_naive_utc(start), to_naive_utc(end)
+    except OverflowError as exc:
+        raise ListFilterError("This date range cannot be used.") from exc
     if start is not None and end is not None and end <= start:
         raise ListFilterError("The end of the date range must be after its start.")
     if start is not None or end is not None:
-        conditions.append(_range_condition(start, end, now))
+        sent = [
+            campaign_id for campaign_id, times in unknown.items()
+            if any(at and (start is None or at >= start) and (end is None or at < end) for at in times.values())
+        ]
+        in_range = _range_condition(start, end, now)
+        conditions.append(or_(in_range, Campaign.id.in_(sorted(sent, key=str))) if sent else in_range)
 
     return conditions
+
+
+# ---------------------------------------------------------------------------
+# Posts with an unknown result (Story 36-8a)
+# ---------------------------------------------------------------------------
+
+
+def needs_unknown_results(status: Optional[str], start: Optional[datetime], end: Optional[datetime]) -> bool:
+    """These filters look at the posts that may be live."""
+    return start is not None or end is not None or MAY_BE_LIVE_KEY in split_values(status)
+
+
+async def load_unknown_results(
+    db: AsyncSession, user_id: uuid.UUID, client_id: Optional[uuid.UUID] = None
+) -> UnknownResults:
+    """The owner's Campaigns with a post that may be live, each platform with the time it was sent.
+
+    Those of ``_with_failed_posts`` too, without any platform: they need the person, and no post of
+    them was sent at a time. Without the platforms that were removed from the Campaign. Read before the list query, which
+    then names the few Campaigns: the rule stays in one place (``confirm_live``), and the
+    total and the pages of the list stay right. Seven queries at most, two when there is none.
+    """
+    def like(column, text: str):
+        return cast(column, Text).like(f"%{escape_like(text)}%", escape=_LIKE_ESCAPE)
+
+    may_have = or_(
+        exists().where(
+            Job.campaign_id == Campaign.id,
+            Job.job_type.in_(PUBLISH_JOB_TYPES),
+            Job.status.in_(FINISHED_PUBLISH_JOB_STATUSES),
+            like(Job.error_details, OUTCOME_UNKNOWN_RESULT),
+        ).correlate(Campaign),
+        exists().where(
+            CampaignPost.campaign_id == Campaign.id, like(CampaignPost.meta, '"publish_attempt"')
+        ).correlate(Campaign),
+    )
+    query = (
+        select(Campaign.id, Campaign.excluded_platforms)
+        .join(Client, Campaign.client_id == Client.id)
+        .where(Client.user_id == user_id, may_have)
+    )
+    if client_id is not None:
+        query = query.where(Campaign.client_id == client_id)
+    excluded = {row.id: excluded_platforms(row) for row in (await db.execute(query)).all()}
+    found: UnknownResults = await _with_failed_posts(db, user_id, client_id)
+    if not excluded:
+        return found
+    for campaign_id, times in (await unknown_results_by_campaign(db, list(excluded))).items():
+        kept = {platform: at for platform, at in times.items() if platform not in excluded[campaign_id]}
+        if kept:
+            found[campaign_id] = kept
+    return found
+
+
+async def _with_failed_posts(db: AsyncSession, user_id: uuid.UUID, client_id: Optional[uuid.UUID]) -> UnknownResults:
+    """The owner's Approved Campaigns with a post that failed, and has no new time: its schedule goes on, or was cancelled."""
+    query = (
+        select(Campaign.id, Campaign.status, Campaign.excluded_platforms, Job.result)
+        .join(Client, Campaign.client_id == Client.id)
+        .join(Job, Job.campaign_id == Campaign.id)
+        .where(
+            Client.user_id == user_id,
+            Campaign.status == CampaignStatus.approved.value,
+            Job.job_type.in_(PUBLISH_JOB_TYPES),
+            Job.status == "failed",
+        )
+    )
+    if client_id is not None:
+        query = query.where(Campaign.client_id == client_id)
+    campaigns = {row.id: row for row in (await db.execute(query)).all() if is_unsettled(row)}
+    ids = list(campaigns)
+    if not ids:
+        return {}
+    results = await _load_publish_results(db, ids, set(ids))
+    runs = await waiting_runs_by_campaign(db, ids)
+    found: UnknownResults = {}
+    for row in campaigns.values():
+        lists = [stored_job_platforms(job) for job in runs.get(row.id, [])]
+        failed = set(_failures(row, results.get(row.id))[0])
+        if [] not in lists and failed - {p for names in lists for p in names or ()}:
+            found[row.id] = {}
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -539,11 +789,13 @@ class PublishResults:
     when the first job that sent something finished. ``platforms``: per
     platform, ``(status, published_at)`` for the legacy posts, where status is
     ``published`` once any job sent it, else ``failed`` (``skipped`` left out).
+    ``jobs``: the jobs themselves.
     """
 
     attempted: set[str] = field(default_factory=set)
     first_success_at: Optional[datetime] = None
     platforms: dict[str, tuple[str, Optional[datetime]]] = field(default_factory=dict)
+    jobs: list[Any] = field(default_factory=list)
 
 
 @dataclass
@@ -552,6 +804,11 @@ class CampaignListDetails:
     posts: list[dict] = field(default_factory=list)
     thumbnail: Optional[dict] = None
     copy_job_status: Optional[str] = None
+    article_id: Optional[uuid.UUID] = None
+    article_status: Optional[str] = None
+    article_scheduled_at: Optional[datetime] = None
+    failed_platforms: list[str] = field(default_factory=list)
+    publish_failure_reason: Optional[str] = None
 
 
 def _parse_results(raw: Optional[str]) -> dict[str, str]:
@@ -567,7 +824,7 @@ def _parse_results(raw: Optional[str]) -> dict[str, str]:
 
 
 def _job_succeeded(status: str, raw: Optional[str], results: dict[str, str]) -> bool:
-    """At least one post went out (a successful retry stores no results)."""
+    """At least one post went out (a retry that succeeded stored no results before Story 36-4)."""
     if status == "complete" and not raw:
         return True
     return any(v in SUCCESS_RESULTS for v in results.values())
@@ -589,6 +846,7 @@ async def _load_media(db: AsyncSession, campaign_ids: list[uuid.UUID]) -> dict[u
     result = await db.execute(
         select(
             MediaItem.campaign_id,
+            MediaItem.id,
             MediaItem.url,
             MediaItem.alt,
             MediaItem.media_type,
@@ -603,9 +861,14 @@ async def _load_media(db: AsyncSession, campaign_ids: list[uuid.UUID]) -> dict[u
     return by_campaign
 
 
-async def _load_publish_results(db: AsyncSession, campaign_ids: list[uuid.UUID]) -> dict[uuid.UUID, PublishResults]:
+async def _load_publish_results(
+    db: AsyncSession, campaign_ids: list[uuid.UUID], going_on: set[uuid.UUID]
+) -> dict[uuid.UUID, PublishResults]:
+    """Those in ``going_on`` have no publish status yet: only the runs of a schedule that goes on count."""
     result = await db.execute(
-        select(Job.campaign_id, Job.status, Job.completed_at, Job.error_details)
+        select(
+            Job.id, Job.campaign_id, Job.status, Job.created_at, Job.completed_at, Job.error_details, Job.result
+        )
         .where(
             Job.campaign_id.in_(campaign_ids),
             Job.job_type.in_(PUBLISH_JOB_TYPES),
@@ -615,7 +878,10 @@ async def _load_publish_results(db: AsyncSession, campaign_ids: list[uuid.UUID])
     )
     by_campaign: dict[uuid.UUID, PublishResults] = {}
     for row in result.all():
+        if row.campaign_id in going_on and not is_unsettled(row):
+            continue
         entry = by_campaign.setdefault(row.campaign_id, PublishResults())
+        entry.jobs.append(row)
         results = _parse_results(row.error_details)
         entry.attempted.update(results)
         if _job_succeeded(row.status, row.error_details, results) and row.completed_at is not None:
@@ -648,6 +914,15 @@ async def _load_copy_jobs(db: AsyncSession, campaign_ids: list[uuid.UUID], now: 
     return {row.campaign_id: row.status for row in result.all()}
 
 
+async def _load_articles(db: AsyncSession, campaign_ids: list[uuid.UUID]) -> dict[uuid.UUID, Any]:
+    result = await db.execute(
+        select(Article.campaign_id, Article.id, Article.status, Article.scheduled_at).where(
+            Article.campaign_id.in_(campaign_ids)
+        )
+    )
+    return {row.campaign_id: row for row in result.all()}
+
+
 def _active_rows(rows: list[CampaignPost]) -> list[CampaignPost]:
     """One row per platform: a published row wins, else the oldest (``active_post_condition``).
 
@@ -668,35 +943,62 @@ def _post_is_visible(campaign: Any, post: CampaignPost, results: Optional[Publis
     if status in ("published", "failed"):
         return True
     if _value(campaign.status) in PUBLISHED_RESULT_STATUSES:
-        return results is not None and post.platform in results.attempted
+        attempted = results is not None and post.platform in results.attempted
+        return attempted or "publish_attempt" in (post.meta if isinstance(post.meta, dict) else {})
     return post.platform not in excluded_platforms(campaign)
 
 
-def _scheduled_for(
-    campaign: Any, scheduled_job: Optional[Job], now: datetime
-) -> tuple[Optional[datetime], Optional[set[str]]]:
-    """The Campaign's scheduled time and the platforms in that run (None means every post).
+def _waiting_times(campaign: Any, runs: list[Job], now: datetime) -> list[tuple[datetime, Optional[set[str]]]]:
+    """The times at which the Campaign's posts still go out, each with its platforms (None means every post).
 
-    No time when the Campaign will not go out, or it is Approved and the time
-    has passed (``scheduled_time_counts``).
+    None when the Campaign will not go out, nor a time that has passed while
+    it is Approved (``_time_counts``). Without a run its own time counts.
     """
-    at = getattr(campaign, "scheduled_at", None)
+    own = getattr(campaign, "scheduled_at", None)
     status = _value(campaign.status)
-    if not isinstance(at, datetime) or status in NOT_GOING_OUT_STATUSES:
-        return None, None
-    if status == CampaignStatus.approved.value and at <= now:
-        return None, None
-    platforms = stored_job_platforms(scheduled_job) if scheduled_job is not None else None
-    return at, (set(platforms) if platforms else None)
+    if not isinstance(own, datetime) or status in NOT_GOING_OUT_STATUSES:
+        return []
+    times = [(job.scheduled_at or own, stored_job_platforms(job)) for job in runs] or [(own, None)]
+    return [
+        (at, set(platforms) if platforms else None)
+        for at, platforms in times
+        if status != CampaignStatus.approved.value or at > now
+    ]
 
 
-def _thumbnail(campaign: Any, media: list[Any]) -> Optional[dict]:
+def _waiting_posts(
+    campaign: Any, rows: list[CampaignPost], results: Optional[PublishResults], runs: list[Job],
+    times: list[tuple[datetime, Optional[set[str]]]],
+) -> list[dict]:
+    """Plain Posts that wait in one of several runs: they have no row, and each has a time of its own."""
+    if _value(campaign.status) not in GOING_ON_STATUSES or (len(runs) < 2 and results is None):
+        return []
+    left_out = {row.platform for row in rows} | set(excluded_platforms(campaign))
+    return [
+        {
+            "platform": platform,
+            "post_format": PostFormat.feed.value,
+            "status": "pending",
+            "permalink": None,
+            "published_at": None,
+            "scheduled_at": at,
+        }
+        for at, platforms in times
+        for platform in sorted(platforms or ())
+        if platform in SOCIAL_PLATFORMS and platform not in left_out
+    ]
+
+
+def _thumbnail(campaign: Any, media: list[Any], posts: list[CampaignPost]) -> Optional[dict]:
+    """The featured image, else the first image that is not only a video's cover, else the first video."""
     image_url = getattr(campaign, "image_url", None)
     if isinstance(image_url, str) and image_url:
         alt = getattr(campaign, "image_alt", None)
         return {"kind": "image", "url": image_url, "alt": alt if isinstance(alt, str) else None, "duration_seconds": None}
-    for row in media:
-        if row.media_type == "image" and row.url:
+    images = [row for row in media if row.media_type == "image" and row.url]
+    covers = cover_only_ids(images, posts, image_url)
+    for row in images:
+        if str(row.id) not in covers:
             return {"kind": "image", "url": row.url, "alt": row.alt, "duration_seconds": None}
     for row in media:
         if row.media_type == "video":
@@ -711,10 +1013,14 @@ def _thumbnail(campaign: Any, media: list[Any]) -> Optional[dict]:
     return None
 
 
-def _legacy_posts(results: Optional[PublishResults]) -> list[dict]:
-    """Feed posts from the publish results of a Campaign without post rows."""
+def _legacy_posts(campaign: Any, rows: list[CampaignPost], results: Optional[PublishResults]) -> list[dict]:
+    """Feed posts from the publish results of the platforms without a post row.
+
+    A failed one of a platform that was removed from the Campaign is left out.
+    """
     if results is None:
         return []
+    with_row, excluded = {row.platform for row in rows}, excluded_platforms(campaign)
     return [
         {
             "platform": platform,
@@ -725,7 +1031,8 @@ def _legacy_posts(results: Optional[PublishResults]) -> list[dict]:
             "scheduled_at": None,
         }
         for platform, (status, published_at) in results.platforms.items()
-        if platform in SOCIAL_PLATFORMS
+        if platform in SOCIAL_PLATFORMS and platform not in with_row
+        and (status == "published" or platform not in excluded)
     ]
 
 
@@ -733,33 +1040,63 @@ def _post_entries(
     campaign: Any,
     rows: list[CampaignPost],
     results: Optional[PublishResults],
-    scheduled_job: Optional[Job],
+    runs: list[Job],
     now: datetime,
 ) -> list[dict]:
-    if not rows and _value(campaign.status) in PUBLISHED_RESULT_STATUSES:
-        entries = _legacy_posts(results)
-    else:
-        at, run_platforms = _scheduled_for(campaign, scheduled_job, now)
-        entries = []
-        for post in _active_rows(rows):
-            if not _post_is_visible(campaign, post, results):
-                continue
-            status = _value(post.status)
-            in_run = at is not None and status == "pending" and (
-                run_platforms is None or post.platform in run_platforms
-            )
-            entries.append(
-                {
-                    "platform": post.platform,
-                    "post_format": _value(post.post_format),
-                    "status": status,
-                    "permalink": post.permalink if status == "published" else None,
-                    "published_at": post.published_at if status == "published" else None,
-                    "scheduled_at": at if in_run else None,
-                }
-            )
+    times = _waiting_times(campaign, runs, now)
+    waiting = _waiting_posts(campaign, rows, results, runs, times)
+    waits = {entry["platform"] for entry in waiting}
+    # Next to the posts with a row: a plain Post keeps none once its result is known.
+    entries = [entry for entry in _legacy_posts(campaign, rows, results) if entry["platform"] not in waits] + waiting
+    named = set().union(*(platforms or () for _, platforms in times))  # a failed one can have a new time
+    for post in _active_rows(rows):
+        if not _post_is_visible(campaign, post, results):
+            continue
+        status = _value(post.status)
+        at = next((at for at, platforms in times if platforms is None or post.platform in platforms), None)
+        entries.append(
+            {
+                "platform": post.platform,
+                "post_format": _value(post.post_format),
+                "status": status,
+                "permalink": post.permalink if status == "published" else None,
+                "published_at": post.published_at if status == "published" else None,
+                "scheduled_at": at if status == "pending" or (status == "failed" and post.platform in named) else None,
+            }
+        )
     entries.sort(key=lambda e: e["platform"])
     return entries
+
+
+def _failures(campaign: Any, results: Optional[PublishResults]) -> tuple[list[str], Optional[str]]:
+    """The platforms that failed, and why the publish failed as a whole, as the Campaign page has them.
+
+    Of the last publish: it holds the results of its whole schedule. While other
+    runs wait, of every run that ended.
+    """
+    if results is None or not results.jobs:
+        return [], None
+    if _value(campaign.status) in PUBLISHED_RESULT_STATUSES:
+        jobs = [last_finished(results.jobs)]
+        reason = _failure_reason(jobs[0].error_details)
+    else:
+        jobs, reason = results.jobs, None
+    last: dict[str, str] = {}
+    for job in jobs:
+        last.update(_parse_results(job.error_details))
+    out = {platform for platform, (status, _) in results.platforms.items() if status == "published"}
+    failed = {
+        platform for platform, result in last.items()
+        if is_failed_result(result) and result != OUTCOME_UNKNOWN_RESULT
+    }
+    return sorted(failed - out - set(excluded_platforms(campaign))), reason
+
+
+def _failure_reason(raw: Optional[str]) -> Optional[str]:
+    try:
+        return job_failure_message(json.loads(raw or "null"))
+    except ValueError:
+        return None
 
 
 def _first_published_at(entries: list[dict], results: Optional[PublishResults]) -> Optional[datetime]:
@@ -776,12 +1113,12 @@ async def load_list_details(
     *,
     now: Optional[datetime] = None,
 ) -> dict[uuid.UUID, CampaignListDetails]:
-    """First publish time, posts, thumbnail and an open clip-copy job per Campaign.
+    """First publish time, posts, thumbnail, the Blog article and an open clip-copy job per Campaign.
 
-    At most five queries, in this order, each only when a Campaign needs it:
-    posts; media (Campaigns without a featured image); publish results
-    (Campaigns with a publish result); scheduled jobs (Campaigns with a
-    time); clip-copy jobs (Campaigns made from a clip).
+    At most six queries, in this order, each only when a Campaign needs it:
+    posts; articles; media (Campaigns without a featured image); publish results
+    (Campaigns with a publish result, or whose schedule can go on); waiting runs
+    (Campaigns with a time); clip-copy jobs (Campaigns made from a clip).
     """
     campaigns = list(campaigns)
     if not campaigns:
@@ -790,19 +1127,21 @@ async def load_list_details(
     ids = [c.id for c in campaigns]
 
     posts = await _load_posts(db, ids)
+    articles = await _load_articles(db, ids)
 
     without_image = [c.id for c in campaigns if not (isinstance(getattr(c, "image_url", None), str) and c.image_url)]
     media = await _load_media(db, without_image) if without_image else {}
 
     with_results = [c.id for c in campaigns if _value(c.status) in PUBLISHED_RESULT_STATUSES]
-    results = await _load_publish_results(db, with_results) if with_results else {}
+    going_on = {c.id for c in campaigns if _value(c.status) in GOING_ON_STATUSES}
+    results = await _load_publish_results(db, [*with_results, *going_on], going_on) if with_results or going_on else {}
 
     with_time = [
         c.id
         for c in campaigns
         if isinstance(getattr(c, "scheduled_at", None), datetime) and _value(c.status) not in NOT_GOING_OUT_STATUSES
     ]
-    scheduled_jobs = await scheduled_jobs_by_campaign(db, with_time) if with_time else {}
+    runs = await waiting_runs_by_campaign(db, with_time) if with_time else {}
 
     from_clip = [c.id for c in campaigns if campaign_source(c) in ("clip", "media")]
     copy_jobs = await _load_copy_jobs(db, from_clip, now) if from_clip else {}
@@ -810,13 +1149,20 @@ async def load_list_details(
     details: dict[uuid.UUID, CampaignListDetails] = {}
     for campaign in campaigns:
         campaign_results = results.get(campaign.id)
+        article = articles.get(campaign.id)
         entries = _post_entries(
-            campaign, posts.get(campaign.id, []), campaign_results, scheduled_jobs.get(campaign.id), now
+            campaign, posts.get(campaign.id, []), campaign_results, runs.get(campaign.id, []), now
         )
+        failed, reason = _failures(campaign, campaign_results)
         details[campaign.id] = CampaignListDetails(
             published_at=_first_published_at(entries, campaign_results),
             posts=entries,
-            thumbnail=_thumbnail(campaign, media.get(campaign.id, [])),
+            thumbnail=_thumbnail(campaign, media.get(campaign.id, []), posts.get(campaign.id, [])),
             copy_job_status=copy_jobs.get(campaign.id),
+            article_id=article.id if article is not None else None,
+            article_status=_value(article.status) if article is not None else None,
+            article_scheduled_at=article.scheduled_at if article is not None else None,
+            failed_platforms=failed,
+            publish_failure_reason=reason,
         )
     return details

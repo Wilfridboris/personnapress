@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 _IMAGE_REGEN_LIMIT = 3
 
+#: On a completed job whose text is there and whose image is not.
+IMAGE_FAILED_MESSAGE = "Image generation failed: blog and social posts are complete."
+
 
 def _slugify(text: str) -> str:
     """Convert blog title to SEO-friendly filename slug.
@@ -264,7 +267,7 @@ async def run_image_generation(
         sentry_sdk.capture_exception(exc)
         job.status = "complete"
         job.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        job.error_details = "Image generation failed: blog and social posts are complete."
+        job.error_details = IMAGE_FAILED_MESSAGE
         await db.commit()
         return
 
@@ -280,7 +283,7 @@ async def run_image_generation(
         sentry_sdk.capture_exception(exc)
         job.status = "complete"
         job.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        job.error_details = "Image generation failed: blog and social posts are complete."
+        job.error_details = IMAGE_FAILED_MESSAGE
         await db.commit()
         return
 

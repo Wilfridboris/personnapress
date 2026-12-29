@@ -1,4 +1,4 @@
-import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, SubscriptionInfo, ThreadContent } from "./types";
+import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, ScheduleRun, SubscriptionInfo, TextVersion, ThreadContent, TrialReelChoice } from "./types";
 import { API_ORIGIN } from "./apiOrigin";
 
 const API_BASE = `${API_ORIGIN}/api/v1`;
@@ -35,7 +35,7 @@ export function apiErrorFromBody(
       ? (detail as Record<string, unknown>).error
       : undefined;
   const errShape = (nestedError ?? data?.error) as
-    | { message?: string; code?: string; detail?: unknown }
+    | { message?: string; code?: string; detail?: unknown; violations?: unknown }
     | undefined;
   const message =
     errShape?.message ??
@@ -49,7 +49,10 @@ export function apiErrorFromBody(
       ? (errShape.detail as Record<string, unknown>)
       : Array.isArray(detail)
         ? { errors: detail as unknown[] }
-        : undefined;
+        : // FORMAT_VALIDATION_FAILED: what is wrong with each post.
+          Array.isArray(errShape?.violations)
+          ? { violations: errShape.violations as unknown[] }
+          : undefined;
   return new APIError(message, code, status, extra);
 }
 
@@ -133,6 +136,16 @@ export const filesApi = {
     }),
 };
 
+/** Sent only when the Blog stays out: the server's default is that it goes along. */
+const withBlogField = (options?: { withBlog?: boolean }) =>
+  options?.withBlog === false ? { with_blog: false } : {};
+
+/** Posts to schedule at one time; the time carries its zone. */
+export interface ScheduleRunInput {
+  scheduled_at: string;
+  platforms: string[];
+}
+
 export const campaignsApi = {
   /**
    * GET /campaigns (s25). Filters combine with AND; a comma list ORs within itself.
@@ -174,7 +187,13 @@ export const campaignsApi = {
       body: JSON.stringify(data),
     }),
   approve: (id: string) =>
-    apiFetch<{ id: string; status: string; client_id: string }>(`/campaigns/${id}/approve`, { method: "POST" }),
+    apiFetch<{
+      id: string;
+      status: string;
+      client_id: string;
+      /** The posts that did not go out: their time passed before this approval. */
+      dropped_platforms?: string[];
+    }>(`/campaigns/${id}/approve`, { method: "POST" }),
   reject: (id: string, reason?: string) =>
     apiFetch<{ id: string; status: string; rejection_reason: string | null }>(`/campaigns/${id}/reject`, {
       method: "POST",
@@ -188,11 +207,14 @@ export const campaignsApi = {
   /** Draft (again) the post text of a Campaign made from a clip (Story 31.10); joins a running draft. */
   retryClipCopy: (id: string) =>
     apiFetch<{ campaign_id: string; job_id: string }>(`/campaigns/${id}/clip-copy`, { method: "POST" }),
-  publishNow: (id: string, platforms?: string[]) =>
-    apiFetch<{ job_id: string }>(`/campaigns/${id}/publish`, {
+  /** `withBlog: false`: the Blog does not go live with these posts (it does when left out). */
+  publishNow: (id: string, platforms?: string[], options?: { withBlog?: boolean }) => {
+    const body = { ...(platforms !== undefined ? { platforms } : {}), ...withBlogField(options) };
+    return apiFetch<{ job_id: string }>(`/campaigns/${id}/publish`, {
       method: "POST",
-      ...(platforms !== undefined ? { body: JSON.stringify({ platforms }) } : {}),
-    }),
+      ...(Object.keys(body).length > 0 ? { body: JSON.stringify(body) } : {}),
+    });
+  },
   regenerateImage: (id: string) =>
     apiFetch<{ image_url: string; image_alt: string; image_regen_count: number }>(
       `/campaigns/${id}/image/regenerate`,
@@ -200,17 +222,40 @@ export const campaignsApi = {
     ),
   patch: (id: string, data: { blog_html?: string; blog_title?: string; x_post?: string; linkedin_post?: string; instagram_caption?: string; facebook_post?: string; threads_post?: string }) =>
     apiFetch<Campaign>(`/campaigns/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
-  schedule: (id: string, scheduledAt: string, platforms?: string[]) =>
+  /** `withBlog: false`: the Blog does not go live with these posts (it does when left out). */
+  schedule: (id: string, scheduledAt: string, platforms?: string[], options?: { withBlog?: boolean }) =>
     apiFetch<{ job_id: string; scheduled_at: string }>(`/campaigns/${id}/publish/schedule`, {
       method: "POST",
-      body: JSON.stringify({ scheduled_at: scheduledAt, ...(platforms !== undefined ? { platforms } : {}) }),
+      body: JSON.stringify({
+        scheduled_at: scheduledAt,
+        ...(platforms !== undefined ? { platforms } : {}),
+        ...withBlogField(options),
+      }),
     }),
+  /**
+   * Several times, each with its platforms. `replace` takes the place of every
+   * time that still waits; without it nothing may be scheduled yet.
+   */
+  scheduleRuns: (id: string, runs: ScheduleRunInput[], options?: { withBlog?: boolean; replace?: boolean }) =>
+    apiFetch<{ job_id: string; scheduled_at: string; runs?: (ScheduleRun & { job_id: string })[] }>(
+      `/campaigns/${id}/publish/schedule`,
+      {
+        method: options?.replace ? "PUT" : "POST",
+        body: JSON.stringify({
+          runs,
+          // Said out loud: a change that does not say it keeps what was chosen before.
+          ...(options?.withBlog !== undefined ? { with_blog: options.withBlog } : {}),
+        }),
+      },
+    ),
   cancelSchedule: (id: string) =>
-    apiFetch<{ campaign_id: string; status: string }>(`/campaigns/${id}/publish/schedule`, {
+    // `publishing`: one run had started already and goes on.
+    apiFetch<{ campaign_id: string; status: string; publishing?: boolean; published_platforms?: string[] }>(`/campaigns/${id}/publish/schedule`, {
       method: "DELETE",
     }),
   reschedule: (id: string, scheduledAt: string, platforms?: string[]) =>
-    apiFetch<{ job_id: string; scheduled_at: string }>(`/campaigns/${id}/publish/schedule`, {
+    // job_id is null when only the Blog was waiting.
+    apiFetch<{ job_id: string | null; scheduled_at: string }>(`/campaigns/${id}/publish/schedule`, {
       method: "PUT",
       body: JSON.stringify({ scheduled_at: scheduledAt, ...(platforms !== undefined ? { platforms } : {}) }),
     }),
@@ -223,6 +268,12 @@ export const campaignsApi = {
         options?.postAgainAnyway ? { platform, post_again_anyway: true } : { platform },
       ),
     }),
+  // The person found the post on the platform: nothing is sent, its unknown result becomes a success.
+  confirmLive: (id: string, platform: string) =>
+    apiFetch<{ platform: string; result: string; campaign_status: Campaign["status"] }>(
+      `/campaigns/${id}/publish/confirm-live`,
+      { method: "POST", body: JSON.stringify({ platform }) },
+    ),
   publishHeadless: (id: string, scheduledAt?: string) =>
     apiFetch<PublishHeadlessResponse>(`/campaigns/${id}/publish-headless`, {
       method: "POST",
@@ -303,7 +354,15 @@ export const campaignMediaApi = {
   setSelection: (
     campaignId: string,
     platform: string,
-    body: { items: MediaSelectionItem[]; caption?: string; share_to_feed?: boolean },
+    body: {
+      items: MediaSelectionItem[];
+      caption?: string;
+      share_to_feed?: boolean;
+      /** Story 36-8: a field left out keeps its value, null clears it. */
+      cover_media_id?: string | null;
+      cover_offset_ms?: number | null;
+      trial?: TrialReelChoice | null;
+    },
   ) =>
     apiFetch<CampaignPostFormatState>(
       `/campaigns/${campaignId}/post-formats/${encodeURIComponent(platform)}/media`,
@@ -490,7 +549,7 @@ export const publishingApi = {
       `/clients/${clientId}/connections/github/framework`,
       { method: "PATCH", body: JSON.stringify({ detected_framework: framework, ...(publishPath !== undefined ? { publish_path: publishPath } : {}) }) }
     ),
-  publishGitHub: (campaignId: string, body: { mode: "pr" | "commit"; author?: string; categories?: string[] }) =>
+  publishGitHub: (campaignId: string, body: { mode: "pr" | "commit"; author?: string; categories?: string[]; with_blog?: boolean }) =>
     apiFetch<{ job_id: string }>(`/campaigns/${campaignId}/publish/github`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -500,12 +559,16 @@ export const publishingApi = {
       `/clients/${clientId}/connections/github/settings`,
       { method: "PATCH", body: JSON.stringify({ direct_commit_default: directCommitDefault }) }
     ),
-  getExistingGithubInstallationId: () =>
-    apiFetch<{ installation_id: string | null }>("/connections/github/installation-id"),
-  connectGithubDirect: (clientId: string, installationId: string) =>
-    apiFetch<{ platform: string; connected: boolean }>(
+  /** The installation this Client uses, else the last one of the account. */
+  getExistingGithubInstallationId: (clientId: string) =>
+    apiFetch<{ installation_id: string | null }>(
+      `/connections/github/installation-id?client_id=${encodeURIComponent(clientId)}`
+    ),
+  /** `proof` comes from GitHub's sign-in, when the person chose one of several accounts. */
+  connectGithubDirect: (clientId: string, installationId: string, proof?: string) =>
+    apiFetch<{ platform: string; connected: boolean; account_identifier: string | null }>(
       `/clients/${clientId}/connections/github`,
-      { method: "POST", body: JSON.stringify({ installation_id: installationId }) }
+      { method: "POST", body: JSON.stringify({ installation_id: installationId, ...(proof !== undefined ? { proof } : {}) }) }
     ),
   selectMetaPage: (clientId: string, pageId: string) =>
     apiFetch<{ connected_platforms: string[] }>(
@@ -611,15 +674,49 @@ export const roadmapsApi = {
 };
 
 export const articlesApi = {
-  /** GET /articles. `search` matches the title (s28); `pageSize` is capped at 100. */
-  list: (clientId: string, status?: string, page = 1, pageSize = 50, search?: string) => {
+  /**
+   * GET /articles. `search` matches the title (s28); `pageSize` is capped at 100.
+   * `range` keeps the articles scheduled or published from `from` (inclusive) to
+   * `to` (exclusive), both ISO times.
+   */
+  list: (
+    clientId: string,
+    status?: string,
+    page = 1,
+    pageSize = 50,
+    search?: string,
+    range?: { from: string; to: string },
+  ) => {
     const q = new URLSearchParams({ client_id: clientId, page: String(page), page_size: String(pageSize) });
     if (status) q.set("status", status);
     if (search && search.trim()) q.set("q", search.trim());
+    if (range) {
+      q.set("from", range.from);
+      q.set("to", range.to);
+    }
     return apiFetch<ArticleListResponse>(`/articles?${q.toString()}`);
   },
   get: (articleId: string) => apiFetch<Article>(`/articles/${articleId}`),
+  /** Write an article directly in Blog, without a Campaign. It starts hidden. */
+  create: (data: { client_id: string; title: string; html?: string }) =>
+    apiFetch<Article>("/articles", { method: "POST", body: JSON.stringify(data) }),
+  publish: (articleId: string) => apiFetch<Article>(`/articles/${articleId}/publish`, { method: "POST" }),
+  /** Schedule a hidden article, or move it to another time. `scheduledAt` carries its zone. */
+  schedule: (articleId: string, scheduledAt: string) =>
+    apiFetch<Article>(`/articles/${articleId}/schedule`, {
+      method: "PUT",
+      body: JSON.stringify({ scheduled_at: scheduledAt }),
+    }),
+  unschedule: (articleId: string) =>
+    apiFetch<Article>(`/articles/${articleId}/schedule`, { method: "DELETE" }),
+  /** Only an article that was never published and does not come from a Campaign. */
+  delete: (articleId: string) => apiFetch<void>(`/articles/${articleId}`, { method: "DELETE" }),
+  /**
+   * `base_text_version` goes with a change of the text: the version it was written on.
+   * When another text is stored by now, nothing is saved (409 ARTICLE_CHANGED_ELSEWHERE).
+   */
   patch: (articleId: string, data: {
+    base_text_version?: TextVersion;
     title?: string;
     html?: string;
     excerpt?: string;

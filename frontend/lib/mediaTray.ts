@@ -5,7 +5,7 @@
 
 import { FORMAT_LABELS } from "@/lib/formatHint";
 import { platformName } from "@/lib/publishReadiness";
-import { expiresInDays, isExpired } from "@/lib/videoAssets";
+import { expiresInDays, isExpired, isRemovedVideo, videoDeletedLine, videoDeletesLine } from "@/lib/videoAssets";
 import type { CampaignPostFormatState, MediaItem, PostFormat, VideoAsset } from "@/lib/types";
 import type { MediaThumbState } from "@/components/ui/MediaThumb";
 
@@ -49,6 +49,8 @@ export interface TrayItem {
   expiresInDays: number | null;
   /** True for a pending video upload that was never checked (Retry checks it). */
   unconfirmed: boolean;
+  /** "Will be deleted on 4 Jan 2027.", then "Deleted on 4 Jan 2027." for a video that was posted (Story 36-9). */
+  deletedLine: string | null;
   error: string | null;
   local: LocalUpload | null;
 }
@@ -64,14 +66,16 @@ interface BuildArgs {
 
 /**
  * Featured image first (even with no pool item), then the other images, the
- * videos, and the uploads still in progress or failed. A video the page is
- * uploading right now shows once, as its upload.
+ * videos, the uploads still in progress or failed, and last the videos that
+ * were deleted after they were posted. A video the page is uploading right
+ * now shows once, as its upload.
  */
 export function buildTrayItems({ images, videos, featuredUrl, featuredAlt, uploads, now = Date.now() }: BuildArgs): TrayItem[] {
   const pool = images.filter((i) => i.media_type === "image");
   const featuredItem = featuredUrl ? pool.find((i) => i.url === featuredUrl) : undefined;
-  const base = { progress: null, durationSeconds: null, expiresInDays: null, unconfirmed: false, error: null, local: null };
+  const base = { progress: null, durationSeconds: null, expiresInDays: null, unconfirmed: false, deletedLine: null, error: null, local: null };
   const out: TrayItem[] = [];
+  const deleted: TrayItem[] = [];
 
   if (featuredUrl) {
     out.push({
@@ -98,7 +102,8 @@ export function buildTrayItems({ images, videos, featuredUrl, featuredAlt, uploa
     if (uploading.has(video.id)) continue;
     const expired = isExpired(video, now);
     const pending = video.status === "pending" && !expired;
-    out.push({
+    const removed = isRemovedVideo(video);
+    (removed ? deleted : out).push({
       ...base,
       key: `video-${video.id}`,
       kind: "video",
@@ -107,10 +112,11 @@ export function buildTrayItems({ images, videos, featuredUrl, featuredAlt, uploa
       alt: null,
       filename: video.filename,
       featured: false,
-      state: expired ? "expired" : pending ? "failed" : "ready",
+      state: removed ? "removed" : expired ? "expired" : pending ? "failed" : "ready",
       durationSeconds: video.metadata?.duration_seconds ?? null,
       expiresInDays: expiresInDays(video, now),
       unconfirmed: pending,
+      deletedLine: removed ? videoDeletedLine(video.removed_at) : videoDeletesLine(video.deletes_at),
       error: expired ? EXPIRED_LINE : pending ? NOT_FINISHED_LINE : null,
     });
   }
@@ -131,7 +137,7 @@ export function buildTrayItems({ images, videos, featuredUrl, featuredAlt, uploa
       local: upload,
     });
   }
-  return out;
+  return [...out, ...deleted];
 }
 
 export const FAILED_LINE = "Upload failed.";
@@ -183,13 +189,15 @@ export interface ItemUse {
   postFormat: PostFormat;
   name: string;
   published: boolean;
+  /** The item is the cover of the post's video, not one of its images (Story 36-8). */
+  cover?: boolean;
 }
 
 /**
  * The posts that use an item: a leg whose format publishes media and whose
- * media_refs hold its id, and, for the featured image, the feed leg of each
- * platform shown on the page (feed posts publish the featured image). The
- * legs come from the post-formats list, which holds connected platforms
+ * media_refs hold its id, a leg whose video has it as its cover (its own
+ * entry), and, for the featured image, the feed leg of each platform shown on the page (feed posts
+ * publish the featured image). The legs come from the post-formats list, which holds connected platforms
  * only. Sorted by name, as the kit's examples read ("Instagram Reel, LinkedIn").
  */
 export function usesOf(
@@ -198,18 +206,50 @@ export function usesOf(
   includedPlatforms?: readonly string[] | null,
 ): ItemUse[] {
   const included = (platform: string) => !includedPlatforms || includedPlatforms.includes(platform);
-  const uses = legs.filter((leg) => {
-    if (item.id && formatUsesMedia(leg.post_format) && (leg.media_refs ?? []).includes(item.id)) return true;
-    return item.featured && leg.post_format === "feed" && included(leg.platform);
-  });
-  return uses
-    .map((leg) => ({
-      platform: leg.platform,
-      postFormat: leg.post_format,
-      name: legName(leg.platform, leg.post_format),
-      published: leg.status === "published",
-    }))
+  return legs
+    .flatMap((leg): ItemUse[] => {
+      const use = {
+        platform: leg.platform,
+        postFormat: leg.post_format,
+        name: legName(leg.platform, leg.post_format),
+        published: leg.status === "published",
+      };
+      const inPost =
+        (!!item.id && formatUsesMedia(leg.post_format) && (leg.media_refs ?? []).includes(item.id)) ||
+        (item.featured && leg.post_format === "feed" && included(leg.platform));
+      return [
+        ...(inPost ? [use] : []),
+        ...(item.id && isCoverOf(leg, item.id) ? [{ ...use, name: `${use.name} cover`, cover: true }] : []),
+      ];
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** True when the image is the cover of this post's video, and went (or will go) out with it. */
+function isCoverOf(leg: CampaignPostFormatState, id: string): boolean {
+  return leg.cover_media_id === id && !!leg.takes_cover && !leg.cover_left_out;
+}
+
+/** True when a published post holds the item, in its media or as its cover: the server keeps it then. */
+export function heldByPublishedPost(id: string | null, legs: CampaignPostFormatState[]): boolean {
+  return (
+    !!id &&
+    legs.some(
+      (leg) =>
+        leg.status === "published" &&
+        formatUsesMedia(leg.post_format) &&
+        ((leg.media_refs ?? []).includes(id) || leg.cover_media_id === id),
+    )
+  );
+}
+
+/** How the posts that can still change use an image: in their media, as a cover, or both. */
+export function openUses(legs: CampaignPostFormatState[], id: string): { asMedia: boolean; asCover: boolean } {
+  const swapped = legsToSwap(legs, id);
+  return {
+    asMedia: swapped.some((leg) => (leg.media_refs ?? []).includes(id)),
+    asCover: swapped.some((leg) => isCoverOf(leg, id)),
+  };
 }
 
 /** "A", "A and B", "A, B and C". */
@@ -250,11 +290,17 @@ export function swappedSelection(
   }));
 }
 
+/** True when a leg uses an image, in its media or as its video's cover. */
+function usesImage(leg: CampaignPostFormatState, id: string): boolean {
+  return (leg.media_refs ?? []).includes(id) || isCoverOf(leg, id);
+}
+
 /**
  * The legs an image Replace rewrites: per platform the one leg the media
  * PUT writes to (the backend's active leg: a published one wins, otherwise
  * the first listed), when it is unpublished, holds a selection format and
- * uses the old image. One PUT per platform, never one per stale row.
+ * uses the old image, in its media or as its cover. One PUT per platform,
+ * never one per stale row.
  */
 export function legsToSwap(legs: CampaignPostFormatState[], oldId: string): CampaignPostFormatState[] {
   const byPlatform = new Map<string, CampaignPostFormatState>();
@@ -264,6 +310,6 @@ export function legsToSwap(legs: CampaignPostFormatState[], oldId: string): Camp
   }
   return [...byPlatform.values()].filter(
     (leg) =>
-      leg.status !== "published" && isMediaSelectionFormat(leg.post_format) && (leg.media_refs ?? []).includes(oldId),
+      leg.status !== "published" && isMediaSelectionFormat(leg.post_format) && usesImage(leg, oldId),
   );
 }

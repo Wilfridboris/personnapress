@@ -22,6 +22,13 @@ def _make_campaign(blog_html=_DEFAULT_HTML, brain_dump="Default brain dump text"
     return c
 
 
+def _session():
+    """A session whose ``begin_nested`` works as a savepoint."""
+    session = AsyncMock()
+    session.begin_nested = MagicMock()
+    return session
+
+
 async def _run_create(campaign, existing_article=None, existing_slugs=None):
     """Helper: runs create_or_update_article_from_campaign with session mocked."""
     from app.services.articles import create_or_update_article_from_campaign
@@ -147,7 +154,7 @@ async def test_tags_extracted_from_voice_score():
         blog_html="<h1>Title</h1><p>Body</p>",
         voice_score={"tags": ["python", "ai", "blog"]},
     )
-    session = AsyncMock()
+    session = _session()
 
     # First call: no existing article; second call: slug query empty
     no_existing = MagicMock()
@@ -181,7 +188,7 @@ async def test_tags_none_when_voice_score_missing():
     from app.services.articles import create_or_update_article_from_campaign
 
     campaign = _make_campaign(blog_html="<h1>Title</h1><p>Body</p>", voice_score=None)
-    session = AsyncMock()
+    session = _session()
 
     no_existing = MagicMock()
     no_existing.scalar_one_or_none.return_value = None
@@ -329,7 +336,7 @@ async def _run_create_capture(campaign):
     """Run create_or_update_article_from_campaign and return the created Article object."""
     from app.services.articles import create_or_update_article_from_campaign
 
-    session = AsyncMock()
+    session = _session()
     no_existing = MagicMock()
     no_existing.scalar_one_or_none.return_value = None
     slug_result = MagicMock()

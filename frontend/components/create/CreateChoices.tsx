@@ -1,7 +1,7 @@
 "use client";
 
 import { createElement, useId } from "react";
-import { CalendarRange, ImagePlay, PenLine, Scissors, type LucideIcon } from "lucide-react";
+import { BookOpen, CalendarRange, ImagePlay, PenLine, Scissors, type LucideIcon } from "lucide-react";
 import { Card, CardLink } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { InlineAlert } from "@/components/ui/InlineAlert";
@@ -13,7 +13,7 @@ import { allowanceUsageLine, planBlockedAction, planBlockedReason } from "@/lib/
 import { cn } from "@/lib/utils";
 import type { SubscriptionInfo } from "@/lib/types";
 
-type ChoiceKey = "notes" | "media" | "clips" | "plan";
+type ChoiceKey = "notes" | "article" | "media" | "clips" | "plan";
 
 interface Choice {
   key: ChoiceKey;
@@ -103,6 +103,7 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-20 w-full" />
         <Skeleton className="h-20 w-full" />
+        <Skeleton className="h-20 w-full" />
       </SkeletonGroup>
     );
   }
@@ -142,6 +143,14 @@ export function CreateChoices({ onChoose, className }: CreateChoicesProps) {
       } voice.`,
       href: "/campaigns/new",
       reason: subscription && !blocked ? campaignLimitReason(subscription) : undefined,
+    },
+    {
+      // An article is not a Campaign: the monthly Campaign limit does not hold it.
+      key: "article",
+      icon: BookOpen,
+      title: "Write an article",
+      description: "Write it yourself in Blog, then publish it now or schedule it.",
+      href: "/articles/new",
     },
     {
       key: "media",

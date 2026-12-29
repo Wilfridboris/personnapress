@@ -88,7 +88,7 @@ describe("copy", () => {
     expect(copy.ACCESS_SHEET[0].items).toEqual([
       "See your Clients, content, articles and results",
       "Add a Client and update a brand voice",
-      "Write Campaigns and week plans, and add images and video",
+      "Write Campaigns, week plans and hidden articles, and add images and video",
       "Transcribe your recordings, and find and edit clips",
       "Edit a Campaign that needs review and is not scheduled",
     ]);
@@ -109,7 +109,7 @@ describe("copy", () => {
 
 describe("what people are warned about", () => {
   it("says what Full access reaches, short enough to read", () => {
-    for (const part of [/publish and schedule posts/, /GitHub repository/, /change or cancel/, /approved or scheduled/, /live articles and hide them/]) {
+    for (const part of [/publish and schedule posts/, /GitHub repository/, /change or cancel/, /put articles live on your site, now or at a set time/, /approved or scheduled/, /live articles and hide them/]) {
       expect(copy.FULL_WARNING).toMatch(part);
     }
     copy.FULL_WARNING.split(/(?<=\.) /).forEach((s) => expect(s.split(" ").length, s).toBeLessThanOrEqual(30));
@@ -355,7 +355,7 @@ describe("disconnecting an app", () => {
       "Your connected platforms do not change.",
     ]);
     expect(copy.disconnectConsequences("full")).toHaveLength(4);
-    expect(copy.disconnectConsequences("full")[3]).toMatch(/^Posts already scheduled will still go out\./);
+    expect(copy.disconnectConsequences("full")[3]).toMatch(/^Posts and articles already scheduled will still go out\..*the article in Blog/);
   });
 
   it.each([

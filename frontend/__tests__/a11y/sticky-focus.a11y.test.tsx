@@ -37,6 +37,7 @@ vi.mock("@/lib/stores/useUIStore", () => ({
   useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({
       addToast: vi.fn(),
+      settleToasts: vi.fn(),
       showUpgradePrompt: vi.fn(),
       openMobileDrawer: vi.fn(),
       openCreateDialog: vi.fn(),

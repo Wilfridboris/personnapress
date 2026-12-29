@@ -11,11 +11,13 @@ import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 from uuid import UUID, uuid4
 
 import httpx
 
+from sqlalchemy import inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_credential, encrypt_credential
@@ -23,14 +25,17 @@ from app.core.exceptions import PlatformError
 from app.core.safe_fetch import MEDIA_FETCH_MAX_IMAGE_BYTES, fetch_media
 from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.models import (
+    Article,
+    ArticleStatus,
     CampaignPost,
     CampaignPostStatus,
     CampaignStatus,
+    Job,
     Platform,
     PostFormat,
     utcnow,
 )
-from app.db.repositories.jobs import get_published_platforms_for_campaign
+from app.db.repositories.jobs import get_last_publish_results, get_published_platforms_for_campaign
 from app.db.repositories.media_items import DOCUMENT_MEDIA_TYPE, get_media_items_by_ids
 from app.services.document_render import (
     DOCUMENT_PDF_MISSING_MESSAGE,
@@ -38,6 +43,7 @@ from app.services.document_render import (
     document_publish_blocker,
     render_state,
 )
+from app.services.github_connection import change_github_credential
 from app.db.repositories.platform_connections import (
     get_connection_for_platform,
     get_connections_for_client,
@@ -58,10 +64,18 @@ from app.db.repositories.published_posts import upsert_published_post
 from app.db.repositories.campaign_posts import (
     PUBLISH_CHECKPOINT_KEY,
     PUBLISH_CONTINUATION_KEY,
+    PUBLISH_SENT_BEFORE_KEY,
     PUBLISH_TIMEOUT_KEY,
+    SENT_MEDIA_KEY,
+    _record_is_post,
+    abandon_feed_publish,
     acquire_publish_claim,
     clear_publish_attempt,
     clear_publish_meta,
+    close_feed_publish,
+    format_uses_media,
+    note_sent_media,
+    open_feed_publish,
     set_publish_meta,
     pick_active_campaign_post,
     release_publish_claim,
@@ -85,6 +99,7 @@ from app.services.publish_dispatch import (
     LinkedInDocumentError,
     LinkedInMultiImageError,
     LinkedInPublishError,
+    LinkedInCoverRefusedError,
     LinkedInVideoError,
     LinkedInVideoProcessingError,
     PUBLISH_IN_PROGRESS_RESULT,
@@ -94,13 +109,20 @@ from app.services.publish_dispatch import (
     PublishContinuationScheduled,
     PublishHalted,
     PublishOutcomeUnknownError,
+    PublishStoppedError,
     X_VIDEO_MEDIA_EXPIRED,
     XMultiImageError,
     XVideoProcessingError,
     is_outcome_unknown,
+    is_definite_linkedin_refusal,
+    is_duplicate_refusal,
     open_linkedin_video_session,
     resolve_reconcile,
     resolve_step,
+)
+from app.integrations.public_request import nothing_public_yet
+from app.services.publish_results import (
+    INTERRUPTED_RESULT, failure_result, not_connected_message, publish_result_message,
 )
 from app.services.pre_publish_validation import (
     facebook_story_image_format_violations,
@@ -109,11 +131,14 @@ from app.services.pre_publish_validation import (
     validate_post,
 )
 from app.services.post_formats import (
+    as_connected,
+    same_destination,
     available_formats,
     excluded_platforms,
     format_not_publishable_message,
     is_format_publishable,
     is_platform_included,
+    platform_display_name,
     unpublishable_formats,
 )
 from bs4 import BeautifulSoup
@@ -127,6 +152,13 @@ from app.integrations import webflow as webflow_integration
 from app.integrations import wordpress as wordpress_integration
 from app.integrations import wordpress_com as wordpress_com_integration
 from app.services import video_publish as vp
+from app.services.video_removed import VIDEO_REMOVED_MESSAGE, is_removed
+from app.services.video_cover import (
+    LINKEDIN_VIDEO_COVER_PREFIX,
+    NO_COVER_MARK,
+    X_VIDEO_COVER_PREFIX,
+    without_failed_cover,
+)
 from app.services.platform_limits import (
     LINKEDIN_POLL_DURATION_LABELS,
     linkedin_poll_duration_enum,
@@ -191,27 +223,37 @@ async def _publish_halted(db: AsyncSession, campaign, *, platform: str, fmt: str
     Already publishing: nothing was posted and another run owns the leg, so the
     leg is left exactly as it is (never flipped to failed). Unknown outcome: the
     leg is marked failed with the plain "check before posting again" reason so
-    the retry surface can offer "Post again anyway".
+    the retry surface can offer "It is live" and "Post again anyway". When that
+    cannot be stored the result is still unknown: the attempt on the leg stays,
+    and the card reads the reason from the job.
     """
+    # Never read from the Campaign itself: a rollback may have emptied it.
+    state = inspect(campaign, raiseerr=False)
+    campaign_id = state.identity[0] if state is not None and state.identity else campaign.id
     if isinstance(halt, PublishOutcomeUnknownError):
         logger.error(
             "publish outcome unknown campaign=%s platform=%s format=%s step=%s",
-            campaign.id, platform, fmt, halt.step,
+            campaign_id, platform, fmt, halt.step,
         )
-        await set_publish_failure(
-            db, campaign_id=campaign.id, platform=platform, post_format=fmt, reason=halt.message
-        )
+        try:
+            await set_publish_failure(
+                db, campaign_id=campaign_id, platform=platform, post_format=fmt, reason=halt.message
+            )
+        except Exception:
+            logger.warning(
+                "could not store the unknown result campaign=%s platform=%s", campaign_id, platform, exc_info=True
+            )
         return PUBLISH_OUTCOME_UNKNOWN_RESULT
     if isinstance(halt, PublishContinuationScheduled):
         # Progress and the continuation are persisted; the leg stays pending.
         logger.info(
             "publish continues later campaign=%s platform=%s format=%s kind=%s",
-            campaign.id, platform, fmt, halt.kind,
+            campaign_id, platform, fmt, halt.kind,
         )
         return PUBLISH_PROCESSING_RESULT
     logger.warning(
         "publish skipped, already being published campaign=%s platform=%s format=%s",
-        campaign.id, platform, fmt,
+        campaign_id, platform, fmt,
     )
     return PUBLISH_IN_PROGRESS_RESULT
 
@@ -253,6 +295,46 @@ def derive_campaign_status(results: Mapping[str, str]) -> CampaignStatus:
     # No successes: failed whether some leg failed or nothing was accomplished
     # (all-skipped and empty results both preserve the prior failed behavior).
     return CampaignStatus.failed
+
+
+async def blog_is_live(db: AsyncSession, campaign_id: UUID) -> bool:
+    """The Campaign's Blog is published."""
+    rows = await db.execute(
+        select(Article.id).where(Article.campaign_id == campaign_id, Article.status == ArticleStatus.published).limit(1)
+    )
+    return rows.first() is not None
+
+
+async def blog_was_committed(db: AsyncSession, campaign_id: UUID) -> bool:
+    """The Campaign's blog was committed to GitHub, so it is on its site. A pull request may still wait."""
+    rows = await db.execute(
+        select(Job.error_details).where(
+            Job.campaign_id == campaign_id, Job.job_type == "github_publish", Job.status == "complete"
+        )
+    )
+    return any("commit_sha" in (details or "") for details in rows.scalars().all())
+
+
+async def campaign_status_after(db: AsyncSession, campaign, results: Mapping[str, str]) -> CampaignStatus:
+    """The Campaign status after a publish job that ended with ``results`` (Story 36-8a).
+
+    ``derive_campaign_status`` knows only this job. A platform removed from the Campaign
+    does not count, and a Campaign never becomes ``failed`` while something of it is out:
+    a post of an earlier publish, or its Blog (on GitHub: the status, or the commit
+    while other runs still waited).
+    """
+    removed = excluded_platforms(campaign)
+    derived = derive_campaign_status({key: value for key, value in results.items() if key not in removed})
+    if derived != CampaignStatus.failed or campaign is None:
+        return derived
+    status = getattr(campaign, "status", None)
+    something_is_out = (
+        getattr(status, "value", status) in (CampaignStatus.published.value, CampaignStatus.partially_published.value)
+        or bool(await get_published_platforms_for_campaign(db, campaign.id))
+        or await blog_is_live(db, campaign.id)
+        or await blog_was_committed(db, campaign.id)
+    )
+    return CampaignStatus.partially_published if something_is_out else derived
 
 
 @dataclass
@@ -492,6 +574,7 @@ async def _atomic_dual_write(
     successes only, so the campaign_posts leg is written with
     ``status='published'``. Pending/failed legs write neither row.
     """
+    campaign_id = campaign.id  # The rollback empties the Campaign.
     try:
         await upsert_published_post(
             db,
@@ -522,7 +605,7 @@ async def _atomic_dual_write(
         logger.warning(
             "publish_dual_write_divergence campaign_id=%s platform=%s post_format=%s "
             "platform_post_id=%s permalink=%s",
-            campaign.id, platform, post_format, platform_post_id, permalink,
+            campaign_id, platform, post_format, platform_post_id, permalink,
             exc_info=True,
         )
 
@@ -539,6 +622,7 @@ async def run_resumable_publish(
     permalink_resolver=None,
     primary_ref_index: int = -1,
     claim_ttl_seconds: int = PUBLISH_CLAIM_TTL_SECONDS,
+    media_refs: Optional[list] = None,
 ) -> None:
     """Run an ordered multi-step publish that records progress and resumes safely.
 
@@ -728,6 +812,7 @@ async def run_resumable_publish(
             primary_ref_index=primary_ref_index,
             claim_token=claim_token,
             claim_ttl_seconds=claim_ttl_seconds,
+            media_refs=media_refs,
         )
     finally:
         await _release_claim_quietly(
@@ -766,6 +851,12 @@ async def _reconcile_unknown(reconcile, kwargs: dict, *, campaign_id, platform: 
         return None
 
 
+def _names_before(step_calls: list[dict], name: str) -> list[str]:
+    """The names of the steps a plan runs before ``name``."""
+    names = [step_call["name"] for step_call in step_calls]
+    return names[: names.index(name)]
+
+
 async def _run_claimed_steps(
     db: AsyncSession,
     *,
@@ -783,11 +874,18 @@ async def _run_claimed_steps(
     primary_ref_index: int,
     claim_token: str,
     claim_ttl_seconds: int,
+    media_refs: Optional[list] = None,
 ) -> None:
-    """The body of ``run_resumable_publish`` that runs while this run holds the claim."""
+    """The body of ``run_resumable_publish`` that runs while this run holds the claim.
+
+    ``media_refs`` (Story 36-9): the media this plan sends, noted with the attempt.
+    """
     progress: list = list(meta.get("publish_progress", []) or [])
     done_by_name = {record["step"]: record for record in progress}
     attempt = meta.get("publish_attempt") if isinstance(meta.get("publish_attempt"), dict) else None
+    # The step the customer chose to run again although its post may be live.
+    sent_before = meta.get(PUBLISH_SENT_BEFORE_KEY)
+    sent_before = sent_before.get("step") if isinstance(sent_before, dict) else None
     plan_names = {step_call["name"] for step_call in step_calls}
     leg_keys = {"campaign_id": campaign_id, "platform": platform_value, "post_format": post_format_value}
     format_enum = post_format if isinstance(post_format, PostFormat) else PostFormat(post_format_value)
@@ -802,6 +900,11 @@ async def _run_claimed_steps(
         elif attempted not in plan_names:
             # Started under an earlier plan (the post was edited since): the old
             # version may be live and there is nothing to reconcile it against.
+            raise PublishOutcomeUnknownError(platform_value, str(attempted))
+        elif any(name not in done_by_name for name in _names_before(step_calls, attempted)):
+            # Every earlier step was recorded when that post started. Making a
+            # container or an upload again would give a new one that was never
+            # posted, and reading that one says nothing about the first post.
             raise PublishOutcomeUnknownError(platform_value, str(attempted))
 
     # Durable video publish state (Story 29.3): when a processing wait or a
@@ -829,12 +932,18 @@ async def _run_claimed_steps(
 
     post_steps = {step_call["name"] for step_call in step_calls if step_call.get("non_idempotent")}
 
-    async def _record(name: str, ref: str) -> None:
+    async def _refused() -> None:
+        """The platform has nothing of this step. The note of what was sent stays only for a post on record."""
+        await clear_publish_attempt(db, **leg_keys, nothing_sent=not any(map(_record_is_post, progress)))
+
+    async def _record(name: str, ref: str, sent=media_refs) -> None:
         record = {"step": name, "ref": ref, "done_at": utcnow().isoformat()}
         if name in post_steps:
             # Epic 29 retro FN-2: a format switch keeps only the records of
             # steps that created a post.
             record["posted"] = True
+            if sent and isinstance(sent, list):
+                record["media"] = [str(ref) for ref in sent]  # Story 36-9
         progress.append(record)
         done_by_name[name] = record
         # Persist immediately after each success so a crash is recoverable.
@@ -894,17 +1003,17 @@ async def _run_claimed_steps(
             )
             attempt = None
             if found is not None and found.posted and found.ref:
-                await _record(name, found.ref)
+                await _record(name, found.ref, meta.get(SENT_MEDIA_KEY))  # what that run sent
                 await clear_publish_attempt(db, **leg_keys)
                 terminal_ref = found.ref
                 continue
             if found is None or found.posted:
                 raise PublishOutcomeUnknownError(platform_value, name)
             # Confirmed not created: run it again below.
-            await clear_publish_attempt(db, **leg_keys)
+            await _refused()
 
         if non_idempotent:
-            await set_publish_attempt(db, **leg_keys, step=name)
+            await set_publish_attempt(db, **leg_keys, step=name, media_refs=media_refs)
         kind = vp.step_kind(step_call)
         step_started = vp.monotonic()
         durable = bool(step_call.get("processing_wait") or step_call.get("chunked_upload"))
@@ -950,10 +1059,13 @@ async def _run_claimed_steps(
             _metric("unknown" if unknown else "failed", exc)
             if not non_idempotent:
                 raise
-            if not is_outcome_unknown(exc):
+            if not unknown and name == sent_before and is_duplicate_refusal(exc):
+                # The platform has the post of the earlier run. The attempt stays.
+                raise PublishOutcomeUnknownError(platform_value, name, already_there=True) from exc
+            if not unknown:
                 # A definite refusal before acceptance: nothing was posted, so a
                 # normal retry (no confirmation) stays available.
-                await clear_publish_attempt(db, **leg_keys)
+                await _refused()
                 raise
             logger.warning(
                 "run_resumable_publish: outcome unknown campaign=%s platform=%s step=%s: %s",
@@ -969,7 +1081,7 @@ async def _run_claimed_steps(
                 continue
             if found is not None and not found.posted:
                 # The platform confirms nothing was created: an ordinary failure.
-                await clear_publish_attempt(db, **leg_keys)
+                await _refused()
                 raise
             raise PublishOutcomeUnknownError(platform_value, name) from exc
         _metric("ok")
@@ -1435,7 +1547,7 @@ async def _publish_x_poll(db: AsyncSession, campaign, creds: dict, poll_leg) -> 
         await _note_signed_out(db, campaign.client_id, Platform.x.value, pe)
         return reason
     except Exception as exc:
-        reason = f"Unexpected error: {str(exc)[:100]}"
+        reason = failure_result(exc)
         logger.error(
             "X poll publish failed campaign=%s: %s", campaign.id, reason,
             exc_info=True,
@@ -1542,7 +1654,7 @@ async def _publish_x_thread(db: AsyncSession, campaign, creds: dict, thread_leg)
         await _note_signed_out(db, campaign.client_id, Platform.x.value, pe)
         return reason
     except Exception as exc:
-        reason = f"Unexpected error: {str(exc)[:100]}"
+        reason = failure_result(exc)
         logger.error(
             "X thread publish failed campaign=%s: %s", campaign.id, reason,
             exc_info=True,
@@ -1674,6 +1786,20 @@ def _prune_media_progress(
     return kept
 
 
+def _records_to_resume(meta, plan_names: set[str], prune: Callable[[list, set, datetime], list]) -> list:
+    """The records a run resumes from: all of them while a post's result is unknown, else the pruned ones.
+
+    With an open ``publish_attempt`` the recorded container or upload is the
+    only proof of what happened to that post, however old it is. It is never
+    made again: a new one would look like a post that never went out.
+    """
+    meta = meta if isinstance(meta, dict) else {}
+    progress = list(meta.get("publish_progress") or [])
+    if isinstance(meta.get("publish_attempt"), dict):
+        return progress
+    return prune(progress, plan_names, utcnow())
+
+
 def prune_instagram_carousel_progress(progress: list, plan_names: set[str], now: datetime) -> list:
     """Return the progress records a carousel retry may safely resume from.
 
@@ -1742,14 +1868,15 @@ async def _resolve_carousel_images(
 
 
 async def _stamp_published_from_earlier_plan(
-    db: AsyncSession, campaign, *, platform: str, fmt: str, content: dict, post_id: str, permalink_resolver
+    db: AsyncSession, campaign, *, platform: str, fmt: str, content: dict, post_id: str, permalink_resolver,
+    media_refs: Optional[list] = None,
 ) -> None:
     """Stamp a leg published with a post an EARLIER plan already created.
 
     Used when ``publish_progress`` holds a terminal record from a plan that no
     longer matches (the selection was edited after the post went live): the
     leg must never post a second time and must not stay pending or failed.
-    Permalink resolution is best effort.
+    Permalink resolution is best effort. ``media_refs``: what the record says that post had.
     """
     permalink = None
     try:
@@ -1768,6 +1895,9 @@ async def _stamp_published_from_earlier_plan(
         permalink=permalink,
         published_at=utcnow(),
     )
+    if format_uses_media(fmt):
+        # Story 36-9: the selection, and the last attempt, may be about another video by now.
+        await note_sent_media(db, campaign_id=campaign.id, platform=platform, post_format=fmt, media_refs=media_refs)
     await clear_publish_failure(db, campaign_id=campaign.id, platform=platform, post_format=fmt)
 
 
@@ -1797,7 +1927,7 @@ async def _stamp_if_already_posted(
     )
     await _stamp_published_from_earlier_plan(
         db, campaign, platform=platform, fmt=fmt, content=source.content or {},
-        post_id=post_id, permalink_resolver=permalink_resolver,
+        post_id=post_id, permalink_resolver=permalink_resolver, media_refs=posted[-1].get("media"),
     )
     return True
 
@@ -1911,7 +2041,7 @@ async def _publish_instagram_carousel(db: AsyncSession, campaign, creds: dict, c
         plan_names = {step_call["name"] for step_call in step_calls}
         # Pruning works from the progress read under the row lock above.
         progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_instagram_carousel_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_instagram_carousel_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -2200,7 +2330,7 @@ async def _publish_instagram_story(db: AsyncSession, campaign, creds: dict, stor
                 post_id=media_id, permalink_resolver=resolver,
             )
             return "already_published"
-        pruned = prune_instagram_story_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_instagram_story_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -2267,6 +2397,8 @@ async def _resolve_selected_video(
         return None, missing_reason
     items = await get_media_items_by_ids(db, campaign.id, [item_id])
     item = items[0] if items else None
+    if is_removed(item):
+        return None, VIDEO_REMOVED_MESSAGE
     if item is None or not (item.url or "").strip():
         return None, missing_reason
     if (item.media_type or "image") != "video":
@@ -2410,7 +2542,7 @@ async def _publish_instagram_video_story(db: AsyncSession, campaign, creds: dict
         )
         plan_names = {step_call["name"] for step_call in step_calls}
         progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_instagram_story_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_instagram_story_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -2424,6 +2556,7 @@ async def _publish_instagram_video_story(db: AsyncSession, campaign, creds: dict
             post_format=PostFormat.story,
             content=content,
             step_calls=step_calls,
+            media_refs=media_refs,
             permalink_resolver=resolver,
         )
         return "success"
@@ -2481,17 +2614,22 @@ _IG_REEL_PRODUCT_TYPE = "REELS"
 
 
 def _reel_fingerprint(
-    media_id: str, video_url: str, instagram_user_id: str, caption: str, share_to_feed: bool
+    media_id: str, video_url: str, instagram_user_id: str, caption: str, share_to_feed: bool,
+    cover_url: Optional[str] = None, thumb_offset: Optional[int] = None, trial: Optional[str] = None,
 ) -> str:
     """Short stable hash of the account, the video, and the container options.
 
     The caption and ``share_to_feed`` are part of the Reel container, so an
     edit to either builds a new container instead of publishing the old one.
+    So are the cover and the trial (Story 36-8a), hashed only when one is set:
+    a Reel without them keeps the hash it always had.
     """
     hasher = hashlib.sha256()
     hasher.update(
         f"{instagram_user_id}\x1d{media_id}\x1f{video_url}\x1e{caption}\x1c{int(bool(share_to_feed))}".encode("utf-8")
     )
+    if cover_url or thumb_offset is not None or trial:
+        hasher.update(b"\x1b" + json.dumps([cover_url, thumb_offset, trial]).encode("utf-8"))
     return hasher.hexdigest()[:12]
 
 
@@ -2503,6 +2641,10 @@ def build_instagram_reel_step_calls(
     video_url: str,
     caption: str,
     share_to_feed: bool,
+    cover_url: Optional[str] = None,
+    thumb_offset: Optional[int] = None,
+    trial: Optional[str] = None,
+    leave_cover_out: bool = False,
 ) -> list[dict]:
     """Build the ordered ``step_calls`` for an Instagram Reel (Story 29.4, PULL recipe).
 
@@ -2511,8 +2653,22 @@ def build_instagram_reel_step_calls(
     constraint-map policy, continued by the same job when Instagram needs
     longer), then ``publish`` (``non_idempotent``). Tokens live only in kwargs,
     never in step names, recorded progress, or logs.
+
+    Story 36-8a: a cover image, a cover frame and a trial join the container
+    only when set. ``leave_cover_out`` builds the same Reel without its cover,
+    under its own step names (``video_cover.NO_COVER_MARK``). The trial always
+    stays: a Trial Reel never goes out as a normal one.
     """
-    fingerprint = _reel_fingerprint(media_id, video_url, instagram_user_id, caption, share_to_feed)
+    fingerprint = _reel_fingerprint(
+        media_id, video_url, instagram_user_id, caption, share_to_feed, cover_url, thumb_offset, trial
+    )
+    choices: dict = {"trial": trial} if trial else {}
+    if leave_cover_out:
+        fingerprint = f"{NO_COVER_MARK}{fingerprint}"
+    elif cover_url:
+        choices["cover_url"] = cover_url
+    elif thumb_offset is not None:
+        choices["thumb_offset"] = thumb_offset
     base = {"access_token": access_token, "instagram_user_id": instagram_user_id}
     container = f"{_IG_REEL_STEP_PREFIX}container_{fingerprint}"
     return [
@@ -2520,7 +2676,7 @@ def build_instagram_reel_step_calls(
             "name": container,
             "kwargs": {
                 **base, "action": "container", "video_url": video_url,
-                "caption": caption, "share_to_feed": bool(share_to_feed),
+                "caption": caption, "share_to_feed": bool(share_to_feed), **choices,
             },
         },
         {
@@ -2568,6 +2724,130 @@ def _instagram_media_permalink_resolver(access_token: str, campaign_id, *, expec
         return details.get("permalink")
 
     return _resolve
+
+
+# Story 36-8a: a refused Trial Reel. Meta documents no code for these, so they
+# are read from its text, and only when the text names trials: the limit first,
+# then a number of followers that is asked for. Any other refusal keeps
+# Instagram's own message.
+IG_TRIAL_NOT_ALLOWED = (
+    "Instagram does not allow Trial Reels on this account yet. It needs a public account with enough followers. "
+    "Turn off Trial Reel to post it normally."
+)
+IG_TRIAL_LIMIT_REACHED = (
+    "This account reached Instagram's limit for Trial Reels. Try again in a day or two, or turn off Trial Reel."
+)
+_IG_TRIAL_LIMIT_WORDS = re.compile(r"\blimit\b|\bmaximum\b|\btoo many\b|\bmore than \d+ trial")
+_IG_TRIAL_FOLLOWERS_ASKED = re.compile(
+    r"\b(?:at least|needs?|minimum|enough|more|requires?)\b[^.!?]{0,60}\bfollowers?\b"
+    r"|\bfollowers?\b[^.!?]{0,60}\b(?:at least|needed|minimum|required)\b"
+)
+_NON_FOLLOWERS = re.compile(r"\bnon[- ]?followers?\b|\b(?:do not|don't) follow\b")
+
+
+def _instagram_trial_refusal(pe: PlatformError) -> Optional[str]:
+    """The plain reason Instagram refused a Trial Reel, or None for any other error."""
+    if not 400 <= (pe.status_code or 0) < 500:
+        return None
+    text = str(getattr(pe, "graph_text", "") or pe.message or "").lower()
+    if "trial" not in text:
+        return None
+    # "Followers" in "people who do not follow you" says what a trial is, not what is missing.
+    text = _NON_FOLLOWERS.sub(" ", text)
+    if _IG_TRIAL_LIMIT_WORDS.search(text):
+        return IG_TRIAL_LIMIT_REACHED
+    if _IG_TRIAL_FOLLOWERS_ASKED.search(text):
+        return IG_TRIAL_NOT_ALLOWED
+    return None
+
+
+def _plan_to_run(
+    meta, with_cover: Optional[list[dict]], without_cover: Optional[list[dict]], prune: Callable[[list, set], list]
+) -> tuple[list[dict], list]:
+    """The plan of this run and the records it resumes from (Story 36-8a).
+
+    ``without_cover`` is None for a post without a cover, ``with_cover`` when
+    its image is gone. The plan without the cover goes on only while one of its
+    own records can still be used, or when it is the one whose post step
+    started. An open attempt keeps every record: its container is the only
+    proof of what happened to that post, so it is never built again.
+    """
+    meta = meta if isinstance(meta, dict) else {}
+    progress = list(meta.get("publish_progress") or [])
+    attempt = meta.get("publish_attempt")
+    attempted = attempt.get("step") if isinstance(attempt, dict) else None
+
+    def _kept(calls: list[dict]) -> list:
+        return progress if attempted else prune(progress, {call["name"] for call in calls})
+
+    if without_cover is not None:
+        own = {call["name"] for call in without_cover if NO_COVER_MARK in call["name"]}
+        kept = _kept(without_cover)
+        started = {attempted} if attempted else {record.get("step") for record in kept}
+        if with_cover is None or own & started:
+            return without_cover, kept
+    return with_cover, _kept(with_cover)
+
+
+_CHANGED_WHILE_PUBLISHING = (
+    "This post was changed while it was being published. Nothing was posted. Review it and publish again."
+)
+
+
+async def _leg_before_second_build(
+    db: AsyncSession, campaign, *, platform: str, fmt: str, content: dict, media_refs: list, fail
+) -> tuple[Optional[dict], Optional[str]]:
+    """Lock and read the leg again before the same post is built without its cover (Story 36-8a).
+
+    The first build gave its claim back, so anything may have happened since.
+    Returns the current ``meta``, or the result to stop with. The caller writes
+    nothing that ends the transaction before the engine takes its claim.
+    """
+    leg = await get_campaign_post(db, campaign.id, platform, fmt, for_update=True)
+    if leg is None:
+        return None, await fail(_CHANGED_WHILE_PUBLISHING)
+    status = leg.status.value if hasattr(leg.status, "value") else leg.status
+    if status == CampaignPostStatus.published.value:
+        return None, "already_published"
+    if vp.leg_publish_in_flight(leg):
+        return None, PUBLISH_IN_PROGRESS_RESULT
+    if (leg.content or {}) != content or list(leg.media_refs or []) != media_refs:
+        return None, await fail(_CHANGED_WHILE_PUBLISHING)
+    return (leg.meta if isinstance(leg.meta, dict) else {}), None
+
+
+def _recorded_steps(meta: dict) -> dict:
+    return {
+        record.get("step"): record.get("ref") for record in meta.get("publish_progress") or [] if isinstance(record, dict)
+    }
+
+
+async def _resolve_cover(db: AsyncSession, campaign, cover_media_id: Optional[str]) -> Optional[str]:
+    """The stored URL of a post's cover image, or None when the image is gone (Story 36-8a)."""
+    try:
+        cover_id = UUID(str(cover_media_id))
+    except (TypeError, ValueError):
+        return None
+    items = await get_media_items_by_ids(db, campaign.id, [cover_id])
+    item = items[0] if items else None
+    if item is None or (item.media_type or "image") != "image":
+        return None
+    return (item.url or "").strip() or None
+
+
+def _instagram_cover_refused(exc: PlatformError, *, container_made: bool) -> bool:
+    """True when the Reel failed in a way its cover can explain (Story 36-8a).
+
+    Any definite refusal of the container itself, a container that ended in
+    ERROR (Instagram fetches the cover while it processes the video), or one of
+    Meta's image, fetch or frame subcodes at a later step. Nothing was posted in
+    any of them. A refused trial is never one of them.
+    """
+    if isinstance(exc, InstagramVideoProcessingError):
+        return exc.container_status == "ERROR"
+    if _instagram_trial_refusal(exc) or not meta_integration.is_definite_media_refusal(exc):
+        return False
+    return not container_made or getattr(exc, "subcode", None) in meta_integration.INSTAGRAM_COVER_SUBCODES
 
 
 async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_leg) -> str:
@@ -2634,6 +2914,7 @@ async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_
         logger.warning("Instagram Reel blocked campaign=%s: connection details missing", campaign.id)
         return await _fail(_IG_REEL_NO_CONNECTION)
 
+    trial = None
     try:
         parsed = content_schemas.parse_content(PostFormat.reel, content)
         item, missing = await _resolve_selected_video(
@@ -2647,32 +2928,72 @@ async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_
             logger.warning("Instagram Reel blocked campaign=%s: %s", campaign.id, missing)
             return await _fail(missing)
 
-        step_calls = build_instagram_reel_step_calls(
-            access_token=access_token,
-            instagram_user_id=instagram_user_id,
-            media_id=str(item.id),
-            video_url=item.url,
-            caption=parsed.caption or "",
-            share_to_feed=parsed.share_to_feed,
+        reel = {
+            "access_token": access_token,
+            "instagram_user_id": instagram_user_id,
+            "media_id": str(item.id),
+            "video_url": item.url,
+            "caption": parsed.caption or "",
+            "share_to_feed": parsed.share_to_feed,
+        }
+        trial = parsed.trial
+        if trial:
+            reel["trial"] = trial
+        without_cover, cover_gone = None, False
+        if parsed.cover_media_id or parsed.cover_offset_ms is not None:
+            # Story 36-8a: the cover never stops the Reel. The same Reel without
+            # it is ready for the day Instagram refuses the cover, and a run
+            # that already started that one goes on with it.
+            if parsed.cover_media_id:
+                reel["cover_url"] = await _resolve_cover(db, campaign, parsed.cover_media_id)
+            if parsed.cover_offset_ms is not None:
+                reel["thumb_offset"] = parsed.cover_offset_ms
+            without_cover = build_instagram_reel_step_calls(**reel, leave_cover_out=True)
+            cover_gone = bool(parsed.cover_media_id) and not reel["cover_url"]
+        step_calls, pruned = _plan_to_run(
+            source.meta, None if cover_gone else build_instagram_reel_step_calls(**reel), without_cover,
+            lambda records, names: prune_instagram_reel_progress(records, names, utcnow()),
         )
-        plan_names = {step_call["name"] for step_call in step_calls}
-        progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_instagram_reel_progress(progress, plan_names, utcnow())
-        if pruned != progress:
+        if pruned != list((source.meta or {}).get("publish_progress", [])):
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
             )
 
-        await run_resumable_publish(
-            db,
-            campaign_id=campaign.id,
-            client_id=campaign.client_id,
-            platform=platform,
-            post_format=PostFormat.reel,
-            content=content,
-            step_calls=step_calls,
-            permalink_resolver=resolver,
-        )
+        async def _run(calls: list[dict]) -> None:
+            await run_resumable_publish(
+                db,
+                campaign_id=campaign.id,
+                client_id=campaign.client_id,
+                platform=platform,
+                post_format=PostFormat.reel,
+                content=content,
+                step_calls=calls,
+                media_refs=media_refs,
+                permalink_resolver=resolver,
+            )
+
+        try:
+            await _run(step_calls)
+        except PlatformError as pe:
+            if without_cover is None or step_calls is without_cover:
+                raise
+            if not _instagram_cover_refused(pe, container_made=False):
+                raise
+            now, stopped = await _leg_before_second_build(
+                db, campaign, platform=platform, fmt=fmt, content=content, media_refs=media_refs, fail=_fail
+            )
+            if stopped is not None:
+                return stopped
+            container_made = step_calls[0]["name"] in _recorded_steps(now)
+            if now.get("publish_attempt") or not _instagram_cover_refused(pe, container_made=container_made):
+                raise
+            logger.warning(
+                "Instagram refused the Reel cover campaign=%s status=%s code=%s subcode=%s; building it without",
+                campaign.id, pe.status_code, getattr(pe, "graph_code", None), getattr(pe, "subcode", None),
+            )
+            # The records of the refused container stay until the next run: a
+            # restart now reads as "interrupted", not as "may be live".
+            await _run(without_cover)
         return "success"
     except PublishHalted as halt:
         return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
@@ -2691,8 +3012,11 @@ async def _publish_instagram_reel(db: AsyncSession, campaign, creds: dict, reel_
         return await _fail(pe.message)
     except PlatformError as pe:
         reason = f"{pe.platform} returned {pe.status_code}: {pe.message}"
-        logger.error("Instagram Reel publish failed campaign=%s: %s", campaign.id, reason)
-        failed = await _fail(reason)
+        logger.error(
+            "Instagram Reel publish failed campaign=%s: status=%s code=%s subcode=%s trial=%s",
+            campaign.id, pe.status_code, getattr(pe, "graph_code", None), getattr(pe, "subcode", None), bool(trial),
+        )
+        failed = await _fail((_instagram_trial_refusal(pe) if trial else None) or reason)
         await _note_signed_out(db, campaign.client_id, Platform.instagram.value, pe)
         return failed
     except Exception as exc:
@@ -2940,7 +3264,7 @@ async def _publish_threads_video(db: AsyncSession, campaign, creds: dict, video_
         )
         plan_names = {step_call["name"] for step_call in step_calls}
         progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_threads_video_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_threads_video_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -2954,6 +3278,7 @@ async def _publish_threads_video(db: AsyncSession, campaign, creds: dict, video_
             post_format=PostFormat.video,
             content=content,
             step_calls=step_calls,
+            media_refs=media_refs,
             permalink_resolver=resolver,
         )
         return "success"
@@ -3024,6 +3349,8 @@ async def _resolve_threads_carousel_items(
     resolved: list[tuple[str, str, str]] = []
     for index, item_id in enumerate(ids, start=1):
         item = by_id.get(item_id) if item_id is not None else None
+        if is_removed(item):
+            return [], f"Item {index}: {VIDEO_REMOVED_MESSAGE}"
         if item is None or not (item.url or "").strip():
             return [], _TH_CAROUSEL_ITEM_MISSING.format(index=index)
         media_type = item.media_type or "image"
@@ -3184,7 +3511,7 @@ async def _publish_threads_carousel(db: AsyncSession, campaign, creds: dict, car
         )
         plan_names = {step_call["name"] for step_call in step_calls}
         progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_threads_carousel_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_threads_carousel_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -3198,6 +3525,7 @@ async def _publish_threads_carousel(db: AsyncSession, campaign, creds: dict, car
             post_format=PostFormat.carousel,
             content=content,
             step_calls=step_calls,
+            media_refs=media_refs,
             permalink_resolver=resolver,
         )
         return "success"
@@ -3489,7 +3817,7 @@ async def _publish_facebook_story(db: AsyncSession, campaign, creds: dict, story
                 post_id=post_id, permalink_resolver=resolver,
             )
             return "already_published"
-        pruned = prune_facebook_story_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_facebook_story_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -3672,7 +4000,7 @@ async def _publish_facebook_video_story(db: AsyncSession, campaign, creds: dict,
         )
         plan_names = {step_call["name"] for step_call in step_calls}
         progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_facebook_story_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_facebook_story_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -3686,6 +4014,7 @@ async def _publish_facebook_video_story(db: AsyncSession, campaign, creds: dict,
             post_format=PostFormat.story,
             content=content,
             step_calls=step_calls,
+            media_refs=media_refs,
             permalink_resolver=_facebook_story_permalink_resolver(page_id, access_token, match_media_id=True),
         )
         return "success"
@@ -3989,7 +4318,7 @@ async def _publish_facebook_reel(db: AsyncSession, campaign, creds: dict, reel_l
         )
         plan_names = {step_call["name"] for step_call in step_calls}
         progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_facebook_reel_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_facebook_reel_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -4003,6 +4332,7 @@ async def _publish_facebook_reel(db: AsyncSession, campaign, creds: dict, reel_l
             post_format=PostFormat.reel,
             content=content,
             step_calls=step_calls,
+            media_refs=media_refs,
             permalink_resolver=resolver,
         )
         return "success"
@@ -4244,7 +4574,7 @@ async def _publish_x_multi_image(db: AsyncSession, campaign, creds: dict, multi_
                 post_id=tweet_id, permalink_resolver=_permalink_resolver,
             )
             return "already_published"
-        pruned = prune_x_multi_image_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_x_multi_image_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -4332,10 +4662,16 @@ def _x_video_fingerprint(account: str, media_item_id: str, storage_path: str, by
     return hasher.hexdigest()[:12]
 
 
-def _x_video_post_fingerprint(upload_fingerprint: str, text: str) -> str:
-    """The post step's own hash: the upload fingerprint plus the post text."""
+def _x_video_post_fingerprint(upload_fingerprint: str, text: str, cover_media_id: Optional[str] = None) -> str:
+    """The post step's own hash: the upload fingerprint plus the post text.
+
+    The cover joins it only when set (Story 36-8a), so another cover never
+    uploads the video again and a post without one keeps its hash.
+    """
     hasher = hashlib.sha256()
     hasher.update(f"{upload_fingerprint}\x1e{text}".encode("utf-8"))
+    if cover_media_id:
+        hasher.update(f"\x1b{cover_media_id}".encode("utf-8"))
     return hasher.hexdigest()[:12]
 
 
@@ -4349,6 +4685,9 @@ def build_x_video_step_calls(
     total_bytes: int,
     media_type: str,
     text: str,
+    cover_media_id: Optional[str] = None,
+    cover_url: Optional[str] = None,
+    leave_cover_out: bool = False,
 ) -> list[dict]:
     """Build the ordered ``step_calls`` for an X Video post (Story 29.8, PUSH recipe).
 
@@ -4358,11 +4697,24 @@ def build_x_video_step_calls(
     no call unless finalize returned ``processing_info``), then
     ``x_video_post_{fp}`` (``non_idempotent``, terminal). Tokens live only in
     kwargs, never in step names, recorded progress, checkpoints or logs.
+
+    Story 36-8a: with a ``cover_media_id``, ``x_video_cover_{fp}`` uploads the
+    image between ready and post and the post names it. ``leave_cover_out``
+    builds the same post without it, under its own step name, on the same
+    uploaded video.
     """
     from app.services.video_constraints import X_VIDEO_SEGMENT_BYTES
 
     fingerprint = _x_video_fingerprint(account, media_item_id, path, total_bytes)
+    post_name = _x_video_post_fingerprint(fingerprint, text, cover_media_id)
     base = {"access_token": access_token}
+    cover_steps, cover_refs = [], {}
+    if cover_media_id and leave_cover_out:
+        post_name = f"{NO_COVER_MARK}{post_name}"
+    elif cover_media_id:
+        cover = f"{X_VIDEO_COVER_PREFIX}{post_name}"
+        cover_steps = [{"name": cover, "kwargs": {**base, "action": "cover", "cover_url": cover_url}}]
+        cover_refs = {"preview_media_id": cover}
     init = f"{_X_VIDEO_STEP_PREFIX}init_{fingerprint}"
     finalize = f"{_X_VIDEO_STEP_PREFIX}finalize_{fingerprint}"
     return [
@@ -4383,10 +4735,11 @@ def build_x_video_step_calls(
             "refs_from": {"media_id": init, "finalized": finalize},
             "processing_wait": True,
         },
+        *cover_steps,
         {
-            "name": f"{_X_VIDEO_POST_PREFIX}{_x_video_post_fingerprint(fingerprint, text)}",
+            "name": f"{_X_VIDEO_POST_PREFIX}{post_name}",
             "kwargs": {**base, "action": "post", "text": text},
-            "refs_from": {"media_id": init},
+            "refs_from": {"media_id": init, **cover_refs},
             "non_idempotent": True,
         },
     ]
@@ -4564,38 +4917,71 @@ async def _publish_x_video(db: AsyncSession, campaign, creds: dict, video_leg) -
                 looked_up = ""
             account = looked_up if looked_up and looked_up != "unknown" else ""
             handle = account or None
-        step_calls = build_x_video_step_calls(
-            access_token=access_token,
-            account=account,
-            media_item_id=str(item.id),
-            bucket=bucket,
-            path=path,
-            total_bytes=byte_size,
-            media_type=media_type,
-            text=parsed.caption or "",
+        video = {
+            "access_token": access_token,
+            "account": account,
+            "media_item_id": str(item.id),
+            "bucket": bucket,
+            "path": path,
+            "total_bytes": byte_size,
+            "media_type": media_type,
+            "text": parsed.caption or "",
+        }
+        without_cover = None
+        if parsed.cover_media_id:
+            # Story 36-8a: a missing cover image is an empty URL, which the
+            # cover step answers with "no cover".
+            video["cover_media_id"] = parsed.cover_media_id
+            video["cover_url"] = await _resolve_cover(db, campaign, parsed.cover_media_id)
+            without_cover = build_x_video_step_calls(**video, leave_cover_out=True)
+        step_calls, pruned = _plan_to_run(
+            source.meta, build_x_video_step_calls(**video), without_cover,
+            lambda records, names: without_failed_cover(prune_x_video_progress(records, names, utcnow())),
         )
-        plan_names = {step_call["name"] for step_call in step_calls}
-        progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_x_video_progress(progress, plan_names, utcnow())
-        if pruned != progress:
+        if pruned != list((source.meta or {}).get("publish_progress", [])):
             await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned)
 
-        await run_resumable_publish(
-            db,
-            campaign_id=campaign.id,
-            client_id=campaign.client_id,
-            platform=platform,
-            post_format=PostFormat.video,
-            content=content,
-            step_calls=step_calls,
-            permalink_resolver=_permalink_resolver,
-        )
+        async def _run(calls: list[dict]) -> None:
+            await run_resumable_publish(
+                db,
+                campaign_id=campaign.id,
+                client_id=campaign.client_id,
+                platform=platform,
+                post_format=PostFormat.video,
+                content=content,
+                step_calls=calls,
+                media_refs=media_refs,
+                permalink_resolver=_permalink_resolver,
+            )
+
+        try:
+            await _run(step_calls)
+        except twitter_integration.XPreviewRefusedError as pe:
+            # A definite refusal of the cover: nothing was posted. The same
+            # post goes out once more without it, on the same uploaded video.
+            logger.warning("X refused the video cover campaign=%s: status=%s", campaign.id, pe.status_code)
+            now, stopped = await _leg_before_second_build(
+                db, campaign, platform=platform, fmt=fmt, content=content, media_refs=media_refs, fail=_fail
+            )
+            if stopped is not None:
+                return stopped
+            if now.get("publish_attempt"):
+                raise
+            # A later run uploads the cover again instead of using the refused one.
+            await set_publish_progress(
+                db, campaign_id=campaign.id, platform=platform, post_format=fmt, commit=False,
+                progress=[
+                    record for record in now.get("publish_progress") or []
+                    if not str(record.get("step", "")).startswith(X_VIDEO_COVER_PREFIX)
+                ],
+            )
+            await _run(without_cover)
         return "success"
     except PublishHalted as halt:
         return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
     except twitter_integration.XMediaScopeError as pe:
         # 403 on a media upload call: the connection lacks media.write.
-        logger.error("X video upload refused (scope) campaign=%s: %s", campaign.id, str(pe.detail)[:200])
+        logger.error("X video upload refused (scope) campaign=%s: status=%s", campaign.id, pe.status_code)
         return await _fail(pe.message)
     except XVideoProcessingError as pe:
         logger.error("X video publish failed campaign=%s: %s", campaign.id, pe.message)
@@ -4608,7 +4994,7 @@ async def _publish_x_video(db: AsyncSession, campaign, creds: dict, video_leg) -
     except PlatformError as pe:
         reason = _x_video_platform_reason(pe)
         logger.error(
-            "X video publish failed campaign=%s: status=%s %s", campaign.id, pe.status_code, str(pe.message)[:200],
+            "X video publish failed campaign=%s: status=%s %s", campaign.id, pe.status_code, type(pe).__name__,
         )
         if _x_media_gone(pe):
             await _discard_x_video_upload(db, campaign)
@@ -4916,7 +5302,7 @@ async def _publish_linkedin_multi_image(db: AsyncSession, campaign, creds: dict,
             caption=parsed.caption,
         )
         plan_names = {step_call["name"] for step_call in step_calls}
-        pruned = prune_linkedin_multi_image_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_linkedin_multi_image_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -5363,7 +5749,7 @@ async def _publish_linkedin_document(db: AsyncSession, campaign, creds: dict, do
             commentary=parsed.text,
         )
         plan_names = {step_call["name"] for step_call in step_calls}
-        pruned = prune_linkedin_document_progress(progress, plan_names, utcnow())
+        pruned = _records_to_resume(source.meta, plan_names, prune_linkedin_document_progress)
         if pruned != progress:
             await set_publish_progress(
                 db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned
@@ -5442,14 +5828,20 @@ async def _active_linkedin_video_leg(db: AsyncSession, campaign_id: UUID) -> Opt
     return await _active_leg_with_format(db, campaign_id, Platform.linkedin.value, PostFormat.video)
 
 
-def _linkedin_video_fingerprint(author: str, media_item_id: str, storage_path: str, byte_size: int) -> str:
+def _linkedin_video_fingerprint(
+    author: str, media_item_id: str, storage_path: str, byte_size: int, cover_media_id: Optional[str] = None
+) -> str:
     """Hash of the author (the video owner) and the one stored video: the upload steps.
 
     The post text and title are NOT part of it, so editing them after a failed
     post never uploads the whole video again; the post step adds them to its
-    own name (``_linkedin_video_post_fingerprint``).
+    own name (``_linkedin_video_post_fingerprint``). The cover is part of it
+    when set (Story 36-8a): LinkedIn takes it only inside one upload.
     """
-    payload = json.dumps(["video", author, media_item_id, storage_path, byte_size], ensure_ascii=False)
+    parts = ["video", author, media_item_id, storage_path, byte_size]
+    if cover_media_id:
+        parts.append(cover_media_id)
+    payload = json.dumps(parts, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 
 
@@ -5478,6 +5870,9 @@ def build_linkedin_video_step_calls(
     total_bytes: int,
     title: str,
     text: str,
+    cover_media_id: Optional[str] = None,
+    cover_url: Optional[str] = None,
+    leave_cover_out: bool = False,
 ) -> list[dict]:
     """Build the ordered ``step_calls`` for a LinkedIn native video post (Story 29.9, PUSH recipe).
 
@@ -5489,11 +5884,21 @@ def build_linkedin_video_step_calls(
     terminal). ``author`` is the full author URN and the video owner, so a
     reconnect or a switch between profile and page never reuses an upload.
     Tokens live only in kwargs; upload URLs never leave the sealed session.
+
+    Story 36-8a: with a ``cover_media_id``, ``init`` asks for a thumbnail URL
+    and ``li_video_cover_{fp}`` sends the image there between upload and
+    finalize, the order LinkedIn documents. ``leave_cover_out`` builds the same
+    post without it: a new upload, under its own step names.
     """
     from app.services.video_constraints import LINKEDIN_VIDEO_PART_BYTES
 
-    fingerprint = _linkedin_video_fingerprint(author, media_item_id, path, total_bytes)
+    fingerprint = _linkedin_video_fingerprint(author, media_item_id, path, total_bytes, cover_media_id)
+    post_name = _linkedin_video_post_fingerprint(fingerprint, title, text)
+    sends_cover = bool(cover_media_id) and not leave_cover_out
+    if leave_cover_out:
+        fingerprint, post_name = f"{NO_COVER_MARK}{fingerprint}", f"{NO_COVER_MARK}{post_name}"
     base = {"access_token": access_token}
+    cover = {"cover_url": cover_url} if cover_url and sends_cover else {}
     init = f"{_LI_VIDEO_INIT_PREFIX}{fingerprint}"
     upload = f"{_LI_VIDEO_STEP_PREFIX}upload_{fingerprint}"
     finalize = f"{_LI_VIDEO_STEP_PREFIX}finalize_{fingerprint}"
@@ -5502,7 +5907,7 @@ def build_linkedin_video_step_calls(
             "name": init,
             "kwargs": {
                 **base, "action": "init", "owner": author, "total_bytes": total_bytes,
-                "part_bytes": LINKEDIN_VIDEO_PART_BYTES,
+                "part_bytes": LINKEDIN_VIDEO_PART_BYTES, **cover,
             },
         },
         {
@@ -5514,6 +5919,17 @@ def build_linkedin_video_step_calls(
             "refs_from": {"session": init},
             "chunked_upload": True,
         },
+        *(
+            [
+                {
+                    "name": f"{LINKEDIN_VIDEO_COVER_PREFIX}{fingerprint}",
+                    "kwargs": {**base, "action": "cover", **cover},
+                    "refs_from": {"session": init},
+                }
+            ]
+            if sends_cover
+            else []
+        ),
         {
             "name": finalize,
             "kwargs": {**base, "action": "finalize"},
@@ -5526,7 +5942,7 @@ def build_linkedin_video_step_calls(
             "processing_wait": True,
         },
         {
-            "name": f"{_LI_VIDEO_POST_PREFIX}{_linkedin_video_post_fingerprint(fingerprint, title, text)}",
+            "name": f"{_LI_VIDEO_POST_PREFIX}{post_name}",
             "kwargs": {**base, "action": "post", "author": author, "title": title, "text": text},
             "refs_from": {"video": finalize},
             "non_idempotent": True,
@@ -5598,6 +6014,25 @@ async def _discard_linkedin_video_upload(db: AsyncSession, campaign_id: UUID) ->
             )
     except Exception:
         logger.warning("Could not drop a dead LinkedIn video upload campaign=%s", campaign_id, exc_info=True)
+
+
+def _linkedin_cover_refused(exc: PlatformError, step_calls: list[dict], meta: dict) -> bool:
+    """True when the video of a post with a cover failed in a way the cover can explain (Story 36-8a).
+
+    LinkedIn refused to start an upload with a cover, refused to finalize one,
+    or never made the video available. Nothing was posted in any of them. An
+    upload that asked for no cover (its image could not be read) is no reason.
+    """
+    if isinstance(exc, LinkedInCoverRefusedError):
+        return True
+    done = _recorded_steps(meta)
+    names = {call["kwargs"]["action"]: call["name"] for call in step_calls}
+    session = open_linkedin_video_session(done.get(names["init"]))
+    if session is None or session.thumbnail_url is None:
+        return False
+    if isinstance(exc, (LinkedInVideoProcessingError, vp.ProcessingTimeoutError)):
+        return names["finalize"] in done and names["status"] not in done
+    return names["upload"] in done and names["finalize"] not in done and is_definite_linkedin_refusal(exc)
 
 
 def _linkedin_video_platform_reason(pe: PlatformError, *, is_org: bool) -> str:
@@ -5711,32 +6146,66 @@ async def _publish_linkedin_video(db: AsyncSession, campaign, creds: dict, video
 
         access_token = creds["access_token"]
         author = await resolve_linkedin_author(access_token, creds)
-        step_calls = build_linkedin_video_step_calls(
-            access_token=access_token,
-            author=author.urn,
-            media_item_id=str(item.id),
-            bucket=bucket,
-            path=path,
-            total_bytes=byte_size,
-            title=linkedin_video_title(campaign, item),
-            text=parsed.caption or "",
+        video = {
+            "access_token": access_token,
+            "author": author.urn,
+            "media_item_id": str(item.id),
+            "bucket": bucket,
+            "path": path,
+            "total_bytes": byte_size,
+            "title": linkedin_video_title(campaign, item),
+            "text": parsed.caption or "",
+        }
+        without_cover, cover_gone = None, False
+        if parsed.cover_media_id:
+            # Story 36-8a: the cover never stops the video.
+            video["cover_media_id"] = parsed.cover_media_id
+            video["cover_url"] = await _resolve_cover(db, campaign, parsed.cover_media_id)
+            without_cover = build_linkedin_video_step_calls(**video, leave_cover_out=True)
+            cover_gone = not video["cover_url"]
+
+        def _prune(records: list, names: set[str]) -> list:
+            kept = prune_linkedin_video_progress(records, names, utcnow())
+            # LinkedIn takes a cover only before finalize.
+            finalized = any(str(r.get("step", "")).startswith(f"{_LI_VIDEO_STEP_PREFIX}finalize_") for r in kept)
+            return kept if finalized else without_failed_cover(kept)
+
+        step_calls, pruned = _plan_to_run(
+            source.meta, None if cover_gone else build_linkedin_video_step_calls(**video), without_cover, _prune
         )
-        plan_names = {step_call["name"] for step_call in step_calls}
-        progress = list((source.meta or {}).get("publish_progress", []))
-        pruned = prune_linkedin_video_progress(progress, plan_names, utcnow())
-        if pruned != progress:
+        if pruned != list((source.meta or {}).get("publish_progress", [])):
             await set_publish_progress(db, campaign_id=campaign.id, platform=platform, post_format=fmt, progress=pruned)
 
-        await run_resumable_publish(
-            db,
-            campaign_id=campaign.id,
-            client_id=campaign.client_id,
-            platform=platform,
-            post_format=PostFormat.video,
-            content=content,
-            step_calls=step_calls,
-            permalink_resolver=_permalink_resolver,
-        )
+        async def _run(calls: list[dict]) -> None:
+            await run_resumable_publish(
+                db,
+                campaign_id=campaign.id,
+                client_id=campaign.client_id,
+                platform=platform,
+                post_format=PostFormat.video,
+                content=content,
+                step_calls=calls,
+                media_refs=media_refs,
+                permalink_resolver=_permalink_resolver,
+            )
+
+        try:
+            await _run(step_calls)
+        except PlatformError as pe:
+            if without_cover is None or step_calls is without_cover or not is_definite_linkedin_refusal(pe):
+                raise
+            now, stopped = await _leg_before_second_build(
+                db, campaign, platform=platform, fmt=fmt, content=content, media_refs=media_refs, fail=_fail
+            )
+            if stopped is not None:
+                return stopped
+            if now.get("publish_attempt") or not _linkedin_cover_refused(pe, step_calls, now):
+                raise
+            logger.warning(
+                "LinkedIn did not take the video with its cover campaign=%s: %s status=%s; sending it without",
+                campaign.id, type(pe).__name__, pe.status_code,
+            )
+            await _run(without_cover)
         return "success"
     except PublishHalted as halt:
         return await _publish_halted(db, campaign, platform=platform, fmt=fmt, halt=halt)
@@ -5863,6 +6332,262 @@ async def _capture_linkedin_post(
         )
 
 
+# A plain Post (feed). One run is under five minutes: Threads takes the longest,
+# up to 15 looks at its container, 5 seconds apart, with 10 seconds for an answer.
+_FEED_CLAIM_TTL_SECONDS = 300
+_FEED = PostFormat.feed.value
+_FEED_STEP = "feed_post"
+# A refusal of the post request that says nothing about its image.
+_NOT_ABOUT_THE_IMAGE = frozenset({401, 402, 408, 429})
+# The last two are LinkedIn's codes for an id it cannot use: in the request of an image post that is the image.
+_NAMES_THE_IMAGE = re.compile(
+    r"\b(?:image|images|media|media_ids?|picture|photo|asset|INVALID_URN_ID|INVALID_URN_TYPE)\b", re.IGNORECASE
+)
+
+
+def _image_refused(exc: Exception) -> bool:
+    """True when the platform clearly refused the image, so the post may go out without it.
+
+    Only when its own words name the image. A duplicate means that the post is
+    there already: without the image it would be a second one.
+    """
+    return (
+        isinstance(exc, PlatformError)
+        and 400 <= (exc.status_code or 0) < 500
+        and exc.status_code not in _NOT_ABOUT_THE_IMAGE
+        and not is_duplicate_refusal(exc)
+        and bool(_NAMES_THE_IMAGE.search(exc.words or exc.message))
+    )
+
+
+def _image_not_sent(platform: str) -> PublishStoppedError:
+    name = platform_display_name(platform)
+    return PublishStoppedError(
+        f"{name} did not take the image, so nothing was posted this time. "
+        f"Change or remove the image, then retry {name}."
+    )
+
+
+async def _rollback_quietly(db: AsyncSession) -> None:
+    try:
+        await db.rollback()
+    except Exception:
+        logger.warning("rollback after a failed publish did not work", exc_info=True)
+
+
+async def _reload_if_expired(db: AsyncSession, row) -> None:
+    """Read a Campaign or a connection again when a rollback emptied it: the next platform still needs it."""
+    state = inspect(row, raiseerr=False)
+    if state is None or not state.expired_attributes:
+        return
+    try:
+        await db.refresh(row)
+    except Exception:
+        logger.warning("could not read a %s again after a rollback", type(row).__name__, exc_info=True)
+
+
+async def _publish_feed(
+    db: AsyncSession, campaign, platform: str, send: Callable, capture: Optional[Callable] = None
+) -> str:
+    """Send a plain Post, never a second time while the result of the first is unknown.
+
+    The engine's rules for a post with one request (see ``run_resumable_publish``):
+    one run at a time, and ``meta.publish_attempt`` committed before the request
+    that makes the post public. ``send`` gets ``about_to_post`` and awaits it right
+    before that request; it returns the result and the platform's id of the post,
+    which ``capture`` stores. An ordinary failure is raised to the dispatcher, and
+    can be retried. Nothing that goes wrong once the post is out is a failure.
+
+    ``send`` also gets ``sent_before``: the customer chose "Post again anyway" over
+    an unknown result. Such a post never goes out in another form (without its
+    image), and a refusal as a duplicate means that the first one is live.
+    """
+    # Kept apart from the Campaign, which a rollback empties.
+    campaign_id = campaign.id
+    leg = {"campaign_id": campaign_id, "platform": platform, "post_format": _FEED}
+    claim = {**leg, "token": uuid4().hex, "ttl_seconds": _FEED_CLAIM_TTL_SECONDS}
+    held = attempted = published = sent_before = False
+
+    async def about_to_post() -> None:
+        nonlocal attempted
+        with nothing_public_yet():
+            if not await acquire_publish_claim(db, **claim):
+                raise PublishAlreadyRunningError()
+            await set_publish_attempt(db, **leg, step=_FEED_STEP)
+        attempted = True
+
+    async def quietly(what: str, call) -> None:
+        try:
+            await call
+        except Exception:
+            logger.warning("feed post: could not %s campaign=%s platform=%s", what, campaign_id, platform, exc_info=True)
+
+    try:
+        await open_feed_publish(db, campaign_id=campaign_id, client_id=campaign.client_id, platform=platform)
+        if not await acquire_publish_claim(db, **claim):
+            raise PublishAlreadyRunningError()
+        held = True
+        # Read after the claim: the run before this one may have just stopped.
+        row = await get_campaign_post(db, campaign_id, platform, _FEED, for_update=True)
+        await db.commit()  # An image upload can take a while: do not keep the row locked.
+        if isinstance(row, CampaignPost):
+            published = row.status == CampaignPostStatus.published.value
+            meta = row.meta or {}
+            if meta.get("publish_attempt"):
+                raise PublishOutcomeUnknownError(platform, _FEED_STEP)
+            sent_before = bool(meta.get(PUBLISH_SENT_BEFORE_KEY))
+        try:
+            result, ref = await send(about_to_post, sent_before)
+        except Exception as exc:
+            if attempted and is_outcome_unknown(exc):
+                raise PublishOutcomeUnknownError(platform, _FEED_STEP) from exc
+            if sent_before and is_duplicate_refusal(exc):
+                raise PublishOutcomeUnknownError(platform, _FEED_STEP, already_there=True) from exc
+            raise
+        if capture is not None:
+            await quietly("store the post", capture(ref))
+        await quietly("close the publish", close_feed_publish(db, campaign_id=campaign_id, platform=platform))
+        return result
+    except PublishHalted as halt:
+        if published:
+            # The Post that went out before stays published.
+            return halt.result
+        return await _publish_halted(db, campaign, platform=platform, fmt=_FEED, halt=halt)
+    except Exception as exc:
+        # The error may have left the transaction broken.
+        await quietly("roll back", db.rollback())
+        if not held:
+            await quietly("drop the empty row", abandon_feed_publish(db, campaign_id=campaign_id, platform=platform))
+        elif sent_before and not published:
+            # The row stays: the next run must know too that the post may be live.
+            reason = publish_result_message(platform, failure_result(exc))
+            await quietly("store the failure", set_publish_failure(db, **leg, reason=reason))
+            await quietly("drop the attempt", clear_publish_attempt(db, **leg))
+        else:
+            await quietly("close the publish", close_feed_publish(db, campaign_id=campaign_id, platform=platform))
+        raise
+    finally:
+        await _release_claim_quietly(db, **leg, token=claim["token"])
+        await _reload_if_expired(db, campaign)
+
+
+async def _publish_x_feed(db: AsyncSession, campaign, creds: dict) -> str:
+    # X posts are not stored: PersonPress has no numbers for them.
+    async def send(about_to_post, sent_before: bool) -> tuple[str, str]:
+        if not campaign.image_url:
+            await about_to_post()
+            return "success", await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
+        posting = False
+        try:
+            img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
+            media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.data)
+            posting = True
+            await about_to_post()
+            return "success", await twitter_integration.create_tweet_with_media(
+                creds["access_token"], campaign.x_post, media_id
+            )
+        except Exception as exc:
+            if posting and not _image_refused(exc):
+                raise
+            if sent_before:
+                raise _image_not_sent(Platform.x.value) from exc
+            logger.warning(
+                "social image upload failed for campaign %s on X: %s -- falling back to text-only post",
+                campaign.id, exc,
+                exc_info=True,
+            )
+        await about_to_post()
+        return "success_text_only", await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
+
+    return await _publish_feed(db, campaign, Platform.x.value, send)
+
+
+async def _publish_linkedin_feed(db: AsyncSession, campaign, creds: dict) -> str:
+    token = creds["access_token"]
+    org_id = creds.get("org_id") if creds.get("target", "personal") == "organization" else None
+
+    async def with_image(about_to_post, sent_before: bool) -> Optional[str]:
+        """The URN of the post, or None when LinkedIn did not take the image."""
+        posting = False
+        try:
+            img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
+            author_urn = ""
+            if org_id is None:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    author_urn = await linkedin_integration._get_linkedin_author_urn(token, client)
+            image_urn = await linkedin_integration.upload_image(token, author_urn, img_resp.data, org_id=org_id)
+            posting = True
+            await about_to_post()
+            # create_post_with_image uses /rest/posts and returns a share URN
+            # (urn:li:share:{id}) via x-restli-id, preferred for per-post stats.
+            return await linkedin_integration.create_post_with_image(
+                token, author_urn, campaign.linkedin_post, image_urn, org_id=org_id
+            )
+        except Exception as exc:
+            if posting and not _image_refused(exc):
+                raise
+            if sent_before:
+                raise _image_not_sent(Platform.linkedin.value) from exc
+            logger.warning(
+                "social image upload failed for campaign %s on linkedin: %s -- falling back to text-only post",
+                campaign.id, exc,
+            )
+            return None
+
+    async def send(about_to_post, sent_before: bool) -> tuple[str, str]:
+        urn = await with_image(about_to_post, sent_before) if campaign.image_url else None
+        if urn is None:
+            await about_to_post()
+            # create_ugc_post uses /v2/ugcPosts and returns a ugcPost URN;
+            # linkedin_metrics falls back to org-aggregate stats for these.
+            urn = await linkedin_integration.create_ugc_post(
+                token, campaign.blog_html or "", campaign.linkedin_post, org_id=org_id
+            )
+        return "success", urn
+
+    return await _publish_feed(
+        db, campaign, Platform.linkedin.value, send, lambda urn: _capture_linkedin_post(db, campaign, urn)
+    )
+
+
+async def _publish_meta_feed(db: AsyncSession, campaign, platform: str, access_token: str, post: Callable) -> str:
+    """``post`` makes every request of the Post; the errors from before the public one say so themselves."""
+    async def send(about_to_post, _sent_before: bool) -> tuple[str, str]:
+        await about_to_post()
+        return "success", await post()
+
+    return await _publish_feed(
+        db, campaign, platform, send, lambda ref: _capture_meta_post(db, campaign, platform, ref, access_token)
+    )
+
+
+async def _publish_instagram_feed(db: AsyncSession, campaign, creds: dict, caption: str) -> str:
+    return await _publish_meta_feed(
+        db, campaign, Platform.instagram.value, creds["page_access_token"],
+        lambda: meta_integration.publish_instagram_feed_post(
+            creds["instagram_user_id"], creds["page_access_token"], campaign.image_url, caption
+        ),
+    )
+
+
+async def _publish_facebook_feed(db: AsyncSession, campaign, creds: dict, message: str) -> str:
+    return await _publish_meta_feed(
+        db, campaign, Platform.facebook_page.value, creds["page_access_token"],
+        lambda: meta_integration.publish_facebook_page_post(
+            creds["page_id"], creds["page_access_token"], message, campaign.image_url or None
+        ),
+    )
+
+
+async def _publish_threads_feed(db: AsyncSession, campaign, creds: dict, text: str) -> str:
+    return await _publish_meta_feed(
+        db, campaign, Platform.threads.value, creds["user_access_token"],
+        lambda: meta_integration.publish_threads_post(
+            creds["threads_user_id"], creds["user_access_token"], text, image_url=campaign.image_url or None
+        ),
+    )
+
+
 async def evaluate_publish_drift(session: AsyncSession) -> dict:
     """Evaluate campaign_posts-vs-PublishedPost dual-write drift (Story 27.2).
 
@@ -5895,10 +6620,10 @@ async def _refresh_token_if_needed(cred: dict, db: AsyncSession, client_id: UUID
         if not installation_id:
             raise PlatformError("github", 0, "GitHub connection missing installation_id")
         token_data = await github_integration.get_installation_token(installation_id)
-        cred["installation_token"] = token_data["token"]
-        cred["expires_at"] = token_data["expires_at"]
-        encrypted = encrypt_credential(json.dumps(cred))
-        await upsert_connection(db, client_id, "github_pages", encrypted)
+        fresh = {"installation_token": token_data["token"], "expires_at": token_data["expires_at"]}
+        cred.update(fresh)
+        # Only the token is stored: the connection may have been changed while GitHub answered.
+        await change_github_credential(db, client_id, installation_id, fresh)
     return cred
 
 
@@ -6090,8 +6815,9 @@ async def generate_github_post_file(
                     file_ext = ".mdx"
                 else:
                     cred["confidence"] = "low"
-                    encrypted = encrypt_credential(json.dumps(cred))
-                    await upsert_connection(db, campaign.client_id, "github_pages", encrypted)
+                    await change_github_credential(
+                        db, campaign.client_id, cred.get("installation_id"), {"confidence": "low"}
+                    )
                     return None, None, "", title
             file_path = f"{target_dir}/{slug}{file_ext}"
 
@@ -6341,6 +7067,39 @@ async def _remember_blog_link(db: AsyncSession, platform: str, link) -> None:
             logger.warning("rollback after the blog link failed job=%s", job_id, exc_info=True)
 
 
+async def _send_blog(db: AsyncSession, platform: str, creds: dict, campaign) -> str:
+    """Publish the article to WordPress, WordPress.com or Webflow. Raises when it surely is not live.
+
+    A lost answer to the request that makes it public leaves it unknown: a plain retry could
+    make a second article. Webflow returns an id and no address.
+    """
+    publish = {
+        "wordpress": wordpress_integration.publish_post,
+        "wordpress-com": wordpress_com_integration.publish_post,
+        "webflow": webflow_integration.publish_post,
+    }[platform]
+    try:
+        link = await publish(creds, campaign)
+    except Exception as exc:
+        if not is_outcome_unknown(exc):
+            raise
+        logger.error("no clear answer from %s campaign=%s: %s", platform, campaign.id, type(exc).__name__, exc_info=True)
+        return PUBLISH_OUTCOME_UNKNOWN_RESULT
+    await _remember_blog_link(db, platform, link)
+    return "success"
+
+
+async def _clear_marks_quietly(results: Mapping[str, str]) -> None:
+    """``_clear_marks_after_success`` for the running publish. Never raises: the posts are out."""
+    state = _loaded_connections.get()
+    if state is None or state.client_id is None:
+        return
+    try:
+        await _clear_marks_after_success(state.client_id, results)
+    except Exception:
+        logger.warning("could not clear the reconnect marks client=%s", state.client_id, exc_info=True)
+
+
 async def dispatch_publish_for_platform(
     db: AsyncSession,
     campaign_id: UUID,
@@ -6354,9 +7113,7 @@ async def dispatch_publish_for_platform(
     token = _loaded_connections.set(_PublishConnections())
     try:
         result = await _dispatch_publish_for_platform(db, campaign_id, platform)
-        state = _loaded_connections.get()
-        if state is not None and state.client_id is not None and isinstance(result, dict):
-            await _clear_marks_after_success(state.client_id, result)
+        await _clear_marks_quietly(result)
         return result
     finally:
         _loaded_connections.reset(token)
@@ -6379,11 +7136,14 @@ async def _dispatch_publish_for_platform(
         # Story 34-20: a platform removed from the Campaign is never a destination.
         logger.info("dispatch_publish_for_platform: %s is not in campaign=%s, skipping", platform, campaign_id)
         return {platform: "skipped"}
-    connection = await get_connection_for_platform(db, campaign.client_id, platform)
+    client_id = campaign.client_id  # A rollback empties the Campaign.
+    connection = await get_connection_for_platform(db, client_id, platform)
     if not connection:
-        return {platform: "no platform connection found"}
-    _remember_loaded_connection(campaign.client_id, platform, connection)
+        return {platform: not_connected_message(platform)}
+    _remember_loaded_connection(client_id, platform, connection)
     try:
+        if platform in await get_published_platforms_for_campaign(db, campaign_id):
+            return {platform: "already_published"}
         # A selectable format with no publisher yet is failed here, never
         # published as a feed post (Story 28.2).
         blocked = await _reject_unpublishable_format(db, campaign, platform)
@@ -6391,26 +7151,22 @@ async def _dispatch_publish_for_platform(
             return {platform: blocked}
         creds_json = decrypt_credential(connection.encrypted_credentials)
         creds = json.loads(creds_json)
-        if platform == "wordpress":
-            await _remember_blog_link(db, platform, await wordpress_integration.publish_post(creds, campaign))
-        elif platform == "wordpress-com":
-            await _remember_blog_link(db, platform, await wordpress_com_integration.publish_post(creds, campaign))
-        elif platform == "webflow":
-            await webflow_integration.publish_post(creds, campaign)
+        if platform in ("wordpress", "wordpress-com", "webflow"):
+            return {platform: await _send_blog(db, platform, creds, campaign)}
         elif platform == "x":
             # An active Video leg (Story 29.8) routes first: one active format
             # per platform (``_active_leg_with_format``), so at most one of
             # the video, multi-image, poll and thread branches applies.
             video_leg = await _active_x_video_leg(db, campaign_id)
             if video_leg is not None:
-                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                creds = await _refresh_x_token_if_needed(creds, db, client_id)
                 return {platform: await _publish_x_video(db, campaign, creds, video_leg)}
             # An active Multi-image leg (Story 28.4) routes through the
             # resumable engine first. The lookup is stray-safe, so a stray
             # multi_image row never hijacks an active feed, poll, or thread.
             multi_leg = await _active_x_multi_image_leg(db, campaign_id)
             if multi_leg is not None:
-                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                creds = await _refresh_x_token_if_needed(creds, db, client_id)
                 return {platform: await _publish_x_multi_image(db, campaign, creds, multi_leg)}
             # Poll detection runs at the TOP of the x branch, before the legacy
             # feed logic. A non-None (c, x, poll) leg is proof poll is the active
@@ -6418,14 +7174,14 @@ async def _dispatch_publish_for_platform(
             # resumable engine and return, so a poll never also posts a feed tweet.
             poll_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.poll.value)
             if poll_leg is not None:
-                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                creds = await _refresh_x_token_if_needed(creds, db, client_id)
                 return {platform: await _publish_x_poll(db, campaign, creds, poll_leg)}
             # Thread detection runs directly after the poll check, so a thread
             # never also posts a feed tweet. A non-None (c, x, thread) leg is proof
             # thread is the active X format (one-active-row, Story 27.6).
             thread_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.thread.value)
             if thread_leg is not None:
-                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                creds = await _refresh_x_token_if_needed(creds, db, client_id)
                 return {platform: await _publish_x_thread(db, campaign, creds, thread_leg)}
             if not campaign.x_post:
                 logger.debug("dispatch_publish_for_platform: skipping x (null x_post) campaign=%s", campaign_id)
@@ -6434,22 +7190,8 @@ async def _dispatch_publish_for_platform(
             if x_overage > 0:
                 logger.warning("dispatch_publish_for_platform: x_post is %d chars over limit campaign=%s", x_overage, campaign_id)
                 return {platform: "over_limit"}
-            creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
-            if campaign.image_url:
-                try:
-                    img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
-                    media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.data)
-                    await twitter_integration.create_tweet_with_media(creds["access_token"], campaign.x_post, media_id)
-                except Exception as exc:
-                    logger.warning(
-                        "social image upload failed for campaign %s on X: %s -- falling back to text-only post",
-                        campaign_id, exc,
-                        exc_info=True,
-                    )
-                    await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
-                    return {platform: "success_text_only"}
-            else:
-                await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
+            creds = await _refresh_x_token_if_needed(creds, db, client_id)
+            return {platform: await _publish_x_feed(db, campaign, creds)}
         elif platform == "linkedin":
             # An active Video leg (Story 29.9) routes first: one active format
             # per platform, the video and its post text live on the leg.
@@ -6479,39 +7221,7 @@ async def _dispatch_publish_for_platform(
             if li_overage > 0:
                 logger.warning("dispatch_publish_for_platform: linkedin_post is %d chars over limit campaign=%s", li_overage, campaign_id)
                 return {platform: "over_limit"}
-            li_target = creds.get("target", "personal")
-            li_org_id = creds.get("org_id") if li_target == "organization" else None
-            li_post_urn: str = ""
-            if campaign.image_url:
-                try:
-                    img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
-                    if li_org_id is None:
-                        async with httpx.AsyncClient(timeout=15.0) as _li_client:
-                            author_urn = await linkedin_integration._get_linkedin_author_urn(creds["access_token"], _li_client)
-                    else:
-                        author_urn = ""
-                    image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.data, org_id=li_org_id)
-                    # create_post_with_image uses /rest/posts and returns a share URN
-                    # (urn:li:share:{id}) via x-restli-id â€” preferred for per-post stats.
-                    li_post_urn = await linkedin_integration.create_post_with_image(
-                        creds["access_token"], author_urn, campaign.linkedin_post, image_urn, org_id=li_org_id
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "social image upload failed for campaign %s on linkedin: %s -- falling back to text-only post",
-                        campaign_id, exc,
-                    )
-                    # create_ugc_post uses /v2/ugcPosts and returns a ugcPost URN;
-                    # linkedin_metrics falls back to org-aggregate stats for these.
-                    li_post_urn = await linkedin_integration.create_ugc_post(
-                        creds["access_token"], campaign.blog_html or "", campaign.linkedin_post, org_id=li_org_id
-                    )
-            else:
-                li_post_urn = await linkedin_integration.create_ugc_post(
-                    creds["access_token"], campaign.blog_html or "", campaign.linkedin_post, org_id=li_org_id
-                )
-            # Fire-and-forget capture (AD-A4 / AD-A10): never raises, never rolls back publish.
-            await _capture_linkedin_post(db, campaign, li_post_urn)
+            return {platform: await _publish_linkedin_feed(db, campaign, creds)}
         elif platform == "instagram":
             # An active Reel leg (Story 29.4) is checked first: it routes through
             # the durable video engine and never falls through to a feed post.
@@ -6540,13 +7250,7 @@ async def _dispatch_publish_for_platform(
             if ig_overage > 0:
                 logger.warning("dispatch_publish_for_platform: instagram caption is %d chars over limit campaign=%s", ig_overage, campaign_id)
                 return {platform: "over_limit"}
-            media_id = await meta_integration.publish_instagram_feed_post(
-                creds["instagram_user_id"],
-                creds["page_access_token"],
-                campaign.image_url,
-                resolved_caption,
-            )
-            await _capture_meta_post(db, campaign, "instagram", media_id, creds["page_access_token"])
+            return {platform: await _publish_instagram_feed(db, campaign, creds, resolved_caption)}
         elif platform == "facebook_page":
             # An active photo Story leg (Story 28.7) routes through the
             # resumable engine before the legacy feed logic, so it never also
@@ -6568,15 +7272,9 @@ async def _dispatch_publish_for_platform(
             if fb_overage > 0:
                 logger.warning("dispatch_publish_for_platform: facebook_post is %d chars over limit campaign=%s", fb_overage, campaign_id)
                 return {platform: "over_limit"}
-            fb_post_id = await meta_integration.publish_facebook_page_post(
-                creds["page_id"],
-                creds["page_access_token"],
-                resolved_message,
-                campaign.image_url or None,
-            )
-            await _capture_meta_post(db, campaign, "facebook_page", fb_post_id, creds["page_access_token"])
+            return {platform: await _publish_facebook_feed(db, campaign, creds, resolved_message)}
         elif platform == "threads":
-            creds = await _refresh_threads_token_if_needed(creds, db, campaign.client_id)
+            creds = await _refresh_threads_token_if_needed(creds, db, client_id)
             # An active Threads Video or Carousel leg (Story 29.10; one active
             # format per platform) routes through the durable engine first and
             # never falls through to a text post. The continuation of a
@@ -6592,35 +7290,22 @@ async def _dispatch_publish_for_platform(
             if th_overage > 0:
                 logger.warning("dispatch_publish_for_platform: threads_post is %d chars over limit campaign=%s", th_overage, campaign_id)
                 return {platform: "over_limit"}
-            threads_post_id = await meta_integration.publish_threads_post(
-                creds["threads_user_id"],
-                creds["user_access_token"],
-                resolved_text,
-                image_url=campaign.image_url or None,
-            )
-            await _capture_meta_post(db, campaign, "threads", threads_post_id, creds["user_access_token"])
+            return {platform: await _publish_threads_feed(db, campaign, creds, resolved_text)}
         elif platform == "github_pages":
             await _publish_github(campaign, creds, db)
         return {platform: "success"}
-    except PlatformError as pe:
-        error_msg = f"{pe.platform} returned {pe.status_code}: {pe.message}"
-        logger.error(
-            "Retry publish failed platform=%s campaign=%s: %s",
-            platform,
-            campaign_id,
-            error_msg,
-        )
-        await _note_signed_out(db, campaign.client_id, platform, pe)
-        return {platform: error_msg}
     except Exception as exc:
         logger.error(
             "Retry publish failed platform=%s campaign=%s: %s",
             platform,
             campaign_id,
             exc,
-            exc_info=True,
+            exc_info=not isinstance(exc, PlatformError),
         )
-        return {platform: f"Unexpected error: {str(exc)[:100]}"}
+        if isinstance(exc, SQLAlchemyError):
+            await _rollback_quietly(db)
+        await _note_signed_out(db, client_id, platform, exc)
+        return {platform: failure_result(exc)}
 
 
 def connected_publish_targets(
@@ -6633,6 +7318,7 @@ def connected_publish_targets(
     ``excluded`` (Story 34-20, the Campaign's removed platforms) always drops
     out, even when a requested list names it.
     """
+    platforms = as_connected(platforms or [], names)
     names = [n for n in names if n in platforms] if platforms else [n for n in names if n != "github_pages"]
     if excluded:
         names = [n for n in names if n not in excluded]
@@ -6641,26 +7327,33 @@ def connected_publish_targets(
     return names
 
 
+def _connection_names(connections) -> list[str]:
+    return [getattr(c.platform, "value", c.platform) for c in connections]
+
+
+def named_without_connection(names: list[str], platforms: list[str] | None, excluded=()) -> list[str]:
+    """The platforms a publish names that are neither connected nor removed from the Campaign."""
+    return [p for p in as_connected(platforms or [], names) if p not in names and p not in excluded]
+
+
+async def results_without_connection(db: AsyncSession, campaign, platforms: list[str] | None) -> dict[str, str]:
+    """A result for each platform this publish names that nothing can be sent to. One whose post is out has it already."""
+    names = _connection_names(await get_connections_for_client(db, campaign.client_id))
+    missing = named_without_connection(names, platforms, excluded_platforms(campaign))
+    out = await get_published_platforms_for_campaign(db, campaign.id) if missing else ()
+    return {p: not_connected_message(p) for p in missing if p not in out}
+
+
 async def resolve_publish_targets(db: AsyncSession, campaign, platforms: list[str] | None) -> list[str]:
     """The platforms ``dispatch_publish`` will post to for this request, by the same rules.
 
     Requested platforms (or every connection except GitHub Pages), WordPress
-    preferred over WordPress.com, and on a re-publish without the platforms
-    already reached. Kept on the job so crash recovery knows what the run was for.
+    preferred over WordPress.com, and without the platforms already reached. Kept on the job so crash recovery knows what the run was for.
     """
     names = connected_publish_targets(
-        [
-            c.platform if isinstance(c.platform, str) else c.platform.value
-            for c in await get_connections_for_client(db, campaign.client_id)
-        ],
-        platforms,
-        excluded_platforms(campaign),
+        _connection_names(await get_connections_for_client(db, campaign.client_id)), platforms, excluded_platforms(campaign),
     )
-    status = campaign.status if isinstance(campaign.status, str) else campaign.status.value
-    if status == "published":
-        reached = await get_published_platforms_for_campaign(db, campaign.id)
-        names = [n for n in names if n not in reached]
-    return sorted(set(names))
+    return sorted(set(names) - await get_published_platforms_for_campaign(db, campaign.id))
 
 
 async def nothing_left_to_publish(db: AsyncSession, campaign, platforms: list[str] | None) -> bool:
@@ -6673,10 +7366,7 @@ async def nothing_left_to_publish(db: AsyncSession, campaign, platforms: list[st
     excluded = excluded_platforms(campaign)
     if not excluded:
         return False
-    names = [
-        c.platform if isinstance(c.platform, str) else c.platform.value
-        for c in await get_connections_for_client(db, campaign.client_id)
-    ]
+    names = _connection_names(await get_connections_for_client(db, campaign.client_id))
     return bool(connected_publish_targets(names, platforms)) and not connected_publish_targets(
         names, platforms, excluded
     )
@@ -6692,13 +7382,23 @@ async def dispatch_publish(
     and each success clears a ``refresh_failed`` or ``signed_out`` mark (Story 34-33).
     """
     token = _loaded_connections.set(_PublishConnections())
+    results: dict[str, str] = {}
+    waiting: set[str] = set()
+    started: list[str] = []
     try:
-        results = await _dispatch_publish(
-            db, campaign_id, job_id, platforms, fire_time_gate=fire_time_gate
-        )
-        state = _loaded_connections.get()
-        if state is not None and state.client_id is not None and isinstance(results, dict):
-            await _clear_marks_after_success(state.client_id, results)
+        try:
+            results = await _dispatch_publish(
+                db, campaign_id, job_id, platforms, fire_time_gate=fire_time_gate, results=results, waiting=waiting,
+                started=started,
+            )
+        except Exception:
+            if not results and not started:
+                raise  # Nothing was sent.
+            # What went out stays known. The post it stopped at may be live. Nothing was sent to the ones after it.
+            logger.error("dispatch_publish: stopped part way campaign=%s", campaign_id, exc_info=True)
+            for platform in waiting - set(results):
+                results[platform] = PUBLISH_OUTCOME_UNKNOWN_RESULT if platform in started else INTERRUPTED_RESULT
+        await _clear_marks_quietly(results)
         return results
     finally:
         _loaded_connections.reset(token)
@@ -6706,11 +7406,13 @@ async def dispatch_publish(
 
 async def _dispatch_publish(
     db: AsyncSession, campaign_id: UUID, job_id: UUID, platforms: list[str] | None = None,
-    *, fire_time_gate: bool = False,
+    *, fire_time_gate: bool = False, results: dict[str, str], waiting: set[str], started: list[str],
 ) -> dict:
     """
     Publish to connected platforms. Returns per-platform results dict.
     If platforms is non-empty, only those platforms are targeted.
+    ``results``, ``waiting`` (the platforms to send to) and ``started`` (those it got to)
+    are filled for the caller, who still has them when this raises.
     ONLY this function may call decrypt_credential().
     Decrypted credentials never leave this function's scope and are never logged.
     """
@@ -6720,28 +7422,35 @@ async def _dispatch_publish(
         return {"error": f"campaign {campaign_id} not found"}
     if platforms is None:
         platforms = []
-    connections = await get_connections_for_client(db, campaign.client_id)
+    client_id = campaign.client_id  # A rollback empties the Campaign and the connections.
+    connections = await get_connections_for_client(db, client_id)
     # One rule for every publish path (connected_publish_targets): requested
     # platforms or every connection but GitHub Pages (it has its own worker),
     # WordPress preferred over WordPress.com, and never a platform the user
     # removed from this Campaign (Story 34-20), even when requested.
-    targets = set(
-        connected_publish_targets(
-            [c.platform if isinstance(c.platform, str) else c.platform.value for c in connections],
-            platforms,
-            excluded_platforms(campaign),
-        )
-    )
-    connections = [
-        c for c in connections if (c.platform if isinstance(c.platform, str) else c.platform.value) in targets
-    ]
-    # On re-publish (campaign already published), skip platforms already reached.
-    # On first publish (approved), publish to everything.
+    named = list(zip(_connection_names(connections), connections))
+    removed = excluded_platforms(campaign)
+    targets = set(connected_publish_targets([name for name, _ in named], platforms, removed))
+    # Never again to a platform where the post is out. A re-publish (Campaign already published) leaves
+    # it out of the results; a first publish names it, because the Campaign status counts every platform.
     campaign_status = campaign.status if isinstance(campaign.status, str) else campaign.status.value
-    skip_platforms: set[str] = set()
-    if campaign_status == "published":
-        skip_platforms = await get_published_platforms_for_campaign(db, campaign_id)
-    results: dict[str, str] = {}
+    published = await get_published_platforms_for_campaign(db, campaign_id)
+    skip_platforms = published & targets
+    if campaign_status != "published":
+        results.update(dict.fromkeys(skip_platforms, "already_published"))
+    # Nor where it may be out. The routes refuse this, but a schedule can be older than the
+    # moment its platform came back into the Campaign. Only a person's retry sends it again.
+    last = await get_last_publish_results(db, campaign_id)
+    # Under both names of WordPress: the client may have switched, and the question stays with the old one.
+    unknown = set()
+    for p in targets - skip_platforms:
+        if names := [n for n in same_destination(p) if last.get(n) == PUBLISH_OUTCOME_UNKNOWN_RESULT]:
+            unknown.add(p)
+            results.update(dict.fromkeys(names, PUBLISH_OUTCOME_UNKNOWN_RESULT))
+    waiting.update(targets - skip_platforms - unknown)
+    # Named, and disconnected since: its post says so instead of going missing.
+    missing = named_without_connection([name for name, _ in named], platforms, removed)
+    results.update({p: not_connected_message(p) for p in missing if p not in published})
     last_x_publish_time = 0.0
     last_linkedin_publish_time = 0.0
     # Epic 29 retro FN-6: the worker re-runs the pre-publish gate at fire time
@@ -6753,18 +7462,21 @@ async def _dispatch_publish(
         from app.services.pre_publish_validation import validate_campaign_for_publish
 
         for violation in await validate_campaign_for_publish(
-            db, campaign_id, platforms=platforms or None, fire_time=True,
-            excluded=excluded_platforms(campaign),
+            db, campaign_id, platforms=as_connected(platforms, targets) or None, fire_time=True,
+            excluded=removed,
         ):
             gate_blocked[violation["platform"]] = (
                 violation["post_format"], " ".join(violation["messages"]),
             )
 
-    for conn in connections:
-        platform = conn.platform if isinstance(conn.platform, str) else conn.platform.value
-        _remember_loaded_connection(campaign.client_id, platform, conn)
+    for platform, conn in named:
+        if platform not in targets:
+            continue
         if platform in skip_platforms:
             logger.info("dispatch_publish: skipping %s (already published) campaign=%s", platform, campaign_id)
+            continue
+        if platform in unknown:
+            logger.warning("dispatch_publish: %s waits for a person, its last result is unknown campaign=%s", platform, campaign_id)
             continue
         if platform in gate_blocked:
             blocked_format, message = gate_blocked[platform]
@@ -6777,7 +7489,12 @@ async def _dispatch_publish(
                 logger.warning("could not record the fire-time gate failure platform=%s", platform, exc_info=True)
             results[platform] = message
             continue
+        started.append(platform)
         try:
+            # A rollback for the platform before this one empties both.
+            await _reload_if_expired(db, campaign)
+            await _reload_if_expired(db, conn)
+            _remember_loaded_connection(client_id, platform, conn)
             # A selectable format with no publisher yet is failed here, never
             # published as a feed post (Story 28.2).
             blocked = await _reject_unpublishable_format(db, campaign, platform)
@@ -6788,14 +7505,9 @@ async def _dispatch_publish(
             creds_json = decrypt_credential(conn.encrypted_credentials)
             creds = json.loads(creds_json)
 
-            if platform == "wordpress":
-                await _remember_blog_link(db, platform, await wordpress_integration.publish_post(creds, campaign))
-
-            elif platform == "wordpress-com":
-                await _remember_blog_link(db, platform, await wordpress_com_integration.publish_post(creds, campaign))
-
-            elif platform == "webflow":
-                await webflow_integration.publish_post(creds, campaign)
+            if platform in ("wordpress", "wordpress-com", "webflow"):
+                results[platform] = await _send_blog(db, platform, creds, campaign)
+                continue
 
             elif platform == "x":
                 # An active Video leg (Story 29.8) routes first (one active
@@ -6803,14 +7515,14 @@ async def _dispatch_publish(
                 # and thread.
                 video_leg = await _active_x_video_leg(db, campaign_id)
                 if video_leg is not None:
-                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    creds = await _refresh_x_token_if_needed(creds, db, client_id)
                     results[platform] = await _publish_x_video(db, campaign, creds, video_leg)
                     continue
                 # An active Multi-image leg (Story 28.4) routes through the
                 # resumable engine first; the lookup is stray-safe.
                 multi_leg = await _active_x_multi_image_leg(db, campaign_id)
                 if multi_leg is not None:
-                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    creds = await _refresh_x_token_if_needed(creds, db, client_id)
                     results[platform] = await _publish_x_multi_image(db, campaign, creds, multi_leg)
                     continue
                 # Poll detection runs at the TOP of the x branch, before the
@@ -6820,7 +7532,7 @@ async def _dispatch_publish(
                 # posts a feed tweet.
                 poll_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.poll.value)
                 if poll_leg is not None:
-                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    creds = await _refresh_x_token_if_needed(creds, db, client_id)
                     results[platform] = await _publish_x_poll(db, campaign, creds, poll_leg)
                     continue
                 # Thread detection runs directly after the poll check, so a thread
@@ -6828,7 +7540,7 @@ async def _dispatch_publish(
                 # proof thread is the active X format (one-active-row, Story 27.6).
                 thread_leg = await get_campaign_post(db, campaign_id, "x", PostFormat.thread.value)
                 if thread_leg is not None:
-                    creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                    creds = await _refresh_x_token_if_needed(creds, db, client_id)
                     results[platform] = await _publish_x_thread(db, campaign, creds, thread_leg)
                     continue
                 if not campaign.x_post:
@@ -6840,28 +7552,13 @@ async def _dispatch_publish(
                     logger.warning("dispatch_publish: x_post is %d chars over limit campaign=%s", x_overage, campaign_id)
                     results[platform] = "over_limit"
                     continue
-                creds = await _refresh_x_token_if_needed(creds, db, campaign.client_id)
+                creds = await _refresh_x_token_if_needed(creds, db, client_id)
                 now = asyncio.get_running_loop().time()
                 if last_x_publish_time and now - last_x_publish_time < 2.0:
                     await asyncio.sleep(2.0 - (now - last_x_publish_time))
-                if campaign.image_url:
-                    try:
-                        img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
-                        media_id = await twitter_integration.upload_media(creds["access_token"], img_resp.data)
-                        await twitter_integration.create_tweet_with_media(creds["access_token"], campaign.x_post, media_id)
-                    except Exception as exc:
-                        logger.warning(
-                            "social image upload failed for campaign %s on X: %s -- falling back to text-only post",
-                            campaign_id, exc,
-                            exc_info=True,
-                        )
-                        await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
-                        results[platform] = "success_text_only"
-                        last_x_publish_time = asyncio.get_running_loop().time()
-                        continue
-                else:
-                    await twitter_integration.create_tweet(creds["access_token"], campaign.x_post)
+                results[platform] = await _publish_x_feed(db, campaign, creds)
                 last_x_publish_time = asyncio.get_running_loop().time()
+                continue
 
             elif platform == "linkedin":
                 # An active Video leg (Story 29.9) routes first (one active
@@ -6915,40 +7612,9 @@ async def _dispatch_publish(
                 now = asyncio.get_running_loop().time()
                 if last_linkedin_publish_time and now - last_linkedin_publish_time < 5.0:
                     await asyncio.sleep(5.0 - (now - last_linkedin_publish_time))
-                li_target = creds.get("target", "personal")
-                li_org_id = creds.get("org_id") if li_target == "organization" else None
-                li_post_urn: str = ""
-                if campaign.image_url:
-                    try:
-                        img_resp = await fetch_media(campaign.image_url, max_bytes=MEDIA_FETCH_MAX_IMAGE_BYTES)
-                        if li_org_id is None:
-                            async with httpx.AsyncClient(timeout=15.0) as _li_client:
-                                author_urn = await linkedin_integration._get_linkedin_author_urn(creds["access_token"], _li_client)
-                        else:
-                            author_urn = ""
-                        image_urn = await linkedin_integration.upload_image(creds["access_token"], author_urn, img_resp.data, org_id=li_org_id)
-                        # create_post_with_image uses /rest/posts and returns a share URN
-                        # (urn:li:share:{id}) via x-restli-id â€” preferred for per-post stats.
-                        li_post_urn = await linkedin_integration.create_post_with_image(
-                            creds["access_token"], author_urn, campaign.linkedin_post, image_urn, org_id=li_org_id
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "social image upload failed for campaign %s on linkedin: %s -- falling back to text-only post",
-                            campaign_id, exc,
-                        )
-                        # create_ugc_post uses /v2/ugcPosts and returns a ugcPost URN;
-                        # linkedin_metrics falls back to org-aggregate stats for these.
-                        li_post_urn = await linkedin_integration.create_ugc_post(
-                            creds["access_token"], campaign.blog_html or "", campaign.linkedin_post, org_id=li_org_id
-                        )
-                else:
-                    li_post_urn = await linkedin_integration.create_ugc_post(
-                        creds["access_token"], campaign.blog_html or "", campaign.linkedin_post, org_id=li_org_id
-                    )
-                # Fire-and-forget capture (AD-A4 / AD-A10): never raises, never rolls back publish.
-                await _capture_linkedin_post(db, campaign, li_post_urn)
+                results[platform] = await _publish_linkedin_feed(db, campaign, creds)
                 last_linkedin_publish_time = asyncio.get_running_loop().time()
+                continue
 
             elif platform == "instagram":
                 # An active Reel leg (Story 29.4) is checked first: it routes
@@ -6985,13 +7651,8 @@ async def _dispatch_publish(
                     logger.warning("dispatch_publish: instagram caption is %d chars over limit campaign=%s", ig_overage, campaign_id)
                     results[platform] = "over_limit"
                     continue
-                media_id = await meta_integration.publish_instagram_feed_post(
-                    creds["instagram_user_id"],
-                    creds["page_access_token"],
-                    campaign.image_url,
-                    resolved_caption,
-                )
-                await _capture_meta_post(db, campaign, "instagram", media_id, creds["page_access_token"])
+                results[platform] = await _publish_instagram_feed(db, campaign, creds, resolved_caption)
+                continue
 
             elif platform == "facebook_page":
                 # An active photo Story leg (Story 28.7) routes through the
@@ -7017,16 +7678,11 @@ async def _dispatch_publish(
                     logger.warning("dispatch_publish: facebook_post is %d chars over limit campaign=%s", fb_overage, campaign_id)
                     results[platform] = "over_limit"
                     continue
-                fb_post_id = await meta_integration.publish_facebook_page_post(
-                    creds["page_id"],
-                    creds["page_access_token"],
-                    resolved_message,
-                    campaign.image_url or None,
-                )
-                await _capture_meta_post(db, campaign, "facebook_page", fb_post_id, creds["page_access_token"])
+                results[platform] = await _publish_facebook_feed(db, campaign, creds, resolved_message)
+                continue
 
             elif platform == "threads":
-                creds = await _refresh_threads_token_if_needed(creds, db, campaign.client_id)
+                creds = await _refresh_threads_token_if_needed(creds, db, client_id)
                 # Story 29.10: an active Threads Video or Carousel leg goes to
                 # the durable engine first, never to the text post below.
                 th_media_leg = await _active_threads_media_leg(db, campaign_id)
@@ -7043,13 +7699,8 @@ async def _dispatch_publish(
                     logger.warning("dispatch_publish: threads_post is %d chars over limit campaign=%s", th_overage, campaign_id)
                     results[platform] = "over_limit"
                     continue
-                threads_post_id = await meta_integration.publish_threads_post(
-                    creds["threads_user_id"],
-                    creds["user_access_token"],
-                    resolved_text,
-                    image_url=campaign.image_url or None,
-                )
-                await _capture_meta_post(db, campaign, "threads", threads_post_id, creds["user_access_token"])
+                results[platform] = await _publish_threads_feed(db, campaign, creds, resolved_text)
+                continue
 
             elif platform == "github_pages":
                 github_result = await _publish_github(campaign, creds, db)
@@ -7072,8 +7723,10 @@ async def _dispatch_publish(
                 exc,
                 exc_info=True,
             )
-            results[platform] = str(exc)
-            await _note_signed_out(db, campaign.client_id, platform, exc)
+            results[platform] = failure_result(exc)
+            if isinstance(exc, SQLAlchemyError):
+                await _rollback_quietly(db)  # So that the next platform still goes out.
+            await _note_signed_out(db, client_id, platform, exc)
 
     # If all platforms were already published (nothing dispatched), treat as success.
     if not results and skip_platforms:

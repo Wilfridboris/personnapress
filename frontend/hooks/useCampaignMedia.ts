@@ -1,9 +1,9 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { campaignMediaApi } from "@/lib/api";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
-import type { CampaignPostFormatState, MediaSelectionItem } from "@/lib/types";
+import { postFormatsKey, readPostFormats } from "@/hooks/useCampaignPostFormats";
+import type { CampaignPostFormatState, MediaItem, MediaSelectionItem, TrialReelChoice } from "@/lib/types";
 
 /**
  * Client-side upload pre-check limits. They mirror the backend image upload
@@ -30,10 +30,33 @@ export function useUploadCampaignMedia(campaignId: string) {
   return useMutation({
     mutationFn: ({ file, alt }: { file: File; alt?: string }) =>
       campaignMediaApi.upload(campaignId, file, alt),
-    onSuccess: () => {
+    onSuccess: (item) => {
+      // Known at once, so a post that uses it never shows a gap until the list is read again.
+      queryClient.setQueryData<{ items: MediaItem[] } | undefined>(campaignMediaKey(campaignId), (prev) =>
+        prev && !prev.items.some((i) => i.id === item.id) ? { ...prev, items: [...prev.items, item] } : prev,
+      );
       queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaignId) });
     },
   });
+}
+
+/**
+ * Removes images this page made that no post uses, read fresh first. Best
+ * effort: one that cannot be checked or removed stays in Media.
+ */
+export async function removeUnusedImages(queryClient: QueryClient, campaignId: string, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    const { posts } = await readPostFormats(queryClient, campaignId);
+    const unused = ids.filter(
+      (id) => !posts.some((post) => post.cover_media_id === id || (post.media_refs ?? []).includes(id)),
+    );
+    if (unused.length === 0) return;
+    await Promise.allSettled(unused.map((id) => campaignMediaApi.remove(campaignId, id)));
+    await queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaignId) });
+  } catch {
+    // Nothing is lost: the image only stays in Media.
+  }
 }
 
 /** Remove an image from the pool; the server also strips it from unpublished posts. */
@@ -61,17 +84,29 @@ export function useSetMediaSelection(campaignId: string) {
       items,
       caption,
       shareToFeed,
+      coverMediaId,
+      coverOffsetMs,
+      trial,
     }: {
       platform: string;
       items: MediaSelectionItem[];
       caption?: string;
       /** Reel legs only (Story 29.4): also show the Reel in the Feed. */
       shareToFeed?: boolean;
+      /** Story 36-8: the cover image; null removes it. Left out, it stays as it is. */
+      coverMediaId?: string | null;
+      /** The moment of the video the cover shows. Another cover without it clears the old one. */
+      coverOffsetMs?: number | null;
+      /** Instagram Reel only; null posts a normal Reel. */
+      trial?: TrialReelChoice | null;
     }) =>
       campaignMediaApi.setSelection(campaignId, platform, {
         items,
         ...(caption !== undefined ? { caption } : {}),
         ...(shareToFeed !== undefined ? { share_to_feed: shareToFeed } : {}),
+        ...(coverMediaId !== undefined ? { cover_media_id: coverMediaId } : {}),
+        ...(coverOffsetMs !== undefined ? { cover_offset_ms: coverOffsetMs } : {}),
+        ...(trial !== undefined ? { trial } : {}),
       }),
     onSuccess: (state: CampaignPostFormatState) => {
       queryClient.setQueryData<{ posts: CampaignPostFormatState[] } | undefined>(

@@ -152,6 +152,24 @@ async def test_cut_analytics_say_so(world, setup, monkeypatch):
     assert [p["published_post_id"] for p in last["posts"]] == ["3", "4"] and "page" not in last["next"]
 
 
+async def test_analytics_tell_the_formats_of_one_platform_apart(world, setup, monkeypatch):
+    _, client_id, draft, _ = setup
+    from app.mcp.caller import ApiCaller
+
+    post = {
+        "published_post_id": "1", "platform": "instagram", "post_format": "reel", "published_at": "2026-12-28T09:00:00Z",
+        "latest_impressions": 400, "latest_reach": 350, "latest_avg_watch_ms": 4200,
+        "last_checked_at": "2026-12-28T10:00:00Z", "campaign_id": "2", "trial": "auto", "last_reason": "token_expired",
+    }
+
+    async def _get(self, path, query=None, **params):
+        return {"total": 1} if path.endswith("/summary") else {"items": [{**post, "series": [1]}]}
+
+    monkeypatch.setattr(ApiCaller, "get", _get)
+    [given] = (await world.call("get_analytics", draft, client_id=client_id)).data["posts"]
+    assert {key: given[key] for key in post} == post and "series" not in given
+
+
 async def test_an_edit_reports_what_really_changed(world, setup):
     _, client_id, draft, _ = setup
     campaign_id = await world.campaign(client_id, blog_html="<h1>Old</h1><p>Text.</p>")

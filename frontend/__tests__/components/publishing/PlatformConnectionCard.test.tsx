@@ -907,7 +907,7 @@ describe("PlatformConnectionCard — review round (s32, s33)", () => {
 
   it("names GitHub Pages in its reconnect reason", () => {
     renderCard({ platform: "github_pages", connected: true, account_identifier: "acme/blog", health: "reconnect_needed", reconnect_reason: "signed_out" });
-    expect(screen.getByText("GitHub Pages signed PersonPress out.")).toBeInTheDocument();
+    expect(screen.getByText("GitHub no longer accepts this connection.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reconnect GitHub Pages" })).toBeInTheDocument();
   });
 

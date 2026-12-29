@@ -30,8 +30,9 @@ const mockEditor = {
   getHTML: vi.fn(() => "<p>edited content</p>"),
   getAttributes: vi.fn(() => ({})),
   isEmpty: false,
+  getText: vi.fn(() => "edited content"),
   destroy: vi.fn(),
-  state: { selection: { from: 0 }, doc: { nodeAt: vi.fn(() => null) } },
+  state: { selection: { from: 0 }, doc: { nodeAt: vi.fn(() => null), descendants: vi.fn() } },
 };
 
 vi.mock("@tiptap/react", () => ({

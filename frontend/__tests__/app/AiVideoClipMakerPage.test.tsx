@@ -68,6 +68,13 @@ describe("AI Video Clip Maker feature page", () => {
     expect(text).toContain(`${words[Object.keys(CAPTION_STYLES).length]} styles`);
   });
 
+  it("says how long a posted clip is kept (Story 36-9)", () => {
+    const { container } = render(<Page />);
+    expect(container.textContent).toContain(
+      "We delete the video from our storage 7 days after it is posted everywhere you chose, and the finished export of that clip goes with it, so keep your own copy. This does not change the posts on your social accounts. A clip you have not posted yet is kept.",
+    );
+  });
+
   it("is in the sitemap", async () => {
     const urls = (await sitemap()).map((e) => e.url);
     expect(urls.some((u) => u.endsWith("/ai-video-clip-maker"))).toBe(true);

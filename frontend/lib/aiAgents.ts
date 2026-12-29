@@ -36,7 +36,7 @@ export const DRAFT_HINT = "Writes and edits work that waits for your review. It 
 export const FULL_HINT = "Can also publish to your real accounts without you checking first.";
 export const FULL_WARNING_TITLE = "This agent can publish without you checking first";
 export const FULL_WARNING =
-  "It can publish and schedule posts on your real accounts, write to your GitHub repository, and change or cancel what is approved or scheduled. It can change live articles and hide them. Choose Full access only for an agent you trust to do that on its own.";
+  "It can publish and schedule posts on your real accounts, write to your GitHub repository, and change or cancel what is approved or scheduled. It can put articles live on your site, now or at a set time, and change live articles and hide them. Choose Full access only for an agent you trust to do that on its own.";
 /** What no agent can do, in groups. The access sheet and NEVER_LINE both come from it. */
 const NEVER = [
   ["change your password or billing"],
@@ -66,7 +66,7 @@ export const ACCESS_SHEET: ReadonlyArray<{ title: string; level?: AgentTokenScop
     items: [
       "See your Clients, content, articles and results",
       "Add a Client and update a brand voice",
-      "Write Campaigns and week plans, and add images and video",
+      "Write Campaigns, week plans and hidden articles, and add images and video",
       "Transcribe your recordings, and find and edit clips",
       "Edit a Campaign that needs review and is not scheduled",
     ],
@@ -78,7 +78,7 @@ export const ACCESS_SHEET: ReadonlyArray<{ title: string; level?: AgentTokenScop
       "Approve, schedule and publish to your real accounts without you checking first",
       "Change or cancel what is approved or scheduled",
       "Publish a blog to your GitHub repository",
-      "Change articles, including live ones, and hide them",
+      "Publish, schedule, change and hide articles on your site",
     ],
   },
   {
@@ -185,7 +185,7 @@ export function revokeFailure(err: unknown): "check" | "sign_in" | "refused" {
 export const LOSES_ACCESS = "loses access right away.";
 export const WORK_STAYS_LINE = `Everything it made stays in ${BRAND_NAME}.`;
 export const SCHEDULED_POSTS_LINE =
-  "Posts already scheduled will still go out. To stop one, open its Campaign and select Unschedule.";
+  "Posts and articles already scheduled will still go out. To stop one, open its Campaign, or the article in Blog, and select Unschedule.";
 
 /** What revoking a token does, one line each. Only Full access can have posts on the way out. */
 export function revokeConsequences(scope: AgentTokenScope): string[] {

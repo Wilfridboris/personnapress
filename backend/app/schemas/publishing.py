@@ -6,6 +6,7 @@ from pydantic import BaseModel, field_validator
 
 class PublishRequest(BaseModel):
     platforms: Optional[list[str]] = None  # None = publish all connected platforms
+    with_blog: bool = True  # False = the Blog does not go live with this publish
 
 
 class PublishHeadlessRequest(BaseModel):

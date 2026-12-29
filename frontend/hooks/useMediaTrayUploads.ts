@@ -5,18 +5,28 @@ import { useQueryClient } from "@tanstack/react-query";
 import { APIError, campaignMediaApi, campaignsApi, campaignVideosApi } from "@/lib/api";
 import { MEDIA_UPLOAD_EXTENSIONS, MEDIA_UPLOAD_MAX_BYTES, campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { campaignVideosKey } from "@/hooks/useCampaignVideos";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, readPostFormats } from "@/hooks/useCampaignPostFormats";
 import { readVideoFacts, uploadVideoResumable, VideoUploadError } from "@/lib/videoUpload";
 import {
   isExpired,
+  isRemovedVideo,
   lengthWarning,
+  REPLACE_DELETED_NOTICE,
   REPLACE_DONE_NOTICE,
   REPLACE_KEPT_NOTICE,
   uploadProblem as videoUploadProblem,
   uploadTypeFor,
 } from "@/lib/videoAssets";
-import { legsToSwap, swappedSelection, type LocalUpload, type TrayItem, type TrayKind } from "@/lib/mediaTray";
-import type { CampaignStatus, VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
+import { COVER_REMOVED, CoverError, coverSource, imageToCover, lostCover, publicAlt, replacedCoverName } from "@/lib/videoCover";
+import {
+  legsToSwap,
+  openUses,
+  swappedSelection,
+  type LocalUpload,
+  type TrayItem,
+  type TrayKind,
+} from "@/lib/mediaTray";
+import type { CampaignPostFormatState, CampaignStatus, VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
 
 export const IMAGE_ACCEPT = ["image/png", "image/jpeg", "image/webp", ...MEDIA_UPLOAD_EXTENSIONS];
 export const MAX_VIDEOS_MESSAGE = "This Campaign holds the most videos it can. Replace one, or remove one to add another.";
@@ -129,11 +139,11 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
     setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)));
   const drop = (key: string) => setUploads((list) => list.filter((u) => u.key !== key));
 
-  /** Live videos as the server counts them, plus the new ones on their way. */
+  /** Live videos as the server counts them (deleted ones do not), plus the new ones on their way. */
   function videoCount(): number {
     const pendingIds = new Set(inFlightVideos.current.values());
     const server = latest.current.videos.filter(
-      (v) => (v.status === "ready" || !isExpired(v)) && !pendingIds.has(v.id),
+      (v) => (v.status === "ready" || !isExpired(v)) && !isRemovedVideo(v) && !pendingIds.has(v.id),
     ).length;
     return server + inFlightVideos.current.size;
   }
@@ -194,13 +204,40 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
     drop(upload.key);
   }
 
+  /** The posts as the server has them now; null when they cannot be read. */
+  const readPosts = (campaignId: string): Promise<CampaignPostFormatState[] | null> =>
+    readPostFormats(queryClient, campaignId).then(
+      ({ posts }) => posts,
+      () => null,
+    );
+
+  /** A video's cover must be a JPEG (Story 36-8), whatever the file is. */
+  const asCover = async (file: File) => new File([await imageToCover(file)], "cover.jpg", { type: "image/jpeg" });
+
   async function runImage(upload: LocalUpload) {
     const { campaignId } = latest.current;
-    const problem = imageUploadProblem(upload.file);
+    let file = upload.file;
+    let coverFile: File | null = null;
+    const replacesId = upload.replaces?.id ?? null;
+    if (replacesId) {
+      const uses = openUses((await readPosts(campaignId)) ?? [], replacesId);
+      if (uses.asCover) {
+        try {
+          coverFile = await asCover(file);
+        } catch (err) {
+          return fail(upload, err instanceof CoverError ? err.message : "Image upload failed. Please try again.");
+        }
+        // Only a cover: the JPEG is the new image. A post image keeps its own quality.
+        if (!uses.asMedia && !upload.replaces?.featured) file = coverFile;
+      }
+    }
+    // After the conversion, so a large picture that becomes a small cover is fine.
+    const problem = imageUploadProblem(file);
     if (problem) return fail(upload, problem);
+    const isCover = file === coverFile;
     let item;
     try {
-      item = await campaignMediaApi.upload(campaignId, upload.file);
+      item = await campaignMediaApi.upload(campaignId, file);
     } catch (err) {
       void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaignId) });
       return fail(upload, err instanceof APIError ? err.message : "Image upload failed. Please try again.");
@@ -220,21 +257,20 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
         let swapFailed = false;
         let swapped = 0;
         if (old.id) {
-          let legs: Awaited<ReturnType<typeof campaignsApi.getPostFormats>>["posts"] = [];
-          try {
-            const fresh = await queryClient.fetchQuery({
-              queryKey: postFormatsKey(campaignId),
-              queryFn: () => campaignsApi.getPostFormats(campaignId),
-              staleTime: 0,
-            });
-            legs = fresh.posts;
-          } catch {
-            swapFailed = true;
-          }
-          for (const leg of legsToSwap(legs, old.id)) {
+          const legs = await readPosts(campaignId);
+          if (!legs) swapFailed = true;
+          let coverId: string | null = isCover ? item.id : null;
+          for (const leg of legsToSwap(legs ?? [], old.id)) {
             try {
+              const coverToo = leg.cover_media_id === old.id;
+              if (coverToo && !coverId) {
+                // Also a post image, so the cover gets its own JPEG beside it.
+                const jpeg = coverFile ?? (await asCover(upload.file));
+                coverId = (await campaignMediaApi.upload(campaignId, jpeg, replacedCoverName(old.alt ?? "") || undefined)).id;
+              }
               await campaignMediaApi.setSelection(campaignId, leg.platform, {
                 items: swappedSelection(leg, old.id, item.id),
+                ...(coverToo ? { cover_media_id: coverId } : {}),
               });
               swapped += 1;
               campaignChanged = true;
@@ -243,8 +279,9 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
             }
           }
         }
-        // The new image keeps the old one's alt text.
-        const oldAlt = old.alt?.trim() ? old.alt : null;
+        // The new image keeps the old one's alt text; a frame's name fits only that frame.
+        const keptAlt = old.alt?.trim() ? old.alt : null;
+        const oldAlt = keptAlt && isCover ? replacedCoverName(keptAlt) : publicAlt(keptAlt) || null;
         if (oldAlt) {
           try {
             await campaignMediaApi.patchAlt(campaignId, item.id, oldAlt);
@@ -282,8 +319,9 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
         if (hasArticle && !featuredUrl && !featuredPending && !featuredClaimed.current) {
           featuredClaimed.current = true;
           try {
-            await campaignsApi.patchImage(campaignId, { image_url: item.url, image_alt: item.alt ?? "" });
-            latest.current.onFeaturedChange(item.url, item.alt);
+            const alt = publicAlt(item.alt);
+            await campaignsApi.patchImage(campaignId, { image_url: item.url, image_alt: alt });
+            latest.current.onFeaturedChange(item.url, alt || null);
             madeFeatured = true;
             campaignChanged = true;
           } catch (err) {
@@ -352,6 +390,12 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
         onProgress: (p) => update(upload.key, { progress: p.total ? Math.floor((p.sent / p.total) * 100) : 0 }),
       });
       update(upload.key, { state: "processing", progress: null });
+      // The confirm moves the posts to the new video, and a cover belongs to its own video.
+      const withCover = replaceId
+        ? ((await readPosts(campaignId)) ?? []).filter(
+            (leg) => leg.status !== "published" && leg.media_refs?.[0] === replaceId && coverSource(leg) !== null,
+          )
+        : [];
       try {
         await campaignVideosApi.confirm(campaignId, item.id);
       } catch (err) {
@@ -366,9 +410,21 @@ export function useMediaTrayUploads(options: TrayUploadOptions) {
         latest.current.onCampaignChanged?.(null);
         try {
           const list = await campaignVideosApi.list(campaignId);
-          replaceNote = list.items.some((i) => i.id === replaceId) ? REPLACE_KEPT_NOTICE : REPLACE_DONE_NOTICE;
+          const earlier = list.items.find((i) => i.id === replaceId);
+          replaceNote = !earlier
+            ? REPLACE_DONE_NOTICE
+            : isRemovedVideo(earlier)
+              ? REPLACE_DELETED_NOTICE
+              : REPLACE_KEPT_NOTICE;
         } catch {
           replaceNote = REPLACE_DONE_NOTICE;
+        }
+        if (withCover.length > 0) {
+          const now = (await readPosts(campaignId)) ?? [];
+          if (withCover.some((leg) => lostCover(leg, now.find((post) => post.platform === leg.platform)))) {
+            setProblems([COVER_REMOVED]);
+            replaceNote = `${replaceNote} ${COVER_REMOVED}`;
+          }
         }
       }
       const warning = facts ? lengthWarning(facts.duration, videoFormats) : null;

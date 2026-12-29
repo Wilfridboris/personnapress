@@ -276,7 +276,7 @@ export function ChoiceGroup<T extends string>(props: ChoiceGroupProps<T>) {
               <span className={cn("flex min-w-0 flex-col gap-0.5", segmented && "items-center")}>
                 <span className={cn("flex flex-wrap items-center gap-2", optionDisabled && "opacity-40")}>
                   {segmented && icon}
-                  <span id={optionLabelId} className="text-sm font-medium">
+                  <span id={optionLabelId} className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">
                     {option.label}
                   </span>
                   {option.badge && (

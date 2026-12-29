@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { MEDIA_ACCEPT } from "@/hooks/useMediaStaging";
 import { MAX_STAGED_IMAGES, MAX_STAGED_VIDEOS } from "@/lib/mediaStagingSession";
 import { cn } from "@/lib/utils";
+import { VIDEO_KEPT_NOTICE } from "@/lib/videoAssets";
 
 export interface MediaDropZoneProps {
   onFiles: (files: File[]) => void;
@@ -19,6 +20,7 @@ export function MediaDropZone({ onFiles, className }: MediaDropZoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const rulesId = useId();
+  const keptId = useId();
 
   function onDragOver(e: DragEvent<HTMLElement>) {
     // Always take the drop, so the browser never opens the file instead.
@@ -57,11 +59,14 @@ export function MediaDropZone({ onFiles, className }: MediaDropZoneProps) {
       <p id={rulesId} className="max-w-md text-sm text-graphite text-pretty">
         Drop files here or choose them. {DROP_ZONE_RULES}
       </p>
+      <p id={keptId} className="max-w-md text-sm text-ink text-pretty">
+        {VIDEO_KEPT_NOTICE}
+      </p>
       <Button
         variant="secondary"
         iconStart={Upload}
         onClick={() => inputRef.current?.click()}
-        aria-describedby={rulesId}
+        aria-describedby={`${rulesId} ${keptId}`}
       >
         Choose files
       </Button>

@@ -95,6 +95,7 @@ from app.services.post_formats import (
     is_mixed_media_format,
 )
 from app.services.video_constraints import validate_video, video_metadata_from_meta
+from app.services.video_removed import MEDIA_VIDEO_REMOVED, VIDEO_REMOVED_MESSAGE, is_removed
 
 logger = logging.getLogger(__name__)
 
@@ -628,6 +629,9 @@ def video_item_violations(
             item_messages = _carousel_video_item_messages(platform, fmt, item, fire_time=fire_time)
             messages.extend(f"Item {position}: {message}" for message in item_messages)
             continue
+        if is_removed(item):
+            messages.append(VIDEO_REMOVED_MESSAGE)
+            continue
         if item is None or not (item.url or "").strip():
             blank_video = item is not None and (item.media_type or "image") == "video"
             if not single and not blank_video:
@@ -670,6 +674,8 @@ def _carousel_video_item_messages(platform: str, fmt: str, item, *, fire_time: b
     the scheduled publish failing. A video must be ``ready`` (the publisher's
     own rule) and fit ``validate_video``; images go through the image rules.
     """
+    if is_removed(item):
+        return [VIDEO_REMOVED_MESSAGE]
     if item is None or not (item.url or "").strip():
         return ["This item is no longer available. Remove it or choose it again."]
     media_type = item.media_type or "image"
@@ -682,6 +688,18 @@ def _carousel_video_item_messages(platform: str, fmt: str, item, *, fire_time: b
     if metadata is None:
         return ["This video is not ready yet. Wait until the upload is checked, then publish."]
     return [] if fire_time else validate_video(platform, fmt, metadata)
+
+
+async def uses_removed_video(db: AsyncSession, campaign_id, legs) -> bool:
+    """True when one of these posts still has to send a video that was deleted (Story 36-9)."""
+    refs = [
+        ref
+        for leg in legs
+        if takes_video(leg.platform, leg.post_format) and getattr(leg.status, "value", leg.status) != "published"
+        for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])
+    ]
+    ids = [item_id for item_id in _ref_ids(refs) if item_id is not None]
+    return bool(ids) and any(is_removed(item) for item in await get_media_items_by_ids(db, campaign_id, ids))
 
 
 async def selected_item_is_video(db: AsyncSession, campaign_id, row) -> bool:
@@ -947,7 +965,8 @@ async def validate_campaign_for_publish(
     """Aggregate Phase 1 violations across the legs of a campaign.
 
     Returns one entry ``{platform, post_format, messages}`` per leg that has at
-    least one violation. An empty list means the campaign is clear to publish.
+    least one violation, with ``code`` ``MEDIA_VIDEO_REMOVED`` when it would
+    send a video that was deleted (Story 36-9). An empty list means the campaign is clear to publish.
 
     ``platforms`` scopes validation to the platforms actually being published.
     When it is falsy (``None`` or empty), every leg is validated (publish-all).
@@ -1037,11 +1056,12 @@ async def validate_campaign_for_publish(
             if blocker:
                 messages.append(blocker)
         if messages:
-            violations.append(
-                {
-                    "platform": post.platform,
-                    "post_format": post_format,
-                    "messages": messages,
-                }
-            )
+            violation = {
+                "platform": post.platform,
+                "post_format": post_format,
+                "messages": list(dict.fromkeys(messages)),
+            }
+            if await uses_removed_video(db, campaign_id, [post]):
+                violation["code"] = MEDIA_VIDEO_REMOVED
+            violations.append(violation)
     return violations

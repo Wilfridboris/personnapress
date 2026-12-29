@@ -278,6 +278,10 @@ export default function McpGuidePage() {
                 that before it makes the post.
               </li>
               <li>
+                We delete videos 7 days after they are posted everywhere you chose. The agent then sees the video as
+                removed and cannot use it in another post, so keep your own copy.
+              </li>
+              <li>
                 A share link from Google Drive or Dropbox usually opens a page, and a link to YouTube, TikTok or
                 Instagram always does. Use a link that shows or downloads the file itself.
               </li>

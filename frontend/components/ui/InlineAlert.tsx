@@ -45,11 +45,11 @@ export function InlineAlert({ tone, title, children, action, live, className }: 
       />
       <div className="min-w-0 flex-1">
         {title && (
-          <p className={cn("font-body text-sm font-semibold", tone === "danger" ? "text-danger" : "text-ink")}>
+          <p className={cn("font-body text-sm font-semibold [overflow-wrap:anywhere]", tone === "danger" ? "text-danger" : "text-ink")}>
             {title}
           </p>
         )}
-        <div className="font-body text-sm text-ink text-pretty">{children}</div>
+        <div className="font-body text-sm text-ink text-pretty [overflow-wrap:anywhere]">{children}</div>
         {action && (
           <div className="mt-3">
             <Button variant="secondary" size="sm" {...action} />

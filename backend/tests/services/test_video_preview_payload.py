@@ -23,6 +23,7 @@ def _leg(platform="linkedin", fmt=PostFormat.video, refs=None):
         content={"caption": "Hello", "share_to_feed": True},
         media_refs=refs if refs is not None else [str(uuid.uuid4())],
         meta={},
+        created_at=None,
     )
 
 

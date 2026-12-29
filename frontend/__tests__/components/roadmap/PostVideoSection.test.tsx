@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RoadmapCampaignSummary, VideoAsset } from "@/lib/types";
 
@@ -7,9 +7,9 @@ vi.mock("@/lib/stores/useClientStore", () => ({
   useClientStore: () => ({ activeClientId: "client-1" }),
 }));
 vi.mock("@/lib/api", () => ({
-  campaignsApi: { patch: vi.fn(), setPostFormat: vi.fn() },
+  campaignsApi: { patch: vi.fn(), setPostFormat: vi.fn(), getPostFormats: vi.fn() },
   roadmapsApi: { uploadCampaignImage: vi.fn() },
-  campaignMediaApi: { setSelection: vi.fn() },
+  campaignMediaApi: { setSelection: vi.fn(), list: vi.fn() },
   campaignVideosApi: { list: vi.fn() },
   APIError: class APIError extends Error {
     status: number;
@@ -41,6 +41,7 @@ const setPostFormat = vi.mocked(campaignsApi.setPostFormat);
 const setSelection = vi.mocked(campaignMediaApi.setSelection);
 const listVideos = vi.mocked(campaignVideosApi.list);
 const uploadImage = vi.mocked(roadmapsApi.uploadCampaignImage);
+const getPostFormats = vi.mocked(campaignsApi.getPostFormats);
 
 const VERTICAL = "Reels need a vertical video (9:16).";
 
@@ -110,6 +111,7 @@ beforeEach(() => {
   setSelection.mockReset();
   listVideos.mockReset();
   uploadImage.mockReset();
+  getPostFormats.mockReset().mockResolvedValue({ posts: [] });
   trayUploads.addFiles.mockReset();
   trayUploads.options = null;
   videos = [];
@@ -141,6 +143,48 @@ describe("PostEditPanel image alt", () => {
     await waitFor(() => expect(onUpdate).toHaveBeenCalledWith({ image_url: "https://img/b.png", image_alt: null }));
     expect(await screen.findByRole("img", { name: "Image for the Instagram post" })).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "A generated chart" })).not.toBeInTheDocument();
+  });
+});
+
+describe("a deleted video in the week plan (Story 36-9)", () => {
+  const gone = () => video("gone", true, { status: "removed", url: null, removed_at: "2027-01-09T17:00:00Z" });
+  const chosen = (extra: Record<string, unknown> = {}) =>
+    post({ post_format: "reel", video: { id: "gone", url: "", status: "removed" }, ...extra });
+
+  it("says so, offers another upload, and never offers the video again", async () => {
+    videos = [gone(), video("v2", true)];
+    renderPanel(chosen());
+    expect(
+      await screen.findByText("This video was deleted after it was posted. Upload it again to use it here."),
+    ).toBeInTheDocument();
+    expect(document.querySelector('[data-selected-video="gone"] [data-media-thumb="removed"]')).not.toBeNull();
+    expect(screen.getByText("We delete videos 7 days after they are posted. Keep your own copy.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add a video" })).toHaveAccessibleDescription(
+      "We delete videos 7 days after they are posted. Keep your own copy.",
+    );
+    expect(await screen.findByRole("button", { name: "Use this video: v2.mp4" })).toBeInTheDocument();
+    cleanup();
+    renderPanel(chosen({ video: null }));
+    await screen.findByRole("button", { name: "Use this video: v2.mp4" });
+    expect(screen.queryByText("gone.mp4")).toBeNull();
+  });
+
+  it("gives the day on a published post", async () => {
+    videos = [gone()];
+    renderPanel(chosen({ status: "published" }));
+    expect(await screen.findByText("Deleted on 9 Jan 2027.")).toBeInTheDocument();
+    expect(screen.queryByText(/Keep your own copy/)).toBeNull();
+  });
+
+  it("never says that no video is chosen while the list loads or did not load", async () => {
+    let fail: (e: Error) => void = () => undefined;
+    listVideos.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)) as never);
+    // The summary names the choice, not the video.
+    getPostFormats.mockResolvedValue({ posts: [] } as never);
+    renderPanel(chosen({ video: { id: "gone", url: null, status: "ready" } }));
+    expect(screen.queryByText(/No video chosen/)).toBeNull();
+    await act(async () => fail(new Error("down")));
+    expect(screen.queryByText(/No video chosen/)).toBeNull();
   });
 });
 
@@ -359,5 +403,69 @@ describe("PostEditPanel video", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the cover and the Trial Reel choice in the week plan (Story 36-8b)", () => {
+  const REMOVED = "The cover was removed because the video changed. You can choose a new one on the Campaign page.";
+  const reel = (extra: Record<string, unknown> = {}) =>
+    ({ platform: "instagram", post_format: "reel", available_formats: ["feed", "reel"], locked: false, media_refs: ["v1"], ...extra }) as never;
+  const withVideo = () =>
+    post({ post_format: "reel", video: { id: "v1", url: "https://v/v1.mp4", status: "ready", duration_seconds: 12 } });
+
+  beforeEach(() => {
+    videos = [video("v1", true), video("v2", true)];
+  });
+
+  it("shows both, with nothing to change here", async () => {
+    getPostFormats.mockResolvedValue({ posts: [reel({ trial: "manual", cover_media_id: "c", cover_offset_ms: 4200 })] });
+    renderPanel(withVideo());
+    expect(await screen.findByText("Cover: Frame at 0:04.2")).toBeInTheDocument();
+    expect(
+      screen.getByText("Posts as a Trial Reel. You share it with everyone yourself, in Instagram."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /cover/i })).toBeNull();
+    expect(campaignMediaApi.list).not.toHaveBeenCalled();
+  });
+
+  it("names the video a frame came from", async () => {
+    getPostFormats.mockResolvedValue({ posts: [reel({ cover_media_id: "c" })] });
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [{ id: "c", alt: "Frame at 0:04.2 of pruning.mp4" }] } as never);
+    renderPanel(withVideo());
+    expect(await screen.findByText("Cover: Frame of pruning.mp4")).toBeInTheDocument();
+  });
+
+  it("asks before a format switch that takes them away, as the post is now", async () => {
+    getPostFormats.mockResolvedValue({ posts: [reel()] });
+    setPostFormat.mockResolvedValue({ platform: "instagram", post_format: "feed", available_formats: [], locked: false, media_refs: [] } as never);
+    renderPanel(withVideo());
+    await waitFor(() => expect(getPostFormats).toHaveBeenCalled());
+    // Chosen on the Campaign page meanwhile.
+    getPostFormats.mockResolvedValue({ posts: [reel({ trial: "auto", cover_media_id: "c", cover_offset_ms: 4200 })] });
+    fireEvent.click(screen.getByRole("radio", { name: "Post" }));
+    expect(await screen.findByText("Switching format removes the cover and the Trial Reel choice.")).toBeInTheDocument();
+    expect(setPostFormat).not.toHaveBeenCalled();
+    // Outside the panel: its slide-in transform would hold a dialog inside it on a phone.
+    const question = screen.getByRole("dialog", { name: "Switch the Instagram format?" });
+    expect(question.parentElement).toBe(document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Switch format" }));
+    await waitFor(() => expect(setPostFormat).toHaveBeenCalledWith("c1", "instagram", "feed"));
+  });
+
+  it("switches without a question when there is nothing to lose", async () => {
+    getPostFormats.mockResolvedValue({ posts: [reel()] });
+    setPostFormat.mockResolvedValue({ platform: "instagram", post_format: "feed", available_formats: [], locked: false, media_refs: [] } as never);
+    renderPanel(withVideo());
+    fireEvent.click(screen.getByRole("radio", { name: "Post" }));
+    await waitFor(() => expect(setPostFormat).toHaveBeenCalled());
+  });
+
+  it("says that the cover went with the video", async () => {
+    getPostFormats.mockResolvedValue({ posts: [reel({ cover_media_id: "c", cover_offset_ms: 4200 })] });
+    setSelection.mockResolvedValue(reel({ media_refs: ["v2"], cover_media_id: null, cover_offset_ms: null }));
+    renderPanel(withVideo());
+    await screen.findByText("Cover: Frame at 0:04.2");
+    fireEvent.click(await screen.findByRole("button", { name: /Use this video: v2\.mp4/ }));
+    expect(await screen.findByText(REMOVED)).toBeInTheDocument();
   });
 });

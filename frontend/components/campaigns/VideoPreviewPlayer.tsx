@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ExternalLink, VideoOff } from "lucide-react";
 import { videoFacts } from "@/components/campaigns/videoFit";
+import { videoFailure } from "@/lib/videoAssets";
 import { cn } from "@/lib/utils";
-import type { VideoAsset } from "@/lib/types";
+import type { PostFormat, VideoAsset } from "@/lib/types";
 
 /**
  * How the player is framed (Story 29.11):
@@ -27,15 +28,29 @@ interface VideoPreviewPlayerProps {
   /** Accessible name naming the leg, e.g. "Instagram Reel video: launch.mp4". */
   label: string;
   frame: VideoFrame;
+  /** The cover image, shown until the video plays (Story 36-8). */
+  poster?: string | null;
   className?: string;
 }
 
 /** The displayed shape of a video from its verified metadata, clamped for a `natural` frame. */
-export function naturalRatio(video: VideoAsset): number {
-  const width = video.metadata?.width ?? 0;
-  const height = video.metadata?.height ?? 0;
+export function naturalRatio(video: VideoAsset | null): number {
+  const width = video?.metadata?.width ?? 0;
+  const height = video?.metadata?.height ?? 0;
   if (!width || !height || !Number.isFinite(width / height)) return 16 / 9;
   return Math.min(NATURAL_MAX_RATIO, Math.max(NATURAL_MIN_RATIO, width / height));
+}
+
+/** How a format frames its video: Reels and Stories are 9:16, feed videos keep their own shape. */
+export function videoFrameFor(format: PostFormat): VideoFrame {
+  return format === "reel" || format === "story" ? "vertical" : "natural";
+}
+
+/** The box of a video's cover in the post's shape, at most `maxHeightRem` tall. */
+export function coverFrame(video: VideoAsset | null, format: PostFormat, maxHeightRem: number) {
+  const ratio = videoFrameFor(format) === "vertical" ? 9 / 16 : naturalRatio(video);
+  const style: CSSProperties = { aspectRatio: String(ratio), maxWidth: `${(maxHeightRem * ratio).toFixed(2)}rem` };
+  return { ratio, style };
 }
 
 /** True when the element takes no space on the page (display: none on it or an ancestor). */
@@ -48,7 +63,8 @@ function isHidden(el: HTMLElement): boolean {
  *
  * A native `<video>` with the browser's own controls (keyboard operable),
  * `playsInline`, `preload="metadata"`, never autoplay and never loop; its
- * `src` is the stored public URL from the API (no proxy). It pauses itself
+ * `src` is the stored public URL from the API (no proxy); a deleted video has
+ * none and shows as `RemovedVideoPreview` instead. It pauses itself
  * whenever it stops taking space on the page, so a pane the Epic 22 mobile
  * tab strip hides with CSS (it stays mounted) can never be heard, and a
  * `play` while hidden is undone at once. A video the browser cannot play
@@ -57,11 +73,14 @@ function isHidden(el: HTMLElement): boolean {
  * duration and size come from the verified metadata. Nothing is animated, so
  * `prefers-reduced-motion` has nothing to reduce.
  */
-export function VideoPreviewPlayer({ video, label, frame, className }: VideoPreviewPlayerProps) {
+export function VideoPreviewPlayer({ video, label, frame, poster, className }: VideoPreviewPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   // Callers key the player on the video, so a new file starts with a fresh state.
   const [failure, setFailure] = useState<"unplayable" | "unreachable" | null>(null);
   const facts = videoFacts(video);
+  // A cover fills the frame, as the platforms show it; the video itself is never cut.
+  const [started, setStarted] = useState(false);
+  const showsPoster = !!poster && !started;
 
   useEffect(() => {
     const el = videoRef.current;
@@ -86,9 +105,8 @@ export function VideoPreviewPlayer({ video, label, frame, className }: VideoPrev
   }, [failure]);
 
   function handleError() {
-    const code = videoRef.current?.error?.code;
-    // MEDIA_ERR_NETWORK (2): the file could not be fetched, not a codec problem.
-    setFailure(code === 2 ? "unreachable" : "unplayable");
+    if (!video.url) return;
+    void videoFailure(video.url, videoRef.current?.error?.code).then(setFailure);
   }
 
   function handleLoadedMetadata() {
@@ -132,7 +150,7 @@ export function VideoPreviewPlayer({ video, label, frame, className }: VideoPrev
                 : "This browser cannot play this video here. It can still be published."}
             </p>
             <a
-              href={video.url}
+              href={video.url ?? undefined}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex min-h-11 items-center gap-1.5 border border-ink bg-white px-4 text-sm font-medium text-ink transition-colors hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
@@ -145,14 +163,17 @@ export function VideoPreviewPlayer({ video, label, frame, className }: VideoPrev
         ) : (
           <video
             ref={videoRef}
-            src={video.url}
+            src={video.url ?? undefined}
             controls
             playsInline
             preload="metadata"
+            poster={poster ?? undefined}
             aria-label={label}
             onError={handleError}
             onLoadedMetadata={handleLoadedMetadata}
-            className="block size-full object-contain"
+            onPlay={() => setStarted(true)}
+            onSeeking={() => setStarted(true)}
+            className={cn("block size-full", showsPoster ? "object-cover" : "object-contain")}
           />
         )}
       </div>

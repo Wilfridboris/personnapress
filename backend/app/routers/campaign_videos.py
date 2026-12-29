@@ -37,6 +37,7 @@ from app.schemas.video_assets import (
 from app.services import video_assets
 from app.services.campaign_review import is_editable
 from app.services.video_assets import VideoUploadRefused
+from app.services.video_retention import deletion_dates
 
 router = APIRouter(prefix="/campaigns", tags=["campaign-videos"])
 
@@ -83,8 +84,9 @@ async def list_campaign_videos(
     keys = await video_assets.connected_video_formats(db, campaign)
     # Epic 29 retro FN-5: a tombstone (cancelled upload) is never listed.
     items = [i for i in await video_assets.list_video_items(db, campaign.id) if not video_assets.is_tombstone(i)]
+    dates = await deletion_dates(db, items)
     return VideoAssetListResponse(
-        items=[VideoAsset(**video_assets.video_asset_payload(i, keys)) for i in items],
+        items=[VideoAsset(**video_assets.video_asset_payload(i, keys, deletes_at=dates.get(i.id))) for i in items],
         upload_limits=video_assets.upload_limits_payload(),
         formats=video_assets.target_formats_payload(keys),
     )

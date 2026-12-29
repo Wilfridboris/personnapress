@@ -7,7 +7,8 @@ import { Dialog } from "@/components/ui/Dialog";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { MediaThumb } from "@/components/ui/MediaThumb";
 import { FORMAT_LABELS } from "@/lib/formatHint";
-import { isSingleItem, pickInstruction, pickReason, type PickItem } from "@/lib/mediaPick";
+import { acceptedKinds, isSingleItem, pickInstruction, pickReason, type PickItem } from "@/lib/mediaPick";
+import { VIDEO_KEPT_NOTICE, videoThumbState } from "@/lib/videoAssets";
 import { cn } from "@/lib/utils";
 import type { LocalUpload } from "@/lib/mediaTray";
 import type { MediaLimits, PostFormat } from "@/lib/types";
@@ -62,6 +63,7 @@ export function MediaPickerDialog({
   const uid = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const single = isSingleItem(format, limits);
+  const takesVideo = acceptedKinds(platform, format).includes("video");
   const formatName = FORMAT_LABELS[format] ?? format;
   const ctx = { platform, format, limits, selectedCount: chosen.length };
   // Items in the post that Media does not list (expired, deleted, or a
@@ -81,7 +83,13 @@ export function MediaPickerDialog({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-graphite">{pickInstruction(platform, format, limits)}</p>
-          <Button variant="secondary" size="sm" iconStart={Upload} onClick={() => inputRef.current?.click()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            iconStart={Upload}
+            onClick={() => inputRef.current?.click()}
+            aria-describedby={takesVideo ? `${uid}-kept` : undefined}
+          >
             Upload new
           </Button>
           <input
@@ -100,6 +108,10 @@ export function MediaPickerDialog({
             }}
           />
         </div>
+
+        {takesVideo ? (
+          <p id={`${uid}-kept`} className="text-sm text-ink text-pretty">{VIDEO_KEPT_NOTICE}</p>
+        ) : null}
 
         <p className="sr-only" role="status" aria-live="polite">
           {single ? (chosen.length ? "1 item chosen." : "Nothing chosen.") : `${chosen.length} chosen.`}
@@ -195,7 +207,7 @@ export function MediaPickerDialog({
                       total={items.length}
                       labelled
                       size="lg"
-                      state={item.video && item.video.status !== "ready" ? "processing" : "ready"}
+                      state={item.video ? videoThumbState(item.video.status) : "ready"}
                       durationSeconds={item.durationSeconds}
                       className="max-w-full"
                     />

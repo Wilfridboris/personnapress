@@ -12,9 +12,10 @@ from tests.mcp.real_app import app
 
 FULL_TOOLS = {
     "approve_week_plan", "approve_campaign", "publish_campaign", "schedule_campaign", "cancel_schedule",
-    "retry_publish", "publish_blog", "update_article", "restore_article_revision",
+    "retry_publish", "publish_blog", "update_article", "restore_article_revision", "publish_article", "schedule_article",
+    "cancel_article_schedule",
 }
-PUBLIC_TOOLS = FULL_TOOLS - {"cancel_schedule"}
+PUBLIC_TOOLS = FULL_TOOLS - {"cancel_schedule", "cancel_article_schedule"}
 
 # What agents never get, by the route behind it.
 FORBIDDEN = re.compile(
@@ -39,7 +40,8 @@ def test_every_tool_has_a_level_and_every_level_a_tool():
     assert set(TOOLS) == set(TOOL_LEVELS)
     assert set(TOOL_LEVELS.values()) <= {"draft", "full"}
     assert {name for name, level in TOOL_LEVELS.items() if level == "full"} == FULL_TOOLS
-    assert len(TOOLS) <= 60
+    # Every tool costs an agent room in its context. A new one has to be worth raising this.
+    assert len(TOOLS) <= 64
 
 
 def test_a_tool_without_a_level_cannot_be_built():

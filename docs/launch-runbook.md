@@ -360,7 +360,7 @@ curl https://api.personnapress.com/api/v1/health
 
 ## Step B6 — Update OAuth Redirect URIs
 
-Each OAuth provider must allowlist the production callback URL. Update all four.
+Each OAuth provider must allowlist the production callback URL. Update all of them.
 
 ### Twitter/X
 
@@ -386,7 +386,48 @@ Each OAuth provider must allowlist the production callback URL. Update all four.
 2. **Authorized redirect URIs** → add `https://personnapress.com/api/auth/google/callback`
 3. Update `APP_URL=https://personnapress.com` in the Droplet `.env` (already set) — the backend constructs the Google redirect URI from `APP_URL`
 
-After updating all four, restart the backend service so the new env values take effect:
+### GitHub App
+
+Connecting GitHub works with or without this. With it, people sign in at GitHub and can only connect accounts and repositories they can write to. Without it, somebody could claim an installation that a stranger made less than an hour ago, and organization accounts an owner approves later do not connect. The backend log then warns at every start: `The GitHub App is configured without GITHUB_APP_CLIENT_SECRET`.
+
+**Before the release: look for installations that two accounts use.** Nothing is disconnected by this release, so an installation somebody claimed earlier stays connected. This query only reads. Run it on the live database:
+
+```sql
+SELECT github_installation_id,
+       count(*) AS accounts,
+       array_agg(email ORDER BY created_at) AS emails
+FROM users
+WHERE github_installation_id IS NOT NULL
+GROUP BY github_installation_id
+HAVING count(*) > 1
+ORDER BY accounts DESC;
+```
+
+Two colleagues of one company are fine. Accounts that have nothing to do with each other are not: ask the owner of the GitHub account, and disconnect the other one. The query sees only the last installation of each account. Older ones are inside the encrypted connections, where SQL cannot read them.
+
+Do the steps in this order. Release the server (with its database migration) and the web app first.
+
+1. [github.com/settings/apps](https://github.com/settings/apps) → the PersonPress app → **General**.
+2. **Callback URL**: add exactly `https://www.personpress.com/api/auth/github/callback`. It must be `APP_URL` from the server's `.env` followed by `/api/auth/github/callback`, letter for letter, or GitHub refuses every sign-in. To test on another address, add that address too.
+3. **Setup URL**: keep `https://www.personpress.com/api/auth/github/callback`, and keep **Redirect on update** on. It is the same address on purpose.
+4. **Request user authorization (OAuth) during installation**: leave it **off**. It switches the Setup URL off.
+5. **User-to-server token expiration** (under Optional features): leave it on. We use the person's token once and never store it.
+6. **Client secrets** → **Generate a new client secret**. Put it in the Droplet's backend `.env` as `GITHUB_APP_CLIENT_SECRET=...` (never in Vercel) and restart the service.
+7. Check: connect GitHub on a test Client. GitHub asks once to authorize PersonPress, then the repository list shows only repositories you can write to.
+
+Existing connections keep publishing and are never asked. A person signs in at GitHub the next time they connect or reconnect, and again when their last sign-in is more than 30 days old.
+
+**Way back:** remove `GITHUB_APP_CLIENT_SECRET` and restart. What then holds:
+
+- Connections keep publishing.
+- A connection made with the sign-in keeps its list of repositories, and only those can be chosen. The list cannot be renewed while the secret is missing, so a repository that was added later does not appear.
+- A new number is accepted only when nobody else uses it and the app was installed in the last 60 minutes. A number GitHub confirmed for the person, or that one of their connections uses, always passes.
+- If somebody disconnects every Client of an installation, its list is gone. When they connect it again, they see every repository of the installation, also those they cannot write to.
+- Every refused number gets the same answer. The reason is in the log: `GitHub installation ... refused`.
+
+Do not tell a customer to remove the app on GitHub without saying what it does: it cuts off **every** PersonPress connection that uses that GitHub account, also those of their colleagues.
+
+After updating the addresses above, restart the backend service so the new env values take effect:
 ```bash
 systemctl restart personnapress-api
 ```
@@ -484,6 +525,310 @@ export SSH_USER=root
 The script: SSHs into the Droplet → `git pull origin main` → `pip install -r requirements.txt` → `alembic upgrade head` → `systemctl restart personnapress-api`. It fails fast on any error (`set -euo pipefail`).
 
 > **Vercel deploys automatically** on every push to `main` — no manual step needed on the frontend side.
+
+**When a migration fails.** Each migration has its own transaction, so the ones before it stay applied and the failed one changes nothing. The old code keeps running. Read the message, then run `./deploy.sh` again: it goes on where it stopped. Do not leave it for later: after migration `2aa62cd3cde3` the old code publishes no scheduled Blog.
+
+**A restart lets running publishes finish (36-4).** Before the migrations, the script copies `backend/deploy/personnapress-api.service.d/drain.conf` to `/etc/systemd/system/personnapress-api.service.d/`, which gives a stop up to 180 seconds, and it stops there when systemd does not report `3min`. With no publish running and no long request open a stop takes a second or two. The API answers nothing until the new process is up. After the start, writing, scans and week plans that were cut off are closed with a reason, and the Campaign or week plan they used is given back.
+
+A publish that takes longer than 90 seconds after the stop, such as a large video, is cut off. An upload that blocks the process can use up the whole 180 seconds, and systemd then kills it. Either way nothing is posted twice: about two minutes after the start the post shows that its result is unknown, and asks to check the platform first.
+
+**One process only.** What was cut off is recognised by its start: every open job from before the start of this process counts as left over. So keep `--workers 1`, and never run a second backend on the live database, not on a laptop either. It would close work that is going on.
+
+**The release that brings this in** is stopped by the old code. That process gets the 180 seconds, because systemd reads the new file first, and uvicorn waits for open requests, publish now and writing among them. But it cancels a scheduled publish at once. Work that runs outside a request is cut off too. Start the release when this returns no row:
+
+```sql
+SELECT id::text, job_type, status, coalesce(started_at, created_at) AS since FROM jobs
+WHERE status IN ('pending', 'in_progress')
+  AND job_type IN ('publish', 'scheduled_publish', 'github_publish', 'generation', 'ingestion', 'questionnaire',
+                   'recording_transcription', 'clip_suggestion')
+  AND created_at > now() AT TIME ZONE 'UTC' - interval '1 day'
+UNION ALL
+SELECT id::text, 'week plan', status::text, updated_at FROM roadmaps
+WHERE status IN ('pending', 'generating') AND updated_at > now() AT TIME ZONE 'UTC' - interval '1 day'
+UNION ALL
+SELECT id::text, job_type, status, scheduled_at FROM jobs
+WHERE status = 'scheduled'
+  AND scheduled_at > now() AT TIME ZONE 'UTC' - interval '10 minutes'
+  AND scheduled_at < now() AT TIME ZONE 'UTC' + interval '5 minutes';
+```
+
+**Posts that would go out at the first start.** The old code could lose a scheduled post. The new one finds it: up to 24 hours late it goes out at once, later than that it is closed as failed with a Retry. Run this just before the release, which only reads, and show the result to the owner first. Whatever should not go out has to be cancelled on its Campaign page, or held by editing the Campaign, which sends it back to review.
+
+```sql
+SELECT cl.name AS client, c.id AS campaign, coalesce(c.scheduled_at, j.scheduled_at) AS was_due,
+       CASE WHEN coalesce(c.scheduled_at, j.scheduled_at) >= now() AT TIME ZONE 'UTC' - interval '24 hours'
+            THEN 'goes out' ELSE 'fails, with a Retry' END AS at_the_start,
+       left(coalesce(c.x_post, c.linkedin_post, c.facebook_post, c.instagram_caption, c.brain_dump), 80) AS text
+FROM jobs j
+JOIN campaigns c ON c.id = j.campaign_id
+JOIN clients cl ON cl.id = c.client_id
+WHERE j.job_type = 'scheduled_publish' AND j.status = 'scheduled' AND c.status = 'approved'
+  AND coalesce(c.scheduled_at, j.scheduled_at) < now() AT TIME ZONE 'UTC'
+ORDER BY was_due;
+```
+
+Afterwards, on the server. Ask for this one property only: the environment of the service holds its secrets.
+
+```bash
+systemctl show personnapress-api --property=TimeoutStopUSec     # TimeoutStopUSec=3min
+systemctl show personnapress-api --property=DropInPaths         # names drain.conf
+systemctl show personnapress-api --property=ExecStart           # runs the uvicorn command, with one worker
+```
+
+**Going back** to a release before this one: the old code waits longer than it needs to with the file in place, so take it away before the restart.
+
+```bash
+sudo rm /etc/systemd/system/personnapress-api.service.d/drain.conf
+sudo systemctl daemon-reload
+```
+
+### The release with post numbers for every format (36-5a)
+
+These notes are for migrations `ef20a40f0108` and `34be9a2c8b80`. Both queries only read, and both work before the release.
+
+Migration `01ec99fa7a64` (36-5b) follows them. It removes the texts and names in comments that the old release stored with Facebook numbers, keeps their count, and prints how many readings it cleaned. There is no way back, and nothing needs one. What the old code still writes until its restart, the first sweep of the new code cleans.
+
+**1. Before the release: do stored LinkedIn answers name their post?** The migration empties every LinkedIn reading whose answer names no post, because such an answer is the total of the whole company page. The answer itself is kept in `raw`.
+
+```sql
+SELECT CASE WHEN pp.platform_post_id LIKE 'urn:li:share:%' THEN 'share'
+            WHEN pp.platform_post_id LIKE 'urn:li:ugcPost:%' THEN 'ugcPost'
+            ELSE 'other' END AS kind,
+       count(*) AS answers,
+       count(*) FILTER (WHERE named) AS with_a_name,
+       count(*) FILTER (WHERE NOT named) AS without_a_name,
+       max(pm.captured_at) AS newest
+FROM post_metrics pm
+JOIN published_posts pp ON pp.id = pm.published_post_id
+CROSS JOIN LATERAL (SELECT COALESCE(pm.raw #>> '{elements,0,share}', '') <> ''
+                        OR COALESCE(pm.raw #>> '{elements,0,ugcPost}', '') <> '' AS named) answer
+WHERE pm.platform = 'linkedin' AND pm.raw #> '{elements,0,totalShareStatistics}' IS NOT NULL
+GROUP BY 1
+ORDER BY 1;
+```
+
+`ugcPost` and `other` should be without a name: those are the false totals. `share` should be with a name. If shares have none, stop: LinkedIn then does not answer as documented, and the release would empty good numbers and store no new ones for shares.
+
+**2. Release between two metrics sweeps.** The old sweep can hold `post_metrics` for minutes while it waits for LinkedIn. The migration waits 30 seconds for it and then fails. A sweep starts every 30 minutes, counted from the last start of the service:
+
+```sql
+SELECT status, created_at, completed_at, now() AT TIME ZONE 'UTC' AS now
+FROM jobs WHERE job_type = 'metrics_poll' ORDER BY created_at DESC LIMIT 1;
+```
+
+Start `./deploy.sh` when the status is `complete` and `created_at` is less than 20 minutes ago. If the migration still says that a table `stayed in use for 30 seconds`, wait a minute and run `./deploy.sh` again.
+
+**3. Read what the migrations print.** They list the feed rows they made or corrected, and count the readings they joined, left alone and emptied. Publishing waits for well under a second. Deleting a Campaign or Client can wait longer, about 20 seconds for 100,000 readings.
+
+### The release with covers and Trial Reels (36-8a)
+
+No migration. `deploy.sh` restarts one service with one worker, and the old process ends before the new one starts, so the two releases never publish side by side.
+
+**Before the release: old posts that nothing remembers.** Until now, a retry that worked wiped the results of its job. For LinkedIn, Instagram, Facebook and Threads the new code finds the post in `published_posts` and never sends it again. That table has no X posts, no blog sites (WordPress, Webflow) and no post whose id never came back. This query only reads. It counts, per platform, the published Campaigns where the post is probably out and nothing says so:
+
+```sql
+SELECT pc.platform, count(*) AS campaigns
+FROM campaigns c
+JOIN platform_connections pc ON pc.client_id = c.client_id AND pc.platform <> 'github_pages'
+WHERE c.status = 'published'
+  AND EXISTS (SELECT 1 FROM jobs j WHERE j.campaign_id = c.id AND j.status = 'complete'
+              AND j.job_type IN ('publish', 'scheduled_publish') AND j.error_details IS NULL)
+  AND NOT c.excluded_platforms ? pc.platform::text
+  AND NOT EXISTS (SELECT 1 FROM published_posts p WHERE p.campaign_id = c.id AND p.platform = pc.platform::text)
+  AND NOT EXISTS (SELECT 1 FROM campaign_posts p WHERE p.campaign_id = c.id AND p.platform = pc.platform::text
+                  AND p.status = 'published' AND p.post_format <> 'feed')
+  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.campaign_id = c.id AND j.status IN ('complete', 'failed')
+                  AND j.job_type IN ('publish', 'scheduled_publish')
+                  AND j.error_details ~ ('"' || pc.platform || '": "(success|success_text_only|already_published)"'))
+  AND CASE pc.platform::text WHEN 'x' THEN c.x_post WHEN 'linkedin' THEN c.linkedin_post
+      WHEN 'instagram' THEN c.image_url WHEN 'facebook_page' THEN coalesce(c.facebook_post, c.linkedin_post)
+      WHEN 'threads' THEN coalesce(c.threads_post, c.linkedin_post) ELSE c.blog_html END <> ''
+GROUP BY pc.platform
+ORDER BY 2 DESC;
+```
+
+Known limit: for these, "Publish to more platforms" still offers the platform, and sending there posts a second time. A platform that was connected after the Campaign was published is counted too, and there the first post is really missing. To see the Campaigns, replace the first line with `SELECT c.id, c.client_id, pc.platform` and leave out the last two lines. Every retry after the release keeps its results, so the number does not grow.
+
+**Going back.** Fix forward if you can. The old code refuses to publish a video post that holds a cover or a trial. If you must go back:
+
+1. Wait until this query finds nothing. It lists the posts with a cover or a trial that are being published now, or whose result is not known yet. A post that stays in the list has to be checked on the platform by hand.
+
+```sql
+SELECT id, platform, status, content ->> 'trial' AS trial, meta ->> 'publish_attempt' AS attempt
+FROM campaign_posts
+WHERE content ?| ARRAY['cover_media_id', 'cover_offset_ms', 'trial'] AND status <> 'published'
+  AND (meta ? 'publish_attempt' OR meta ? 'publish_continuation'
+       OR (meta #>> '{publish_claim,expires_at}')::float8 > extract(epoch FROM now()));
+```
+
+2. Stop the service, remove the covers, then start the old code: it tries every due post as soon as it starts. These posts go out without their own cover.
+
+```sql
+UPDATE campaign_posts
+SET content = content - 'cover_media_id' - 'cover_offset_ms'
+WHERE content ?| ARRAY['cover_media_id', 'cover_offset_ms'] AND status <> 'published';
+```
+
+3. **Never remove `trial`.** The old code would post a Trial Reel as a normal Reel, to every follower. With `trial` in place it refuses the post and nothing goes out. Those posts wait for the new release, or for a customer who makes the post again.
+
+4. **Check the plain Posts with an unknown result by hand.** For these the old code ignores `publish_attempt`: a plain Retry sends the Post again, even when the first one is live. Before you go back, look at the account for each row below, and let the customer choose "It is live" or "Post again anyway". What is still in the list after going back must not be retried in the app unless you checked that the Post is not there.
+
+```sql
+SELECT campaign_id, platform, status, updated_at, meta ->> 'publish_attempt' AS attempt
+FROM campaign_posts
+WHERE post_format = 'feed' AND meta ? 'publish_attempt'
+ORDER BY updated_at;
+```
+
+   The old code does not read `confirmed_live` either. A Post that was confirmed as live is safe from Retry, because its result is stored as a success. If its Campaign still has a schedule, cancel that before you go back:
+
+```sql
+SELECT j.campaign_id, j.scheduled_at, p.platform
+FROM jobs j JOIN campaign_posts p ON p.campaign_id = j.campaign_id
+WHERE j.job_type = 'scheduled_publish' AND j.status = 'scheduled' AND p.meta ? 'confirmed_live';
+```
+
+**The first real Trial Reel.** Instagram documents no field that says a published Reel is a trial, so PersonPress cannot check it. Its documentation also does not say what `share_to_feed` does together with `trial_params`; both are sent. Look at the first one by hand, in the Instagram app of that account:
+
+- The Reel is marked as a trial, and followers do not see it in their Feed or on the profile.
+- With "manual", the app offers to share it with everyone. With "auto", it says that this happens by itself.
+- If it went out as a normal Reel, stop offering trials and send `share_to_feed` only when there is no trial.
+
+### The release that deletes posted videos (36-9)
+
+No migration. From this release on, a video is deleted from storage 7 days after nothing needs it any more. **A deleted file cannot be brought back.** The hourly cleanup does the work, 20 videos per run, and nothing is deleted until you set a start date.
+
+**How the 7 days count.** The cleanup looks at every video once an hour. When it first finds that no post needs a video any more, it notes that moment on the video. The video goes 7 days after the latest of three: that moment, the last post, and the start date. From the note on, the customer sees "Will be deleted on 4 Jan 2027." at the video. When a post needs the video again, the next run takes the note off, and the 7 days begin again later. Every run also confirms the notes that still hold. A note that no run confirmed for 3 hours does not count: the page shows no date, and the next run starts the 7 days again. So an old post, a mistyped start date, a server that was down or a restored backup never deletes anything without 7 days in which the date was visible.
+
+The number of days is kept with the note. When you lower `VIDEO_RETENTION_DAYS`, the dates that customers see already do not become earlier. A higher number counts for every video at once.
+
+**1. Before the release: run the tests on Postgres.** Required. The locks and the notes only exist there, and the normal test run leaves these tests out. Use an empty throwaway database, never the real one:
+
+```bash
+cd backend
+export DATABASE_URL=postgresql+asyncpg://postgres@127.0.0.1:54999/retention_check
+export TEST_POSTGRES_URL=$DATABASE_URL
+alembic upgrade head
+python -m pytest -q tests/db/test_video_retention_postgres.py
+```
+
+No test may be skipped or fail.
+
+**2. Set the start date.** In `/var/www/personnapress/backend/.env`, the day of the release (UTC):
+
+```bash
+VIDEO_RETENTION_STARTS_AT=2027-01-31
+```
+
+The rule begins at the end of that day. A time with its zone works too, such as `2027-01-31T10:00Z`. Anything else (another order of day and month, a time without a zone, a day before the rule was written) counts as not set. Set it on the day the customers can read the notice, not earlier: the notice is in the frontend, so that release has to be live too.
+
+Also update the effective date of the Privacy page (`frontend/app/(public)/privacy/page.tsx`, with its test) and `GUIDE_MODIFIED` in `frontend/components/marketing/mcp/mcp.data.ts`: both texts changed.
+
+**3. Check that storage and database belong together.** The server deletes nothing when the project in `SUPABASE_URL` is not in the user or the host of `DATABASE_URL`, or when `DATABASE_URL` names another host or user after the question mark (`?host=`). That protects the files when somebody runs this code with the storage keys of production and another database. It also means that a custom domain in `SUPABASE_URL` stops all deletion. The log then says once: `SUPABASE_URL and DATABASE_URL do not name the same Supabase project`.
+
+**4. See what would be deleted.** This only reads: every database transaction of the script is read only, and storage is only asked for lists of files. Run it on the server after the deploy, and again on the day before the first deletion.
+
+```bash
+cd /var/www/personnapress/backend
+/var/www/personnapress/.venv/bin/python -m scripts.video_retention_preview                       # with the settings in .env
+/var/www/personnapress/.venv/bin/python -m scripts.video_retention_preview --release 2027-01-31  # as if the rule began on that day
+```
+
+It says whether the rule is on, how many videos go and how much space that frees, from which day, how many have their date already, the first 20 videos by name (`--list 200` for more), why the others stay, and how many leftover files there are. The hourly log says the same in one line:
+
+```bash
+journalctl -u personnapress-api --since "2 hours ago" | grep "video retention"
+```
+
+`counting only, no start date` means that the date is missing. `waiting` are the videos with a date, `done` the ones that get it next. The others stay for as long as the reason holds:
+
+| In the log | Why the video stays |
+|---|---|
+| `never_posted` | No published post sent it. Such a video is never deleted by this rule. |
+| `post_pending` | A post that has it is not out yet. |
+| `post_failed` | A post that has it failed, and can be tried again. |
+| `publish_open` | The Campaign has a publish that runs, waits or is scheduled. |
+| `result_unknown` | Nobody knows whether a post went out. The customer has to choose "It is live" or "Post again anyway". |
+| `sent_unclear` | A person confirmed the post, or a later run found it posted, and no record says which video was sent. |
+| `no_post_time` | A post has no time at which it went out. |
+| `file_unclear` | The file is not where a Campaign video is kept. |
+| `file_shared` | Another video uses the same file. |
+
+**Leftover files.** The same cleanup looks for video files in the Campaign folders of storage that no video in the database names, such as a cancelled upload that still arrived. It deletes them only while the rule is on, only when they are older than 7 days, and 20 at most per run. When fewer than half of the Campaign folders are known to the database, it deletes nothing and reports it to Sentry. Other folders, such as `clip-exports`, are not looked into.
+
+**To stop it,** set `VIDEO_RETENTION_ENABLED=false` and restart the service. Nothing is deleted then, no video, no leftover file and no file of a video that was marked already: those go once it is on again. The first hourly run while it is off takes all dates away, and every video starts its 7 days again when it is back on. If that is what you want, wait for that run before you switch it on again: the log says `counting only, switched off`. When it was off for less than an hour and no run came, the old dates still hold.
+
+**After an outage or a restored backup of the database** there is nothing to do. Dates that no run confirmed for 3 hours do not count, so those videos get 7 new days.
+
+**When Sentry says "Deleted videos still have their file in storage after a day",** storage refuses to delete them. Look for `storage` in the log of the same hour. The run tries again every hour.
+
+**Going back** to a release before this one: the old code does not know the status `removed`. It deletes nothing by itself, but the Media of a Campaign with a deleted video does not load. Fix forward if you can. This lists those Campaigns:
+
+```sql
+SELECT campaign_id, count(*) FROM media_items WHERE media_type = 'video' AND meta ->> 'status' = 'removed' GROUP BY 1;
+```
+
+### The release with a separate time per platform (36-6a)
+
+No migration. A Campaign can now have several waiting `scheduled_publish` jobs, one for each time. Schedules made by the old release go out as before.
+
+**Backend first.** The screens that offer several times, and the calendar that asks for `status=may_be_live`, need this backend. An old backend answers 422 to both.
+
+**After the release** this lists the Campaigns with more than one time. Each row is one Campaign, with its next time and its last one:
+
+```sql
+SELECT c.id AS campaign, cl.name AS client, count(*) AS times, min(j.scheduled_at) AS next, max(j.scheduled_at) AS last
+FROM jobs j
+JOIN campaigns c ON c.id = j.campaign_id
+JOIN clients cl ON cl.id = c.client_id
+WHERE j.job_type = 'scheduled_publish' AND j.status = 'scheduled'
+GROUP BY c.id, cl.name
+HAVING count(*) > 1
+ORDER BY next;
+```
+
+In the log, `waits for it` at a `run_publish` line means that a run found another publish of its Campaign still open. It tries again every 30 seconds. That is normal while a video is processed. When the same job says so for more than half an hour, look at the open publish of that Campaign.
+
+**A blog post without an answer.** When WordPress, WordPress.com or Webflow takes the request and gives no answer, the Campaign now says that the article may be live and asks the person to check. Before, it said that it failed, and Retry could post it a second time. This also holds when the client changes from its own WordPress site to WordPress.com, or back.
+
+**Approved after its time.** When a Campaign is approved after the time of one of its posts, that post is not sent. It now shows as failed with a Retry, and the Campaign as partly published, unless nothing went out and nothing waits. Then the Campaign stays Approved without a time, as before.
+
+**Published, then scheduled again.** A Published, partly published or failed Campaign can get a time for the posts that are not out. It then shows as Approved or scheduled until the last of them ended. That is right, and cancelling brings the old status back.
+
+**WordPress.com.** A schedule or a publish that named `wordpress` for a WordPress.com site was accepted and then sent nothing, without a word. Those that still wait are sent now. This finds the ones that wait:
+
+```sql
+SELECT j.id AS job, j.campaign_id AS campaign, j.scheduled_at
+FROM jobs j
+JOIN campaigns c ON c.id = j.campaign_id
+WHERE j.job_type = 'scheduled_publish' AND j.status = 'scheduled'
+  AND j.result->'scheduled_platforms' ? 'wordpress'
+  AND EXISTS (SELECT 1 FROM platform_connections p WHERE p.client_id = c.client_id AND p.platform = 'wordpress-com')
+  AND NOT EXISTS (SELECT 1 FROM platform_connections p WHERE p.client_id = c.client_id AND p.platform = 'wordpress')
+ORDER BY j.scheduled_at;
+```
+
+**Going back** to a release before this one: **the query above must find nothing first.** The old code expects one waiting job per Campaign. With two, the Campaign page and every change of the schedule answer with an error, and a time that is missed is not caught up. The first run that ends would also close the Campaign and show it as published, although other posts still wait. So, for each Campaign in the list, with the new release still running: let it go out, or set one time for everything that waits, or unschedule it. A Campaign with one waiting time needs nothing. When some of its posts went out at an earlier time, the old code takes its status from the last run alone.
+
+### The release where agents write and schedule articles (36-7)
+
+No migration, and nothing to switch on. Agents see the new tools the next time they connect.
+
+**The text of a blog that is still hidden.** Before, a hidden article of a Campaign could keep the text from before the last edit, and publishing it in Blog put that old text live. Approving the Campaign, publishing the article and scheduling it now bring it up to the approved text first. This holds for articles from before the release too. An article that somebody edited in Blog, or that was live before, keeps its own text.
+
+**A blog that was taken out of its Campaign.** Its hidden article cannot be published or scheduled any more: the answer is a 409 that says to edit the article in Blog first. After an edit there it can go live. This lists them:
+
+```sql
+SELECT a.id AS article, a.title, c.id AS campaign, cl.name AS client
+FROM articles a
+JOIN campaigns c ON c.id = a.campaign_id
+JOIN clients cl ON cl.id = a.client_id
+WHERE a.status = 'hidden' AND a.first_published_at IS NULL AND coalesce(c.blog_html, '') = ''
+  AND c.status IN ('approved', 'published')
+  AND (SELECT count(*) FROM article_revisions r WHERE r.article_id = a.id) = 1;
+```
+
+**Going back** needs nothing. Articles that were brought up to date keep the approved text.
 
 ---
 

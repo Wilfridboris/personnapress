@@ -53,6 +53,10 @@ def _make_article(client_id=None, article_id=None, slug="test-article", status="
     a.status = status
     a.reading_time_minutes = 1
     a.published_at = _now()
+    a.scheduled_at = None
+    a.unscheduled_reason = None
+    a.first_published_at = a.published_at if status == "published" else None
+    a.origin = "campaign"
     a.created_at = _now()
     a.updated_at = _now()
     return a
@@ -1103,3 +1107,135 @@ async def test_patch_article_omitted_featured_image_alt_is_unchanged():
     article.featured_image_alt = "Old alt"
     await _patch_capture(article, {"excerpt": "x"})
     assert article.featured_image_alt == "Old alt"
+
+# ---------------------------------------------------------------------------
+# Story 36-1a: create, publish, schedule, unschedule and delete an article
+# (locks, the slug race and the text rules on real rows:
+#  tests/db/test_article_schedule_postgres.py)
+# ---------------------------------------------------------------------------
+
+
+def _hidden(**fields):
+    from app.db.repositories.models import Article
+
+    values = {"slug": "a", "title": "T", "html": "<p>Text</p>", "status": "hidden", "origin": "app", **fields}
+    return Article(client_id=uuid.uuid4(), **values)
+
+
+async def _call(name, article, *, trial=None, campaign=None, **kwargs):
+    from contextlib import ExitStack
+
+    from app.routers import articles as router
+
+    user_id = uuid.uuid4()
+    db = _make_db()
+    db.add = MagicMock()
+    with ExitStack() as stack:
+        for target, value in (
+            ("get_article", AsyncMock(return_value=article)),
+            ("get_client", AsyncMock(return_value=_make_client(user_id=user_id, client_id=article.client_id))),
+            ("check_trial_not_expired", trial or AsyncMock()),
+            ("get_campaign", AsyncMock(return_value=campaign)),
+        ):
+            stack.enter_context(patch.object(router, target, value))
+        result = await getattr(router, name)(
+            article_id=article.id, current_user={"user_id": str(user_id)}, db=db, **kwargs
+        )
+    return result, db
+
+
+def _at(value):
+    from app.schemas.article import ArticleSchedule
+
+    return ArticleSchedule(scheduled_at=value)
+
+
+def _error(exc_info):
+    return exc_info.value.status_code, exc_info.value.detail["error"]["code"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_stores_utc_and_unschedule_clears_it():
+    article = _hidden()
+    result, db = await _call("schedule_article_endpoint", article, body=_at("2099-01-01T09:00:00+05:00"))
+    assert result["scheduled_at"] == article.scheduled_at == datetime(2099, 1, 1, 4, 0)
+    assert result["status"] == "hidden"
+    db.commit.assert_awaited_once()
+    result, _ = await _call("unschedule_article_endpoint", article)
+    assert (result["scheduled_at"], result["status"]) == (None, "hidden")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields,when,error", [
+    ({}, "2020-01-01T09:00:00Z", (400, "SCHEDULED_TIME_IN_PAST")),
+    ({"html": "<p>&nbsp;</p>"}, "2099-01-01T09:00:00Z", (400, "NO_CONTENT")),
+    ({"status": "published"}, "2099-01-01T09:00:00Z", (409, "ALREADY_PUBLISHED")),
+])
+async def test_schedule_refusals(fields, when, error):
+    article = _hidden(**fields)
+    with pytest.raises(HTTPException) as exc_info:
+        await _call("schedule_article_endpoint", article, body=_at(when))
+    assert _error(exc_info) == error
+    assert article.scheduled_at is None
+
+
+@pytest.mark.asyncio
+async def test_publish_now_clears_the_time_and_is_idempotent():
+    article = _hidden(scheduled_at=datetime(2099, 1, 1), published_at=datetime(2026, 1, 1))
+    result, db = await _call("publish_article_endpoint", article)
+    assert (result["status"], result["scheduled_at"]) == ("published", None)
+    assert result["published_at"] == result["first_published_at"] > datetime(2026, 1, 1)
+    db.commit.assert_awaited_once()
+    again, db = await _call("publish_article_endpoint", article)
+    assert again == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,kwargs,guarded", [
+    ("publish_article_endpoint", {}, True),
+    ("schedule_article_endpoint", {"body": "2099-01-01T09:00:00Z"}, True),
+    ("unschedule_article_endpoint", {}, False),
+    ("delete_article_endpoint", {}, False),
+])
+async def test_an_ended_trial_blocks_publish_and_schedule_only(name, kwargs, guarded):
+    article = _hidden(scheduled_at=datetime(2099, 1, 1))
+    trial = AsyncMock(side_effect=HTTPException(status_code=403, detail={"error": {"code": "TRIAL_EXPIRED"}}))
+    kwargs = {k: _at(v) for k, v in kwargs.items()}
+    if guarded:
+        with pytest.raises(HTTPException) as exc_info:
+            await _call(name, article, trial=trial, **kwargs)
+        assert _error(exc_info) == (403, "TRIAL_EXPIRED")
+    else:
+        await _call(name, article, trial=trial, **kwargs)
+        trial.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields,deleted", [
+    ({}, True),
+    ({"origin": "api"}, True),
+    ({"origin": "campaign"}, False),
+    ({"status": "published"}, False),
+    ({"first_published_at": datetime(2026, 1, 1)}, False),
+])
+async def test_delete_only_a_direct_article_that_was_never_published(fields, deleted):
+    article = _hidden(**fields)
+    if deleted:
+        result, db = await _call("delete_article_endpoint", article)
+        assert result.status_code == 204
+        db.delete.assert_awaited_once_with(article)
+        # Its revisions go first.
+        assert "DELETE FROM article_revisions" in str(db.execute.await_args.args[0])
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            await _call("delete_article_endpoint", article)
+        assert _error(exc_info) == (409, "ARTICLE_NOT_DELETABLE")
+
+
+@pytest.mark.parametrize("title", ["", "   "])
+def test_create_needs_a_title(title):
+    from pydantic import ValidationError
+    from app.schemas.article import ArticleCreate
+
+    with pytest.raises(ValidationError):
+        ArticleCreate(client_id=uuid.uuid4(), title=title)

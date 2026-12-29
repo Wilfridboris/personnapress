@@ -49,6 +49,8 @@ interface ButtonOwnProps {
   iconEnd?: ButtonIcon;
   /** Why the action is unavailable. Uses aria-disabled so keyboard users can reach it and hear why. */
   disabledReason?: string;
+  /** The id of the element that shows the reason, when that is not right under the button. */
+  disabledReasonId?: string;
   fullWidth?: boolean;
 }
 
@@ -128,6 +130,7 @@ export const Button = forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonPr
       iconEnd,
       iconOnly = false,
       disabledReason,
+      disabledReasonId,
       fullWidth = false,
       className,
       children,
@@ -139,7 +142,8 @@ export const Button = forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonPr
       ...rest
     } = props;
 
-    const reasonId = useId();
+    const ownReasonId = useId();
+    const reasonId = disabledReasonId ?? ownReasonId;
     const hasReason = typeof disabledReason === "string" && disabledReason.trim().length > 0;
 
     // Adding or removing the reason wrapper remounts the control. If the old node
@@ -271,7 +275,7 @@ export const Button = forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonPr
       );
     }
 
-    if (!hasReason) return element;
+    if (!hasReason || disabledReasonId) return element;
 
     return (
       <span className={cn("inline-flex flex-col items-start gap-1", fullWidth && "flex w-full items-stretch")}>

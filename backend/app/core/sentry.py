@@ -7,10 +7,12 @@ variables and the request out of its events. The type and the place of an
 error stay.
 
 ``unrecorded_requests`` is for a web request whose address is itself a secret.
+As a second line, every event has the tokens in the addresses it quotes blanked out.
 """
 import re
 import traceback
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -18,6 +20,12 @@ import sentry_sdk
 
 _TAG = "agent_call"
 _SQL_VALUES = re.compile(r"\[parameters: .*", re.DOTALL)
+_ADDRESS_SECRETS = re.compile(r"(token|client_secret|appsecret_proof)=[^&\s\"'<>]+", re.IGNORECASE)
+# On top of Sentry's own list, for the ``event_scrubber`` in ``main.py``.
+SECRET_NAMES = (
+    "id_token", "access_token", "page_access_token", "user_access_token", "refresh_token", "client_secret",
+    "creds", "creds_json",
+)
 
 
 @contextmanager
@@ -33,12 +41,17 @@ def mark_private() -> None:
     sentry_sdk.get_isolation_scope().set_tag(_TAG, "yes")
 
 
+@lru_cache(maxsize=1)
+def _silent_client() -> Any:
+    """A client that sends nowhere and watches nothing. An empty address, because None reads the environment."""
+    return sentry_sdk.Client(dsn="", default_integrations=False, auto_enabling_integrations=False)
+
+
 @contextmanager
 def unrecorded_requests() -> Iterator[None]:
     """Web requests made inside leave no span and no breadcrumb: both would hold the full address."""
     with sentry_sdk.new_scope() as scope:
-        # A client that sends nowhere and watches nothing. An empty address, because None reads the environment.
-        scope.set_client(sentry_sdk.Client(dsn="", default_integrations=False, auto_enabling_integrations=False))
+        scope.set_client(_silent_client())
         yield
 
 
@@ -54,7 +67,8 @@ def error_place(exc: BaseException) -> str:
 
 
 def scrub_agent_event(event: dict[str, Any], hint: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """For ``before_send`` and ``before_send_transaction``. Other events pass unchanged."""
+    """For ``before_send`` and ``before_send_transaction``. Other events only lose the tokens in addresses."""
+    event = _cleaned(event, _ADDRESS_SECRETS, r"\1=[removed]")
     if (event.get("tags") or {}).get(_TAG) != "yes":
         return event
     request = event.get("request") or {}
@@ -67,15 +81,16 @@ def scrub_agent_event(event: dict[str, Any], hint: Optional[dict[str, Any]] = No
     for trace in traces:
         for frame in (trace.get("stacktrace") or {}).get("frames") or []:
             frame.pop("vars", None)
-    return _without_sql_values(event)
+    # A failed statement's text carries the values it was run with, wherever the error was quoted.
+    return _cleaned(event, _SQL_VALUES, "[parameters removed]")
 
 
-def _without_sql_values(part: Any) -> Any:
-    """A failed statement's text carries the values it was run with, wherever the error was quoted."""
+def _cleaned(part: Any, secret: re.Pattern[str], instead: str) -> Any:
+    """``part`` with ``instead`` for every match of ``secret`` in its texts."""
     if isinstance(part, str):
-        return _SQL_VALUES.sub("[parameters removed]", part)
+        return secret.sub(instead, part)
     if isinstance(part, dict):
-        return {key: _without_sql_values(value) for key, value in part.items()}
+        return {key: _cleaned(value, secret, instead) for key, value in part.items()}
     if isinstance(part, (list, tuple)):
-        return [_without_sql_values(value) for value in part]
+        return [_cleaned(value, secret, instead) for value in part]
     return part

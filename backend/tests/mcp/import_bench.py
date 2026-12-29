@@ -2,12 +2,13 @@
 import asyncio
 import uuid
 from contextlib import contextmanager
+from datetime import timedelta
 
 import pytest_asyncio
 from sqlalchemy import delete, event, select, update
 
 from app.core.config import settings
-from app.db.repositories.models import Campaign, Job, MediaItem
+from app.db.repositories.models import Article, Campaign, Job, MediaItem, utcnow
 from app.services import media_import
 from tests.mcp.media_world import MemoryStorage, running_web, share_certificates
 from tests.mcp.real_app import router
@@ -80,6 +81,12 @@ class Bench:
         async with self.world.sessions() as s:
             await s.execute(update(Campaign).where(Campaign.id == campaign_id).values(**fields))
             await s.commit()
+
+    async def schedule_blog(self, campaign_id) -> None:
+        await self.world.add(Article(
+            client_id=self.client_id, campaign_id=campaign_id, slug=f"blog-{campaign_id}", title="Blog", html="<p>Blog</p>",
+            status="hidden", scheduled_at=utcnow() + timedelta(days=2),
+        ))
 
     async def change_job(self, job_id, notes=None, **fields) -> None:
         """``notes`` are laid over the job's result."""

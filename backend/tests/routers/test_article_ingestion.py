@@ -469,6 +469,27 @@ async def test_ingest_slug_published_conflict_409():
     assert exc.value.detail["error"]["code"] == "SLUG_CONFLICT_PUBLISHED"
 
 
+@pytest.mark.parametrize("scheduled_at", [None, datetime(2099, 1, 1)])
+async def test_ingest_never_overwrites_an_article_written_in_the_app(scheduled_at):
+    """The same slug by chance: the hidden or scheduled article stays as it is."""
+    from app.db.repositories.models import Article
+    from app.routers.public_articles import ingest_article
+    from fastapi import HTTPException
+
+    client_id = uuid.uuid4()
+    ours = Article(client_id=client_id, slug="launch", title="Ours", html="<p>Ours</p>", status="hidden",
+                   origin="app", scheduled_at=scheduled_at)
+    db = AsyncMock()
+    req = _make_request("Bearer ppw_x", body=_jbody(title="Theirs", content="body", format="markdown", slug="launch"))
+    with patch("app.routers.public_articles.get_article_by_slug", new=AsyncMock(return_value=ours)):
+        with pytest.raises(HTTPException) as exc:
+            await ingest_article(request=req, client_id=client_id, db=db)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error"]["code"] == "SLUG_CONFLICT_APP_ARTICLE"
+    assert (ours.title, ours.html, ours.scheduled_at) == ("Ours", "<p>Ours</p>", scheduled_at)
+    db.commit.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # Tenant isolation — the slug lookup is always scoped by the token's client_id
 # ---------------------------------------------------------------------------

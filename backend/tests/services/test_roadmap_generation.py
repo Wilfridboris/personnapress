@@ -56,7 +56,7 @@ def _make_db(roadmap, client, campaign):
     client_result.scalar_one_or_none.return_value = client
 
     # refresh reloads campaign
-    async def _refresh(obj):
+    async def _refresh(obj, **_):
         if hasattr(obj, "id") and hasattr(obj, "roadmap_id"):
             obj.blog_html = campaign.blog_html
 
@@ -109,7 +109,7 @@ async def test_generate_roadmap_creates_blog_and_social_campaigns():
 
     db.execute = AsyncMock(side_effect=_execute)
 
-    async def _refresh(obj):
+    async def _refresh(obj, **_):
         if hasattr(obj, "blog_html"):
             obj.blog_html = "<h1>Test Blog</h1>"
 
@@ -131,7 +131,7 @@ async def test_generate_roadmap_creates_blog_and_social_campaigns():
          patch("app.services.roadmap.create_job", new_callable=AsyncMock) as mock_job:
 
         mock_batch.return_value = (0, 3)  # no images allowed
-        mock_job.return_value = MagicMock(id=uuid.uuid4())
+        mock_job.return_value = MagicMock(id=uuid.uuid4(), status="in_progress")
 
         from app.services.roadmap import generate_roadmap
         await generate_roadmap(roadmap.id, db)
@@ -146,8 +146,9 @@ async def test_generate_roadmap_creates_blog_and_social_campaigns():
     li_call = mock_social.call_args_list[1]
     assert li_call.args[2] == "linkedin"
 
-    # run_generation_pipeline called once for blog
+    # run_generation_pipeline called once for blog, and its job ends with the text (Story 36-4)
     assert mock_gen.call_count == 1
+    assert mock_job.return_value.status == "complete" and mock_job.return_value.completed_at is not None
 
     # no images since images_enabled=False/allowed=0
     mock_img.assert_not_called()
@@ -183,7 +184,7 @@ async def test_generate_roadmap_increments_roadmaps_used_once():
 
     db.execute = AsyncMock(side_effect=_execute)
 
-    async def _refresh(obj):
+    async def _refresh(obj, **_):
         if hasattr(obj, "blog_html"):
             obj.blog_html = "<h1>Test</h1>"
 
@@ -241,3 +242,31 @@ async def test_generate_roadmap_sets_failed_on_exception():
 
     assert roadmap.status == RoadmapStatus.failed
     assert "Gemini unavailable" in (roadmap.error_message or "")
+
+
+@pytest.mark.parametrize("ends,expected", [("failed", ("failed", "Generation service temporarily unavailable.")),
+                                           ("open", ("failed", "The blog was not written. Plan the week again."))])
+async def test_a_plan_whose_blog_could_not_be_written_never_calls_its_job_complete(ends, expected):
+    """Story 36-4: a job that failed keeps its reason, and one left open without a text fails."""
+    from app.db.repositories.models import Job
+    from app.services.roadmap import generate_roadmap
+
+    roadmap = _make_roadmap(skip_blog=False)
+    client = _make_client(roadmap_config={
+        "linkedin_count": 0, "twitter_count": 0, "blog_enabled": True, "images_enabled": False})
+    found = [MagicMock(), MagicMock()]
+    found[0].scalar_one_or_none.return_value, found[1].scalar_one_or_none.return_value = roadmap, client
+    db = AsyncMock(add=MagicMock(), execute=AsyncMock(side_effect=[*found, *[MagicMock() for _ in range(9)]]))
+    job = Job(id=uuid.uuid4(), job_type="generate", status="pending")
+
+    async def _writes(_job_id, _db):
+        job.status = "in_progress"
+        if ends == "failed":
+            job.status, job.error_details = expected
+
+    at = "app.services.roadmap."
+    with patch(at + "check_image_limit_batch", AsyncMock(return_value=(0, 1))), \
+         patch(at + "generation_service.plan_week_angles", AsyncMock(return_value={})), \
+         patch(at + "run_generation_pipeline", _writes), patch(at + "create_job", AsyncMock(return_value=job)):
+        await generate_roadmap(roadmap.id, db)
+    assert (job.status, job.error_details) == expected

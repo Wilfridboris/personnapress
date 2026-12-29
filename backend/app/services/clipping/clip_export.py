@@ -30,7 +30,9 @@ ranges):
 
 Never left ``exporting``: the hourly sweep fails exports past their expiry
 and deletes their objects, and retries object deletes that failed earlier
-(``pending_delete_path``). Objects go with their recording, Client or account
+(``pending_delete_path``). Seven days after the Campaign video copied from an
+export was posted everywhere, the export is released too (``release_export``,
+Story 36-9). Objects go with their recording, Client or account
 (``delete_recording_exports``, best effort after commit).
 """
 
@@ -359,6 +361,21 @@ def cancel_export(clip: Clip, export_id: uuid.UUID) -> Optional[str]:
     own = _is_own_path(clip, path)
     _write(clip, None, {"cancelled_at": now_utc().isoformat(), "pending_delete_path": path} if own else None)
     return path if own else None
+
+
+def release_export(clip: Clip, *, copied_at: datetime, now: datetime) -> bool:
+    """Clear the export a deleted Campaign video was copied from (Story 36-9; caller locks and commits).
+
+    The hourly sweep deletes its object. False, and nothing changes, when the
+    clip was exported again after the copy (``copied_at``) or the record does
+    not say when: that file is somebody's newer work.
+    """
+    record = export_record(clip)
+    path, finished = record.get("storage_path"), _parse_time(record.get("finished_at"))
+    if clip.export_state != STATE_EXPORTED or finished is None or finished > copied_at or not _is_own_path(clip, path):
+        return False
+    _write(clip, None, {"removed_at": now.isoformat(), "pending_delete_path": path})
+    return True
 
 
 # ── Confirm ──────────────────────────────────────────────────────────────────

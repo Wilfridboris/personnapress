@@ -1,83 +1,152 @@
 "use client";
 
-import { useClientStore } from "@/lib/stores/useClientStore";
-import { useAnalyticsSummary, usePostMetrics } from "@/hooks/usePostMetrics";
+import { ConnectionAlerts } from "@/components/analytics/ConnectionAlerts";
+import { PostsSkeleton, SummarySkeleton } from "@/components/analytics/AnalyticsSkeleton";
 import { MetricsSummaryCards } from "@/components/analytics/MetricsSummaryCards";
 import { PostMetricsTable } from "@/components/analytics/PostMetricsTable";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { InlineAlert } from "@/components/ui/InlineAlert";
+import { SkeletonGroup } from "@/components/ui/Skeleton";
+import { useNow } from "@/hooks/useNow";
+import { useAnalyticsSummary, usePostMetrics } from "@/hooks/usePostMetrics";
+import { X_NOTE } from "@/lib/postMetrics";
+import { useClientStore } from "@/lib/stores/useClientStore";
+import { asUtcDate } from "@/lib/utcDate";
 
-function formatRelativeTime(isoString: string | null): string {
-  if (!isoString) return "";
-  const diff = Date.now() - new Date(isoString).getTime();
-  const minutes = Math.floor(diff / 60_000);
+/** "just now", "10 minutes ago", "1 hour ago", "2 days ago". */
+function timeAgo(iso: string, now: number): string {
+  const minutes = Math.floor((now - asUtcDate(iso).getTime()) / 60_000);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-  if (days > 0) return `${days}d ago`;
-  if (hours > 0) return `${hours}h ago`;
-  if (minutes > 0) return `${minutes}m ago`;
+  const ago = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (days > 0) return ago(days, "day");
+  if (hours > 0) return ago(hours, "hour");
+  if (minutes > 0) return ago(minutes, "minute");
   return "just now";
 }
 
+/** The second part only when it says something else. */
+function freshnessLine(newest: string | null, checked: string | null, now: number): string | null {
+  const numbers = newest && timeAgo(newest, now);
+  const check = checked && timeAgo(checked, now);
+  const parts = [
+    numbers && `Newest numbers from ${numbers}.`,
+    check && check !== numbers && `Last checked ${check}.`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" ") : null;
+}
+
+const CHECK_CONNECTION = "Check your connection, then try again.";
+
+/** The numbers of the active Client: the totals, then every post. */
 export function AnalyticsDashboard() {
-  const activeClientId = useClientStore((s) => s.activeClientId);
+  const savedClientId = useClientStore((s) => s.activeClientId);
+  const clients = useClientStore((s) => s.clients);
+  const isInitialized = useClientStore((s) => s.isInitialized);
+  const clientsFailed = useClientStore((s) => s.loadFailed);
+  // As on the Dashboard: once the Client list has loaded, a saved id it does
+  // not hold (a deleted Client) is no Client, and no request is made for it.
+  const activeClientId =
+    savedClientId && isInitialized && !clientsFailed && !clients.some((c) => c.id === savedClientId)
+      ? null
+      : savedClientId;
 
-  const {
-    data: summary,
-    isLoading: summaryLoading,
-    isError: summaryError,
-  } = useAnalyticsSummary(activeClientId);
+  const totals = useAnalyticsSummary(activeClientId);
+  const posts = usePostMetrics(activeClientId);
+  const now = useNow();
 
-  const {
-    data: postMetrics,
-    isLoading: postsLoading,
-    isError: postsError,
-  } = usePostMetrics(activeClientId);
-
-  const freshness =
-    summary?.freshest_captured_at ?? postMetrics?.freshest_captured_at ?? null;
-
-  const isEmpty =
-    !summaryLoading &&
-    !postsLoading &&
-    summary !== undefined &&
-    postMetrics !== undefined &&
-    (summary.posts_tracked ?? 0) === 0 &&
-    (postMetrics.items.length ?? 0) === 0;
-
-  if (!activeClientId) {
+  if (!activeClientId && clientsFailed) {
+    return <InlineAlert tone="danger">Analytics did not load. Refresh the page to try again.</InlineAlert>;
+  }
+  if (!activeClientId && isInitialized) {
     return (
-      <div className="py-16 text-center font-mono text-sm text-graphite border border-dashed border-border">
-        Select a client using the switcher to view their analytics.
-      </div>
+      <EmptyState
+        title="No client selected."
+        body="Choose a client in the sidebar or create one."
+        action={{ href: "/clients/new", children: "New client" }}
+      />
     );
   }
 
-  if (summaryError || postsError) {
+  // Without data and without an error a request still runs, waits for a
+  // connection, or waits for the Client: isPending is true for all of them.
+  if (!activeClientId || (totals.isPending && posts.isPending)) {
     return (
-      <div className="py-16 text-center font-mono text-sm text-graphite border border-dashed border-border">
-        Failed to load analytics data. Please refresh the page to try again.
-      </div>
+      <SkeletonGroup label="Analytics" className="flex flex-col gap-10">
+        <SummarySkeleton />
+        <PostsSkeleton />
+      </SkeletonGroup>
     );
   }
 
-  if (isEmpty) {
+  const tryAgain = {
+    children: "Try again",
+    onClick: () => {
+      for (const query of [totals, posts]) if (query.isError) void query.refetch();
+    },
+  };
+
+  if (totals.isError && !totals.data && posts.isError && !posts.data) {
     return (
-      <div className="py-16 text-center font-mono text-sm text-graphite border border-dashed border-border">
-        No analytics yet. Publish a post to Meta to start tracking.
-      </div>
+      <InlineAlert tone="danger" title="The numbers could not be loaded." action={tryAgain}>
+        {CHECK_CONNECTION}
+      </InlineAlert>
     );
   }
+
+  // The list holds every published post, so without one there are no totals either.
+  if (posts.data?.items.length === 0) {
+    return (
+      <EmptyState
+        title="No numbers yet."
+        body={`Publish a post to Instagram, Facebook, Threads or LinkedIn, and its numbers appear here. ${X_NOTE}`}
+        action={{ href: "/campaigns", children: "Go to Content" }}
+      />
+    );
+  }
+
+  const isStale = (totals.isError && !!totals.data) || (posts.isError && !!posts.data);
+  const freshness = freshnessLine(
+    totals.data?.freshest_captured_at ?? posts.data?.freshest_captured_at ?? null,
+    totals.data?.last_checked_at ?? posts.data?.last_checked_at ?? null,
+    now,
+  );
 
   return (
-    <div>
-      {freshness && (
-        <p className="text-xs font-mono text-graphite mb-6">
-          Updated {formatRelativeTime(freshness)}
-        </p>
+    <div className="flex flex-col gap-10">
+      <div className="flex flex-col gap-4 empty:hidden">
+        {isStale && (
+          <InlineAlert tone="danger" action={{ ...tryAgain, loading: totals.isFetching || posts.isFetching }}>
+            The latest numbers did not load.
+          </InlineAlert>
+        )}
+        {freshness && <p className="font-body text-xs text-graphite">{freshness}</p>}
+        {posts.data && <ConnectionAlerts posts={posts.data.items} now={now} />}
+      </div>
+
+      {totals.data ? (
+        <MetricsSummaryCards summary={totals.data} posts={posts.data?.items} now={now} />
+      ) : totals.isError ? (
+        <InlineAlert tone="danger" title="The totals could not be loaded." action={tryAgain}>
+          {CHECK_CONNECTION}
+        </InlineAlert>
+      ) : (
+        <SkeletonGroup label="Analytics">
+          <SummarySkeleton />
+        </SkeletonGroup>
       )}
 
-      <MetricsSummaryCards summary={summary} isLoading={summaryLoading} />
-
-      <PostMetricsTable items={postMetrics?.items} isLoading={postsLoading} />
+      {posts.data ? (
+        <PostMetricsTable items={posts.data.items} now={now} />
+      ) : posts.isError ? (
+        <InlineAlert tone="danger" title="The posts could not be loaded." action={tryAgain}>
+          {CHECK_CONNECTION}
+        </InlineAlert>
+      ) : (
+        <SkeletonGroup label="Analytics">
+          <PostsSkeleton />
+        </SkeletonGroup>
+      )}
     </div>
   );
 }

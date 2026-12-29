@@ -278,7 +278,8 @@ def finished_workers(world, workers):
             job.status = "complete"
             await s.commit()
 
-    async def _publish(job_id, campaign_id, platforms):
+    async def _publish(job_id, campaign_id, platforms, at_once):
+        assert at_once
         async with world.sessions() as s:
             (await s.get(Job, job_id)).status = "complete"
             (await s.get(Job, job_id)).error_details = json.dumps({p: "success" for p in platforms})

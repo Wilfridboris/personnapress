@@ -39,12 +39,12 @@ from app.db.repositories.jobs import (
     get_latest_voice_job_for_client,
 )
 from app.db.repositories.dashboard import (
-    campaign_ids_with_hidden_article,
+    DASHBOARD_SECTION_LIMIT,
     count_needs_review,
+    list_articles_going_out_next,
     list_going_out_next,
     list_needs_review,
     list_recent_results,
-    scheduled_jobs_by_campaign,
     stored_job_platforms,
 )
 from app.db.repositories.platform_connections import get_connections_for_client
@@ -61,6 +61,7 @@ from app.schemas.client import (
     QuestionnaireRequest,
 )
 from app.schemas.dashboard import (
+    DashboardArticle,
     DashboardCampaignTitle,
     DashboardNeedsReview,
     DashboardRecentResult,
@@ -280,37 +281,41 @@ async def get_client_dashboard(
     if not client or client.user_id != user_id:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
+    now = utcnow()
+    scheduled_articles = await list_articles_going_out_next(db, client_id, now)
     if await get_campaign_count(db, client_id) == 0:
-        return DashboardResponse(has_campaigns=False)
+        return DashboardResponse(
+            has_campaigns=False,
+            going_out_next=[
+                DashboardScheduledItem(
+                    article=DashboardArticle.model_validate(article),
+                    scheduled_at=article.scheduled_at,
+                    platforms=["headless"],
+                )
+                for article, _ in scheduled_articles
+            ],
+        )
 
     review_total = await count_needs_review(db, client_id)
     review_campaigns = await list_needs_review(db, client_id) if review_total else []
-    scheduled_campaigns = await list_going_out_next(db, client_id, utcnow())
+    scheduled_runs = await list_going_out_next(db, client_id, now)
     posts = await list_recent_results(db, client_id)
 
     # One bulk build for both Campaign sections (a Campaign can be in both).
-    unique = {c.id: c for c in [*review_campaigns, *scheduled_campaigns]}
+    blog_campaigns = [c for _, c in scheduled_articles if c is not None]
+    unique = {c.id: c for c in [*review_campaigns, *(run[0] for run in scheduled_runs), *blog_campaigns]}
     built = {r.id: r for r in await build_campaign_responses(db, list(unique.values()))}
 
     going_out_next: list[DashboardScheduledItem] = []
-    jobs: dict = {}
-    blog_scheduled: set = set()
     connection_names: list[str] = []
-    if scheduled_campaigns:
-        scheduled_ids = [c.id for c in scheduled_campaigns]
-        jobs = await scheduled_jobs_by_campaign(db, scheduled_ids)
-        # A Blog-only schedule has a hidden Article and no scheduled publish job
-        # (the same rule the publish catch-up worker uses).
-        unjobbed = [cid for cid in scheduled_ids if cid not in jobs]
-        blog_scheduled = await campaign_ids_with_hidden_article(db, unjobbed) if unjobbed else set()
+    if scheduled_runs:
         connection_names = [
             c.platform if isinstance(c.platform, str) else c.platform.value
             for c in await get_connections_for_client(db, client_id)
         ]
-    for campaign in scheduled_campaigns:
-        job = jobs.get(campaign.id)
+    for campaign, job, run_at in scheduled_runs:
         if job is None:
-            platforms = ["headless"] if campaign.id in blog_scheduled else []
+            platforms = []
         else:
             stored = stored_job_platforms(job)
             # Every stored list goes through the publish rule against today's
@@ -332,10 +337,30 @@ async def get_client_dashboard(
         going_out_next.append(
             DashboardScheduledItem(
                 campaign=built[campaign.id],
-                scheduled_at=campaign.scheduled_at,
+                scheduled_at=run_at,
                 platforms=platforms,
+                has_social_posts=True,
             )
         )
+    # A Blog that goes out together with its social posts is one row, else its own.
+    social_rows = {(item.campaign.id, item.scheduled_at): item for item in going_out_next}
+    for article, campaign in scheduled_articles:
+        blog = DashboardArticle.model_validate(article)
+        row = social_rows.get((campaign.id, article.scheduled_at)) if campaign is not None else None
+        if row is not None:
+            row.article = blog
+            row.platforms = [*row.platforms, "headless"]
+            continue
+        going_out_next.append(
+            DashboardScheduledItem(
+                campaign=built[campaign.id] if campaign is not None else None,
+                article=blog,
+                scheduled_at=article.scheduled_at,
+                platforms=["headless"],
+            )
+        )
+    going_out_next.sort(key=lambda item: item.scheduled_at)
+    going_out_next = going_out_next[:DASHBOARD_SECTION_LIMIT]
 
     return DashboardResponse(
         has_campaigns=True,

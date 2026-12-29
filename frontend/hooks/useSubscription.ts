@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { subscriptionsApi } from "@/lib/api";
+import { useHydrated } from "@/hooks/useHydrated";
 import { trialDaysRemaining } from "@/lib/status";
 import { planBlockedReason } from "@/lib/plans/blocked";
 import type { SubscriptionInfo } from "@/lib/types";
@@ -32,5 +33,8 @@ export function useTrialDaysRemaining(): number | null {
  * is not blocked or the subscription has not loaded.
  */
 export function usePlanBlockedReason(): string | null {
-  return planBlockedReason(useSubscriptionStatus());
+  // The browser can have the subscription before the page hydrates; the server never has it.
+  const hydrated = useHydrated();
+  const reason = planBlockedReason(useSubscriptionStatus());
+  return hydrated ? reason : null;
 }

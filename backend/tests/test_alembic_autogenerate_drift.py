@@ -44,11 +44,21 @@ def test_env_wires_both_filters():
     assert env_src.count("include_name=include_name") == 2
 
 
+def test_each_migration_has_a_transaction_of_its_own():
+    """Else the locks of the first waiting migration last until the last one is done (``deploy.sh``)."""
+    from pathlib import Path
+
+    env_src = (Path(__file__).resolve().parents[1] / "alembic" / "env.py").read_text(encoding="utf-8")
+    assert env_src.count("context.configure(") == env_src.count("transaction_per_migration=True") == 2
+
+
 # ── model metadata declares the post_metrics indexes ──────────────────────────
 
-def test_post_metric_declares_both_indexes():
+def test_post_metric_declares_its_indexes():
     indexes = {ix.name: ix for ix in PostMetric.__table__.indexes}
-    assert set(indexes) >= {"ix_post_metrics_client_id", "ix_post_metrics_post_captured"}
+    assert set(indexes) == {
+        "ix_post_metrics_client_id", "ix_post_metrics_post_captured", "ix_post_metrics_campaign_post_captured",
+    }
 
     client_ix = indexes["ix_post_metrics_client_id"]
     assert [c.name for c in client_ix.columns] == ["client_id"]
@@ -60,6 +70,9 @@ def test_post_metric_declares_both_indexes():
     ddl = str(CreateIndex(indexes["ix_post_metrics_post_captured"]).compile(dialect=postgresql.dialect()))
     # Same definition as the raw SQL in migration 444913f949d4.
     assert "ON post_metrics (published_post_id, captured_at DESC)" in ddl
+    ddl = str(CreateIndex(indexes["ix_post_metrics_campaign_post_captured"]).compile(dialect=postgresql.dialect()))
+    # Same definition as migration 34be9a2c8b80.
+    assert "ON post_metrics (campaign_post_id, captured_at DESC)" in ddl
 
 
 # ── offline autogenerate comparison ───────────────────────────────────────────
@@ -74,14 +87,19 @@ def seeded_sqlite():
         ))
         conn.execute(text("CREATE INDEX ix_apscheduler_jobs_next_run_time ON apscheduler_jobs (next_run_time)"))
         conn.execute(text(
-            "CREATE TABLE post_metrics (id CHAR(32) PRIMARY KEY, published_post_id CHAR(32) NOT NULL, "
+            "CREATE TABLE post_metrics (id CHAR(32) PRIMARY KEY, campaign_post_id CHAR(32), "
+            "published_post_id CHAR(32), "
             "client_id CHAR(32) NOT NULL, platform TEXT NOT NULL, captured_at DATETIME NOT NULL, "
             "impressions BIGINT, engagements BIGINT, likes BIGINT, comments BIGINT, shares BIGINT, "
+            "reach BIGINT, avg_watch_ms BIGINT, "
             "raw TEXT, unavailable_reason TEXT)"
         ))
         conn.execute(text("CREATE INDEX ix_post_metrics_client_id ON post_metrics (client_id)"))
         conn.execute(text(
             "CREATE INDEX ix_post_metrics_post_captured ON post_metrics (published_post_id ASC, captured_at DESC)"
+        ))
+        conn.execute(text(
+            "CREATE INDEX ix_post_metrics_campaign_post_captured ON post_metrics (campaign_post_id, captured_at DESC)"
         ))
     yield engine
     engine.dispose()
@@ -138,6 +156,7 @@ def test_autogenerate_proposes_no_drop_of_restored_objects(seeded_sqlite):
     assert "ix_apscheduler_jobs_next_run_time" not in dropped
     assert "ix_post_metrics_client_id" not in dropped
     assert "ix_post_metrics_post_captured" not in dropped
+    assert "ix_post_metrics_campaign_post_captured" not in dropped
 
 
 def test_restore_migration_is_idempotent_and_chained():

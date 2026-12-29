@@ -38,6 +38,7 @@ from app.services.post_formats import (
 from app.services.pre_publish_validation import video_item_violations
 from app.services.roadmap import campaign_lane
 from app.services.video_assets import fits_for_meta
+from app.services.video_removed import is_removed
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ def _video_payload(item: MediaItem) -> dict:
     meta = item.meta if isinstance(item.meta, dict) else {}
     return {
         "id": str(item.id),
-        "url": item.url,
+        "url": item.url or None,
         "thumbnail_url": meta.get("thumbnail_url"),
         "status": meta.get("status", "pending"),
         "duration_seconds": meta.get("duration_seconds"),
@@ -187,7 +188,8 @@ async def load_post_video_states(db: AsyncSession, campaigns: Iterable) -> dict:
                 continue
             state = states[campaign_id]
             state.items[item.id] = item
-            if (item.media_type or "image") != "video" or not (item.url or "").strip():
+            # A video deleted after it was posted has no address (Story 36-9): the review still shows what it was.
+            if (item.media_type or "image") != "video" or not (is_removed(item) or (item.url or "").strip()):
                 continue
             state.video = _video_payload(item)
             state.fit = _fit_payload(item, state.platform, state.post_format)

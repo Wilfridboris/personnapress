@@ -19,19 +19,23 @@ from app.db.connection import get_session
 from app.db.repositories.campaigns import create_campaign, get_campaign
 from app.db.repositories.clients import get_client
 from app.db.repositories.jobs import (
+    COUNTED_KEY,
     create_job,
     get_active_format_generation_job,
+    get_last_publish_results,
     get_publish_job_for_campaign,
     get_published_platforms_for_campaigns,
-    get_scheduled_job,
-    read_scheduled_platforms,
+    note_on_job,
+    publishes_with_blog,
+    waiting_runs,
 )
 from app.db.repositories.campaign_posts import (
     list_campaign_posts_for_campaign,
+    pick_active_campaign_post,
     set_post_format,
 )
-from app.db.repositories.media_items import ensure_media_item_for_url, get_media_items_by_ids
-from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job, PostFormat, Roadmap, RoadmapStatus, utcnow
+from app.db.repositories.media_items import ensure_media_item_for_url, get_media_items_by_ids, lock_campaign_media
+from app.db.repositories.models import Article, Campaign, CampaignPostStatus, Client, Job, PostFormat, Roadmap, RoadmapStatus, UnscheduledReason, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.schemas.content_schemas import validate_content
 from app.schemas.campaign import (
@@ -58,6 +62,7 @@ from app.services import campaign_list, running_work
 from app.services.campaign_title import campaign_list_title
 from app.db.repositories.dashboard import WRITING_JOB_STATUSES
 from app.services.video_constraints import video_limits_payload
+from app.services.video_cover import cover_left_out, cover_ref
 from app.services.video_publish import leg_publish_in_flight, publish_activity
 from app.routers.leg_guard import platform_legs, refuse_if_leg_in_flight
 from app.routers.plan_post_guard import (
@@ -104,15 +109,38 @@ from app.services.post_formats import (
     is_single_video_format,
     selection_media_types,
     platform_display_name,
+    takes_cover,
 )
+from app.services.articles import blog_follows_posts
 from app.services.campaign_review import (
+    drop_blog_schedule,
     drop_schedule,
     lock_status,
+    resume_schedule,
     return_to_review,
-    schedule_time_passed,
-    unregister_scheduled_job,
 )
-from app.services.publish_results import job_failure_message, publish_result_message
+from app.services.campaign_schedule import (
+    blog_written,
+    is_unsettled,
+    merge_results,
+    platforms_of,
+    publishing_platforms,
+    results_of,
+    results_of_schedule,
+    schedule_key,
+    unregister,
+    write_blog,
+)
+from app.services.confirm_live import unknown_result_platforms, unknown_results_by_campaign
+from app.services.publish_results import (
+    INTERRUPTED_RESULT,
+    NEVER_BEGAN,
+    OUTCOME_UNKNOWN_RESULT,
+    is_failed_result,
+    job_failure_message,
+    publish_result_message,
+    request_began,
+)
 from app.services.pre_publish_validation import (
     THREAD_MAX_POSTS,
     FeedPost,
@@ -148,12 +176,6 @@ _TEXT_EDITABLE_STATUSES = frozenset({"pending_approval", "approved", "failed", "
 # Every destination the blog (``blog_html`` and its title) is published to.
 _BLOG_PUBLISHED_PLATFORMS = frozenset({"wordpress", "wordpress-com", "webflow", "github_pages"})
 _SUCCESS_RESULTS = frozenset({"success", "success_text_only", "already_published"})
-_BLOG_DESTINATION_NAMES = {
-    "wordpress": "WordPress",
-    "wordpress-com": "WordPress.com",
-    "webflow": "Webflow",
-    "github_pages": "GitHub Pages",
-}
 _TEXT_FIELD_PLATFORMS = {
     "x_post": "x",
     "linkedin_post": "linkedin",
@@ -243,6 +265,9 @@ class ApproveResponse(BaseModel):
     id: uuid.UUID
     status: str
     client_id: uuid.UUID
+    # The platforms whose time passed while the Campaign waited for review (Story 36-6a). Their
+    # posts did not go out and have no time any more.
+    dropped_platforms: list[str] = Field(default_factory=list)
 
 
 class RejectRequest(BaseModel):
@@ -321,6 +346,7 @@ async def create_new_campaign(
         generation_mode=body.generation_mode,
     )
     job = await create_job(db, job_type="generation", status="pending", campaign_id=campaign.id)
+    note_on_job(job, COUNTED_KEY, True)
 
     await db.commit()
 
@@ -390,9 +416,11 @@ async def list_campaigns(
     Filters are optional and combine with AND; a comma list ORs within
     itself. ``status`` takes the display keys (``needs_review``, ``approved``,
     ``scheduled``, ``published``, ``partially_published``, ``failed``,
-    ``rejected``, ``writing``) or stored statuses. ``from`` (inclusive) and
-    ``to`` (exclusive) keep Campaigns with a post published or scheduled in
-    that range.
+    ``rejected``, ``writing``) or stored statuses, and ``may_be_live``: a post
+    has an unknown result and waits for the person's answer, or one failed while
+    others still wait. ``from`` (inclusive)
+    and ``to`` (exclusive) keep Campaigns with a post published or scheduled in
+    that range, or sent in it with an unknown result.
     """
     try:
         user_id = uuid.UUID(current_user["user_id"])
@@ -409,8 +437,12 @@ async def list_campaigns(
         if not client or client.user_id != user_id:
             raise HTTPException(status_code=403, detail={"error": {"code": "FORBIDDEN", "message": "Access denied.", "detail": {}}})
         query = query.where(Campaign.client_id == client_id)
+    unknown = {}
+    if campaign_list.needs_unknown_results(status, from_, to):
+        unknown = await campaign_list.load_unknown_results(db, user_id, client_id)
     try:
         conditions = campaign_list.list_filter_conditions(
+            unknown=unknown,
             status=status,
             platform=platform,
             post_format=post_format,
@@ -455,8 +487,8 @@ async def build_campaign_responses(
     read in bulk (three queries whatever the number of Campaigns). Shared by
     GET /campaigns and GET /clients/{id}/dashboard. ``with_list_details``
     (GET /campaigns only) adds the title, source, first publish time, posts
-    and thumbnail (``campaign_list.load_list_details``), and reports an open
-    clip-copy job as the writing status.
+    and thumbnail (``campaign_list.load_list_details``), the platforms with
+    an unknown result and those that failed, and reports an open clip-copy job as the writing status.
     """
     client_ids = list({c.client_id for c in campaigns})
     client_name_map: dict[uuid.UUID, str] = {}
@@ -485,13 +517,19 @@ async def build_campaign_responses(
                 seen.add(row.campaign_id)
 
     details = await campaign_list.load_list_details(db, campaigns) if with_list_details else {}
+    unknown = await unknown_results_by_campaign(db, campaign_ids) if with_list_details else {}
 
     responses: list[CampaignListItem] = []
     for c in campaigns:
         gen_status = gen_job_map.get(c.id)
         extra: dict = {}
         if with_list_details:
-            extra = {"title": campaign_list_title(c), "source": campaign_list.campaign_source(c)}
+            sent = unknown.get(c.id, {})
+            extra = {
+                "title": campaign_list_title(c),
+                "source": campaign_list.campaign_source(c),
+                "unknown_result_platforms": sorted(sent),
+            }
             row_details = details.get(c.id)
             if row_details is not None:
                 # A clip-copy job drafting the text reads as Writing, like generation.
@@ -499,8 +537,18 @@ async def build_campaign_responses(
                     gen_status = row_details.copy_job_status
                 extra.update(
                     published_at=row_details.published_at,
-                    posts=row_details.posts,
+                    # When a post without an answer was sent: not a publish time.
+                    posts=[
+                        {**post, "sent_at": sent[post["platform"]]}
+                        if post["platform"] in sent and post["status"] != "published" else post
+                        for post in row_details.posts
+                    ],
+                    failed_platforms=_without_known(row_details.failed_platforms, sent, pub_map.get(c.id, set())),
+                    publish_failure_reason=row_details.publish_failure_reason,
                     thumbnail=row_details.thumbnail,
+                    article_id=row_details.article_id,
+                    article_status=row_details.article_status,
+                    article_scheduled_at=row_details.article_scheduled_at,
                 )
         responses.append(
             CampaignListItem.model_validate({
@@ -514,34 +562,39 @@ async def build_campaign_responses(
     return responses
 
 
-async def _scheduled_platforms(db: AsyncSession, campaign: Campaign) -> Optional[list[str]]:
-    """Platforms the pending scheduled publish will post to ([] means all connected).
+async def _with_blog(db: AsyncSession, campaign: Campaign, waiting: list) -> Optional[bool]:
+    """Whether the next scheduled post puts the Campaign's Blog live, None when no post waits (Story 36-6a)."""
+    if not waiting:
+        return None
+    return (
+        publishes_with_blog(waiting[0])
+        and await blog_follows_posts(db, campaign)
+        and not await blog_written(db, campaign.id, schedule_key(waiting[0]))
+    )
 
-    Read from the scheduled job's ``result``; a job scheduled before the list was
-    stored falls back to the APScheduler args. Any failure reads as None, so the
-    page shows the date only.
+
+def _schedule_runs(campaign: Campaign, waiting: list) -> list[dict]:
+    """The Campaign's waiting runs, the next one first (Story 36-6a).
+
+    ``platforms`` without those removed from the Campaign: [] means every connected
+    one, None that nobody knows (the page shows the time only).
     """
-    if getattr(campaign, "scheduled_at", None) is None:
-        return None
-    job = await get_scheduled_job(db, campaign.id)
-    if job is None:
-        return None
-    stored = read_scheduled_platforms(job)
-    if stored is not None:
-        return stored
-    try:
-        from app.scheduler.scheduler import scheduler
+    return [
+        {
+            "scheduled_at": job.scheduled_at or campaign.scheduled_at,
+            "platforms": _without_excluded(platforms_of(job), campaign),
+        }
+        for job in waiting
+        if job.scheduled_at or campaign.scheduled_at
+    ]
 
-        aps_job = scheduler.get_job(str(job.id))
-        if aps_job is not None and len(aps_job.args) > 2:
-            args_platforms = aps_job.args[2]
-            if args_platforms is None:
-                return []
-            if isinstance(args_platforms, list):
-                return [str(p) for p in args_platforms]
-    except Exception:
-        _logger.warning("could not read the APScheduler job args job=%s", job.id, exc_info=True)
-    return None
+
+def _scheduled_platforms(runs: list[dict]) -> Optional[list[str]]:
+    """The platforms of all waiting runs together, in the same words as one run's list."""
+    lists = [run["platforms"] for run in runs]
+    if not lists or None in lists:
+        return None
+    return [] if [] in lists else list(dict.fromkeys(p for platforms in lists for p in platforms))
 
 
 def _without_excluded(platforms: Optional[list[str]], campaign) -> Optional[list[str]]:
@@ -581,11 +634,19 @@ async def get_campaign_by_id(
     publish_job = await get_publish_job_for_campaign(db, campaign_id)
 
     article_result = await db.execute(
-        select(Article.id, Article.slug).where(Article.campaign_id == campaign_id)
+        select(
+            Article.id, Article.slug, Article.status, Article.scheduled_at, Article.unscheduled_reason
+        ).where(Article.campaign_id == campaign_id)
     )
     article_row = article_result.first()
 
     pub_map = await get_published_platforms_for_campaigns(db, [campaign_id])
+    waiting = await waiting_runs(db, campaign_id)
+    runs = _schedule_runs(campaign, waiting)
+    unknown = await unknown_result_platforms(db, campaign_id)
+    # Nothing has failed while the first publish is still ahead.
+    results = await last_publish_results(db, campaign_id) if publish_job is not None else {}
+    failed = {platform for platform, result in results.items() if is_failed_result(result)}
 
     return CampaignDetailResponse.model_validate(
         {
@@ -593,11 +654,26 @@ async def get_campaign_by_id(
             "publish_job": publish_job,
             "article_id": article_row[0] if article_row else None,
             "article_slug": article_row[1] if article_row else None,
+            "article_status": article_row[2] if article_row else None,
+            "article_scheduled_at": article_row[3] if article_row else None,
+            "article_unscheduled_reason": article_row[4] if article_row else None,
             "published_platforms": sorted(pub_map.get(campaign_id, set())),
-            "scheduled_platforms": _without_excluded(await _scheduled_platforms(db, campaign), campaign),
+            "scheduled_platforms": _scheduled_platforms(runs),
+            "schedule_runs": runs,
+            "with_blog": await _with_blog(db, campaign, waiting),
+            "publishing_platforms": publishing_platforms(publish_job, campaign),
             "publish_failure_reason": _job_failure_reason(publish_job),
+            "unknown_result_platforms": unknown,
+            "failed_platforms": _without_known(
+                failed - {"general", "error"} - set(excluded_platforms(campaign)), unknown, pub_map.get(campaign_id, set())
+            ),
         }
     )
+
+
+def _without_known(failed, unknown, published) -> list[str]:
+    """The failed platforms without those that may be live or are out."""
+    return sorted(set(failed) - set(unknown) - set(published))
 
 
 def _job_failure_reason(job) -> Optional[str]:
@@ -728,7 +804,7 @@ async def patch_campaign(
         # The blog (and its title) already went out to a blog destination.
         published_blog = await _published_blog_destinations(db, campaign_id, posts)
         if published_blog:
-            names = " and ".join(_BLOG_DESTINATION_NAMES.get(p, p) for p in sorted(published_blog))
+            names = " and ".join(platform_display_name(p) for p in sorted(published_blog))
             raise HTTPException(
                 status_code=409,
                 detail={"error": {
@@ -879,6 +955,8 @@ async def approve_campaign(
         # Story 31.10 (and batch 10 media): approve after the post text is drafted (or failed).
         raise HTTPException(status_code=409, detail=_CLIP_COPY_RUNNING)
 
+    # No run can start, and nobody else can decide, before the commit.
+    await lock_status(db, campaign)
     if campaign.status != "pending_approval":
         raise HTTPException(status_code=400, detail=_INVALID_TRANSITION)
 
@@ -887,19 +965,21 @@ async def approve_campaign(
 
     campaign.status = "approved"
     campaign.rejection_reason = None
-    dropped_job_id = None
-    if schedule_time_passed(campaign):
-        # Story 34-24: the scheduled time passed while the Campaign waited for
-        # review (the run held). Approving now must not publish late, so the
-        # held schedule is dropped and the Campaign is Approved without a
-        # time. Before the time, the schedule stays and fires as planned.
-        dropped_job_id = await drop_schedule(db, campaign)
     db.add(campaign)
+    # Story 34-24: a time that passed while the Campaign waited for review (the
+    # run held). Approving now must not publish late, so that run is dropped.
+    # The ones before their time stay and fire as planned.
+    resumed = await resume_schedule(db, campaign)
     await db.commit()
-    unregister_scheduled_job(dropped_job_id)
+    unregister(resumed.trigger_ids)
+    if resumed.closed.blog_follows:
+        await write_blog(db, campaign_id, resumed.closed.job_id, resumed.closed.with_blog)
     await db.refresh(campaign)
 
-    return ApproveResponse(id=campaign.id, status=campaign.status, client_id=campaign.client_id)
+    return ApproveResponse(
+        id=campaign.id, status=campaign.status, client_id=campaign.client_id,
+        dropped_platforms=resumed.dropped_platforms,
+    )
 
 
 @router.post("/{campaign_id}/reject", response_model=RejectResponse)
@@ -924,6 +1004,7 @@ async def reject_campaign(
 
     await _refuse_if_plan_not_editable(db, campaign)
 
+    await lock_status(db, campaign)
     if campaign.status != "pending_approval":
         raise HTTPException(
             status_code=400,
@@ -935,12 +1016,13 @@ async def reject_campaign(
     stripped_reason = body.reason.strip() if body.reason else None
     campaign.rejection_reason = stripped_reason if stripped_reason else None
     # Story 34-24: a Campaign edited after scheduling keeps its schedule while
-    # it waits for review; rejecting it cancels that schedule.
-    dropped_job_id = await drop_schedule(db, campaign) if campaign.scheduled_at is not None else None
-
+    # it waits for review; rejecting it cancels all its runs, also one whose
+    # Campaign has lost its time.
     db.add(campaign)
+    dropped = await drop_schedule(db, campaign)
+    await drop_blog_schedule(db, campaign.id, UnscheduledReason.campaign_rejected)
     await db.commit()
-    unregister_scheduled_job(dropped_job_id)
+    unregister(dropped)
     await db.refresh(campaign)
 
     return RejectResponse(id=campaign.id, status=campaign.status, rejection_reason=campaign.rejection_reason)
@@ -1064,6 +1146,7 @@ async def regenerate_campaign(
         generation_mode=campaign.generation_mode,
     )
     new_job = await create_job(db, job_type="generation", status="pending", campaign_id=new_campaign.id)
+    note_on_job(new_job, COUNTED_KEY, True)
 
     await db.commit()
 
@@ -1431,7 +1514,22 @@ def build_post_format_state(
         published_at=_typed(getattr(row, "published_at", None), datetime),
         publish_error=leg_publish_error(platform, row, publish_result, feed) if included else None,
         campaign_status=campaign_status,
+        **cover_and_trial_state(platform, active, status, content, getattr(row, "meta", None)),
     )
+
+
+def cover_and_trial_state(platform: str, active: str, status: Optional[str], content, meta) -> dict:
+    """The cover and Trial Reel fields of a post's state (Story 36-8a)."""
+    stored = content if isinstance(content, dict) else {}
+    offset = stored.get("cover_offset_ms")
+    trial = stored.get("trial")
+    return {
+        "cover_media_id": cover_ref(stored),
+        "cover_offset_ms": offset if isinstance(offset, int) and not isinstance(offset, bool) else None,
+        "trial": trial if trial in ("manual", "auto") else None,
+        "takes_cover": takes_cover(platform, active),
+        "cover_left_out": status == "published" and takes_cover(platform, active) and cover_left_out(meta),
+    }
 
 
 def _typed(value, kind):
@@ -1446,39 +1544,53 @@ def leg_publish_error(platform: str, row, publish_result: Optional[str], feed: O
     is a failure, has an error. A leg that changed since (a new format, a
     retry under way) shows none, so no stale alert stays on the card. The
     leg's own recorded reason (``meta.publish_failure``) wins over the job
-    result.
+    result. A run that was cut off leaves a ``pending`` leg: when the job says
+    the result is unknown, so does the card, because only its alert offers
+    "Post again anyway". When nothing was sent, the leg still holds the record
+    of that run, and the card offers a plain Retry. A run whose time passed
+    (``NEVER_BEGAN``) left no record on the leg, and the card says so too.
     """
+    began = False
     if row is not None:
         status = row.status.value if hasattr(row.status, "value") else row.status
-        if status != "failed":
-            return None
         meta = row.meta if isinstance(getattr(row, "meta", None), dict) else {}
-        failure = meta.get("publish_failure")
+        began = request_began(meta)
+        cut_off = status == "pending" and (
+            publish_result == OUTCOME_UNKNOWN_RESULT
+            or (publish_result == INTERRUPTED_RESULT and bool(meta.get("publish_claim") or meta.get("publish_progress")))
+        )
+        never_began = status == "pending" and publish_result in NEVER_BEGAN
+        if status != "failed" and not cut_off and not never_began:
+            return None
+        failure = meta.get("publish_failure") if status == "failed" else None
         if isinstance(failure, dict) and isinstance(failure.get("reason"), str) and failure["reason"].strip():
-            return failure["reason"].strip()
+            # Some formats store the platform's raw answer.
+            return publish_result_message(platform, failure["reason"].strip()) or failure["reason"].strip()
     text = feed.text if feed is not None else None
     return publish_result_message(
-        platform, publish_result, over_limit_message=feed_over_limit_message(platform, text)
+        platform, publish_result, over_limit_message=feed_over_limit_message(platform, text), began=began
     )
 
 
 async def last_publish_results(db: AsyncSession, campaign_id: uuid.UUID) -> dict[str, str]:
-    """Each platform's result on the Campaign's last publish job (best effort, never raises)."""
+    """Each platform's result on the Campaign's last publish job (best effort, never raises).
+
+    Until its schedule is settled (other runs wait, one is open, or the rest was cancelled or dropped)
+    the results of all its runs that ended count (Story 36-6a). An unknown result of an earlier job stays until a person decides, so a last
+    job that says nothing about that platform does not hide it.
+    """
     try:
         job = await get_publish_job_for_campaign(db, campaign_id)
+        earlier = await get_last_publish_results(db, campaign_id)
+        still_going = job is not None and job.status in ("scheduled", "pending", "in_progress")
+        of_schedule = await results_of_schedule(db, job) if still_going or (job and is_unsettled(job)) else {}
     except Exception:
         _logger.warning("could not read the last publish job of campaign=%s", campaign_id, exc_info=True)
         return {}
-    raw = getattr(job, "error_details", None) if job is not None else None
-    if not isinstance(raw, str) or not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
+    own = {k: v for k, v in results_of(job).items() if isinstance(v, str)}
+    results = {**of_schedule, **own} if still_going else merge_results([of_schedule], own)
+    unknown = {k: v for k, v in earlier.items() if v == OUTCOME_UNKNOWN_RESULT and results.get(k) in (None, "skipped")}
+    return {**results, **unknown}
 
 
 def post_state_context(campaign, platform: str, results: Optional[dict] = None) -> dict:
@@ -1520,7 +1632,10 @@ async def get_campaign_post_formats(
     connected_platforms = {c.platform for c in connections}
 
     posts = await list_campaign_posts_for_campaign(db, campaign_id)
-    post_by_platform = {p.platform: p for p in posts}
+    post_by_platform = {
+        platform: pick_active_campaign_post([p for p in posts if p.platform == platform])
+        for platform in {p.platform for p in posts}
+    }
 
     # A single format_generation job drafts every non-feed leg for the campaign.
     # Surface its id so a reloaded composer can resume polling an in-flight draft.
@@ -1618,7 +1733,10 @@ async def set_campaign_post_format(
     refuse_if_format_outside_plan(campaign, platform, body.post_format)
     await refuse_if_plan_post_locked(db, campaign)
 
-    # Lock the Campaign before its posts, and read both as they are now.
+    # Lock the Campaign before its posts, and read both as they are now. The
+    # media lock comes first (Story 36-9): a format that takes a video again
+    # and the deletion of posted videos never run side by side.
+    await lock_campaign_media(db, campaign_id)
     await lock_status(db, campaign)
     posts = await list_campaign_posts_for_campaign(db, campaign_id, for_update=True)
     platform_posts = [p for p in posts if p.platform == platform]

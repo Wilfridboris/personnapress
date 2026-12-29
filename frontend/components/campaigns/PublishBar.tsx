@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
-import { Check, CircleAlert, CircleCheck, Loader2 } from "lucide-react";
+import { useId, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { Check, CircleAlert, CircleCheck, Clock, Loader2 } from "lucide-react";
 import { DisclosureButton, DisclosurePanel } from "@/components/ui/Disclosure";
 import { MediaThumb } from "@/components/ui/MediaThumb";
 import { PlatformIcon } from "@/components/ui/PlatformIcon";
@@ -14,8 +14,9 @@ import { cn } from "@/lib/utils";
  * - `not_ready` and `waiting`: the post cannot publish now; the chip still
  *   unticks (Publish now waits until it is unticked), and its ready-line
  *   sentence opens under the chips;
- * - `checking`, `unknown`, `reached`: cannot be chosen (readiness loading,
- *   readiness not loaded, the platform already has this post);
+ * - `checking`, `unknown`, `reached`, `scheduled`: cannot be chosen (readiness
+ *   loading, readiness not loaded, the platform already has this post, it has
+ *   its own time already);
  * - `publishing`, `published`, `failed`, `skipped`: a Publish now on this
  *   page (s23): the post is being sent, went out ("View live" in `extra`),
  *   did not go out, or had nothing to send. Failed and skipped chips open
@@ -28,6 +29,7 @@ export type PublishChipState =
   | "checking"
   | "unknown"
   | "reached"
+  | "scheduled"
   | "publishing"
   | "published"
   | "failed"
@@ -45,10 +47,12 @@ export interface PublishChipData {
   platform: string;
   /** "Instagram Reel", "Blog". */
   label: string;
+  /** The account it goes to ("@fernhill"), shown where there is room. */
+  account?: string;
   state: PublishChipState;
   /** The ready-line sentence, for a chip that is not ready or waiting. */
   reason?: string;
-  /** The post's first media item; the platform icon shows without one. */
+  /** The post's first media item; the platform icon shows without a picture of it. */
   thumb?: PublishChipThumb | null;
   /** Shows the post on the page, under the reason ("Go to Instagram post"). */
   goToPost?: { label: string; onClick: () => void };
@@ -62,6 +66,7 @@ const BLOCK_TEXT: Partial<Record<PublishChipState, string>> = {
   checking: "Checking",
   unknown: "Readiness not loaded",
   reached: "Already published",
+  scheduled: "Already scheduled",
   publishing: "Publishing",
   published: "Published",
   failed: "Failed",
@@ -76,6 +81,52 @@ function reasonButtonName(chip: PublishChipData): string {
   if (chip.state === "failed") return `Why ${chip.label} failed`;
   if (chip.state === "skipped") return `Why ${chip.label} was skipped`;
   return `Why ${chip.label} is not ready`;
+}
+
+/** Room kept around a focused control: its label above it, the line under it. */
+const FOCUS_ROOM = 32;
+
+/**
+ * Brings a focused control into the part of the bar that is on screen, above
+ * its pinned buttons (`data-bar-pinned`). The browser does not: globals.css
+ * moves the scroll box of everything in a sticky bar, so the page stays still
+ * and the bar goes to its top. `before` is where it was scrolled to.
+ */
+function keepFocusInView({ currentTarget: bar, target }: FocusEvent<HTMLElement>, before: number) {
+  const pinned = bar.querySelector("[data-bar-pinned]");
+  // A dialog opened from the bar stands on its own, and the panel as a whole is `showInBar`'s to place.
+  if (!bar.contains(target) || (pinned && target.contains(pinned))) return;
+  // A press with the mouse is already on what it presses.
+  if (pinned?.contains(target) || !target.matches(":focus-visible")) return;
+  if (bar.scrollTop !== before) bar.scrollTop = before;
+  const view = bar.getBoundingClientRect();
+  const box = target.getBoundingClientRect();
+  const below = box.bottom + FOCUS_ROOM - (pinned?.getBoundingClientRect().top ?? view.bottom);
+  const above = view.top + FOCUS_ROOM - box.top;
+  if (below > 0) bar.scrollTop += below;
+  else if (above > 0) bar.scrollTop -= above;
+}
+
+/**
+ * Brings a part of the bar that just opened into view, when `first`, what it is
+ * about, does not stand between the top of the bar and its pinned buttons: all
+ * of the panel, or from its first line on when it is taller than the bar. The
+ * page itself stays where it is. Does nothing outside the publish bar.
+ */
+export function showInBar(panel: HTMLElement, first: HTMLElement) {
+  const bar = panel.closest<HTMLElement>('[data-publish-bar=""]');
+  if (!bar) return;
+  const pinned = panel.querySelector("[data-bar-pinned]");
+  const view = bar.getBoundingClientRect();
+  const edge = pinned?.getBoundingClientRect().top ?? view.bottom;
+  const box = first.getBoundingClientRect();
+  if (box.top >= view.top && box.bottom <= edge) return;
+  const end = (pinned?.previousElementSibling ?? panel).getBoundingClientRect().bottom - edge;
+  const start = panel.getBoundingClientRect().top - view.top;
+  bar.scrollTo({
+    top: bar.scrollTop + Math.min(end, start),
+    behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+  });
 }
 
 export interface PublishBarProps {
@@ -129,6 +180,7 @@ export function PublishBar({
   className,
 }: PublishBarProps) {
   const stickyFooterRef = useStickyFooter();
+  const scrolledTo = useRef(0);
   const uid = useId();
   const [openReasons, setOpenReasons] = useState<ReadonlySet<string>>(new Set());
   const reasonId = (platform: string) => `${uid}-reason-${platform}`;
@@ -148,12 +200,22 @@ export function PublishBar({
       ref={embedded ? undefined : stickyFooterRef}
       aria-label={embedded ? "More platforms" : "Publish"}
       data-publish-bar={embedded ? "embedded" : ""}
+      onFocus={embedded ? undefined : (e) => keepFocusInView(e, scrolledTo.current)}
+      onScroll={
+        embedded
+          ? undefined
+          : (e) => {
+              if (e.target === e.currentTarget) scrolledTo.current = e.currentTarget.scrollTop;
+            }
+      }
       className={cn(
         embedded
           ? "border-t border-border"
           : cn(
               "fixed bottom-0 left-0 right-0 z-10 border-t border-border bg-paper pb-[env(safe-area-inset-bottom)] md:left-14 lg:left-[240px]",
               "max-md:z-40 max-md:border-ink",
+              // Never taller than the screen (a time for each of seven posts on a phone): it scrolls inside.
+              "max-h-[calc(100dvh-var(--app-header-height,0px)-1rem)] overflow-y-auto overscroll-contain",
             ),
         className,
       )}
@@ -205,7 +267,7 @@ export function PublishBar({
                       <button
                         type="button"
                         onClick={chip.goToPost.onClick}
-                        className="text-ink underline underline-offset-4 hover:no-underline"
+                        className="text-ink underline underline-offset-4 hover:no-underline max-md:min-h-11"
                       >
                         {chip.goToPost.label}
                       </button>
@@ -271,11 +333,12 @@ function PublishChip({
             ? cn("border-dashed border-danger text-ink", ticked ? "bg-danger-muted" : "bg-paper")
             : ticked
               ? "border-ink bg-highlighter font-medium text-ink"
-              : "border-border bg-paper text-graphite hover:border-ink hover:text-ink",
+              : "border-graphite bg-paper text-ink hover:border-ink",
         locked && !block && "cursor-not-allowed opacity-60",
       )}
     >
-      {chip.thumb ? (
+      {/* A video has no still: its play icon would name no platform. */}
+      {chip.thumb?.kind === "image" ? (
         <MediaThumb
           kind={chip.thumb.kind}
           src={chip.thumb.src}
@@ -292,9 +355,12 @@ function PublishChip({
         </span>
       )}
       <span data-chip-label="">{chip.label}</span>
+      {chip.account ? (
+        <span className="max-w-32 truncate text-xs font-normal text-graphite max-xl:hidden">{chip.account}</span>
+      ) : null}
       <ChipStateIcon state={chip.state} ticked={ticked} />
       {block ? (
-        <span data-chip-state-text="" className="text-xs font-normal">
+        <span data-chip-state-text="" className="text-left text-xs font-normal">
           {chip.stateText ?? block}
         </span>
       ) : null}
@@ -302,13 +368,14 @@ function PublishChip({
   );
 }
 
-/** "Instagram Reel", "LinkedIn Post, not ready", "X Post, already published". */
+/** "Instagram Reel @fernhill", "LinkedIn Post, not ready", "X Post, already published". */
 function chipName(chip: PublishChipData): string {
   const block = BLOCK_TEXT[chip.state];
-  if (block) return `${chip.label}, ${(chip.stateText ?? block).toLowerCase()}`;
-  if (chip.state === "not_ready") return `${chip.label}, not ready`;
-  if (chip.state === "waiting") return `${chip.label}, waiting for the video`;
-  return chip.label;
+  const name = chip.account ? `${chip.label} ${chip.account}` : chip.label;
+  if (block) return `${name}, ${(chip.stateText ?? block).toLowerCase()}`;
+  if (chip.state === "not_ready") return `${name}, not ready`;
+  if (chip.state === "waiting") return `${name}, waiting for the video`;
+  return name;
 }
 
 function ChipStateIcon({ state, ticked }: { state: PublishChipState; ticked: boolean }) {
@@ -322,5 +389,6 @@ function ChipStateIcon({ state, ticked }: { state: PublishChipState; ticked: boo
     return <Loader2 className={cn(className, "motion-safe:animate-spin")} aria-hidden="true" />;
   }
   if (state === "reached") return <CircleCheck className={cn(className, "text-success")} aria-hidden="true" />;
+  if (state === "scheduled") return <Clock className={cn(className, "text-graphite")} aria-hidden="true" />;
   return ticked ? <Check className={className} aria-hidden="true" /> : null;
 }

@@ -15,9 +15,9 @@ non-empty structural integrity. User-facing business rules (poll 2-to-4 option
 count, duration bounds, per-post character limits) are Story 27.8's pre-publish
 validation framework and are intentionally NOT enforced here.
 """
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer
 
 from app.db.repositories.models import PostFormat
 
@@ -26,11 +26,17 @@ from app.db.repositories.models import PostFormat
 # Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
 # multi_image share ``CarouselContent`` (Story 28.2); 3 = story uses
 # ``StoryContent`` (Story 28.6).
-CONTENT_SCHEMA_VERSION: int = 6
+CONTENT_SCHEMA_VERSION: int = 7
 # 4 = document uses ``DocumentContent`` (Story 28.9): the AD-13 ``title, text``
 # shape plus ordered ``slides`` rendered into the LinkedIn Document PDF.
 # 5 = reel uses ``ReelContent`` (Story 29.4): a caption plus ``share_to_feed``.
 # 6 = video uses ``VideoContent`` (Story 29.8): the Reel shape, post text in ``caption``.
+# 7 = reel and video may hold a cover and reel a trial (Story 36-8a): see
+# ``COVER_AND_TRIAL_KEYS``. The three keys are stored only when they are set.
+
+# The optional keys of Story 36-8a. A post without a cover and a trial is stored
+# exactly as version 6 stored it: old rows, seeds and new rows stay equal.
+COVER_AND_TRIAL_KEYS: tuple[str, ...] = ("cover_media_id", "cover_offset_ms", "trial")
 
 
 class UnsupportedFormatError(Exception):
@@ -166,9 +172,38 @@ class ReelContent(CarouselContent):
     ``slides`` is inherited so the shared media selection route works; a Reel
     stores none and publishes no per-item text. Facebook Reels (29.6) reuse
     this model.
+
+    Story 36-8a: ``cover_media_id`` is a JPEG of the Campaign's image pool,
+    ``cover_offset_ms`` the video frame it came from, and ``trial`` shares the
+    Reel as an Instagram Trial Reel. Which platform takes them is the media
+    selection route's business; a value of None is left out of the stored dict.
     """
 
     share_to_feed: bool = True
+    cover_media_id: Optional[str] = None
+    cover_offset_ms: Optional[int] = None
+    trial: Optional[Literal["manual", "auto"]] = None
+
+    @field_validator("cover_media_id", mode="before")
+    @classmethod
+    def _usable_cover_id(cls, v):
+        # A stored cover value nobody can use never blocks the post: it reads
+        # as no cover. A trial is different: a wrong one is refused, so a
+        # Trial Reel never goes out as a normal one.
+        return v if isinstance(v, str) and v else None
+
+    @field_validator("cover_offset_ms", mode="before")
+    @classmethod
+    def _usable_cover_offset(cls, v):
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_unset_choices(self, handler) -> dict:
+        data = handler(self)
+        for key in COVER_AND_TRIAL_KEYS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class VideoContent(ReelContent):
@@ -179,8 +214,16 @@ class VideoContent(ReelContent):
     ``platform_limits.HARD_LIMITS["x"]`` characters, counted the X way). It
     reuses the Reel shape so the shared media selection route, the format
     switch seed and the leg video picker work unchanged; ``share_to_feed`` is
-    stored as the unused default and never sent.
+    stored as the unused default and never sent. It may hold a cover (X and
+    LinkedIn), never a trial.
     """
+
+    @field_validator("trial")
+    @classmethod
+    def trial_is_for_reels(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            raise ValueError("only a Reel can be a trial")
+        return v
 
 
 class DocumentSlide(BaseModel):

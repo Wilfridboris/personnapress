@@ -482,7 +482,7 @@ async def test_other_platform_error_and_unexpected_error():
     mocks = _mocks()
     mocks["create_poll_post"] = AsyncMock(side_effect=RuntimeError("boom secret-token"))
     result, _ = await _run(_leg(), mocks)
-    assert result == "LinkedIn Poll publishing failed unexpectedly. Try publishing again."
+    assert result == "outcome_unknown"
 
 
 async def test_invalid_locked_row_is_blocked_before_any_call():

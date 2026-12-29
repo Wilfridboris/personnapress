@@ -101,6 +101,16 @@ describe("pickReason", () => {
     );
   });
 
+  it("refuses a deleted video with the way out, and lists it last (Story 36-9)", () => {
+    const gone = video({ id: "gone", status: "removed", url: null });
+    const ctx = { platform: "instagram", format: "reel" as const, limits: null, selectedCount: 0 };
+    expect(pickReason(ctx, { kind: "video", video: gone, selected: false })).toBe(
+      "This video was deleted after it was posted. Upload it again to use it here.",
+    );
+    const items = pickItems([{ id: "a", url: "u", alt: null }], [gone, video({ id: "v1" })], () => false);
+    expect(items.map((item) => item.id)).toEqual(["a", "v1", "gone"]);
+  });
+
   it("never refuses an item already in the post, and never calls a single-item format full", () => {
     expect(pickReason({ ...carousel, selectedCount: 10 }, { kind: "video", video: video(), selected: true })).toBeNull();
     expect(

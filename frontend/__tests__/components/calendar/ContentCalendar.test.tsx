@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, within, act } from "@testing-library/react";
-import type { CampaignListItem, CampaignListPost } from "@/lib/types";
+import type { ArticleListItem, CampaignListItem, CampaignListPost } from "@/lib/types";
 
 // Pin system time to July 2026 so the calendar always initialises to that month.
 beforeAll(() => {
@@ -48,6 +48,7 @@ vi.mock("@/lib/stores/useClientStore", () => ({
 
 vi.mock("@/hooks/useCalendarCampaigns", () => ({
   useCalendarCampaigns: vi.fn(),
+  useCalendarArticles: vi.fn(),
   useReviewCampaigns: vi.fn(),
 }));
 vi.mock("@/hooks/usePlatformConnections", () => ({
@@ -61,7 +62,7 @@ vi.mock("@/components/ui/PlatformIcon", () => ({
   ),
 }));
 
-const { useCalendarCampaigns, useReviewCampaigns } = await import("@/hooks/useCalendarCampaigns");
+const { useCalendarArticles, useCalendarCampaigns, useReviewCampaigns } = await import("@/hooks/useCalendarCampaigns");
 const { usePlatformConnections } = await import("@/hooks/usePlatformConnections");
 
 import { ContentCalendar } from "@/components/calendar/ContentCalendar";
@@ -113,7 +114,7 @@ function makeCampaign(overrides: Partial<CampaignListItem> = {}): CampaignListIt
   };
 }
 
-type MockOpts = { isLoading?: boolean; isError?: boolean; truncated?: boolean };
+type MockOpts = { isLoading?: boolean; isError?: boolean; truncated?: boolean; failureCount?: number };
 const calendarRefetch = vi.fn();
 const reviewRefetch = vi.fn();
 
@@ -138,6 +139,36 @@ function mockReviewData(data: CampaignListItem[] | undefined, opts: MockOpts = {
   );
 }
 
+const articlesRefetch = vi.fn();
+function mockArticles(data: ArticleListItem[] | undefined, opts: MockOpts = {}) {
+  vi.mocked(useCalendarArticles).mockReturnValue({
+    data: data ? { items: data, truncated: opts.truncated ?? false } : undefined,
+    isLoading: opts.isLoading ?? false,
+    isError: opts.isError ?? false,
+    failureCount: opts.failureCount ?? (opts.isError ? 1 : 0),
+    refetch: articlesRefetch,
+  } as unknown as ReturnType<typeof useCalendarArticles>);
+}
+
+function makeArticle(overrides: Partial<ArticleListItem> = {}): ArticleListItem {
+  return {
+    id: "a1",
+    slug: "field-notes",
+    title: "Field notes",
+    status: "hidden",
+    published_at: "2026-07-01T10:00:00",
+    updated_at: "2026-07-01T10:00:00",
+    scheduled_at: "2026-07-21T09:00:00",
+    first_published_at: null,
+    origin: "app",
+    campaign_id: null,
+    featured_image_url: null,
+    featured_image_alt: null,
+    live_url: null,
+    ...overrides,
+  };
+}
+
 function mockConnections(platforms: string[]) {
   vi.mocked(usePlatformConnections).mockReturnValue({
     data: { items: platforms.map((platform) => ({ platform, connected: true })) },
@@ -148,6 +179,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   nav.set("");
   mockReviewData([]);
+  mockArticles([]);
   mockConnections([]);
 });
 
@@ -176,7 +208,7 @@ describe("ContentCalendar", () => {
     expect(entry).toHaveAttribute("href", "/campaigns/camp-1");
     expect(entry).toHaveTextContent("Instagram Reel");
     expect(within(entry).getByTestId("platform-icon")).toHaveAttribute("data-platform", "instagram");
-    expect(screen.getByRole("gridcell", { name: "July 17, 2026, no posts" })).toBeInTheDocument();
+    expect(screen.getByRole("gridcell", { name: "July 17, 2026, nothing" })).toBeInTheDocument();
   });
 
   it("shows one entry per post, scheduled posts at their scheduled_at", () => {
@@ -223,8 +255,42 @@ describe("ContentCalendar", () => {
   it("gives a blog-only Campaign one Blog entry", () => {
     mockCalendarData([makeCampaign({ posts: [], published_at: "2026-07-09T15:00:00" })]);
     render(<ContentCalendar />);
-    const cell = screen.getByRole("gridcell", { name: "July 9, 2026, 1 post" });
+    const cell = screen.getByRole("gridcell", { name: "July 9, 2026, 1 article" });
     expect(within(cell).getByRole("link", { name: /^Spring launch, Blog, published/ })).toHaveTextContent("Blog");
+  });
+
+  it("shows an article written directly in Blog on its day, linking to the article", () => {
+    mockCalendarData([]);
+    mockArticles([
+      makeArticle(),
+      makeArticle({ id: "a2", title: "Out already", status: "published", scheduled_at: null, published_at: "2026-07-08T09:00:00" }),
+    ]);
+    render(<ContentCalendar />);
+    expect(vi.mocked(useCalendarArticles)).toHaveBeenCalledWith("client-abc", 2026, 6);
+    const cell = screen.getByRole("gridcell", { name: "July 21, 2026, 1 article" });
+    expect(within(cell).getByRole("link", { name: /^Field notes, Blog, scheduled/ })).toHaveAttribute("href", "/articles/a1");
+    expect(screen.getByRole("link", { name: /^Out already, Blog, published/ })).toHaveAttribute("href", "/articles/a2");
+  });
+
+  it("holds an article whose Campaign needs review", () => {
+    mockCalendarData([]);
+    mockArticles([makeArticle({ origin: "campaign", campaign_id: "c9", campaign_status: "pending_approval" })]);
+    render(<ContentCalendar />);
+    expect(screen.getByRole("link", { name: /^Field notes, Blog, scheduled .*, needs review$/ })).toHaveAttribute(
+      "data-held",
+      "true",
+    );
+  });
+
+  it("keeps the Campaign entries and says so when the articles did not load", () => {
+    mockCalendarData([makeCampaign()]);
+    mockArticles(undefined, { isError: true });
+    render(<ContentCalendar />);
+    expect(screen.getByRole("link", { name: /^Spring launch, Instagram Reel/ })).toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Your articles did not load, so some may be missing here.");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(articlesRefetch).toHaveBeenCalledTimes(1);
   });
 
   it("renders every post of a big month (no 100 cap)", () => {
@@ -243,7 +309,7 @@ describe("ContentCalendar", () => {
       .map((c) => Number(/, (\d+) posts?$/.exec(c.getAttribute("aria-label") ?? "")?.[1] ?? 0))
       .reduce((sum, n) => sum + n, 0);
     expect(total).toBe(130);
-    for (const more of screen.getAllByRole("button", { name: /more posts? on July/ })) fireEvent.click(more);
+    for (const more of screen.getAllByRole("button", { name: /^\d+ more on July/ })) fireEvent.click(more);
     expect(screen.getAllByRole("link", { name: /Instagram Reel, published/ })).toHaveLength(130);
   }, 20_000);
 
@@ -279,10 +345,10 @@ describe("ContentCalendar", () => {
     mockCalendarData([makeCampaign({ posts: [post({ published_at: "2026-06-15T10:00:00" })] })]);
     render(<ContentCalendar />);
 
-    const empty = screen.getByRole("heading", { level: 3, name: "Nothing scheduled this month." });
+    const empty = screen.getByRole("heading", { level: 3, name: "Nothing went out or is scheduled this month." });
     const month = screen.getAllByRole("heading", { level: 2 })[0];
     expect(month.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText("Approve and schedule a Campaign to see it here.")).toBeInTheDocument();
+    expect(screen.getByText("Posts and articles appear here on the day they go out.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to Content" })).toHaveAttribute("href", "/campaigns");
   });
 
@@ -357,7 +423,7 @@ describe("ContentCalendar", () => {
     expect(mockReplace).toHaveBeenLastCalledWith("/calendar?platform=x", { scroll: false });
     expect(screen.queryByRole("link", { name: /Instagram Reel/ })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /X Post, published/ })).toBeInTheDocument();
-    const review = screen.getByRole("region", { name: "Waiting for review" });
+    const review = screen.getByRole("region", { name: "Needs your attention" });
     expect(within(review).queryByRole("link", { name: "Insta only" })).not.toBeInTheDocument();
     expect(within(review).getByRole("link", { name: "X only" })).toBeInTheDocument();
 
@@ -379,7 +445,14 @@ describe("ContentCalendar", () => {
     render(<ContentCalendar />);
     expect(screen.queryByRole("grid")).not.toBeInTheDocument();
     expect(screen.getByText("Loading Calendar")).toBeInTheDocument();
-    expect(screen.queryByText("Nothing scheduled this month.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing went out or is scheduled this month.")).not.toBeInTheDocument();
+  });
+
+  it("does not hold back the Campaigns while the articles are asked for again", () => {
+    mockCalendarData([makeCampaign()]);
+    mockArticles(undefined, { isLoading: true, failureCount: 1 });
+    render(<ContentCalendar />);
+    expect(screen.getByRole("link", { name: /^Spring launch, Instagram Reel/ })).toBeInTheDocument();
   });
 
   it("shows an error alert with Try again on API failure", () => {
@@ -391,16 +464,20 @@ describe("ContentCalendar", () => {
     expect(calendarRefetch).toHaveBeenCalled();
   });
 
-  it("says when some posts could not be shown", () => {
-    mockCalendarData([makeCampaign()], { truncated: true });
+  it.each([
+    ["posts", true, false],
+    ["articles", false, true],
+  ])("says when some %s could not be shown", (_what, campaignsCut, articlesCut) => {
+    mockCalendarData([makeCampaign()], { truncated: campaignsCut });
+    mockArticles([], { truncated: articlesCut });
     render(<ContentCalendar />);
-    expect(screen.getByText("Some posts could not be shown. Narrow the month or filter.")).toBeInTheDocument();
+    expect(screen.getByText(/^Some posts or articles could not be shown\./)).toBeInTheDocument();
   });
 
   it("does not warn when everything loaded", () => {
     mockCalendarData([makeCampaign()]);
     render(<ContentCalendar />);
-    expect(screen.queryByText(/Some posts could not be shown/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be shown/)).not.toBeInTheDocument();
   });
 
   it("falls back to the current month for a year before 1970", () => {
@@ -416,7 +493,7 @@ describe("ContentCalendar", () => {
     mockCalendarData([makeCampaign()]);
     render(<ContentCalendar />);
 
-    expect(screen.queryByText("Nothing scheduled this month.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing went out or is scheduled this month.")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: "No X posts this month." })).toBeInTheDocument();
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Show all platforms" }));
@@ -429,7 +506,7 @@ describe("ContentCalendar", () => {
     nav.set("platform=x");
     mockCalendarData([]);
     render(<ContentCalendar />);
-    expect(screen.getByText("Nothing scheduled this month.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing went out or is scheduled this month.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show all platforms" })).not.toBeInTheDocument();
   });
 
@@ -445,20 +522,20 @@ describe("ContentCalendar", () => {
 
     const cell = screen.getByRole("gridcell", { name: "July 14, 2026, 5 posts" });
     expect(within(cell).getAllByRole("link")).toHaveLength(3);
-    const more = within(cell).getByRole("button", { name: "2 more posts on July 14, 2026" });
+    const more = within(cell).getByRole("button", { name: "2 more on July 14, 2026" });
     expect(more).toHaveTextContent("2 more");
     expect(more).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(more);
     expect(within(cell).getAllByRole("link")).toHaveLength(5);
-    const fewer = within(cell).getByRole("button", { name: "Show fewer posts on July 14, 2026" });
+    const fewer = within(cell).getByRole("button", { name: "Show fewer on July 14, 2026" });
     expect(fewer).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(fewer);
     expect(within(cell).getAllByRole("link")).toHaveLength(3);
   });
 });
 
-describe("Waiting for review", () => {
+describe("Needs your attention", () => {
   it("lists every Campaign in Needs review or Partly published with its badge and link", () => {
     mockCalendarData([]);
     mockReviewData([
@@ -468,7 +545,7 @@ describe("Waiting for review", () => {
     ]);
     render(<ContentCalendar />);
 
-    const review = screen.getByRole("region", { name: "Waiting for review" });
+    const review = screen.getByRole("region", { name: "Needs your attention" });
     const items = within(review).getAllByRole("listitem");
     expect(items).toHaveLength(3);
     expect(within(review).getByRole("link", { name: "First" })).toHaveAttribute("href", "/campaigns/a");
@@ -488,9 +565,9 @@ describe("Waiting for review", () => {
       }),
     ]);
     render(<ContentCalendar />);
-    const review = screen.getByRole("region", { name: "Waiting for review" });
+    const review = screen.getByRole("region", { name: "Needs your attention" });
     expect(within(review).getByText(/^Scheduled/)).toHaveTextContent(
-      /^Scheduled Thu 23 Jul, \d{1,2}:\d{2} (AM|PM)\. Held until approved\.$/,
+      /^Scheduled Thu 23 Jul 2026, \d{1,2}:\d{2} (AM|PM)\. Held until approved\.$/,
     );
   });
 
@@ -511,7 +588,7 @@ describe("Waiting for review", () => {
       }),
     ]);
     render(<ContentCalendar />);
-    const [past, future] = within(screen.getByRole("region", { name: "Waiting for review" })).getAllByRole("listitem");
+    const [past, future] = within(screen.getByRole("region", { name: "Needs your attention" })).getAllByRole("listitem");
     expect(within(past).getByText("Partly published")).toBeInTheDocument();
     expect(within(past).queryByText(/^Scheduled/)).not.toBeInTheDocument();
     expect(within(future).getByText(/^Scheduled/)).not.toHaveTextContent("Held until approved");
@@ -521,18 +598,18 @@ describe("Waiting for review", () => {
     mockCalendarData([]);
     mockReviewData([]);
     const { unmount } = render(<ContentCalendar />);
-    expect(screen.getByText("Nothing is waiting for review.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing needs your attention.")).toBeInTheDocument();
     unmount();
 
     mockReviewData(undefined, { isLoading: true });
     const second = render(<ContentCalendar />);
-    expect(screen.getByText("Loading Waiting for review")).toBeInTheDocument();
+    expect(screen.getByText("Loading Needs your attention")).toBeInTheDocument();
     second.unmount();
 
     mockReviewData(undefined, { isError: true });
     render(<ContentCalendar />);
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Waiting for review did not load.");
+    expect(alert).toHaveTextContent("These Campaigns did not load.");
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(reviewRefetch).toHaveBeenCalled();
   });
@@ -583,7 +660,7 @@ describe("ContentCalendar mobile day strip", () => {
     mockCalendarData([makeCampaign()]);
     render(<ContentCalendar />);
     expect(screen.getByRole("button", { name: "Tuesday, July 14, 2026, 1 post" })).toHaveTextContent("1");
-    expect(screen.getByRole("button", { name: "Wednesday, July 1, 2026, no posts" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Wednesday, July 1, 2026, nothing" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -634,7 +711,7 @@ describe("ContentCalendar mobile day strip", () => {
     mockCalendarData([]);
     render(<ContentCalendar />);
     const strip = screen.getByRole("group", { name: /Days in July 2026/i });
-    const review = screen.getByRole("region", { name: "Waiting for review" });
+    const review = screen.getByRole("region", { name: "Needs your attention" });
     expect(strip.compareDocumentPosition(review) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

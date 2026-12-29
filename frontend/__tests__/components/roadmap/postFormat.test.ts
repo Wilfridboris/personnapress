@@ -42,6 +42,10 @@ describe("notReadyReason", () => {
       kind: "dead",
       text: "Not ready: choose another video for this Reel.",
     });
+    expect(notReadyReason(post({ video: { ...ready, url: null, status: "removed" } }))).toEqual({
+      kind: "dead",
+      text: "Not ready: this video was deleted after it was posted. Upload it again or choose another.",
+    });
     expect(
       notReadyReason(post({ video: ready, fit: { fits: false, messages: ["Too long."], blocker: null } })),
     ).toEqual({ kind: "unfit", text: "Not ready: Too long." });

@@ -299,10 +299,11 @@ async def test_a_key_google_withdraws_stops_working(world, google, monkeypatch):
 def test_error_reports_hold_no_google_token():
     """The settings of main.py, given to the real Sentry client (the tests replace it) in a process of its own."""
     source = (Path(__file__).parents[1] / "app" / "main.py").read_text(encoding="utf-8")
-    scrubber = 'EventScrubber(denylist=[*DEFAULT_DENYLIST, "id_token"], recursive=True)'
+    scrubber = "EventScrubber(denylist=[*DEFAULT_DENYLIST, *SECRET_NAMES], recursive=True)"
     assert f"event_scrubber={scrubber}" in source
     code = (
         "from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber\n"
+        "from app.core.sentry import SECRET_NAMES\n"
         "event = {'request': {'data': {'id_token': 'signed-by-google'}}}\n"
         f"{scrubber}.scrub_event(event)\n"
         "print(repr(event['request']['data']['id_token']))"

@@ -4,8 +4,9 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from app.core.config import settings
-from app.core.exceptions import PlatformError
+from app.core.exceptions import PlatformError, refusal_words
 from app.integrations.linkedin_version import LINKEDIN_API_VERSION
+from app.integrations.public_request import nothing_public_yet
 
 
 async def exchange_code_for_token(code: str, redirect_uri: str) -> dict:
@@ -132,8 +133,24 @@ async def create_post_with_image(access_token: str, author_urn: str, text: str, 
         if resp.status_code == 401:
             raise PlatformError("LinkedIn", 401, "LinkedIn connection expired - reconnect your LinkedIn account in Connections")
         if resp.status_code != 201:
-            raise PlatformError("LinkedIn", resp.status_code, resp.json().get("message", "image post creation failed"))
+            raise PlatformError(
+                "LinkedIn", resp.status_code, _error_message(resp, "post creation failed"), _error_words(resp, text)
+            )
         return resp.headers.get("x-restli-id", "")
+
+
+def _error_words(resp: httpx.Response, text: str) -> str:
+    """LinkedIn's ``message`` and ``code``, the ones of each refused field too. Never raises."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    details = body.get("errorDetails")
+    fields = details.get("inputErrors") if isinstance(details, dict) else None
+    reasons = [body, *(f for f in (fields if isinstance(fields, list) else []) if isinstance(f, dict))]
+    return refusal_words((reason.get(key) for reason in reasons for key in ("message", "description", "code")), text)
 
 
 def _error_message(resp: httpx.Response, fallback: str) -> str:
@@ -416,14 +433,20 @@ def _video_call_error(resp: httpx.Response, fallback: str) -> PlatformError:
     return PlatformError("LinkedIn", resp.status_code, message)
 
 
-async def initialize_video_upload(access_token: str, owner: str, file_size_bytes: int) -> dict:
+async def initialize_video_upload(
+    access_token: str, owner: str, file_size_bytes: int, *, thumbnail: bool = False
+) -> dict:
     """``POST /rest/videos?action=initializeUpload`` for one feed video. ONE call.
 
     Sends ``owner`` (person or organization URN), ``fileSizeBytes`` and no
-    captions or thumbnail. Returns ``{video, upload_token, expires_at_ms,
+    captions. Returns ``{video, upload_token, expires_at_ms,
     parts: [(first_byte, last_byte, upload_url), ...]}`` in byte order. Every
     upload URL must be https on a ``linkedin.com`` host, else the whole answer
     is refused here, before any byte (or token) goes anywhere.
+
+    ``thumbnail`` (Story 36-8a) asks for a place to upload a cover image; the
+    answer then also holds ``thumbnail_url``. It is None when LinkedIn gave
+    none, or one outside LinkedIn: the video goes on without a cover.
     """
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -435,7 +458,7 @@ async def initialize_video_upload(access_token: str, owner: str, file_size_bytes
                         "owner": owner,
                         "fileSizeBytes": int(file_size_bytes),
                         "uploadCaptions": False,
-                        "uploadThumbnail": False,
+                        "uploadThumbnail": bool(thumbnail),
                     }
                 },
             )
@@ -467,7 +490,10 @@ async def initialize_video_upload(access_token: str, owner: str, file_size_bytes
     parts.sort(key=lambda part: part[0])
     expires = value.get("uploadUrlsExpireAt")
     token = value.get("uploadToken")
+    thumbnail_url = value.get("thumbnailUploadUrl")
+    usable = isinstance(thumbnail_url, str) and _is_linkedin_upload_url(thumbnail_url)
     return {
+        **({"thumbnail_url": thumbnail_url if usable else None} if thumbnail else {}),
         "video": video,
         "upload_token": token if isinstance(token, str) else "",
         "expires_at_ms": (
@@ -512,6 +538,25 @@ async def upload_video_part(upload_url: str, data: bytes) -> str:
     if not etag:
         raise PlatformError("LinkedIn", 502, "the video part upload returned no ETag")
     return etag
+
+
+async def upload_video_thumbnail(upload_url: str, data: bytes) -> None:
+    """PUT the cover image to its pre-signed upload URL. ONE call (Story 36-8a).
+
+    Videos API page (checked 2026-12-28): the binary with
+    ``media-type-family: STILLIMAGE``, before ``finalizeUpload``. Like a video
+    part, it carries no Authorization header and only goes to LinkedIn.
+    """
+    if not _is_linkedin_upload_url(upload_url):
+        raise PlatformError("LinkedIn", 502, "refused to send a video cover outside LinkedIn")
+    async with httpx.AsyncClient(timeout=_VIDEO_PART_TIMEOUT) as client:
+        resp = await client.put(
+            upload_url,
+            content=data,
+            headers={"Content-Type": "application/octet-stream", "media-type-family": "STILLIMAGE"},
+        )
+    if not 200 <= resp.status_code < 300:
+        raise PlatformError("LinkedIn", resp.status_code, "video cover upload failed")
 
 
 async def finalize_video_upload(access_token: str, video_urn: str, upload_token: str, part_ids: list[str]) -> None:
@@ -593,7 +638,8 @@ async def create_ugc_post(access_token: str, blog_html: str, linkedin_text: str,
         if org_id is not None:
             author = f"urn:li:organization:{org_id}"
         else:
-            sub = await _get_linkedin_author_urn(access_token, client)
+            with nothing_public_yet():
+                sub = await _get_linkedin_author_urn(access_token, client)
             author = f"urn:li:person:{sub}"
 
         post_resp = await client.post(
@@ -620,7 +666,7 @@ async def create_ugc_post(access_token: str, blog_html: str, linkedin_text: str,
         raise PlatformError("LinkedIn", 401, "LinkedIn connection expired - reconnect your LinkedIn account in Connections")
     if post_resp.status_code not in (200, 201):
         raise PlatformError(
-            "LinkedIn", post_resp.status_code, post_resp.json().get("message", "UGC post failed")
+            "LinkedIn", post_resp.status_code, _error_message(post_resp, "UGC post failed")
         )
     return post_resp.headers.get("x-restli-id", "")
 

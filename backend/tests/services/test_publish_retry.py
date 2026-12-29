@@ -101,4 +101,6 @@ async def test_dispatch_retry_no_connection():
     ):
         result = await dispatch_publish_for_platform(db, campaign.id, "wordpress")
 
-    assert result == {"wordpress": "no platform connection found"}
+    assert result == {
+        "wordpress": "WordPress was not connected any more, so this post was not sent. Connect WordPress, then retry."
+    }

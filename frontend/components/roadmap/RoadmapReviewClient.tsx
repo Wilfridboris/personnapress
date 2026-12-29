@@ -11,6 +11,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { planDisplayStatus } from "@/lib/status";
+import { unknownPlatformOf } from "./PostCard";
 import { WeekGrid } from "./WeekGrid";
 import { StickyApproveFooter } from "./StickyApproveFooter";
 import type {
@@ -108,14 +109,19 @@ export function buildProgressLines(
 /**
  * The count line next to an Approved week plan: "12 posts scheduled, 3
  * published, 2 need review, 1 failed". Parts with no posts are left out;
- * null when every part is 0.
+ * null when every part is 0. A post sent with no answer counts as "may be
+ * live", never as failed.
  */
 export function planCountLine(campaigns: RoadmapCampaignSummary[]): string | null {
-  const count = (test: (c: RoadmapCampaignSummary) => boolean) => campaigns.filter(test).length;
+  const mayBeLive = campaigns.filter(unknownPlatformOf);
+  const settled = campaigns.filter((c) => !unknownPlatformOf(c));
+  const count = (test: (c: RoadmapCampaignSummary) => boolean) => settled.filter(test).length;
   const parts: [number, string, string][] = [
     [count((c) => c.status === "approved" && !!c.scheduled_for), "scheduled", "scheduled"],
     [count((c) => c.status === "published"), "published", "published"],
     [count((c) => c.status === "pending_approval"), "needs review", "need review"],
+    [mayBeLive.length, "may be live", "may be live"],
+    [count((c) => c.status === "partially_published"), "partly published", "partly published"],
     [count((c) => c.status === "failed"), "failed", "failed"],
   ];
   const shown = parts.filter(([n]) => n > 0);

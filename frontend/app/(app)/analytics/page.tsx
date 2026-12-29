@@ -12,7 +12,7 @@ export default function AnalyticsPage() {
     <>
       <PageHeader
         title="Analytics"
-        subtitle="How your Meta posts are performing across Facebook, Instagram, and Threads."
+        subtitle="How your posts are doing on Instagram, Facebook, Threads and LinkedIn."
       />
       <AnalyticsDashboard />
     </>

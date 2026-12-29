@@ -911,4 +911,17 @@ describe("planCountLine", () => {
     ).toBe("1 post scheduled, 1 published, 2 need review, 1 failed");
     expect(planCountLine([campaign("w", { status: "pending_approval" })])).toBe("1 post needs review");
   });
+
+  it("counts a post that may be live apart from the failed ones", () => {
+    const unknown = { unknown_result_platforms: ["linkedin"] };
+    expect(
+      planCountLine([
+        campaign("p", { status: "published" }),
+        campaign("u1", { status: "failed", ...unknown }),
+        campaign("u2", { status: "partially_published", ...unknown }),
+        campaign("s", { status: "partially_published" }),
+        campaign("f", { status: "failed" }),
+      ])
+    ).toBe("1 post published, 2 may be live, 1 partly published, 1 failed");
+  });
 });

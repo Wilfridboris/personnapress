@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
+import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { isJobTerminal, useJobStatus } from "@/hooks/useJobStatus";
 import { useStickyBar } from "@/hooks/useStickyFooter";
 import { useMeasuredHeightVar } from "@/components/ui/useMeasuredHeightVar";
@@ -17,12 +18,14 @@ import { platformForSection } from "@/lib/destinationCard";
 import { VoiceFidelityBadge } from "@/components/campaigns/VoiceFidelityBadge";
 import { useRouter } from "next/navigation";
 import { ApprovalPanel } from "./approval-panel";
-import { platformName, postSectionId } from "@/lib/publishReadiness";
+import { SOCIAL_PLATFORMS, destinationLabel, platformName, postSectionId } from "@/lib/publishReadiness";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { SaveStatus } from "@/components/ui/SaveStatus";
 import { SaveTracker, SaveTrackerProvider } from "@/lib/saveTracker";
 import { Button } from "@/components/ui/Button";
 import { InlineAlert } from "@/components/ui/InlineAlert";
+import { postAgainState } from "@/components/campaigns/UnknownResult";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { SchedulePicker, getLocalDateTimeString } from "@/components/campaigns/SchedulePicker";
 import { PageHeader } from "@/components/ui/PageHeader";
 import type { PageHeaderBack } from "@/components/ui/PageHeader";
@@ -31,12 +34,41 @@ import type { TabItem } from "@/components/ui/Tabs";
 import { asUtcDate } from "@/lib/utcDate";
 import { SkeletonGroup, SkeletonText } from "@/components/ui/Skeleton";
 import { PullRequestLink } from "@/components/campaigns/PullRequestLink";
-import { campaignDisplayStatus, formatScheduledDetail } from "@/lib/status";
+import { heldTimesText, isSameTime, lostTimeText, timeState } from "@/lib/articleSchedule";
+import {
+  SCHEDULE_PANEL_ID,
+  TIMES_GONE,
+  postWaits,
+  progressText,
+  runsAreKnown,
+  scheduleRuns,
+  timeGroups,
+  unscheduleOutlook,
+  waitingTime,
+  type UnscheduleOutlook,
+} from "@/lib/campaignRuns";
+import { connectedSite } from "@/lib/accountLink";
+import { failureText } from "@/lib/failureText";
+import { isPlanBlockedError } from "@/lib/plans/blocked";
+import { refreshContent } from "@/lib/refreshContent";
+import { scrollToSettled } from "@/lib/scrollToSettled";
+import {
+  campaignBadgeStatus,
+  campaignDisplayStatus,
+  formatScheduledDetail,
+  nextServerTime,
+  onlyUnknownResults,
+  statusLabel,
+} from "@/lib/status";
+import { tooLateText } from "@/lib/campaignFollow";
+import { useFollowCampaign } from "@/hooks/useFollowCampaign";
+import { useNowForTimes } from "@/hooks/useNowForTimes";
+import { useHydrated } from "@/hooks/useHydrated";
 import { BookOpen, ArrowRight, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { useUIStore } from "@/lib/stores/useUIStore";
-import { APIError, campaignsApi, publishingApi } from "@/lib/api";
+import { APIError, articlesApi, campaignsApi, publishingApi } from "@/lib/api";
 import type { Campaign, CampaignStatus } from "@/lib/types";
 import { campaignPageTitle } from "@/lib/campaignTitle";
 import { connectedToastMessage } from "@/lib/oauthState";
@@ -71,7 +103,29 @@ function hasPlatformResults(raw: string | null | undefined): boolean {
   );
 }
 
-const noopSubscribe = () => () => {};
+/**
+ * "PersonPress does not know if the LinkedIn post is live. Check it, then choose ..."
+ * `onlyLive`: at least one of them cannot be posted again now.
+ */
+function unknownResultText(unknown: string[], onlyLive: boolean): string | null {
+  if (unknown.length === 0) return null;
+  if (unknown.length === 1) {
+    return `PersonPress does not know if the ${platformName(unknown[0])} post is live. ${
+      onlyLive ? "Check it. If it is there, choose It is live." : "Check it, then choose It is live or Post again anyway."
+    }`;
+  }
+  return `PersonPress does not know if these posts are live: ${unknown.map(platformName).join(", ")}. ${
+    onlyLive
+      ? "Check each one. If it is there, choose It is live."
+      : "Check each one, then choose It is live or Post again anyway."
+  }`;
+}
+
+/** Why there is nothing to unschedule any more. */
+function nothingLeftText(campaign: Campaign): string {
+  const happened = tooLateText(campaign, false);
+  return happened ? `Too late to unschedule. ${happened}` : "Nothing is scheduled any more.";
+}
 
 // Desktop layout from md up (Kit 6.1). Read for ARIA only: what shows is set by CSS.
 const DESKTOP_QUERY = "(min-width: 768px)";
@@ -151,6 +205,7 @@ const ADOPTED_SERVER_STATUSES: ReadonlySet<CampaignStatus> = new Set<CampaignSta
   "failed",
   "published",
   "partially_published",
+  "rejected",
 ]);
 
 /** Statuses whose media the server lets change (backend `_EDITABLE_STATUSES`). */
@@ -238,7 +293,7 @@ export function ApprovalGateClient({
       if (status !== "pending_approval") return;
       if (displayStatus === "approved") setReReviewSubject(subject);
       setDisplayStatus(status);
-      void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      refreshContent(queryClient);
       router.refresh();
     },
     [displayStatus, queryClient, router],
@@ -265,39 +320,131 @@ export function ApprovalGateClient({
 
   // The schedule in the header (s24): "Change time" and "Unschedule". After
   // Unschedule the page drops the time at once; new server data resets it.
+  // The posts and the Blog each have their own time. Unschedule takes both
+  // away; Change time moves the Blog with the posts only when both are the same.
   const [scheduleCleared, setScheduleCleared] = useState(false);
-  const [seenScheduledAt, setSeenScheduledAt] = useState(campaign.scheduled_at);
-  if (seenScheduledAt !== campaign.scheduled_at) {
-    setSeenScheduledAt(campaign.scheduled_at);
+  const [blogHeldBack, setBlogHeldBack] = useState(false);
+  const serverTimes = JSON.stringify([campaign.scheduled_at, campaign.article_scheduled_at, campaign.schedule_runs]);
+  const [seenTimes, setSeenTimes] = useState(serverTimes);
+  if (seenTimes !== serverTimes) {
+    setSeenTimes(serverTimes);
     setScheduleCleared(false);
+    setBlogHeldBack(false);
   }
-  const scheduledAt = scheduleCleared ? null : (campaign.scheduled_at ?? null);
+  const postsAt = scheduleCleared ? null : (campaign.scheduled_at ?? null);
+  const blogAt = scheduleCleared ? null : (campaign.article_scheduled_at ?? null);
+  const anyTimeAt = postsAt ?? blogAt;
+  const runs = scheduleCleared ? [] : scheduleRuns(campaign);
+  // What the page says about a time changes when that time passes, by itself.
+  const now = useNowForTimes([postsAt, blogAt, ...runs.map((run) => run.scheduled_at)]);
+  const showUpgradePrompt = useUIStore((s) => s.showUpgradePrompt);
   const [showChangeTime, setShowChangeTime] = useState(false);
+  // The publish bar is saving times: nothing else touches them meanwhile.
+  const [barIsSaving, setBarIsSaving] = useState(false);
   const [changeTimeAt, setChangeTimeAt] = useState("");
   const [isChangingTime, setIsChangingTime] = useState(false);
   const [isUnscheduling, setIsUnscheduling] = useState(false);
 
   const refreshCampaignViews = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ["campaign", campaign.id] });
-    void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+    refreshContent(queryClient, { campaignId: campaign.id, articleId: campaign.article_id });
     router.refresh();
-  }, [queryClient, campaign.id, router]);
+  }, [queryClient, campaign.id, campaign.article_id, router]);
 
-  async function handleUnschedule() {
+  // The posts and the Blog go out while the page is open.
+  const showServerState = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaign.id) });
+    void queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaign.id) });
+    refreshCampaignViews();
+  }, [queryClient, campaign.id, refreshCampaignViews]);
+  // Part of the Campaign is out already: Unschedule asks once, and says what stays.
+  const [askUnschedule, setAskUnschedule] = useState(false);
+  const { held: newerCampaign, latest, look } = useFollowCampaign(campaign, saveTracker, showServerState, askUnschedule);
+
+  /** A refused schedule action: the plan prompt, or the reason and the state that is true now. */
+  async function handleScheduleError(err: unknown, offline: string, tooLate: string) {
+    if (isPlanBlockedError(err)) {
+      showUpgradePrompt(err.message);
+      void queryClient.invalidateQueries({ queryKey: ["subscription"] });
+      return;
+    }
+    if (err instanceof APIError && err.code === TIMES_GONE) {
+      // The bar read the Campaign itself, and says what became of the times.
+      addToast(err.message, "error");
+      setShowChangeTime(false);
+      showServerState();
+      return;
+    }
+    if (err instanceof APIError && (err.code === "NOT_SCHEDULED" || err.status === 404 || err.status === 409)) {
+      // Most often its time came while the page was open: say what became of it.
+      let fresh: Campaign | null = null;
+      try {
+        fresh = await campaignsApi.get(campaign.id);
+      } catch {
+        // The server's own reason has to do.
+      }
+      const happened = fresh && tooLateText(fresh, blogAlone);
+      if (happened) addToast(`${tooLate} ${happened}`, fresh?.status === "failed" ? "error" : "info");
+      else addToast(failureText(err, offline), "error");
+      setShowChangeTime(false);
+      showServerState();
+      return;
+    }
+    addToast(failureText(err, offline), "error");
+  }
+
+  const unscheduleRef = useRef<HTMLButtonElement & HTMLAnchorElement>(null);
+  const [isChecking, setIsChecking] = useState(false);
+  // The question closed by itself, because nothing was left to unschedule.
+  const [closedWith, setClosedWith] = useState<{ text: string } | null>(null);
+  useEffect(() => {
+    if (closedWith) addToast(closedWith.text, "info");
+  }, [closedWith, addToast]);
+
+  /** A post can have gone out a moment ago: look first, then ask what is true now. */
+  async function handleUnschedulePress() {
+    if (blogAlone || !postsAt) {
+      await handleUnschedule({ blogAlone, isSending });
+      return;
+    }
+    setIsChecking(true);
+    const fresh = await look();
+    setIsChecking(false);
+    const outlookNow = unscheduleOutlook(fresh, nameOf);
+    if (!outlookNow.waits) addToast(nothingLeftText(fresh), "info");
+    else if (outlookNow.asks) setAskUnschedule(true);
+    else await handleUnschedule(outlookNow);
+  }
+
+  async function handleUnschedule({ blogAlone, isSending }: Pick<UnscheduleOutlook, "blogAlone" | "isSending">) {
     setIsUnscheduling(true);
     try {
+      if (blogAlone && isSending && campaign.article_id) {
+        // The post that is being sent cannot be cancelled, and the Blog has its own time.
+        await articlesApi.unschedule(campaign.article_id);
+        setScheduleCleared(true);
+        setBlogHeldBack(true);
+        setShowChangeTime(false);
+        refreshCampaignViews();
+        return;
+      }
       const result = await campaignsApi.cancelSchedule(campaign.id);
       setScheduleCleared(true);
+      // As the server does: a Blog unscheduled by itself, or while a post is being sent, is held back.
+      setBlogHeldBack(!!blogAt && (blogAlone || !!result?.publishing));
       setShowChangeTime(false);
+      if (result?.publishing) {
+        addToast("A post is being sent now and cannot be stopped. Everything else is unscheduled.", "info");
+      }
       // The server answers with the Campaign's real status (a held Campaign
       // stays in Needs review).
       const status = result?.status as CampaignStatus | undefined;
-      if (status && POST_EDITABLE_STATUSES.has(status)) setDisplayStatus(status);
+      if (status && ADOPTED_SERVER_STATUSES.has(status)) setDisplayStatus(status);
       refreshCampaignViews();
     } catch (err) {
-      addToast(err instanceof APIError ? err.message : "The schedule could not be removed. Try again.", "error");
+      await handleScheduleError(err, "The schedule could not be removed. Try again.", "Too late to unschedule.");
     } finally {
       setIsUnscheduling(false);
+      setAskUnschedule(false);
     }
   }
 
@@ -309,7 +456,7 @@ export function ApprovalGateClient({
       setShowChangeTime(false);
       refreshCampaignViews();
     } catch (err) {
-      addToast(err instanceof APIError ? err.message : "The time could not be changed. Try again.", "error");
+      await handleScheduleError(err, "The time could not be changed. Try again.", "Too late to change the time.");
     } finally {
       setIsChangingTime(false);
     }
@@ -332,33 +479,72 @@ export function ApprovalGateClient({
   const hasPostText = POST_TEXT_FIELDS.some((f) => !!campaign[f]);
   const { job: copyJob, error: copyJobError } = useJobStatus(copyJobId && !hasPostText ? copyJobId : null);
   const copyWriting = !!copyJobId && !hasPostText && !copyJobError && !isJobTerminal(copyJob);
-  const badgeStatus = campaignDisplayStatus({
+  const statusInput = {
     ...campaign,
     status: displayStatus,
-    scheduled_at: scheduledAt,
+    scheduled_at: postsAt,
+    article_scheduled_at: blogAt,
     publish_job: scheduleCleared && campaign.publish_job?.status === "scheduled" ? null : campaign.publish_job,
     generation_job_status:
       (jobIsActive || copyWriting) && !generationFailed ? "in_progress" : campaign.generation_job_status,
-  });
+  };
+  const badgeStatus = campaignDisplayStatus(statusInput);
+  // A post is not scheduled because the Blog is.
+  const postsStatus = campaignDisplayStatus({ ...statusInput, article_scheduled_at: null });
   // The scheduled time is formatted in the browser's timezone: render it only
   // after hydration so the server and first client render match.
-  const hydrated = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  const hydrated = useHydrated();
   const badgeDetail = hydrated ? badgeStatus.detail : undefined;
 
   // Header schedule actions (s24): a Scheduled Campaign changes its time or
   // unschedules; a held one (sent back to review with its time kept) only
-  // unschedules.
-  const isHeld = displayStatus === "pending_approval" && badgeStatus.key === "needs_review" && !!scheduledAt;
-  const canChangeTime = badgeStatus.key === "scheduled" && !!scheduledAt;
-  const canUnschedule = badgeStatus.key === "scheduled" || isHeld;
+  // unschedules. The Blog can still wait after the posts went out.
+  const isHeld = displayStatus === "pending_approval" && badgeStatus.key === "needs_review" && !!anyTimeAt;
+  const onlyBlogWaits =
+    !!blogAt && ["published", "partly_published", "failed"].includes(badgeStatus.key);
+  // While one post is being sent the others still wait. An older server keeps the time of the one it sends.
+  const isSending = badgeStatus.key === "publishing";
+  const postsWait = !!postsAt && (!isSending || !!campaign.schedule_runs?.length);
+  // Also with a time that has passed: what was due and did not go out needs a new one.
+  const waits = displayStatus === "approved" && badgeStatus.key !== "writing" && (postsWait || !!blogAt);
+  const canChangeTime = waits || onlyBlogWaits;
+  const canUnschedule = waits || badgeStatus.key === "scheduled" || isHeld || onlyBlogWaits;
+  // With only the Blog waiting, both actions are about the Blog and its time.
+  const blogAlone = !!blogAt && (onlyBlogWaits || !(isSending ? postsWait : postsAt));
+  // Everything not out yet changes in the publish bar, where it was scheduled.
+  // Where nobody knows which posts wait, or only the Blog is left, one time moves here.
+  const editsInBar = waits && runsAreKnown(runs);
+  // The bar's panel and the form up here are two things: when one takes over from the other, the open one closes.
+  const [seenEditsInBar, setSeenEditsInBar] = useState(editsInBar);
+  if (seenEditsInBar !== editsInBar) {
+    setSeenEditsInBar(editsInBar);
+    if (showChangeTime) setShowChangeTime(false);
+  }
+  // It never opens again by itself: not after the Campaign was held for review, nor for a later schedule.
+  if (showChangeTime && !canChangeTime) setShowChangeTime(false);
+  const groups = timeGroups(runs, blogAt);
+  const timeToMove = blogAlone ? blogAt : postsAt;
+  const blogKeepsTime = !blogAlone && !!blogAt && !isSameTime(postsAt, blogAt);
+  const blogDetail = hydrated ? formatScheduledDetail(blogAt) : undefined;
+  // Why the Blog has no time any more, when nobody took it away.
+  const lostTime =
+    blogAt || scheduleCleared || campaign.article_status === "published"
+      ? null
+      : lostTimeText(campaign.article_unscheduled_reason, "campaign");
+  const blogWaitsText =
+    !onlyBlogWaits || !blogDetail
+      ? null
+      : `${badgeStatus.key === "published" ? "The posts are published. " : ""}${
+          timeState(blogAt, now) === "ahead"
+            ? `The Blog is scheduled for ${blogDetail}.`
+            : `The Blog was due ${blogDetail} and has not gone out yet. We keep trying.`
+        }`;
 
   // The re-review alert (s24, D5): what changed when this page made the edit,
   // or a held Campaign after a reload. The time is local, so it waits for
   // hydration.
-  const heldDetail = hydrated ? formatScheduledDetail(scheduledAt) : undefined;
-  const stillScheduled = heldDetail
-    ? ` It stays scheduled for ${heldDetail}, but will not go out until you approve it.`
-    : "";
+  const heldText = hydrated ? heldTimesText({ postsAt, blogAt, several: runs.length > 1 }, now) : null;
+  const stillScheduled = heldText ? ` ${heldText}` : "";
   const reReviewText =
     displayStatus !== "pending_approval" || badgeStatus.key !== "needs_review"
       ? null
@@ -370,8 +556,48 @@ export function ApprovalGateClient({
   // The badge never carries the reason; the line under the title does, with
   // the publish job's own reason when it has one.
   const jobReason = campaign.publish_failure_reason?.trim();
+  // X and LinkedIn sections follow their leg, not their drafted text: while the
+  // post can still change, a leg with empty text stays visible so its format
+  // can be switched (UX review item 8). Shares the editors' query cache.
+  // The same query also says which cards are included (s20), so it always runs.
+  const { data: postFormatsData } = useCampaignPostFormats(campaign.id);
+  const hasLeg = (platform: string) => (postFormatsData?.posts ?? []).some((p) => p.platform === platform);
+  const unknownResults = campaign.unknown_result_platforms ?? [];
+  /** Posting again needs an account. A post with a card says there what it needs. */
+  const canPostTo = (platform: string) =>
+    !connections ||
+    !!connectedSite(platform, connectedItems) ||
+    (SOCIAL_PLATFORMS.has(platform) && (!postFormatsData || hasLeg(platform)));
+  const unknownText = unknownResultText(
+    unknownResults,
+    unknownResults.some(
+      (p) =>
+        !postAgainState({
+          statusKey: postsStatus.key,
+          attemptCount: campaign.publish_job?.attempt_count,
+          removed: !!campaign.excluded_platforms?.includes(p),
+          connected: canPostTo(p),
+          waits: postWaits(runs, p),
+        }).offered,
+    ),
+  );
+  // Partly out and partly waiting can last for days: say what is out and what comes next.
+  const publishedPosts = (campaign.published_platforms ?? []).filter((p) => !unknownResults.includes(p));
+  const blogIsLive = campaign.article_status === "published";
+  const progress =
+    hydrated && displayStatus === "approved" && badgeStatus.key !== "publishing"
+      ? progressText({
+          published: publishedPosts,
+          failed: (campaign.failed_platforms ?? []).filter((p) => !waitingTime(runs, p)),
+          blogIsLive,
+          groups,
+        })
+      : null;
   const failureReason =
-    badgeStatus.key !== "failed" || campaign.status !== "failed"
+    badgeStatus.key !== "failed" ||
+    campaign.status !== "failed" ||
+    // Nothing is known to have failed: the line about the unknown posts says it all.
+    onlyUnknownResults(campaign)
       ? null
       : !campaign.publish_job
         ? "Writing failed. Delete this Campaign and start a new one from your notes."
@@ -380,6 +606,8 @@ export function ApprovalGateClient({
               ? "Publishing failed. Each post below says what went wrong, with its Retry."
               : "Publishing failed."
           }${jobReason ? ` ${jobReason}` : ""}`;
+  // "Change times" once there is more than one, here and as the title of the panel.
+  const changeLabel = blogAlone ? "Change Blog time" : groups.length > 1 ? "Change times" : "Change time";
   const rawBlogHtml = campaign.blog_html ?? null;
   const isRoadmapSocialPost = !!campaign.roadmap_id && campaign.blog_html === null;
   const isSocialOnly = campaign.campaign_type === "social_only";
@@ -403,12 +631,14 @@ export function ApprovalGateClient({
     !MEDIA_EDITABLE_STATUSES.has(displayStatus) ||
     socialReadOnly ||
     publishLocked;
-  // X and LinkedIn sections follow their leg, not their drafted text: while the
-  // post can still change, a leg with empty text stays visible so its format
-  // can be switched (UX review item 8). Shares the editors' query cache.
-  // The same query also says which cards are included (s20), so it always runs.
-  const { data: postFormatsData } = useCampaignPostFormats(campaign.id);
-  const hasLeg = (platform: string) => (postFormatsData?.posts ?? []).some((p) => p.platform === platform);
+  // The question of Unschedule: what stays, what cannot be stopped, and what loses its time.
+  const nameOf = (platform: string) =>
+    destinationLabel(platform, postFormatsData?.posts.find((p) => p.platform === platform));
+  const outlook = unscheduleOutlook(latest, nameOf);
+  if (askUnschedule && !isUnscheduling && !outlook.waits) {
+    setAskUnschedule(false);
+    setClosedWith({ text: nothingLeftText(latest) });
+  }
   const showXSection = hideBlogSection ? !!campaign.x_post || (!socialReadOnly && hasLeg("x")) : true;
 
   // Shown post sections, in page order, as SocialPostEditors reports them.
@@ -493,6 +723,28 @@ export function ApprovalGateClient({
     });
   }
 
+  // Opened from a list at one post ("#post-linkedin"): its card shows once the
+  // posts have loaded, so go there then, once. The heading takes the focus,
+  // never a button that answers for the person.
+  const linkedPostRef = useRef(false);
+  useEffect(() => {
+    if (linkedPostRef.current || !reportedSections) return;
+    const key = reportedSections.find((k) => window.location.hash === `#${postSectionId(platformForSection(k))}`);
+    if (!key) return;
+    const frame = requestAnimationFrame(() => {
+      linkedPostRef.current = true;
+      setDesktopTab("posts");
+      setMobileTab(key);
+      requestAnimationFrame(() => {
+        const section = document.getElementById(postSectionId(platformForSection(key)));
+        if (!section) return;
+        scrollToSettled(section);
+        section.querySelector<HTMLElement>("h3")?.focus({ preventScroll: true });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [reportedSections]);
+
   const hasDesktopTabs = !hideBlogSection;
   const articleHidden = { mobile: activeMobileTab !== "article", desktop: desktopTab !== "article" };
   const postsHidden = {
@@ -523,11 +775,11 @@ export function ApprovalGateClient({
         subtitle={sourceLine}
         status={
           <span className="inline-flex flex-wrap items-center gap-3">
-            <StatusBadge domain="campaign" status={badgeStatus.key} detail={badgeDetail} size="md" />
+            <StatusBadge domain="campaign" status={campaignBadgeStatus(statusInput).key} detail={badgeDetail} size="md" />
             <SaveStatus tracker={saveTracker} />
           </span>
         }
-        className={failureReason ? "mb-3" : undefined}
+        className={failureReason || unknownText ? "mb-3" : undefined}
         actions={
           (displayStatus === "approved" && campaign.github_pr_url) || canUnschedule ? (
             <>
@@ -539,27 +791,31 @@ export function ApprovalGateClient({
                   variant="secondary"
                   size="sm"
                   aria-expanded={showChangeTime}
-                  aria-controls={CHANGE_TIME_ID}
-                  disabled={isUnscheduling}
+                  aria-controls={editsInBar ? SCHEDULE_PANEL_ID : CHANGE_TIME_ID}
+                  disabled={isUnscheduling || isChecking || barIsSaving}
                   onClick={() => {
                     const willOpen = !showChangeTime;
                     setShowChangeTime(willOpen);
-                    if (willOpen && scheduledAt) setChangeTimeAt(getLocalDateTimeString(asUtcDate(scheduledAt)));
+                    // A passed time is not a choice: start empty.
+                    const at = nextServerTime([timeToMove]);
+                    if (willOpen) setChangeTimeAt(at ? getLocalDateTimeString(asUtcDate(at)) : "");
                   }}
                 >
-                  Change time
+                  {changeLabel}
                 </Button>
               )}
               {canUnschedule && (
                 <Button
+                  ref={unscheduleRef}
                   variant="quiet"
                   size="sm"
-                  loading={isUnscheduling}
-                  loadingLabel="Unscheduling"
-                  disabled={isChangingTime}
-                  onClick={() => void handleUnschedule()}
+                  loading={isUnscheduling || isChecking}
+                  loadingLabel={isChecking ? "Checking" : "Unscheduling"}
+                  className="underline"
+                  disabled={isChangingTime || barIsSaving}
+                  onClick={() => void handleUnschedulePress()}
                 >
-                  Unschedule
+                  {blogAlone ? "Unschedule Blog" : blogAt ? "Unschedule posts and Blog" : "Unschedule"}
                 </Button>
               )}
             </>
@@ -583,18 +839,87 @@ export function ApprovalGateClient({
           ) : undefined
         }
       />
-      {failureReason && <p className="mb-8 text-sm text-danger">{failureReason}</p>}
+      {newerCampaign && (
+        <InlineAlert
+          tone="act"
+          live
+          title="This Campaign changed while you were writing."
+          className="mb-6"
+          action={{ children: "Show the new state", onClick: showServerState }}
+        >
+          {`It is now ${statusLabel("campaign", campaignBadgeStatus(newerCampaign).key)}. Some of your text is not saved. Copy it if you want to keep it, then show the new state.`}
+        </InlineAlert>
+      )}
+      {failureReason && (
+        <p className={cn("text-sm text-danger", unknownText ? "mb-3" : "mb-8")}>{failureReason}</p>
+      )}
 
-      {canChangeTime && showChangeTime && (
+      {unknownText && (
+        <div className="mb-8 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-ink">
+          <p>{unknownText}</p>
+          {unknownResults
+            .filter((p) => visibleSections.includes(sectionKeyOf(p) as SocialSectionKey))
+            .map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => goToPost(p)}
+                className="underline underline-offset-4 hover:no-underline max-md:min-h-11"
+              >
+                {`Go to ${platformName(p)} post`}
+              </button>
+            ))}
+        </div>
+      )}
+
+      {blogWaitsText && <p className="mb-6 text-sm text-ink">{blogWaitsText}</p>}
+      {progress && <p className="mb-6 text-sm text-ink text-pretty">{progress}</p>}
+
+      <ConfirmDialog
+        isOpen={askUnschedule}
+        onClose={() => setAskUnschedule(false)}
+        onConfirm={() => void handleUnschedule(outlook)}
+        title="Unschedule the rest?"
+        // The words change when a post goes out under them.
+        description={<span aria-live="polite">{outlook.text}</span>}
+        confirmLabel="Unschedule the rest"
+        loadingLabel="Unscheduling"
+        isLoading={isUnscheduling}
+        triggerRef={unscheduleRef}
+      />
+
+      {canChangeTime && showChangeTime && !editsInBar && (
         <div id={CHANGE_TIME_ID} className="mb-6 border border-border bg-paper">
+          {blogAt && (
+            <p className="px-6 py-3 text-sm text-ink">
+              {blogAlone ? (
+                "This moves the Blog to the time you choose."
+              ) : blogKeepsTime ? (
+                <>
+                  Only the posts move. The Blog keeps its time{blogDetail ? `, ${blogDetail}` : ""}.{" "}
+                  {campaign.article_id && (
+                    <Link
+                      href={`/articles/${campaign.article_id}`}
+                      className="underline underline-offset-4 hover:no-underline"
+                    >
+                      Change it in the article
+                    </Link>
+                  )}
+                </>
+              ) : (
+                "The posts and the Blog both move to the time you choose."
+              )}
+            </p>
+          )}
           <SchedulePicker
             value={changeTimeAt}
             onChange={setChangeTimeAt}
             onConfirm={() => void handleChangeTime()}
             onCancel={() => setShowChangeTime(false)}
-            confirmLabel="Change time"
-            loadingLabel="Changing time"
+            confirmLabel="Save time"
+            loadingLabel="Saving time"
             isSubmitting={isChangingTime}
+            disabled={isUnscheduling}
           />
         </div>
       )}
@@ -602,6 +927,16 @@ export function ApprovalGateClient({
       {reReviewText && (
         <InlineAlert tone="act" live={reReviewSubject !== null} className="mb-6">
           {reReviewText}
+        </InlineAlert>
+      )}
+
+      {lostTime && (
+        <InlineAlert
+          tone="info"
+          className="mb-6"
+          action={campaign.article_id ? { href: `/articles/${campaign.article_id}`, children: "Open the article" } : undefined}
+        >
+          {lostTime}
         </InlineAlert>
       )}
 
@@ -675,14 +1010,15 @@ export function ApprovalGateClient({
               <div className="flex items-center justify-between gap-3 border border-ink bg-highlighter px-4 py-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <BookOpen className="size-4 shrink-0 text-ink" aria-hidden="true" />
-                  <p className="font-mono text-xs text-ink truncate">
-                    Live in the Blog. Content edits go here.
+                  <p className="font-mono text-xs text-ink text-pretty">
+                    {blogAt ? "Scheduled in the Blog." : campaign.article_status === "hidden" ? "Hidden in the Blog." : "Live in the Blog."}{" "}
+                    Content edits go here.
                   </p>
                 </div>
                 <Link
                   href={`/articles/${campaign.article_id}`}
                   className={cn(
-                    "shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-ink",
+                    "shrink-0 inline-flex min-h-11 items-center gap-1.5 px-3 py-1.5 text-xs md:min-h-8 font-medium border border-ink",
                     "bg-ink text-white hover:bg-white hover:text-ink transition-colors duration-150",
                   )}
                 >
@@ -755,11 +1091,18 @@ export function ApprovalGateClient({
               metaContext={(!socialReadOnly || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)) ? metaContext : undefined}
               hasFeaturedImage={!!featured.url}
               clientId={campaign.client_id}
-              campaignStatus={badgeStatus}
+              campaignStatus={postsStatus}
               onEditableSectionsChange={setEditablePostSections}
               onVisibleSectionsChange={setReportedSections}
-              onPostSaved={(platform, status) => followStatus(`the ${platformName(platform)} post`, status)}
+              onPostSaved={(platform, status, coverPosts) =>
+                followStatus(coverPosts ? `the covers of ${coverPosts} posts` : `the ${platformName(platform)} post`, status)
+              }
               publishJob={campaign.publish_job ?? null}
+              publishedPlatforms={campaign.published_platforms}
+              unknownResultPlatforms={campaign.unknown_result_platforms}
+              failedPlatforms={campaign.failed_platforms}
+              publishingPlatforms={campaign.publishing_platforms}
+              scheduleRuns={runs}
               onRetrySettled={refreshCampaignViews}
             />
           </div>
@@ -767,11 +1110,26 @@ export function ApprovalGateClient({
       </div>
 
       <ApprovalPanel
-        campaign={{ ...campaign, status: displayStatus }}
+        campaign={{
+          ...campaign,
+          status: displayStatus,
+          scheduled_at: postsAt,
+          schedule_runs: runs,
+          article_scheduled_at: blogAt,
+          article_unscheduled_reason: blogHeldBack ? "by_hand" : campaign.article_unscheduled_reason,
+        }}
         onOptimisticStatus={setDisplayStatus}
         jobIsActive={jobIsActive}
         editablePostSections={editablePostSections}
         onGoToPost={goToPost}
+        editingSchedule={canChangeTime && editsInBar && showChangeTime}
+        onEditingScheduleChange={setShowChangeTime}
+        changeLabel={changeLabel}
+        scheduleBusy={isUnscheduling || isChecking}
+        onScheduleSaving={setBarIsSaving}
+        onScheduleRefused={(err) =>
+          void handleScheduleError(err, "The times could not be changed. Try again.", "Too late to change the times.")
+        }
       />
     </SaveTrackerProvider>
   );

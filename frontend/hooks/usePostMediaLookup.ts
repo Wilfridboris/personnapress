@@ -2,6 +2,7 @@
 
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
+import { isRemovedVideo } from "@/lib/videoAssets";
 import type { ReadyLineMedia } from "@/lib/readyLine";
 
 /** One tray item as the ready line and the publish bar chip read it. */
@@ -30,7 +31,9 @@ export function usePostMediaLookup(campaignId: string): (id: string) => PostMedi
       src: null,
       alt: video.filename,
       durationSeconds: video.metadata?.duration_seconds ?? null,
-      ready: video.status === "ready",
+      // A deleted video (Story 36-9) is not on its way: the backend says why the post cannot go out.
+      ready: video.status === "ready" || isRemovedVideo(video),
+      removed: isRemovedVideo(video),
     });
   }
   return (id: string) => byId.get(id);

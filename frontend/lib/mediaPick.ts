@@ -8,6 +8,7 @@
  * source of truth for every limit.
  */
 import { isSingleVideoPostFormat, takesImageOrVideo, takesMixedMedia } from "@/lib/types";
+import { VIDEO_REMOVED_MESSAGE, isRemovedVideo } from "@/lib/videoAssets";
 import type { MediaLimits, PostFormat, VideoAsset } from "@/lib/types";
 
 export type PickKind = "image" | "video";
@@ -97,6 +98,7 @@ export function pickReason(ctx: PickContext, item: PickCandidate): string | null
     return kinds.includes("video") && !kinds.includes("image") ? `${phrase} needs a video.` : `${phrase} takes images.`;
   }
   if (item.kind === "video" && item.video) {
+    if (isRemovedVideo(item.video)) return VIDEO_REMOVED_MESSAGE;
     if (item.video.status !== "ready") return "This video is still processing.";
     const fit = item.video.fits.find((f) => f.platform === ctx.platform && f.post_format === ctx.format);
     if (fit?.blocker) return fit.blocker;
@@ -139,7 +141,7 @@ export interface PickItem {
   video?: VideoAsset;
 }
 
-/** The Campaign's images, then its videos (expired uploads left out), as pick items. */
+/** The Campaign's images, its videos (expired uploads left out), then the videos that were deleted, as pick items. */
 export function pickItems(
   images: readonly { id: string; url: string; alt: string | null }[],
   videos: readonly VideoAsset[],
@@ -164,7 +166,11 @@ export function pickItems(
       durationSeconds: video.metadata?.duration_seconds ?? null,
       video,
     }));
-  return [...imageItems, ...videoItems];
+  return [
+    ...imageItems,
+    ...videoItems.filter((item) => !isRemovedVideo(item.video)),
+    ...videoItems.filter((item) => isRemovedVideo(item.video)),
+  ];
 }
 
 /** "Choose one video.", "Choose 2 to 10 images, in the order they show.", "Choose up to 4 images, ..." */

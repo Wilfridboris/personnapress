@@ -6,11 +6,12 @@ good answer from its own tool.
 import json
 import uuid
 from datetime import date
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
 
+from app.core.safe_fetch import FetchedMedia
 from app.db.repositories.models import (
     Article,
     ArticleRevision,
@@ -302,6 +303,14 @@ async def list_campaign_media(t: Bench):
     image, video = await t.image(campaign_id), await t.video(campaign_id)
     data = await t.call("list_campaign_media", campaign_id=campaign_id)
     assert [i["id"] for i in data["images"]] == [str(image)] and [v["id"] for v in data["videos"]] == [str(video)]
+    assert data["images"][0]["cover_only"] is False
+    cover = await t.image(campaign_id)
+    await t.world.add(CampaignPost(
+        campaign_id=campaign_id, client_id=t.client_id, platform="linkedin", post_format="video", status="pending",
+        media_refs=[str(video)], content={"caption": "", "cover_media_id": str(cover)},
+    ))
+    data = await t.call("list_campaign_media", campaign_id=campaign_id)
+    assert {i["id"]: i["cover_only"] for i in data["images"]} == {str(image): False, str(cover): True}
     assert data["video_upload_rules"]["max_bytes"] > 0
 
 
@@ -333,6 +342,21 @@ async def set_post_media(t: Bench):
     )
     post = await t.post(campaign_id, "instagram")
     assert post.media_refs == [str(second), str(first)] and "Two loaves" in json.dumps(post.content)
+
+    # A Reel with a cover and as a trial (Story 36-8a), then neither.
+    reel = await t.campaign()
+    await t.world.add(CampaignPost(
+        campaign_id=reel, client_id=t.client_id, platform="instagram", post_format=PostFormat.reel, content={},
+    ))
+    cover, choice = await t.image(reel), {"platform": "instagram", "media": [{"media_id": await t.video(reel)}]}
+    cover_file = AsyncMock(return_value=FetchedMedia(data=b"\xff\xd8\xff", content_type="image/jpeg"))
+    with patch("app.services.video_cover.fetch_media", cover_file):
+        data = await t.call("set_post_media", campaign_id=reel, **choice, cover_image_id=cover, trial_reel="manual")
+    assert (data["content"]["cover_media_id"], data["content"]["trial"]) == (str(cover), "manual")
+    await t.call("set_post_media", campaign_id=reel, **choice, caption="A loaf")
+    assert (await t.post(reel, "instagram")).content["cover_media_id"] == str(cover)
+    await t.call("set_post_media", campaign_id=reel, **choice, cover_image_id="none", trial_reel="off")
+    assert not {"cover_media_id", "cover_offset_ms", "trial"} & set((await t.post(reel, "instagram")).content)
 
 
 @case
@@ -594,7 +618,7 @@ async def approve_campaign(t: Bench):
 async def publish_campaign(t: Bench):
     campaign_id = await t.campaign(status="approved")
     data = await t.call("publish_campaign", campaign_id=campaign_id, platforms=["x"])
-    job_id, sent_id, platforms = t.workers.publish.call_args.args
+    job_id, sent_id, platforms, _ = t.workers.publish.call_args.args
     assert (str(job_id), sent_id, platforms) == (data["job_id"], campaign_id, ["x"])
 
 
@@ -631,7 +655,8 @@ async def publish_blog(t: Bench):
     data = await t.call("publish_blog", campaign_id=campaign_id, destination="hosted_blog")
     article = await t.row(Article, data["article_id"])
     assert (article.campaign_id, article.status, article.title) == (campaign_id, "published", "Second bakery")
-    assert data["campaign_status"] == (await t.row(Campaign, campaign_id)).status == "published"
+    # Its social posts were not sent yet.
+    assert data["campaign_status"] == (await t.row(Campaign, campaign_id)).status == "approved"
 
     ready = {"repo_full_name": "acme/site", "detected_framework": "astro"}
     t.monkeypatch.setattr(router("publishing"), "decrypt_credential", lambda _stored: json.dumps(ready))
@@ -645,6 +670,37 @@ async def publish_blog(t: Bench):
 
 
 # ── Articles, results and jobs ───────────────────────────────────────────────
+
+
+@case
+async def create_article(t: Bench):
+    data = await t.call("create_article", client_id=t.client_id, title="Bread", html="<p>Rye</p>")
+    row = await t.row(Article, data["article_id"])
+    assert (row.client_id, row.title, row.html, row.status, row.campaign_id) == (t.client_id, "Bread", "<p>Rye</p>", "hidden", None)
+
+
+@case
+async def publish_article(t: Bench):
+    article = await t.article(status="hidden")
+    await t.call("publish_article", article_id=article.id)
+    assert (await t.row(Article, article.id)).status == "published"
+
+
+@case
+async def schedule_article(t: Bench):
+    article = await t.article(status="hidden")
+    await t.call("schedule_article", article_id=article.id, scheduled_at=SOON)
+    row = await t.row(Article, article.id)
+    assert (row.status, str(row.scheduled_at)) == ("hidden", "2030-01-15 08:00:00")
+
+
+@case
+async def cancel_article_schedule(t: Bench):
+    article = await t.article(status="hidden")
+    await t.call("schedule_article", article_id=article.id, scheduled_at=SOON)
+    await t.call("cancel_article_schedule", article_id=article.id)
+    row = await t.row(Article, article.id)
+    assert (row.status, row.scheduled_at) == ("hidden", None)
 
 
 @case

@@ -27,6 +27,8 @@ export interface DestinationCardProps {
   readOnly: boolean;
   /** A video chosen for this post is still uploading or processing. */
   videoProcessing?: boolean;
+  /** Nobody knows whether the post went out: its format waits for the answer. */
+  resultUnknown?: boolean;
   /** A format change is saving. */
   formatSaving?: boolean;
   /** An Add or Remove of this platform is saving. */
@@ -48,7 +50,8 @@ export interface DestinationCardProps {
   footer?: ReactNode;
   /**
    * An alert at the top of the card body (s23): a failed post's reason with
-   * its Retry. Shown only while the post is in the Campaign.
+   * its Retry, or the question whether a post with no answer is live. The
+   * question also shows on a platform removed from the Campaign.
    */
   alert?: ReactNode;
 }
@@ -70,6 +73,7 @@ export function DestinationCard({
   status,
   readOnly,
   videoProcessing = false,
+  resultUnknown = false,
   formatSaving = false,
   inclusionSaving = false,
   inclusionBusyReason,
@@ -116,7 +120,7 @@ export function DestinationCard({
               value={formatState.post_format}
               formats={formatState.publishable_formats ?? formatState.available_formats}
               formatLimits={formatState.format_limits}
-              lockReason={formatLockReason({ published, publishing, videoProcessing })}
+              lockReason={formatLockReason({ published, publishing, videoProcessing, resultUnknown })}
               saving={formatSaving}
               readOnly={!editable}
               onSelect={onSelectFormat}
@@ -130,6 +134,7 @@ export function DestinationCard({
           {footer}
         </div>
       ) : null}
+      {!included && alert ? <div className="border-t border-border p-4">{alert}</div> : null}
       {included ? null : (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3">
           <p className="text-sm text-graphite">Not in this Campaign.</p>

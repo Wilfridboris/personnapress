@@ -265,6 +265,30 @@ async def check_roadmap_limit(db: AsyncSession, user_id: uuid.UUID) -> None:
         await db.flush()
 
 
+async def _give_back(db: AsyncSession, user_id: uuid.UUID, counter: str, counted_at: datetime) -> bool:
+    sub = (
+        await db.execute(select(Subscription).where(Subscription.user_id == user_id).with_for_update())
+    ).scalars().first()
+    if sub is None or (sub.billing_cycle_start is not None and counted_at < sub.billing_cycle_start):
+        return False  # nothing was counted, or in a period whose count has started again since
+    setattr(sub, counter, max(0, getattr(sub, counter) - 1))
+    await db.flush()
+    return True
+
+
+async def give_back_campaign(db: AsyncSession, user_id: uuid.UUID, *, counted_at: datetime) -> bool:
+    """Undo one ``check_campaign_limit`` for a Campaign the person did not get. The caller commits.
+
+    ``counted_at`` is when it was counted (naive UTC): only the current billing period is given back.
+    """
+    return await _give_back(db, user_id, "campaigns_used", counted_at)
+
+
+async def give_back_roadmap(db: AsyncSession, user_id: uuid.UUID, *, counted_at: datetime) -> bool:
+    """Undo one ``check_roadmap_limit`` for a week plan the person did not get. The caller commits."""
+    return await _give_back(db, user_id, "roadmaps_used", counted_at)
+
+
 async def check_image_limit_batch(db: AsyncSession, user_id: uuid.UUID, count: int) -> tuple[int, int]:
     """Return (allowed, blocked) images given remaining quota. Never raises."""
     sub_result = await db.execute(

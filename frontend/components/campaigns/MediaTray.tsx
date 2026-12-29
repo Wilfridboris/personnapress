@@ -11,13 +11,15 @@ import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
+import { useHydrated } from "@/hooks/useHydrated";
 import { useSubscription } from "@/hooks/useSubscription";
 import { IMAGE_ACCEPT, useMediaTrayUploads } from "@/hooks/useMediaTrayUploads";
 import { useMediaTrayActions } from "@/hooks/useMediaTrayActions";
-import { formatBytes } from "@/lib/videoAssets";
+import { VIDEO_KEPT_NOTICE, formatBytes } from "@/lib/videoAssets";
+import { videoDownloadUrl } from "@/lib/videoDownload";
 import { isUnlimited } from "@/lib/plans/limits";
 import { CHOOSE_PLAN_HREF } from "@/lib/plans/links";
-import { buildTrayItems, usesOf, type TrayItem } from "@/lib/mediaTray";
+import { buildTrayItems, heldByPublishedPost, usesOf, type TrayItem } from "@/lib/mediaTray";
 import { MediaTrayItem, type TrayAction } from "@/components/campaigns/MediaTrayItemMenu";
 import { AltTextDialog, RemoveMediaDialog } from "@/components/campaigns/MediaTrayDialogs";
 import type { CampaignStatus } from "@/lib/types";
@@ -124,7 +126,10 @@ export function MediaTray({
     isRefetching: videosRefetching,
   } = useCampaignVideos(campaignId);
   const { data: legsData, isSuccess: legsLoaded, isError: legsError } = useCampaignPostFormats(campaignId);
-  const { data: subscription } = useSubscription();
+  // The browser can have the subscription before the page hydrates; the server never has it.
+  const hydrated = useHydrated();
+  const { data: loadedSubscription } = useSubscription();
+  const subscription = hydrated ? loadedSubscription : undefined;
   const legs = legsData?.posts ?? [];
   const videos = videoData?.items ?? [];
   const videoLimits = videoData?.upload_limits;
@@ -162,6 +167,7 @@ export function MediaTray({
 
   const images = imageData?.items ?? [];
   const items = buildTrayItems({ images, videos, featuredUrl, featuredAlt, uploads: uploads.uploads });
+  const problems = [...uploads.problems, ...(actions.notice ? [actions.notice] : [])];
   const usesFor = (item: TrayItem) => usesOf(item, legs, includedPlatforms ?? null);
 
   // Generation limits: writing, the monthly allowance, then the Campaign's own cap.
@@ -264,6 +270,12 @@ export function MediaTray({
         actions.saveAlt.reset();
         setAltTarget(item);
         return;
+      case "download": {
+        const href = videoDownloadUrl(item);
+        // Storage answers with the file itself, so no page opens.
+        if (href) window.open(href, "_blank", "noopener,noreferrer");
+        return;
+      }
       case "replace":
         // A ref, so a dismissed file picker never leaves a stale target: every Replace resets it.
         replaceTarget.current = item;
@@ -348,6 +360,7 @@ export function MediaTray({
         monthlyTotal={monthlyTotal}
         campaignLeft={campaignLeft}
         campaignTotal={CAMPAIGN_IMAGE_GENERATIONS}
+        videoNotice={videoGuidance ? VIDEO_KEPT_NOTICE : null}
         videoGuidance={videoGuidance}
       />
 
@@ -395,13 +408,21 @@ export function MediaTray({
           {actions.actionError}
         </InlineAlert>
       )}
-      {uploads.problems.length > 0 && (
+      {problems.length > 0 && (
         <InlineAlert
           tone="act"
           className="mt-4"
-          action={{ children: "Dismiss", variant: "quiet", size: "sm", onClick: uploads.clearProblems }}
+          action={{
+            children: "Dismiss",
+            variant: "quiet",
+            size: "sm",
+            onClick: () => {
+              uploads.clearProblems();
+              actions.clearNotice();
+            },
+          }}
         >
-          {uploads.problems.join(" ")}
+          {problems.join(" ")}
         </InlineAlert>
       )}
       {videosError && (
@@ -454,7 +475,7 @@ export function MediaTray({
                 total={count}
                 kindIndex={kindIndex.get(item.key) ?? 1}
                 uses={usesFor(item)}
-                menu={menuOptions}
+                menu={{ ...menuOptions, heldByPublished: heldByPublishedPost(item.id, legs) }}
                 onAction={handleAction}
               />
             );

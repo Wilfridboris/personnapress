@@ -4,7 +4,10 @@ import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
+import { RemovedVideoPreview } from "@/components/campaigns/RemovedVideoPreview";
+import { VideoDeletesNote } from "@/components/campaigns/VideoDeletesNote";
 import { VideoPreviewPlayer } from "@/components/campaigns/VideoPreviewPlayer";
+import { isRemovedVideo } from "@/lib/videoAssets";
 import { takesMixedMedia } from "@/lib/types";
 import { SlideViewer } from "@/components/campaigns/SlideViewer";
 import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
@@ -143,12 +146,19 @@ export function MediaFormatPreview({
               <figure className="border border-ink bg-white shadow-[4px_4px_0px_#111111]">
                 {video ? (
                   <div className="bg-paper p-3">
-                    <VideoPreviewPlayer
-                      key={`${i}-${video.id}`}
-                      video={video}
-                      frame="natural"
-                      label={`${formatTitle} item ${i + 1} of ${total}, video: ${video.filename || "campaign video"}`}
-                    />
+                    {isRemovedVideo(video) ? (
+                      <RemovedVideoPreview campaignId={campaignId} video={video} state={formatState} />
+                    ) : (
+                      <>
+                        <VideoPreviewPlayer
+                          key={`${i}-${video.id}`}
+                          video={video}
+                          frame="natural"
+                          label={`${formatTitle} item ${i + 1} of ${total}, video: ${video.filename || "campaign video"}`}
+                        />
+                        <VideoDeletesNote video={video} state={formatState} />
+                      </>
+                    )}
                   </div>
                 ) : image.item ? (
                   // eslint-disable-next-line @next/next/no-img-element

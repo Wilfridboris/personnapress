@@ -1,8 +1,10 @@
 """Tests for integrations/github.py."""
 import base64
+import json
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 
@@ -259,3 +261,128 @@ async def test_get_file_contents_returns_none_on_404():
         result = await get_file_contents("token", "owner/repo", "missing.md")
 
     assert result is None
+
+
+# When the app was installed: the only thing that decides about an unknown number while GitHub's sign-in is off.
+
+@pytest.fixture
+def app_key(monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from app.integrations import github
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+    monkeypatch.setattr(github.settings, "GITHUB_APP_PRIVATE_KEY", pem.replace("\n", "\\n"))  # as in the environment
+    monkeypatch.setattr(github.settings, "GITHUB_APP_CLIENT_ID", "Iv1.app")
+    return key.public_key()
+
+
+def _wire(monkeypatch, answer):
+    import httpx
+    from app.integrations import github
+
+    sent, real = [], httpx.AsyncClient
+
+    def handle(request):
+        sent.append(request)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(github.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
+    return sent
+
+
+async def test_installation_created_at_asks_github_as_the_app(monkeypatch, app_key):
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+    import jwt
+    from app.integrations.github import get_installation_created_at
+
+    sent = _wire(monkeypatch, httpx.Response(200, json={"id": 123, "created_at": "2026-12-28T09:30:00Z"}))
+    created_at = await get_installation_created_at("123")
+    assert created_at == datetime(2026, 12, 28, 9, 30, tzinfo=timezone.utc)
+    assert created_at.utcoffset() == timedelta(0)
+    [request] = sent
+    assert (request.method, str(request.url)) == ("GET", "https://api.github.com/app/installations/123")
+    scheme, token = request.headers["authorization"].split(" ")
+    assert scheme == "Bearer"
+    assert jwt.decode(token, app_key, algorithms=["RS256"], options={"verify_iat": False})["iss"] == "Iv1.app"
+
+
+async def test_installation_created_at_turns_another_time_zone_into_utc(monkeypatch, app_key):
+    import httpx
+    from app.integrations.github import get_installation_created_at
+
+    _wire(monkeypatch, httpx.Response(200, json={"created_at": "2026-12-28T09:30:00+02:00"}))
+    assert (await get_installation_created_at("123")).isoformat() == "2026-12-28T07:30:00+00:00"
+
+
+@pytest.mark.parametrize("status, body", [
+    (404, {"message": "Not Found"}), (401, {}), (500, {}), (200, {}), (200, {"created_at": None}),
+    (200, {"created_at": "yesterday"}), (200, {"created_at": "2026-12-28T09:30:00"}), (200, ["odd"]), (None, None),
+])
+async def test_installation_created_at_without_a_date_is_a_platform_error(monkeypatch, app_key, status, body):
+    import httpx
+    from app.core.exceptions import PlatformError
+    from app.integrations.github import get_installation_created_at
+
+    _wire(monkeypatch, httpx.ConnectTimeout("slow") if status is None else httpx.Response(status, json=body))
+    with pytest.raises(PlatformError):
+        await get_installation_created_at("123")
+
+
+# ── Publishing again after a cut (Story 36-4) ────────────────────────────────
+
+
+def _answer_with(monkeypatch, handle):
+    from app.integrations import github
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(github.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
+
+
+@pytest.mark.parametrize("open_ones,found", [
+    ([{"html_url": "https://github.com/owner/repo/pull/7"}], "https://github.com/owner/repo/pull/7"), ([], None),
+])
+async def test_a_pull_request_that_is_open_already_is_the_answer(monkeypatch, open_ones, found):
+    from app.core.exceptions import PlatformError
+    from app.integrations.github import create_pull_request
+
+    asked = []
+
+    def _answer(request):
+        asked.append(request)
+        if request.method == "POST":
+            return httpx.Response(422, json={"message": "Validation Failed"})
+        return httpx.Response(200, json=open_ones)
+
+    _answer_with(monkeypatch, _answer)
+    call = create_pull_request("token", "owner/repo", "personnapress/abc", "main", "Title", "Body")
+    if found:
+        assert await call == found
+    else:
+        with pytest.raises(PlatformError, match="422"):
+            await call
+    assert dict(asked[1].url.params) == {"head": "owner:personnapress/abc", "base": "main", "state": "open"}
+
+
+async def test_a_file_that_is_on_the_branch_already_is_updated_there(monkeypatch):
+    from app.integrations.github import create_file_commit
+
+    asked = []
+
+    def _answer(request):
+        asked.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"sha": "old"})
+        return httpx.Response(200, json={"commit": {"sha": "0123456789"}})
+
+    _answer_with(monkeypatch, _answer)
+    assert await create_file_commit("token", "owner/repo", "a.md", "Text", "Add", branch="mine") == "0123456"
+    assert asked[0].url.params["ref"] == "mine"
+    assert json.loads(asked[1].content)["sha"] == "old" and json.loads(asked[1].content)["branch"] == "mine"

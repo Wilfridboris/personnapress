@@ -124,6 +124,16 @@ async def generate_roadmap(roadmap_id: uuid.UUID, db: AsyncSession) -> None:
 
             # Reload to get updated title
             await db.refresh(blog_campaign)
+            # The plan makes its images later and on its own, so nothing else ends this job.
+            await db.refresh(job, with_for_update=True)
+            if job.status in ("pending", "in_progress"):
+                if blog_campaign.blog_html:
+                    job.status = "complete"
+                else:
+                    job.status = "failed"
+                    job.error_details = "The blog was not written. Plan the week again."
+                job.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            await db.commit()
             campaign_ids.append(blog_campaign.id)
             title_hints.append(_extract_title(blog_campaign.blog_html or ""))
 

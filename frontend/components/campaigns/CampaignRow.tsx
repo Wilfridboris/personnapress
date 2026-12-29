@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ExternalLink, FileText, RotateCcw } from "lucide-react";
+import { ExternalLink, FileText } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card, CardLink } from "@/components/ui/Card";
 import { MediaThumb } from "@/components/ui/MediaThumb";
@@ -10,9 +10,9 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { RevoiceButton } from "@/components/campaigns/RevoiceButton";
 import { safePermalink } from "@/components/dashboard/DashboardSummary";
 import { campaignListTitle } from "@/lib/campaignTitle";
-import { postChipLabel, postChipStatus, rowTime, sourceLabel } from "@/lib/contentList";
-import { platformName } from "@/lib/publishReadiness";
-import { campaignDisplayStatus } from "@/lib/status";
+import { postChipLabel, postChipStatus, rowTimes, shownPosts, sourceLabel } from "@/lib/contentList";
+import { platformName, postHref, SOCIAL_PLATFORMS } from "@/lib/publishReadiness";
+import { campaignBadgeStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type { CampaignListItem, CampaignListPost } from "@/lib/types";
 
@@ -56,13 +56,16 @@ function RowThumb({ campaign }: { campaign: CampaignListItem }) {
 
 function PostChip({ post, campaign }: { post: CampaignListPost; campaign: CampaignListItem }) {
   const key = postChipStatus(post, campaign);
-  const problem = key === "failed";
   return (
     <li
       data-post-chip={key}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-none border bg-white px-2 py-0.5 font-body text-xs",
-        problem ? "border-danger text-danger" : "border-border text-ink",
+        "inline-flex items-center gap-1.5 rounded-none border px-2 py-0.5 font-body text-xs",
+        key === "failed"
+          ? "border-danger bg-white text-danger"
+          : key === "may_be_live"
+            ? "border-ink bg-highlighter text-ink"
+            : "border-border bg-white text-ink",
       )}
     >
       <PlatformIcon platform={post.platform} className="size-3.5 shrink-0" />
@@ -75,16 +78,25 @@ function PostChip({ post, campaign }: { post: CampaignListPost; campaign: Campai
 export function CampaignRow({ campaign }: { campaign: CampaignListItem }) {
   const href = `/campaigns/${campaign.id}`;
   const title = campaign.title?.trim() || campaignListTitle(campaign);
-  const display = campaignDisplayStatus(campaign);
-  const time = rowTime(campaign);
-  const posts = campaign.posts ?? [];
+  const display = campaignBadgeStatus(campaign);
+  const times = rowTimes(campaign);
+  const posts = shownPosts(campaign);
   const live = posts
     .map((post) => ({ post, url: post.status === "published" ? safePermalink(post.permalink) : undefined }))
     .filter((entry): entry is { post: CampaignListPost; url: string } => !!entry.url);
   const planHref = campaign.source === "plan" && campaign.roadmap_id ? `/roadmap/${campaign.roadmap_id}/review` : null;
   const canRevoice = campaign.status === "approved" || campaign.status === "published";
-  const failed = campaign.status === "failed";
-  const hasActions = live.length > 0 || canRevoice || failed;
+  // Each post that may be live leads to its own question on the Campaign page.
+  const toCheck = (campaign.unknown_result_platforms ?? []).filter(
+    (p) => SOCIAL_PLATFORMS.has(p) && !campaign.excluded_platforms?.includes(p),
+  );
+  // Anything else that went wrong has no link of its own: a failed post, or a blog destination.
+  const hasFailedPost = posts.some((post) => postChipStatus(post, campaign) === "failed");
+  const wentWrong =
+    (["failed", "partly_published", "may_be_live"].includes(display.key) && (toCheck.length === 0 || hasFailedPost)) ||
+    // One failed while the others still wait for their time.
+    (display.key === "scheduled" && hasFailedPost);
+  const hasActions = live.length > 0 || canRevoice || toCheck.length > 0 || wentWrong;
 
   return (
     <Card as="li" interactive padding="md" data-campaign-row={campaign.id} className="flex gap-4">
@@ -112,11 +124,12 @@ export function CampaignRow({ campaign }: { campaign: CampaignListItem }) {
           ) : (
             <p className={META}>{sourceLabel(campaign.source)}</p>
           )}
-          {time && (
-            <p className={META}>
-              {time.prefix} <time dateTime={time.iso}>{time.text}</time>
+          {times.map((time) => (
+            <p key={time.prefix} className={META}>
+              {time.prefix} {time.what ? `${time.what}, ` : ""}
+              <time dateTime={time.iso}>{time.text}</time>
             </p>
-          )}
+          ))}
         </div>
 
         {posts.length > 0 && (
@@ -145,15 +158,20 @@ export function CampaignRow({ campaign }: { campaign: CampaignListItem }) {
                 </a>
               );
             })}
+            {toCheck.map((platform) => (
+              <Link key={`check-${platform}`} href={postHref(campaign.id, platform)} className={cn(RAISED, INLINE_LINK)}>
+                Go to {platformName(platform)} post<span className="sr-only">: {title}</span>
+              </Link>
+            ))}
             {canRevoice && (
               <span className={RAISED}>
                 <RevoiceButton campaignId={campaign.id} campaignTitle={title} />
               </span>
             )}
-            {failed && (
+            {wentWrong && (
               <span className={RAISED}>
-                <Button href={href} variant="secondary" size="sm" iconStart={RotateCcw}>
-                  Retry<span className="sr-only">: {title}</span>
+                <Button href={href} variant="secondary" size="sm">
+                  See what happened<span className="sr-only">: {title}</span>
                 </Button>
               </span>
             )}

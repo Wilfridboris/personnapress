@@ -22,8 +22,10 @@ async def get_analytics(
     summary = await api.get("/analytics/clients/{client_id}/summary", client_id=client_id)
     posts = await api.get("/analytics/clients/{client_id}/posts", client_id=client_id)
     keys = (
-        "published_post_id", "platform", "campaign_title", "latest_impressions", "latest_engagements", "latest_likes",
-        "latest_comments", "latest_shares", "engagement_rate", "permalink", "captured_at", "unavailable_reason",
+        "published_post_id", "campaign_id", "platform", "post_format", "trial", "published_at", "campaign_title",
+        "latest_impressions", "latest_engagements", "latest_likes", "latest_comments", "latest_shares",
+        "latest_reach", "latest_avg_watch_ms", "engagement_rate", "permalink", "captured_at", "last_checked_at",
+        "unavailable_reason", "last_reason",
     )
     start, total = (page - 1) * page_size, len(posts["items"])
     return {

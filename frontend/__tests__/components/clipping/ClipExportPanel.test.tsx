@@ -258,7 +258,7 @@ describe("ClipExportPanel", () => {
 
 describe("ClipExportPanel review fixes", () => {
   it("makes a safe file name and a download URL for a stored export", async () => {
-    const { downloadName, publicDownloadUrl } = await import("@/components/clipping/export/ClipExportPanel");
+    const { downloadName, publicDownloadUrl } = await import("@/lib/videoDownload");
     expect(downloadName('A/B: "c"?')).toBe("A B c .mp4".replace(" .mp4", ".mp4"));
     expect(downloadName("")).toBe("clip.mp4");
     expect(publicDownloadUrl("https://s/x.mp4", "a b.mp4")).toBe("https://s/x.mp4?download=a+b.mp4");
@@ -335,6 +335,17 @@ describe("Export status badge (s41)", () => {
     const link = screen.getByRole("link", { name: "Download" });
     expect(link).toHaveAttribute("download", "My clip.mp4");
     expect(link.className).toMatch(/min-h-11/);
+  });
+
+  it("says that the export was deleted after its video was posted, and can be made again (Story 36-9)", () => {
+    const line = "This export was deleted after its video was posted. You can export the clip again.";
+    const gone = setup({ clip: clip({ export_state: null, export: { removed_at: "2027-01-09T17:00:00Z" } }) });
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export" })).toBeEnabled();
+    expect(screen.queryByRole("link", { name: "Download" })).toBeNull();
+    gone.unmount();
+    setup();
+    expect(screen.queryByText(line)).toBeNull();
   });
 
   it("no longer holds the Campaign action (it moved to the Post step)", () => {

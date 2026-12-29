@@ -11,6 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.repositories.models import CampaignPost, CampaignPostStatus, PostFormat, PublishedPost, utcnow
 
 
+#: The attempt the customer chose to post again over ("Post again anyway"), kept until the post goes out.
+PUBLISH_SENT_BEFORE_KEY = "publish_sent_before"
+#: On a post, and per platform in ``result`` of its publish job: a person saw the post on the platform.
+CONFIRMED_LIVE_KEY = "confirmed_live"
+
+
 def _storable(value):
     """A copy of ``value`` whose strings Postgres accepts inside jsonb.
 
@@ -214,7 +220,12 @@ async def get_campaign_post(
 # last plain result, not plan state.
 FORMAT_PLAN_META_KEYS = (
     "publish_continuation", "publish_checkpoint", "publish_claim", "publish_attempt", "publish_timeout",
+    "publish_sent_before",
 )
+#: The media the last attempt really sent (Story 36-9): their ids, or ``SENT_MEDIA_UNKNOWN``. The selection
+#: can change afterwards; which video was posted cannot. Not plan state: it outlives the run.
+SENT_MEDIA_KEY = "sent_media"
+SENT_MEDIA_UNKNOWN = {"unknown": True}
 # Step-name fragments of a recorded post (legacy records carry no "posted"
 # flag): such a record may describe a live post, so it is kept.
 _POSTED_STEP_FRAGMENTS = ("publish", "post")
@@ -248,6 +259,8 @@ def drop_format_publish_state(meta) -> dict:
             meta["publish_progress"] = kept
         else:
             meta.pop("publish_progress", None)
+    if "publish_progress" not in meta:
+        meta.pop(SENT_MEDIA_KEY, None)  # nothing was posted with it
     return meta
 
 
@@ -463,7 +476,7 @@ async def clear_publish_failure(
 
     Called after a leg that previously failed is re-published successfully, so a
     ``published`` leg never carries a misleading failure record. Deletes exactly
-    the ``publish_failure`` key via the jsonb ``-`` operator over
+    ``publish_failure`` and ``publish_sent_before`` via the jsonb ``-`` operator over
     ``coalesce(meta, '{}'::jsonb)``; every other ``meta`` key (notably
     ``publish_progress``) survives. ``commit`` follows the same convention as
     ``set_publish_progress``.
@@ -478,7 +491,7 @@ async def clear_publish_failure(
         .values(
             meta=sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")(
                 "publish_failure"
-            ),
+            ).op("-")(PUBLISH_SENT_BEFORE_KEY),
             updated_at=utcnow(),
         )
     )
@@ -566,6 +579,28 @@ async def acquire_publish_claim(
     return bool(result.rowcount)
 
 
+def not_being_published(now_epoch: float) -> list:
+    """Conditions for an UPDATE that must not touch a post that is live, on its way, or maybe live.
+
+    The SQL form of ``video_publish.leg_publish_in_flight(include_attempt=True)``
+    plus "not published", decided by the database on the row as it is then.
+    Only ``->`` and ``->>``, which Postgres and SQLite read the same way: a
+    missing key (or no meta at all) is NULL, a stored null is not.
+    """
+    return [
+        CampaignPost.status != CampaignPostStatus.published.value,
+        # A continuation counts only on a pending post, as in the Python rule.
+        sa.or_(
+            CampaignPost.status != CampaignPostStatus.pending.value,
+            text("(campaign_posts.meta -> 'publish_continuation') IS NULL"),
+        ),
+        text("(campaign_posts.meta -> 'publish_attempt') IS NULL"),
+        text(
+            "coalesce(CAST(campaign_posts.meta -> 'publish_claim' ->> 'expires_at' AS FLOAT), 0) <= :in_flight_now"
+        ).bindparams(sa.bindparam("in_flight_now", now_epoch, type_=sa.Float)),
+    ]
+
+
 async def release_publish_claim(
     session: AsyncSession,
     *,
@@ -599,24 +634,46 @@ async def set_publish_attempt(
     platform: str,
     post_format: str,
     step: str,
+    media_refs: Optional[list] = None,
 ) -> None:
     """Durably record that a non-idempotent step is about to call the platform.
 
     ``meta.publish_attempt = {step, started_at}``, committed BEFORE the call,
     so a lost answer or a crash leaves evidence that the post may be live.
+    ``media_refs`` are the media it sends, kept as ``SENT_MEDIA_KEY`` (Story
+    36-9); without them an earlier note goes, as this post sends something else.
     """
     attempt = {"step": step, "started_at": utcnow().isoformat()}
+    before = sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")(SENT_MEDIA_KEY)
+    if media_refs:
+        before = sa.func.jsonb_set(
+            before, text(f"'{{{SENT_MEDIA_KEY}}}'"), _as_jsonb([str(ref) for ref in media_refs])
+        )
     stmt = (
         sa.update(CampaignPost)
         .where(*_leg_filter(campaign_id, platform, post_format))
         .values(
-            meta=sa.func.jsonb_set(
-                sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")),
-                text("'{publish_attempt}'"),
-                _as_jsonb(attempt),
-            ),
+            meta=sa.func.jsonb_set(before, text("'{publish_attempt}'"), _as_jsonb(attempt)),
             updated_at=utcnow(),
         )
+        .execution_options(synchronize_session=False)
+    )
+    await _execute_and_commit(session, stmt)
+
+
+async def note_sent_media(
+    session: AsyncSession, *, campaign_id: uuid.UUID, platform: str, post_format: str, media_refs: Optional[list]
+) -> None:
+    """The media of a post that an earlier run sent, or unknown (Story 36-9).
+
+    Replaces the note of the last attempt: that one can be about another post, which was refused.
+    """
+    meta = sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb"))
+    sent = [str(ref) for ref in media_refs] if media_refs else SENT_MEDIA_UNKNOWN
+    stmt = (
+        sa.update(CampaignPost)
+        .where(*_leg_filter(campaign_id, platform, post_format))
+        .values(meta=sa.func.jsonb_set(meta, text(f"'{{{SENT_MEDIA_KEY}}}'"), _as_jsonb(sent)))
         .execution_options(synchronize_session=False)
     )
     await _execute_and_commit(session, stmt)
@@ -628,26 +685,120 @@ async def clear_publish_attempt(
     campaign_id: uuid.UUID,
     platform: str,
     post_format: Optional[str] = None,
+    nothing_sent: bool = False,
 ) -> int:
     """Remove ``meta.publish_attempt`` from one leg, or every leg of the platform.
 
     Called by the engine once a step's outcome is known, and by the retry
-    route when the user confirms "post again anyway". Returns rows updated.
+    route when the user confirms "post again anyway". The confirmation (no
+    ``post_format``) keeps the attempt as ``meta.publish_sent_before`` until the
+    post goes out: a post that may be live already must not go out a third time,
+    and a refusal as a duplicate then means that it is. ``nothing_sent``: the
+    platform refused, and no earlier post is recorded, so the note of what was
+    sent goes too (Story 36-9). Returns rows updated.
     """
+    without = sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")("publish_attempt")
+    if nothing_sent:
+        without = without.op("-")(SENT_MEDIA_KEY)
+    if post_format is None:
+        without = sa.func.jsonb_set(
+            without, text(f"'{{{PUBLISH_SENT_BEFORE_KEY}}}'"), text("campaign_posts.meta -> 'publish_attempt'")
+        )
     stmt = (
         sa.update(CampaignPost)
         .where(
             *_leg_filter(campaign_id, platform, post_format),
             text("coalesce(campaign_posts.meta, '{}'::jsonb) -> 'publish_attempt' IS NOT NULL"),
         )
-        .values(
-            meta=sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")).op("-")("publish_attempt"),
-            updated_at=utcnow(),
-        )
+        .values(meta=without, updated_at=utcnow())
         .execution_options(synchronize_session=False)
     )
     result = await _execute_and_commit(session, stmt)
     return result.rowcount if isinstance(result.rowcount, int) else 0
+
+
+# A plain Post (feed) needs no row: without one the platform simply has a Post.
+# While it is sent it gets one, to hold the claim and the attempt like every
+# other format; ``close_feed_publish`` takes that row away again.
+
+
+async def open_feed_publish(
+    session: AsyncSession, *, campaign_id: uuid.UUID, client_id: uuid.UUID, platform: str
+) -> None:
+    """Make sure the platform has a feed row to record the publish on. An existing row stays as it is."""
+    now = utcnow()
+    await _execute_and_commit(
+        session,
+        pg_insert(CampaignPost)
+        .values(
+            id=uuid.uuid4(),
+            campaign_id=campaign_id,
+            client_id=client_id,
+            platform=platform,
+            post_format=PostFormat.feed.value,
+            content={},
+            meta={},
+            media_refs=[],
+            status=CampaignPostStatus.pending.value,
+            created_at=now,
+            updated_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["campaign_id", "platform", "post_format"]),
+    )
+
+
+def _drop_empty_feed_row(campaign_id: uuid.UUID, platform: str, meta):
+    """Delete the feed row when it holds nothing. ``meta`` is what counts as its record."""
+    return (
+        sa.delete(CampaignPost)
+        .where(
+            *_leg_filter(campaign_id, platform, PostFormat.feed.value),
+            CampaignPost.status != CampaignPostStatus.published.value,
+            CampaignPost.platform_post_id.is_(None),
+            CampaignPost.content == _as_jsonb({}),
+            CampaignPost.media_refs == _as_jsonb([]),
+            meta == _as_jsonb({}),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def abandon_feed_publish(session: AsyncSession, *, campaign_id: uuid.UUID, platform: str) -> None:
+    """The publish stopped before it had the claim: only a row that records nothing goes away."""
+    await _execute_and_commit(
+        session, _drop_empty_feed_row(campaign_id, platform, sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb")))
+    )
+
+
+async def close_feed_publish(session: AsyncSession, *, campaign_id: uuid.UUID, platform: str) -> None:
+    """The result of a plain Post is known: drop what was recorded while it was sent.
+
+    A row that holds nothing else goes away, so the Post looks as it did before.
+    A published row, or one with content or files, only loses the record.
+    """
+    feed = _leg_filter(campaign_id, platform, PostFormat.feed.value)
+    cleared = sa.func.coalesce(CampaignPost.meta, text("'{}'::jsonb"))
+    for key in ("publish_attempt", "publish_claim", "publish_failure", PUBLISH_SENT_BEFORE_KEY):
+        cleared = cleared.op("-")(key)
+    failed = CampaignPost.status == CampaignPostStatus.failed.value
+    try:
+        await session.execute(_drop_empty_feed_row(campaign_id, platform, cleared))
+        await session.execute(
+            sa.update(CampaignPost)
+            .where(*feed, failed)
+            .values(status=CampaignPostStatus.pending.value)
+            .execution_options(synchronize_session=False)
+        )
+        await session.execute(
+            sa.update(CampaignPost)
+            .where(*feed)
+            .values(meta=cleared, updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        raise
 
 
 # Engine-owned meta keys of the durable video publish (Story 29.3). Only the
@@ -855,13 +1006,18 @@ def strip_media_ref(
     or None when the leg does not reference it. The order of the remaining refs
     is kept; ``content.slides`` loses the entry at each removed index when it
     is a list (only media formats carry slides).
+
+    A video's cover image (Story 36-8a) counts too: removing that image clears
+    the cover, and so does removing the video it belongs to.
     """
+    from app.services.video_cover import cover_ref, without_cover
+
     refs = list(media_refs or [])
     indexes = [i for i, ref in enumerate(refs) if str(ref) == media_item_id]
-    if not indexes:
+    if not indexes and cover_ref(content) != media_item_id:
         return None
     new_refs = [ref for i, ref in enumerate(refs) if i not in indexes]
-    new_content = dict(content or {})
+    new_content = without_cover(content)
     slides = new_content.get("slides")
     if isinstance(slides, list):
         new_content["slides"] = [s for i, s in enumerate(slides) if i not in indexes]
@@ -956,6 +1112,11 @@ def _drift_join():
         .where(
             CampaignPost.status == "published",
             CampaignPost.post_format == "feed",
+            # Nobody knows the id of a post that a person confirmed, so there was nothing to write twice.
+            sa.or_(
+                CampaignPost.platform_post_id.is_not(None),
+                text(f"(campaign_posts.meta -> '{CONFIRMED_LIVE_KEY}') IS NULL"),
+            ),
         )
         .subquery()
     )

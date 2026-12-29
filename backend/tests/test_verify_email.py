@@ -670,7 +670,9 @@ class Kept(Transport):
             reports.append(json.dumps(item.payload.json, default=str) if item.payload.json else str(item.get_bytes()))
 
 real_init = sentry_sdk.init
-sentry_sdk.init = lambda **options: real_init(**{**options, "transport": Kept, "traces_sample_rate": 1.0})
+# The app keeps the variables of frames out of every report. Here they are in, to see that the mark alone is enough.
+sentry_sdk.init = lambda **options: real_init(
+    **{**options, "transport": Kept, "traces_sample_rate": 1.0, "include_local_variables": True})
 
 import httpx
 from app import main

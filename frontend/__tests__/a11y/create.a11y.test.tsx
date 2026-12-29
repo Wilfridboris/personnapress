@@ -131,10 +131,10 @@ afterEach(() => {
 });
 
 describe("Create dialog a11y", { timeout: A11Y_TIMEOUT }, () => {
-  it("open with the four choices and the usage line", async () => {
+  it("open with the five choices and the usage line", async () => {
     const dialog = openCreate();
     const cards = within(dialog).getAllByRole("link");
-    expect(cards).toHaveLength(4);
+    expect(cards).toHaveLength(5);
     for (const card of cards) expect(card).not.toHaveAttribute("aria-disabled");
     expect(within(dialog).getByText("7 of 10 Campaigns used this month.")).toBeInTheDocument();
     await expectNoSeriousViolations(document.body);

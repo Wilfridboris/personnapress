@@ -82,7 +82,11 @@ describe("ClipCampaignAction", () => {
     await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(screen.getByText("Instagram Reel")).toBeTruthy();
     expect(screen.getByText(/LinkedIn Video: The video is too long/)).toBeTruthy();
-    expect(screen.getByText(/This step does not publish anything/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This step does not publish anything. The Campaign waits for approval. We delete videos 7 days after they are posted. To keep a copy, use Download in the Export step.",
+      ),
+    ).toBeTruthy();
     expect(api.create).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     const link = await screen.findByRole("link", { name: "Open Campaign" });

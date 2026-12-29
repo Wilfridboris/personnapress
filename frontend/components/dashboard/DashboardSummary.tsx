@@ -18,31 +18,14 @@ import { FORMAT_LABELS } from "@/lib/formatHint";
 import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
 import { campaignListTitle } from "@/lib/campaignTitle";
 import { platformName } from "@/lib/publishReadiness";
-import { campaignDisplayStatus } from "@/lib/status";
+import { campaignDisplayStatus, formatScheduledDetail } from "@/lib/status";
 import { asUtcDate } from "@/lib/utcDate";
 import type { DashboardRecentResult, DashboardScheduledItem, DashboardSummary as Summary } from "@/lib/types";
 
-const DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
-const TIME = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
-
-function part(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
-  return parts.find((p) => p.type === type)?.value ?? "";
-}
-
-/**
- * "Thu 18 Jun, 9:00 AM" in the browser's zone, from a naive UTC server time
- * (the same format as the Scheduled badge). Undefined when missing or invalid.
- */
+/** A naive UTC server time as text (`formatScheduledDetail`) and as the ISO value of a `time` element. */
 export function formatDashboardTime(iso: string | null | undefined): { text: string; iso: string } | undefined {
-  if (!iso) return undefined;
-  const date = asUtcDate(iso);
-  if (Number.isNaN(date.getTime())) return undefined;
-  const day = DAY.formatToParts(date);
-  const time = TIME.formatToParts(date);
-  return {
-    text: `${part(day, "weekday")} ${part(day, "day")} ${part(day, "month")}, ${part(time, "hour")}:${part(time, "minute")} ${part(time, "dayPeriod")}`,
-    iso: date.toISOString(),
-  };
+  const text = formatScheduledDetail(iso);
+  return iso && text ? { text, iso: asUtcDate(iso).toISOString() } : undefined;
 }
 
 /** Only http and https links become "View live": never javascript: or data:. */
@@ -54,8 +37,21 @@ function formatLabel(format: string): string {
   return Object.hasOwn(FORMAT_LABELS, format) ? FORMAT_LABELS[format as keyof typeof FORMAT_LABELS] : format;
 }
 
-// Long titles stop at two lines; the full title stays the link text.
-const TITLE_LINK = "font-body text-sm font-medium text-ink line-clamp-2 hover:underline hover:underline-offset-4";
+/**
+ * The title of a row. Long titles stop at two lines; the full title stays the link text.
+ * On a phone its target is 44px high; the negative margin keeps the row as it looks.
+ */
+function TitleLink({ href, children }: { href: string; children: string }) {
+  return (
+    <Link
+      href={href}
+      className="block min-w-0 font-body text-sm font-medium text-ink break-words hover:underline hover:underline-offset-4 max-md:relative max-md:-my-3 max-md:py-3"
+    >
+      <span className="line-clamp-2">{children}</span>
+    </Link>
+  );
+}
+
 const ROW = "flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4";
 
 interface SectionProps {
@@ -106,9 +102,7 @@ function NeedsReview({ items, total }: Summary["needs_review"]) {
             const status = campaignDisplayStatus(campaign);
             return (
               <li key={campaign.id} className={ROW}>
-                <Link href={`/campaigns/${campaign.id}`} className={`${TITLE_LINK} min-w-0 break-words`}>
-                  {campaignListTitle(campaign)}
-                </Link>
+                <TitleLink href={`/campaigns/${campaign.id}`}>{campaignListTitle(campaign)}</TitleLink>
                 <StatusBadge domain="campaign" status={status.key} detail={status.detail} className="shrink-0 self-start sm:self-auto" />
               </li>
             );
@@ -119,10 +113,39 @@ function NeedsReview({ items, total }: Summary["needs_review"]) {
   );
 }
 
+/**
+ * What a row opens: the article when only the Blog goes out at that time (or
+ * there is no Campaign), else the Campaign. Null for a row that names neither.
+ */
+function scheduledTarget(item: DashboardScheduledItem): { href: string; title: string } | null {
+  const { campaign, article } = item;
+  if (article && !(campaign && postsGoOut(item))) return { href: `/articles/${article.id}`, title: article.title.trim() || "Untitled article" };
+  return campaign ? { href: `/campaigns/${campaign.id}`, title: campaignListTitle(campaign) } : null;
+}
+
+/** Whether social posts go out at that time; their platforms can be unknown. */
+function postsGoOut({ has_social_posts, platforms }: DashboardScheduledItem): boolean {
+  return has_social_posts ?? platforms.some((platform) => platform !== "headless");
+}
+
+/** What goes out, in words, when the platform icons do not say it all. */
+function scheduledWhat(item: DashboardScheduledItem): string | null {
+  if (!postsGoOut(item) || item.platforms.some((platform) => platform !== "headless")) return null;
+  return item.article ? "Posts and Blog" : "Posts";
+}
+
+/** A Campaign whose posts and Blog go out at different times has two rows. */
+function scheduledKey({ campaign, article, scheduled_at }: DashboardScheduledItem): string {
+  return `${campaign?.id ?? ""}-${article?.id ?? ""}-${scheduled_at}`;
+}
+
 function ScheduledRow({ item }: { item: DashboardScheduledItem }) {
   const when = formatDashboardTime(item.scheduled_at);
+  const target = scheduledTarget(item);
+  const what = scheduledWhat(item);
+  if (!target) return null;
   return (
-    <li className="grid grid-cols-1 gap-1 py-3 sm:grid-cols-[9.5rem_1fr] sm:gap-4">
+    <li className="grid grid-cols-1 gap-1 py-3 sm:grid-cols-[11.5rem_1fr] sm:gap-4">
       {when ? (
         <time dateTime={when.iso} className="font-body text-sm font-semibold tabular-nums text-ink">
           {when.text}
@@ -131,9 +154,8 @@ function ScheduledRow({ item }: { item: DashboardScheduledItem }) {
         <span aria-hidden="true" />
       )}
       <div className="flex min-w-0 flex-col gap-1.5">
-        <Link href={`/campaigns/${item.campaign.id}`} className={`${TITLE_LINK} min-w-0 break-words`}>
-          {campaignListTitle(item.campaign)}
-        </Link>
+        <TitleLink href={target.href}>{target.title}</TitleLink>
+        {what && <p className="font-body text-xs text-graphite">{what}</p>}
         {item.platforms.length > 0 && (
           <ul aria-label="Platforms" className="flex flex-wrap items-center gap-2 text-graphite">
             {item.platforms.map((platform) => (
@@ -153,11 +175,11 @@ function GoingOutNext({ items }: { items: DashboardScheduledItem[] }) {
   return (
     <Section title="Going out next">
       {items.length === 0 ? (
-        <EmptyState variant="inline" title="Nothing scheduled." body="Approved Campaigns you schedule appear here." />
+        <EmptyState variant="inline" title="Nothing scheduled." body="Campaigns and articles you schedule appear here." />
       ) : (
         <ul className="divide-y divide-border border-t border-border">
           {items.map((item) => (
-            <ScheduledRow key={item.campaign.id} item={item} />
+            <ScheduledRow key={scheduledKey(item)} item={item} />
           ))}
         </ul>
       )}
@@ -176,9 +198,7 @@ function ResultRow({ result }: { result: DashboardRecentResult }) {
           <PlatformIcon platform={result.platform} className="size-3.5 shrink-0" />
           {name} {formatLabel(result.post_format)}
         </p>
-        <Link href={`/campaigns/${result.campaign_id}`} className={`${TITLE_LINK} min-w-0 break-words`}>
-          {campaignListTitle(result.campaign)}
-        </Link>
+        <TitleLink href={`/campaigns/${result.campaign_id}`}>{campaignListTitle(result.campaign)}</TitleLink>
         {published && (
           <p className="font-body text-xs text-graphite">
             Published <time dateTime={published.iso}>{published.text}</time>
@@ -283,7 +303,9 @@ export function DashboardSummary() {
     return (
       <div className="flex flex-col gap-8">
         {loadAlert}
-        <EmptyState title="No Campaigns yet." body="Start from notes, media, a recording or a week plan.">
+        {/* Articles written directly in Blog go out without any Campaign. */}
+        {data.going_out_next.length > 0 && <GoingOutNext items={data.going_out_next} />}
+        <EmptyState title="No Campaigns yet." body="Start from notes, media, a recording or a week plan, or write an article.">
           <CreateChoices />
         </EmptyState>
       </div>

@@ -16,7 +16,9 @@ Flow (the API never touches video bytes beyond small ranges):
 Retention: rows go with their Campaign (``delete_campaign_children``) and the
 objects are removed by prefix after commit (``delete_campaign_videos``); an
 upload never confirmed is swept after ``PENDING_UPLOAD_TTL`` by the cleanup
-scheduler (``sweep_expired_video_uploads``).
+scheduler (``sweep_expired_video_uploads``). A video that was posted
+everywhere is deleted 7 days later and its row stays as ``removed``
+(``video_retention``, Story 36-9). Files no row knows: ``video_leftovers``.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 import httpx
 import sqlalchemy as sa
@@ -41,6 +43,13 @@ from app.db.repositories.platform_connections import get_connections_for_client
 from app.integrations import supabase_storage
 from app.services.campaign_review import is_editable, lock_status, return_to_review
 from app.services.mp4_probe import ProbeError, probe_mp4
+from app.services.video_cover import without_cover
+from app.services.video_removed import (
+    MEDIA_VIDEO_REMOVED,
+    STATUS_REMOVED,
+    VIDEO_REMOVED_MESSAGE,
+    is_removed,
+)
 from app.services.video_constraints import (
     VIDEO_ASSETS_MAX_PER_CAMPAIGN,
     VIDEO_CONSTRAINTS,
@@ -151,7 +160,8 @@ def _parse_time(value) -> Optional[datetime]:
 
 
 def is_pending(item: MediaItem) -> bool:
-    return (item.meta or {}).get("status") != STATUS_READY
+    """An upload that is not a video yet. A removed video (Story 36-9) is not one: it was a video."""
+    return (item.meta or {}).get("status") not in (STATUS_READY, STATUS_REMOVED)
 
 
 def is_tombstone(item: MediaItem) -> bool:
@@ -249,17 +259,22 @@ _METADATA_KEYS = (
 )
 
 
-def video_asset_payload(item: MediaItem, keys: list[tuple[str, str]]) -> dict:
+def video_asset_payload(item: MediaItem, keys: list[tuple[str, str]], *, deletes_at: Optional[datetime] = None) -> dict:
+    """``deletes_at`` comes from ``video_retention.deletion_dates``, for a list that shows it."""
     meta = item.meta or {}
     status = meta.get("status", STATUS_PENDING)
     return {
         "id": str(item.id),
         "status": status,
-        "url": item.url,
+        "url": None if status == STATUS_REMOVED else item.url,
         "filename": meta.get("filename"),
         "created_at": item.created_at,
+        "removed_at": _parse_time(meta.get("removed_at")) if status == STATUS_REMOVED else None,
+        "deletes_at": deletes_at if status == STATUS_READY else None,
         "expires_at": _parse_time(meta.get("expires_at")) if status == STATUS_PENDING else None,
-        "metadata": {k: meta.get(k) for k in _METADATA_KEYS} if status == STATUS_READY else None,
+        "metadata": (
+            {k: meta.get(k) for k in _METADATA_KEYS} if status in (STATUS_READY, STATUS_REMOVED) else None
+        ),
         "fits": format_fits(item, keys),
     }
 
@@ -268,7 +283,12 @@ def video_asset_payload(item: MediaItem, keys: list[tuple[str, str]]) -> dict:
 
 
 def _takes_a_place(item: MediaItem) -> bool:
-    """Whether a video counts under the cap: ready, or an upload whose link still works (FN-5: a tombstone too)."""
+    """Whether a video counts under the cap: ready, or an upload whose link still works (FN-5: a tombstone too).
+
+    A removed video (Story 36-9) does not.
+    """
+    if is_removed(item):
+        return False
     return (item.meta or {}).get("status") == STATUS_READY or not is_expired(item)
 
 
@@ -310,11 +330,13 @@ async def sign_video_upload(
     await lock_campaign_media(db, campaign.id)
     existing = await list_video_items(db, campaign.id)
     # FN-11: ``replaces_id`` frees a slot only when it names a READY video of
-    # this campaign (the one the confirm replaces); anything else counts.
+    # this campaign (the one the confirm replaces); anything else counts. A
+    # video deleted after it was posted takes no place, and can be replaced in
+    # the posts that still hold it (Story 36-9).
     replaced = next(
         (
             str(i.id) for i in existing
-            if str(i.id) == str(replaces_id or "") and (i.meta or {}).get("status") == STATUS_READY
+            if str(i.id) == str(replaces_id or "") and (i.meta or {}).get("status") in (STATUS_READY, STATUS_REMOVED)
         ),
         None,
     )
@@ -440,7 +462,7 @@ async def confirm_video_upload(
     campaign: Campaign,
     item: MediaItem,
     *,
-    problem: Optional[Callable[[Campaign], Optional[str]]] = None,
+    problem: Optional[Callable[[AsyncSession, Campaign], Awaitable[Optional[str]]]] = None,
     facts: Optional[dict] = None,
 ) -> MediaItem:
     """Verify the stored object and mark the row ready, or delete both and refuse.
@@ -468,6 +490,8 @@ async def confirm_video_upload(
         raise VideoUploadRefused("VIDEO_UPLOAD_CANCELLED", CANCELLED_MESSAGE, 409)
     if meta.get("status") == STATUS_READY:
         return item
+    if is_removed(item):
+        raise VideoUploadRefused(MEDIA_VIDEO_REMOVED, VIDEO_REMOVED_MESSAGE)
     path = meta.get("storage_path")
     expected_path_prefix = f"{object_prefix(campaign.id)}/{item.id}."
     if not isinstance(path, str) or not path.startswith(expected_path_prefix):
@@ -488,8 +512,7 @@ async def confirm_video_upload(
     await lock_status(db, campaign)
     refusal = None
     if problem is not None:
-        await db.refresh(campaign, attribute_names=["scheduled_at"])
-        refusal = problem(campaign)
+        refusal = await problem(db, campaign)
     if refusal is None and not is_editable(campaign):
         refusal = NOT_EDITABLE_MESSAGE
     if refusal is not None:
@@ -601,10 +624,11 @@ async def _swap_replaced_video(db: AsyncSession, campaign: Campaign, replaces_id
     """Point unpublished legs at the new video and remove the replaced one (Epic 29 retro FN-8).
 
     Runs inside the confirm's transaction, media lock and Campaign row lock. A leg that
-    is published or has a publish in flight keeps the old video, and then the
-    old video is kept too; otherwise its row is deleted here and its stored
-    path is returned for deletion after commit. Returns None when nothing is
-    deleted. An Approved Campaign with a leg that moved goes back to Needs
+    is published, has a publish in flight or may be live already (an unknown
+    result, Story 36-9) keeps the old video, and then the old video is kept
+    too. So is the row of a video that was deleted after it was posted.
+    Otherwise its row is deleted here and its stored path is returned for
+    deletion after commit. Returns None when nothing is deleted. An Approved Campaign with a leg that moved goes back to Needs
     review in the same transaction (Story 34-24 rule).
     """
     from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
@@ -615,19 +639,22 @@ async def _swap_replaced_video(db: AsyncSession, campaign: Campaign, replaces_id
     except (TypeError, ValueError):
         return None
     old = await get_video_item(db, campaign.id, old_id)
-    if old is None or (old.meta or {}).get("status") != STATUS_READY:
+    if old is None or is_pending(old):
         return None
     wanted, new_ref = str(old.id), str(new_item.id)
-    still_used = changed = False
+    still_used, changed = is_removed(old), False
     for leg in await list_campaign_posts_for_campaign(db, campaign.id, for_update=True):
         refs = [str(r) for r in (leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else [])]
         if wanted not in refs:
             continue
         status = leg.status.value if hasattr(leg.status, "value") else leg.status
-        if status == "published" or leg_publish_in_flight(leg) or new_ref in refs:
+        if status == "published" or leg_publish_in_flight(leg, include_attempt=True) or new_ref in refs:
             still_used = True
             continue
         leg.media_refs = [new_ref if r == wanted else r for r in refs]
+        if isinstance(getattr(leg, "content", None), dict):
+            # Story 36-8a: the cover was a frame of the earlier video.
+            leg.content = without_cover(leg.content)
         db.add(leg)
         changed = True
     if changed:
@@ -648,6 +675,12 @@ VIDEO_IN_USE_BY_PUBLISH_MESSAGE = (
 )
 
 
+VIDEO_MAYBE_LIVE_MESSAGE = (
+    "A post using this video may already be live. Check the platform first. If the post is there, choose It is live. "
+    "If it is not, choose Post again anyway. You can remove the video once the result is known."
+)
+
+
 async def delete_video_asset(
     db: AsyncSession, campaign: Campaign, item: MediaItem, *, pending_only: bool = False
 ) -> None:
@@ -660,7 +693,7 @@ async def delete_video_asset(
 
     A ready video is checked against the Campaign and the posts as they are
     under their locks: 409 ``VideoUploadRefused`` while a leg using it has a
-    publish in flight or the Campaign is no longer editable,
+    publish in flight or an unknown result, or the Campaign is no longer editable,
     ``MediaInPublishedPostError`` when a published leg uses it. When a leg
     lost the video, an Approved Campaign goes back to Needs review in the same
     transaction (Story 34-24 rule).
@@ -686,8 +719,12 @@ async def delete_video_asset(
     wanted = str(item.id)
     for leg in await list_campaign_posts_for_campaign(db, campaign.id, for_update=True):
         refs = leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else []
-        if wanted in {str(ref) for ref in refs} and leg_publish_in_flight(leg):
+        if wanted not in {str(ref) for ref in refs}:
+            continue
+        if leg_publish_in_flight(leg):
             raise VideoUploadRefused("MEDIA_PUBLISH_IN_PROGRESS", VIDEO_IN_USE_BY_PUBLISH_MESSAGE, 409)
+        if leg_publish_in_flight(leg, include_attempt=True):
+            raise VideoUploadRefused("MEDIA_PUBLISH_IN_PROGRESS", VIDEO_MAYBE_LIVE_MESSAGE, 409)
     if not is_editable(campaign):
         raise VideoUploadRefused("CAMPAIGN_NOT_EDITABLE", NOT_EDITABLE_MESSAGE, 409)
     if await strip_media_ref_from_posts(db, campaign.id, item.id):
@@ -734,63 +771,4 @@ async def sweep_expired_video_uploads(db: AsyncSession, now: Optional[datetime] 
         removed += 1
     if removed:
         await db.commit()
-    return removed
-
-
-# Epic 29 retro FN-5: objects under a campaign's video prefix with no row.
-ORPHAN_SWEEP_MAX_FOLDERS = 25
-ORPHAN_SWEEP_PAGE_SIZE = 100
-
-
-async def sweep_orphan_video_objects(
-    db: AsyncSession, now: Optional[datetime] = None, *, max_folders: int = ORPHAN_SWEEP_MAX_FOLDERS
-) -> int:
-    """Delete stored videos that no row tracks (Epic 29 retro FN-5).
-
-    Lists the bucket's campaign folders and their objects one bounded page at
-    a time (``supabase_storage.list_objects_page``) and deletes each object
-    older than the upload link lifetime plus grace whose path no video row
-    holds (ready, pending or tombstone). Bounded per run (one page of folders,
-    one page per folder); a listing failure skips that folder.
-    """
-    now = now or utc_now()
-    cutoff = now - PENDING_UPLOAD_TTL - SWEEP_GRACE
-    removed = 0
-    try:
-        folders = await supabase_storage.list_objects_page(VIDEO_BUCKET, "", limit=max_folders)
-    except Exception as exc:
-        logger.warning("orphan video sweep: could not list folders: %s", type(exc).__name__)
-        return 0
-    for folder in folders:
-        name = folder.get("name") if isinstance(folder, dict) else None
-        if not name or folder.get("id") is not None:
-            continue  # a folder carries no id; root objects are not ours
-        try:
-            entries = await supabase_storage.list_objects_page(VIDEO_BUCKET, name, limit=ORPHAN_SWEEP_PAGE_SIZE)
-        except Exception as exc:
-            logger.warning("orphan video sweep: could not list a folder: %s", type(exc).__name__)
-            continue
-        candidates = []
-        for entry in entries:
-            if not isinstance(entry, dict) or not entry.get("name") or entry.get("id") is None:
-                continue
-            created = _parse_time(entry.get("created_at"))
-            if created is None or created > cutoff:
-                continue
-            candidates.append(f"{name}/{entry['name']}")
-        if not candidates:
-            continue
-        result = await db.execute(
-            sa.select(MediaItem.meta["storage_path"].astext).where(
-                MediaItem.media_type == VIDEO_MEDIA_TYPE,
-                MediaItem.meta["storage_path"].astext.in_(candidates),
-            )
-        )
-        tracked = set(result.scalars().all())
-        for path in candidates:
-            if path not in tracked:
-                await delete_video_object(path)
-                removed += 1
-    if removed:
-        logger.info("orphan video sweep removed %d object(s)", removed)
     return removed

@@ -84,6 +84,8 @@ One name per concept. "Retire" lists what users currently see and where. Interna
 | Notes | **Notes** | What you start a Campaign with: rough text, bullet points, a spoken memo. | "Brain Dump", "brain dump" | `app/(app)/campaigns/new/page.tsx:355` (H1), `:554` (aria-label), `components/campaigns/VoiceBrainDump.tsx`, onboarding step 3. See Decision D1. |
 | Campaign | **Campaign** | One piece of work from one starting point (notes, media, a clip or a week plan). Holds an optional article and one post per platform. | "Social Campaign", "Campaign Review", "Untitled post", "Generation Failed" | `app/(app)/campaigns/[id]/ApprovalGateClient.tsx:28-35`, `app/(app)/campaigns/[id]/page.tsx` (title), `components/campaigns/CampaignList.tsx`, `components/calendar/ContentCalendar.tsx` ("Untitled post" becomes "Untitled Campaign") |
 | Campaign page | **Campaign page** | Where you review, edit, approve and publish one Campaign. | "Approval Gate" (spec only) | `EXPERIENCE.md` |
+| The Calendar's list | **Needs your attention** | Every Campaign that waits for the person: Needs review, Partly published, or with a post that May be live. | "Waiting for review" (it also lists Campaigns that are past review) | `components/calendar/ReviewList.tsx` |
+| A time for each post | **Different times**; what comes next: **Goes out next**; a time that has passed: **Was due**; without a time: **No time yet**; being sent: **Publishing now**; the Blog once its time has come: **Goes live any moment**. Buttons: **Change time**, **Save time**, with several **Change times**, **Save times** | The switch in the schedule panel that gives each post and the Blog its own time. A Campaign that is partly out while the rest waits keeps the badge Scheduled and says in words what is out, what failed and what goes out next. | "Separate schedules", "Run", "Queue", "Pending" | `components/campaigns/SchedulePicker.tsx`, `lib/campaignRuns.ts`, `lib/contentList.ts` |
 | Post | **Post** | What goes to one platform in one format (a `campaign_posts` row). | "leg", "social post" in buttons ("Save social posts") | `components/campaigns/SocialPostEditors.tsx`, `app/(app)/campaigns/[id]/approval-panel.tsx` |
 | Format | **Format** | The shape of a post: Post, Poll, Thread, Carousel, Multi-image, Story, Document, Reel, Video. | "Feed" as a label (see D2) | `components/campaigns/FormatSelector.tsx:7-17`, `backend/app/services/post_formats.py:FORMAT_DISPLAY_NAMES` |
 | Post text | **Post text** | The words of a post. | "Caption" and "Description" when they mean post text | `components/campaigns/MediaItemsManager.tsx` ("Save caption"), `components/campaigns/LegVideoPicker.tsx`, `components/campaigns/MediaFormatPreview.tsx`, `components/campaigns/VideoFormatPreview.tsx` |
@@ -143,6 +145,7 @@ Derive the display status in one helper, `campaignDisplayStatus(campaign)` in `l
 |---|---|---|---|---|
 | 1 | `generation_job_status` in `pending`, `in_progress` | **Writing** | Moving | `Loader2` |
 | 2 | `publish_job.status` in `pending`, `in_progress` | **Publishing** | Moving | `Loader2` |
+| 3a | `status = failed`, and every post that is not out is in `unknown_result_platforms` (sent, no answer) | **May be live** (badge only, `campaignBadgeStatus`; the line under the title asks the question) | Act | `Eye` |
 | 3 | `status = failed` | **Failed** | Problem | `CircleAlert` |
 | 4 | `status = partially_published` | **Partly published** | Partly | `TriangleAlert` |
 | 5 | `status = published` | **Published** | Done | `CircleCheck` |
@@ -153,7 +156,7 @@ Derive the display status in one helper, `campaignDisplayStatus(campaign)` in `l
 
 The badge never carries the reason. A line under the title does: "Writing failed. Retry from your notes." or "Publishing failed on LinkedIn: reconnect LinkedIn and retry." (replaces "Generation Failed" in `ApprovalGateClient.tsx:34`).
 
-"Scheduled" now means one thing only: a timed publish exists. Next to the badge, show the time: "Scheduled, Thu 18 Jun, 9:00 AM".
+"Scheduled" now means one thing only: a timed publish exists. Next to the badge, show the time with its year: "Scheduled, Thu 18 Jun 2026, 9:00 AM" (one formatter for every time in the app, `formatDateTime` in `lib/status.ts`). The Blog has its own time: a Campaign is also Scheduled while only its Blog waits.
 
 Content list filter options (replaces `components/campaigns/CampaignList.tsx:17-22`): All, Needs review, Approved, Scheduled, Published, Partly published, Failed, Rejected. ("Writing" and "Publishing" are transient; they show in the list but are not filters.)
 
@@ -169,7 +172,8 @@ Backend: `CampaignPostStatus` (`pending | published | failed`, `models.py:67`) p
 | `pending`, the selected video is not `ready` | **Processing video** | Moving |
 | `pending`, Campaign Publishing and this platform is in the run | **Publishing** | Moving |
 | `pending`, Campaign Needs review / Approved / Scheduled | same label as the Campaign | same family |
-| `published` | **Published** (with "View live" link from `permalink`) | Done |
+| `published`, or the platform is in the Campaign's `published_platforms` (a plain X Post can have no row) | **Published** (with "View live" link from `permalink`) | Done |
+| The platform is in the Campaign's `unknown_result_platforms` (sent, no answer) | **May be live**; the card asks "It is live" or "Post again anyway" | Act |
 | `failed` | **Failed** | Problem |
 
 Readiness is not a status. It is the ready line on the destination card (section 6.3).
@@ -212,12 +216,15 @@ Recording (`SourceRecordingStatus`, `models.py:510`):
 
 ### 2.6 Article
 
-Backend: `ArticleStatus` (`published | hidden`, `models.py:47`).
+Backend: `ArticleStatus` (`published | hidden`, `models.py:47`) plus `scheduled_at`. First match wins.
 
 | Backend | Label | Family | Icon |
 |---|---|---|---|
 | `published` | **Published** | Done | `CircleCheck` |
+| `hidden` with a `scheduled_at` | **Scheduled** | Waiting | `Clock` |
 | `hidden` | **Hidden** | Waiting | `EyeOff` |
+
+Next to Scheduled, the Blog list shows the time: "Goes out Tue 5 Jan 2027, 9:00 AM". It reads "Scheduled for" with "Its Campaign needs review" while its Campaign holds it, and "Was due" once the time has passed.
 
 Replaces the local `StatusBadge` in `app/(app)/blog/blog-list.tsx:22-37`. Never "Draft".
 
@@ -356,7 +363,7 @@ interface StatusBadgeProps {
   domain: StatusDomain;
   status: string;        // display key from lib/status.ts, e.g. "needs_review"
   size?: "sm" | "md";    // default "sm"
-  detail?: string;       // e.g. "Thu 18 Jun, 9:00 AM" for Scheduled; rendered after the label
+  detail?: string;       // e.g. "Thu 18 Jun 2026, 9:00 AM" for Scheduled; rendered after the label
   className?: string;
 }
 ```
@@ -394,6 +401,7 @@ Copy (all empty states):
 | Blog | No articles yet. | Articles come from Campaigns with a blog part. | New article |
 | Clips | No recordings yet. | Open a long video to find clips in it. | Open a recording |
 | Calendar, month | Nothing scheduled this month. | Approve and schedule a Campaign to see it here. | Go to Content |
+| Calendar, Needs your attention | Nothing needs your attention. | | |
 | Plan My Week | No week plans yet. | Plan a week of posts from one brief. | Plan my week |
 | Analytics filter | No posts match this filter. | | Clear filters |
 
@@ -499,7 +507,7 @@ Accessibility: 3.3.1 error identification, 3.3.3 error suggestion (copy names th
 - Durations: info and success 6 s; errors stay until dismissed (an error is not something to miss).
 - Placement: any sticky footer (publish bar, approve footer, Plan My Week footer) sets `--toast-bottom` through a shared `useStickyFooter()` hook instead of each page doing it by hand, so toasts never cover a footer.
 - The trial reminder (`components/layout/TrialNudgeToast.tsx`) becomes a normal `info` toast with an action "See plans", shown once per day, not a second toast system.
-- Copy: past tense, names the object: "Approved. Scheduled for Thu 18 Jun, 9:00 AM.", "Article hidden.", "Removed from this week plan. Undo".
+- Copy: past tense, names the object: "Approved. Scheduled for Thu 18 Jun 2026, 9:00 AM.", "Article hidden.", "Removed from this week plan. Undo".
 - Undo action for reversible removals (week plan post removal, clip discard): toast with "Undo" action, 10 s, pauses on hover and focus.
 
 Accessibility: 4.1.3 status messages; 2.2.1 timing adjustable (pause on hover and focus, errors persist); close button 44px (already).
@@ -783,7 +791,7 @@ The same sentence is used by the publish bar chip and by Publish now; there is o
 | Failed | `problem` tone; `InlineAlert` at the top of the card with the platform's message and fix ("Instagram refused the video: aspect ratio 1:1 is not allowed for Reels. Choose a 9:16 video.") and "Retry Instagram". |
 | Not connected (platform the Client has not connected) | No card. One line under the cards: "Connect Facebook or Threads to post there." |
 
-**Editing after approval.** Editing stays available on Approved and Scheduled Campaigns (no Edit toggle). The first change shows an `InlineAlert` (act) at the top of the page: "You changed the LinkedIn post, so this Campaign needs review again. It stays scheduled for Thu 18 Jun, 9:00 AM, but will not go out until you approve it." The Campaign returns to Needs review. See Decision D5.
+**Editing after approval.** Editing stays available on Approved and Scheduled Campaigns (no Edit toggle). The first change shows an `InlineAlert` (act) at the top of the page: "You changed the LinkedIn post, so this Campaign needs review again. It stays scheduled for Thu 18 Jun 2026, 9:00 AM, but will not go out until you approve it." The Campaign returns to Needs review. See Decision D5.
 
 **Publish bar.** Sticky at the bottom. One chip per included post: `MediaThumb` `xs`, "Instagram Reel", and a state icon. A chip that is not ready is disabled and shows its reason as text when focused or tapped (a `Disclosure`, not a hover tooltip). Actions: "Approve" (Needs review), then "Publish now" and "Schedule" (Approved). "Publish now" is disabled while any included post is not ready, with "2 posts are not ready" as its reason, unless the user unticks those chips. After publishing, the page stays, the chips show Publishing then Published with "View live" (fixes review items 9 and 23).
 

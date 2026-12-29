@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
@@ -13,11 +14,14 @@ from starlette.responses import JSONResponse
 from app.core.config import settings
 from app.core.logging_setup import keep_private_queries_out_of_the_access_log, quiet_http_client_loggers
 from app.core.rate_limit import limiter
-from app.core.sentry import scrub_agent_event
+from app.core.sentry import SECRET_NAMES, scrub_agent_event
 from app.routers import account, agent_tokens, analytics, articles, auth, campaign_destinations, campaign_media, campaign_videos, campaigns, clients, clipping_usage, clips, files, health, images, jobs, media_campaigns, media_imports, publishing, recordings, roadmaps, subscriptions, voice, webhooks
 from app.routers.public_articles import public_app
 from app.scheduler.scheduler import scheduler
+from app.services import github_sign_in
 from app.services.media_import import stop_imports
+from app.workers import running_publishes
+from app.workers.publish_articles import take_over_from_old_release
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,23 +33,52 @@ keep_private_queries_out_of_the_access_log()
 logger = logging.getLogger(__name__)
 
 
+#: More than ``stop_imports`` takes when it works.
+STOP_IMPORTS_SECONDS = 15.0
+
+
+async def stop_work() -> None:
+    """The begin of a shutdown: nothing new starts, imports end as interrupted, publishes may end.
+
+    Together with uvicorn's own wait and the one for agents this has to fit in
+    ``TimeoutStopSec`` (deploy/personnapress-api.service.d/drain.conf). The
+    wait for publishes comes first in rank: nothing that goes wrong here skips it.
+    """
+    running_publishes.stop_starting()
+    try:
+        scheduler.pause()
+    except Exception:
+        logger.error("could not pause the scheduler", exc_info=True)
+    await asyncio.gather(
+        _stop_imports(), running_publishes.wait_for_running(running_publishes.STOP_WAIT_SECONDS)
+    )
+
+
+async def _stop_imports() -> None:
+    """Media imports can take many minutes, so they are ended. Never raises."""
+    try:
+        await asyncio.wait_for(stop_imports(), STOP_IMPORTS_SECONDS)
+    except Exception:
+        logger.error("could not end the media imports", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("PersonPress API starting up.")
+    github_sign_in.warn_when_off()
+    running_publishes.allow_starting()
     scheduler.start()
     try:
-        # Media imports can take many minutes, so they end first, as interrupted. Nothing waits for them.
+        await take_over_from_old_release(scheduler)
         if agent_server is None:
             yield
-            await stop_imports()
+            await stop_work()
         else:
             # A mounted app's own lifespan never runs, so the MCP server starts here.
             async with agent_server.running():
                 yield
-                # Its end waits for the work agents started. No scheduled
-                # publish may start in that time and then be cut off.
-                scheduler.pause()
-                await stop_imports()
+                await stop_work()
+                # The end of this block waits for the other work agents started.
     finally:
         scheduler.shutdown()
     logger.info("PersonPress API shutting down.")
@@ -59,8 +92,10 @@ if settings.SENTRY_DSN:
         traces_sample_rate=0.1,
         before_send=scrub_agent_event,
         before_send_transaction=scrub_agent_event,
-        # A Google sign-in is good for an hour: an error report must not hold one.
-        event_scrubber=EventScrubber(denylist=[*DEFAULT_DENYLIST, "id_token"], recursive=True),
+        # The variables of a frame hold decrypted connections, and no list of names catches them all.
+        include_local_variables=False,
+        # A Google sign-in is good for an hour, a platform's token for months: no error report may hold one.
+        event_scrubber=EventScrubber(denylist=[*DEFAULT_DENYLIST, *SECRET_NAMES], recursive=True),
     )
 
 app = FastAPI(

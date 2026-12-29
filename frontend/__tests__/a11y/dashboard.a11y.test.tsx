@@ -116,8 +116,15 @@ describe("Dashboard a11y", { timeout: A11Y_TIMEOUT }, () => {
         going_out_next: [
           {
             campaign: makeCampaign({ id: "s1", status: "approved", x_post: "Soonest" }),
+            article: null,
             scheduled_at: "2026-06-18T09:00:00",
             platforms: ["linkedin", "x"],
+          },
+          {
+            campaign: null,
+            article: { id: "a1", title: "Written in Blog" },
+            scheduled_at: "2026-06-19T09:00:00",
+            platforms: ["headless"],
           },
         ],
         recent_results: [result, { ...result, campaign_id: "camp-x", platform: "x", permalink: null }],

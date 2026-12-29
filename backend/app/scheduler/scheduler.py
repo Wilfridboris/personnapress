@@ -7,6 +7,8 @@ from app.core.config import settings
 from app.integrations.linkedin_version import linkedin_version_check
 from app.workers.analytics import metrics_poll
 from app.workers.cleanup import media_import_recovery, oauth_cleanup, subscription_cleanup, video_upload_cleanup
+from app.workers.cut_off_jobs import close_cut_off_jobs
+from app.workers.publish_articles import publish_due_articles
 from app.workers.publish_catchup import scheduled_publish_catchup
 from app.workers.recording_cleanup import recording_audio_sweep
 from app.workers.publish_continuation import recover_publish_continuations
@@ -78,6 +80,18 @@ def create_scheduler() -> AsyncIOScheduler:
         next_run_time=datetime.now(timezone.utc),
     )
 
+    # Scheduled articles (Story 36-1a): publish the ones whose time has come,
+    # every minute and once shortly after startup.
+    scheduler.add_job(
+        publish_due_articles,
+        trigger="interval",
+        minutes=1,
+        id="publish_due_articles",
+        replace_existing=True,
+        misfire_grace_time=60,
+        next_run_time=datetime.now(timezone.utc),
+    )
+
     # Recording audio sweep (Story 31.2) — hourly: fails stale audio uploads
     # and deletes untranscribed audio after its retention window.
     scheduler.add_job(
@@ -113,6 +127,18 @@ def create_scheduler() -> AsyncIOScheduler:
         id="media_import_recovery",
         replace_existing=True,
         misfire_grace_time=120,
+        next_run_time=datetime.now(timezone.utc),
+    )
+
+    # Jobs a former process left open (Story 36-4): once shortly after startup,
+    # and again in case the database could not be reached then.
+    scheduler.add_job(
+        close_cut_off_jobs,
+        trigger="interval",
+        minutes=5,
+        id="cut_off_jobs",
+        replace_existing=True,
+        misfire_grace_time=300,
         next_run_time=datetime.now(timezone.utc),
     )
 

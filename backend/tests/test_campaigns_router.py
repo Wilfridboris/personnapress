@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.schemas.campaign import CampaignCreate, CampaignPatch
+from tests.waiting_runs import waiting
 
 
 
@@ -17,6 +18,16 @@ def _no_list_details():
     from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
 
     with _patch("app.routers.campaigns.campaign_list.load_list_details", _AsyncMock(return_value={})):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_scheduled_blog():
+    """No Campaign here has a Blog that waits or is hidden (Story 36-1a, tests/services/test_save_and_publish_b08.py)."""
+    with (
+        patch("app.services.campaign_review.lock_waiting_article", AsyncMock(return_value=None)),
+        patch("app.services.campaign_review.lock_hidden_article", AsyncMock(return_value=None)),
+    ):
         yield
 
 
@@ -539,6 +550,7 @@ async def test_approve_campaign_transitions_status_to_approved():
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        waiting(),
     ):
         result = await approve_campaign(
             campaign_id=campaign.id,
@@ -641,6 +653,7 @@ async def test_reject_campaign_with_reason_saves_reason():
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        waiting(),
     ):
         result = await reject_campaign(
             campaign_id=campaign.id,
@@ -666,6 +679,7 @@ async def test_reject_campaign_without_reason():
     with (
         patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
+        waiting(),
     ):
         result = await reject_campaign(
             campaign_id=campaign.id,
@@ -797,6 +811,8 @@ async def test_revoice_campaign_approved_returns_202_with_ids():
     assert result.job_id == new_job.id
     db.commit.assert_awaited_once()
     background_tasks.add_task.assert_called_once()
+    # It used no Campaign of the plan: a restart that cuts it off gives none back (Story 36-4).
+    assert "counted" not in (new_job.result or {})
 
 
 async def test_revoice_campaign_published_returns_202():
@@ -1965,12 +1981,13 @@ async def test_get_published_platforms_for_campaigns_batched_and_malformed():
 
     exec_res = MagicMock()
     exec_res.scalars.return_value.all.return_value = [job_a1, job_a2, job_b_bad, job_b_ok]
+    exec_res.all.return_value = [(cid_a, "instagram")]  # what published_posts has
     session = AsyncMock()
     session.execute = AsyncMock(return_value=exec_res)
 
     result = await get_published_platforms_for_campaigns(session, [cid_a, cid_b])
 
-    assert result[cid_a] == {"x", "threads"}
+    assert result[cid_a] == {"x", "threads", "instagram"}
     assert result[cid_b] == {"facebook_page"}
 
 
@@ -2000,8 +2017,9 @@ async def test_get_published_platforms_for_campaigns_filters_status_type_and_ids
 
     await get_published_platforms_for_campaigns(session, [cid])
 
-    stmt = session.execute.call_args.args[0]
-    sql = str(stmt.compile(compile_kwargs={"literal_binds": True})).lower()
+    jobs, posts = (call.args[0] for call in session.execute.call_args_list)
+    assert "published_posts.campaign_id in" in str(posts.compile(compile_kwargs={"literal_binds": True})).lower()
+    sql = str(jobs.compile(compile_kwargs={"literal_binds": True})).lower()
     assert "jobs.status" in sql and "complete" in sql
     assert "jobs.job_type" in sql and "publish" in sql
     assert "jobs.campaign_id" in sql
@@ -2244,7 +2262,7 @@ async def test_plan_post_locks_the_plan_row(action, start):
 
     await _call(action, campaign, client, user_id, db)
 
-    sql = str(db.execute.await_args.args[0])
+    sql = str(db.execute.await_args_list[0].args[0])
     assert "FROM roadmaps" in sql
     assert "FOR UPDATE" in sql
     db.commit.assert_awaited_once()

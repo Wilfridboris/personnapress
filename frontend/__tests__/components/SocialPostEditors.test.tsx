@@ -3,7 +3,7 @@ import { createRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import { SocialPostEditors, type SocialPostEditorsHandle } from "@/components/campaigns/SocialPostEditors";
-import { APIError, campaignMediaApi, campaignsApi, jobsApi } from "@/lib/api";
+import { APIError, campaignMediaApi, campaignsApi, jobsApi, publishingApi } from "@/lib/api";
 import { SaveTracker, SaveTrackerProvider } from "@/lib/saveTracker";
 
 /** The "Post text" field inside the platform's destination card. */
@@ -28,6 +28,7 @@ vi.mock("@/lib/api", () => ({
     setPostInclusion: vi.fn(),
     setPostContent: vi.fn(),
     retryPublish: vi.fn(),
+    confirmLive: vi.fn(),
   },
   jobsApi: { get: vi.fn() },
   campaignMediaApi: { list: vi.fn().mockResolvedValue({ items: [] }), setSelection: vi.fn() },
@@ -48,8 +49,8 @@ vi.mock("@/lib/api", () => ({
 
 const mockAddToast = vi.fn();
 vi.mock("@/lib/stores/useUIStore", () => ({
-  useUIStore: (selector: (s: { addToast: typeof mockAddToast }) => unknown) =>
-    selector({ addToast: mockAddToast }),
+  useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
+    selector({ addToast: mockAddToast, settleToasts: vi.fn() }),
 }));
 
 // Stub the drafting/preview children so these tests isolate the composer's
@@ -75,8 +76,8 @@ vi.mock("@/components/campaigns/DestinationCardMedia", async () => {
   const { createContext } = await import("react");
   return {
     PostMediaSavedContext: createContext(null),
-    DestinationCardMedia: ({ state }: { state: { platform: string; post_format: string } }) => (
-      <div data-testid={`card-media-${state.platform}`}>card media {state.post_format}</div>
+    DestinationCardMedia: ({ state, resultUnknown }: { state: { platform: string; post_format: string }; resultUnknown?: boolean }) => (
+      <div data-testid={`card-media-${state.platform}`} data-result-unknown={resultUnknown}>card media {state.post_format}</div>
     ),
   };
 });
@@ -1060,6 +1061,29 @@ describe("SocialPostEditors", () => {
       expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [{ cover_media_id: "c", trial: "manual" }, "Switching format removes the cover and the Trial Reel choice."],
+      [{ cover_media_id: "c" }, "Switching format removes the cover."],
+      [{ trial: "auto" }, "Switching format removes the Trial Reel choice."],
+    ])("asks before a switch that removes %o (Story 36-8b)", async (choices, words) => {
+      const states = mediaStates({ instagram: "reel" });
+      states.posts[0].available_formats = ["feed", "reel"];
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue(states as never);
+      vi.mocked(campaignsApi.setPostFormat).mockResolvedValue({ job_id: null } as never);
+      renderEditors({ metaContext: { instagram: true } });
+      const group = await screen.findByRole("radiogroup", { name: "Format for Instagram" });
+      // Chosen in another tab: the question is about the post as it is now.
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+        posts: [{ ...states.posts[0], ...choices }, ...states.posts.slice(1)],
+      } as never);
+      fireEvent.click(within(group).getByRole("radio", { name: "Post" }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Switch the Instagram format?" })).toBeInTheDocument();
+      expect(campaignsApi.setPostFormat).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Switch format" }));
+      await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith("camp-1", "instagram", "feed"));
+    });
+
     it("shows only the preview for a locked (published) leg in an editable gate", async () => {
       const states = mediaStates({ x: "multi_image" });
       (states.posts[2] as { locked: boolean }).locked = true;
@@ -1579,7 +1603,7 @@ describe("SocialPostEditors: publish states on the cards (s23)", () => {
     } as never);
     renderEditors({ initialLinkedInPost: "Hello" });
     const card = await screen.findByRole("region", { name: "LinkedIn" });
-    const line = await within(card).findByText("Published Thu 18 Jun, 9:02 AM.");
+    const line = await within(card).findByText("Published Thu 18 Jun 2026, 9:02 AM.");
     expect(line.closest("[role=status]")).not.toBeNull();
     expect(within(card).getByRole("link", { name: /View live on LinkedIn/ })).toHaveAttribute("href", "https://lnkd.in/p");
     expect(within(card).getByLabelText("Post text")).toBeDisabled();
@@ -1619,6 +1643,49 @@ describe("SocialPostEditors: publish states on the cards (s23)", () => {
     await waitFor(() => expect(onRetrySettled).toHaveBeenCalled(), { timeout: 6000 });
   }, 10000);
 
+  it("offers Post again anyway on a published Campaign when nobody knows whether the post is live", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [linkedIn({ status: "failed", publish_error: "It may already be live." })],
+    } as never);
+    vi.mocked(campaignsApi.retryPublish).mockRejectedValue(new Error("stop here"));
+    renderEditors({
+      initialLinkedInPost: "Hello",
+      campaignStatus: { key: "published" },
+      publishJob: failedJob,
+      unknownResultPlatforms: ["linkedin"],
+    });
+    const card = await screen.findByRole("region", { name: "LinkedIn" });
+    fireEvent.click(await within(card).findByRole("button", { name: /Post again anyway/ }));
+    await waitFor(() =>
+      expect(campaignsApi.retryPublish).toHaveBeenCalledWith("camp-1", "linkedin", { postAgainAnyway: true }),
+    );
+  });
+
+  it("offers no other format and no other media while nobody knows whether the post is live (Story 36-9)", async () => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [
+        linkedIn({
+          status: "failed",
+          post_format: "video",
+          available_formats: ["feed", "video"],
+          publishable_formats: ["feed", "video"],
+          media_refs: ["v1"],
+        }),
+      ],
+    } as never);
+    renderEditors({
+      initialLinkedInPost: "Hello",
+      campaignStatus: { key: "failed" },
+      publishJob: failedJob,
+      unknownResultPlatforms: ["linkedin"],
+    });
+    const card = await screen.findByRole("region", { name: "LinkedIn" });
+    expect(await within(card).findByRole("radio", { name: "Post" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(card).getByText(/Its format can change once you have answered above/)).toBeInTheDocument();
+    // What the media section then hides has its own test (DestinationCardMedia.test.tsx).
+    expect(within(card).getByTestId("card-media-linkedin")).toHaveAttribute("data-result-unknown", "true");
+  });
+
   it("shows the reason without Retry where the Campaign takes none", async () => {
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
       posts: [linkedIn({ publish_error: "The post text was over the LinkedIn limit. Shorten it, then retry LinkedIn." })],
@@ -1627,5 +1694,425 @@ describe("SocialPostEditors: publish states on the cards (s23)", () => {
     const card = await screen.findByRole("region", { name: "LinkedIn" });
     expect(await within(card).findByText(/over the LinkedIn limit/)).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /Retry/ })).toBeNull();
+  });
+});
+
+describe("SocialPostEditors: posts with times of their own (36-6b)", () => {
+  const at = (day: number) => new Date(2099, 0, day, 9, 0).toISOString().replace("Z", "");
+  const post = (platform: string, extra: Record<string, unknown> = {}) => ({
+    platform,
+    post_format: "feed",
+    available_formats: ["feed"],
+    publishable_formats: ["feed"],
+    locked: false,
+    job_id: null,
+    status: "pending",
+    validation: { valid: true, messages: [] },
+    ...extra,
+  });
+  const card = (name: string) => screen.findByRole("region", { name });
+  const waitingJob = { id: "job-2", attempt_count: 0, status: "scheduled", error_details: null };
+
+  function show(posts: unknown[], props: Partial<React.ComponentProps<typeof SocialPostEditors>> = {}) {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts } as never);
+    return renderEditors({
+      initialXPost: "Hi",
+      initialLinkedInPost: "Hello",
+      campaignStatus: { key: "scheduled" },
+      publishJob: waitingJob,
+      ...props,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(publishingApi.listConnections).mockResolvedValue({ items: [] } as never);
+  });
+
+  it("shows on each card its own time, and Approved without one", async () => {
+    show([post("x"), post("linkedin"), post("threads")], {
+      initialThreadsPost: "Hey",
+      scheduleRuns: [
+        { scheduled_at: at(5), platforms: ["x"] },
+        { scheduled_at: at(6), platforms: ["linkedin"] },
+      ],
+    });
+    expect(await card("X")).toHaveTextContent("Mon 5 Jan 2099, 9:00 AM");
+    expect(await card("LinkedIn")).toHaveTextContent("Tue 6 Jan 2099, 9:00 AM");
+    const threads = await card("Threads");
+    expect(threads).toHaveTextContent("Approved");
+    expect(threads).not.toHaveTextContent("Scheduled");
+  });
+
+  it("offers Retry on a failed post while the others wait, and none on a post that got a new time", async () => {
+    const failed = post("linkedin", { status: "failed", publish_error: "LinkedIn refused the post." });
+    const view = show([post("x"), failed], {
+      failedPlatforms: ["linkedin"],
+      scheduleRuns: [{ scheduled_at: at(5), platforms: ["x"] }],
+    });
+    const li = await card("LinkedIn");
+    fireEvent.click(await within(li).findByRole("button", { name: "Retry LinkedIn" }));
+    await waitFor(() => expect(campaignsApi.retryPublish).toHaveBeenCalled());
+    expect(vi.mocked(campaignsApi.retryPublish).mock.calls[0].slice(0, 2)).toEqual(["camp-1", "linkedin"]);
+    expect(within(await card("X")).queryByRole("button", { name: /^Retry/ })).toBeNull();
+    view.unmount();
+
+    show([post("x"), failed], {
+      failedPlatforms: ["linkedin"],
+      scheduleRuns: [{ scheduled_at: at(5), platforms: ["x", "linkedin"] }],
+    });
+    const again = await card("LinkedIn");
+    await waitFor(() => expect(again).toHaveTextContent("Mon 5 Jan 2099, 9:00 AM"));
+    expect(within(again).queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(within(again).queryByText("LinkedIn refused the post.")).toBeNull();
+  });
+
+  it.each([
+    ["scheduled", [{ scheduled_at: at(5), platforms: ["linkedin"] }], []],
+    ["publishing", [], ["linkedin"]],
+    ["approved", [], []],
+  ])("reads Failed, not Approved, on a post that failed: Campaign %s", async (key, scheduleRuns, publishingPlatforms) => {
+    show([post("x", { publish_error: "X returned 500." }), post("linkedin")], {
+      campaignStatus: { key },
+      failedPlatforms: ["x"],
+      scheduleRuns,
+      publishingPlatforms,
+    });
+    const badge = async (name: string) => (await card(name)).querySelector("[data-family]");
+    await waitFor(async () => expect(await badge("X")).toHaveTextContent("Failed"));
+    expect(await badge("LinkedIn")).not.toHaveTextContent("Failed");
+  });
+
+  it("lets a post that may be live be posted again while only the others wait", async () => {
+    show([post("x"), post("linkedin", { status: "failed" })], {
+      unknownResultPlatforms: ["linkedin"],
+      scheduleRuns: [{ scheduled_at: at(5), platforms: ["x"] }],
+    });
+    const li = await card("LinkedIn");
+    expect(await within(li).findByRole("button", { name: /^Post again anyway/ })).toBeInTheDocument();
+    expect(li).toHaveTextContent(
+      "PersonPress does not know if this post went out to LinkedIn, so it may already be live.",
+    );
+  });
+
+  it("lets it be posted again when only the Blog waits, and holds it when nobody knows what waits", async () => {
+    const lost = { unknownResultPlatforms: ["linkedin"], campaignStatus: { key: "scheduled" } };
+    const posts = [post("x"), post("linkedin", { status: "failed" })];
+    const view = show(posts, { ...lost, scheduleRuns: [] });
+    expect(
+      await within(await card("LinkedIn")).findByRole("button", { name: /^Post again anyway/ }),
+    ).toBeInTheDocument();
+    view.unmount();
+
+    show(posts, { ...lost, scheduleRuns: [{ scheduled_at: at(5), platforms: null }] });
+    const li = await card("LinkedIn");
+    expect(await within(li).findByRole("button", { name: /^It is live/ })).toBeInTheDocument();
+    expect(within(li).queryByRole("button", { name: /^Post again anyway/ })).toBeNull();
+  });
+});
+
+describe("SocialPostEditors: a post whose result nobody knows", () => {
+  const SERVER_TEXT =
+    "PersonPress sent this post to LinkedIn but did not get an answer, so it may already be live. " +
+    "Check your LinkedIn account. If the post is there, choose It is live. If it is not, choose Post again anyway.";
+  function post(platform: string, extra: Record<string, unknown> = {}) {
+    return {
+      platform,
+      post_format: "feed",
+      available_formats: ["feed"],
+      publishable_formats: ["feed"],
+      locked: false,
+      job_id: null,
+      status: "failed",
+      validation: { valid: true, messages: [] },
+      ...extra,
+    };
+  }
+  const job = { id: "job-1", attempt_count: 1, status: "failed", error_details: '{"linkedin":"outcome_unknown"}' };
+  const card = (name: string) => screen.findByRole("region", { name });
+  const live = (el: HTMLElement) => within(el).findByRole("button", { name: /^It is live/ });
+  const again = (el: HTMLElement) => within(el).queryByRole("button", { name: /^Post again anyway/ });
+
+  function show(posts: unknown[], props: Partial<React.ComponentProps<typeof SocialPostEditors>> = {}) {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts } as never);
+    return renderEditors({
+      initialLinkedInPost: "Hello",
+      campaignStatus: { key: "partly_published" },
+      publishJob: job,
+      unknownResultPlatforms: ["linkedin"],
+      ...props,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(publishingApi.listConnections).mockResolvedValue({ items: [] } as never);
+  });
+
+  it("asks the question with It is live first, then Post again anyway and its risk", async () => {
+    show([post("linkedin", { publish_error: SERVER_TEXT })]);
+    const el = await card("LinkedIn");
+    const first = await live(el);
+    expect(within(el).getByText("Is this post live on LinkedIn?")).toBeInTheDocument();
+    expect(within(el).getByText(SERVER_TEXT)).toBeInTheDocument();
+    expect(first.compareDocumentPosition(again(el)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(el).getByText("Posting again can create a second post.")).toBeInTheDocument();
+    expect(within(el).queryByRole("button", { name: /^Retry/ })).toBeNull();
+    // Never "Ready" under a post that may be out already.
+    expect(within(el).queryByText(/^Ready/)).toBeNull();
+  });
+
+  it("marks the post as live: Published, said once, the page refreshed and the focus on the card", async () => {
+    const onRetrySettled = vi.fn();
+    vi.mocked(campaignsApi.confirmLive).mockImplementation(async () => {
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+        posts: [post("linkedin", { status: "published", locked: true })],
+      } as never);
+      return { platform: "linkedin", result: "success", campaign_status: "published" };
+    });
+    show([post("linkedin", { publish_error: SERVER_TEXT })], { onRetrySettled });
+    const el = await card("LinkedIn");
+    const button = await live(el);
+    button.focus();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(within(el).queryByRole("button", { name: /^It is live/ })).toBeNull());
+    expect(campaignsApi.confirmLive).toHaveBeenCalledTimes(1);
+    expect(campaignsApi.confirmLive).toHaveBeenCalledWith("camp-1", "linkedin");
+    expect(campaignsApi.retryPublish).not.toHaveBeenCalled();
+    expect(mockAddToast).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledWith(
+      "The LinkedIn post is marked as live. This Campaign is published.",
+      "success",
+      { about: ["camp-1:linkedin"] },
+    );
+    expect(within(el).getAllByText(/^Published/).length).toBeGreaterThan(0);
+    expect(onRetrySettled).toHaveBeenCalledTimes(1);
+    expect(within(el).getByRole("heading", { name: "LinkedIn" })).toHaveFocus();
+  });
+
+  it("does not call the Campaign published when other posts did not go out", async () => {
+    vi.mocked(campaignsApi.confirmLive).mockResolvedValue({
+      platform: "linkedin", result: "success", campaign_status: "partially_published",
+    });
+    show([post("linkedin")]);
+    fireEvent.click(await live(await card("LinkedIn")));
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("The LinkedIn post is marked as live.", "success", { about: ["camp-1:linkedin"] }));
+  });
+
+  it.each([
+    [409, "PUBLISH_IN_PROGRESS", "This campaign is still being published. Refresh in a few minutes to see the result.", true],
+    [409, "RESULT_NOT_UNKNOWN", "There is nothing to confirm for LinkedIn. Refresh the page to see its result.", true],
+    [404, "NOT_FOUND", "Campaign not found.", false],
+  ])("shows the server's sentence on %i %s", async (status, code, message, refreshes) => {
+    vi.mocked(campaignsApi.confirmLive).mockRejectedValue(new APIError(message, code, status));
+    const onRetrySettled = vi.fn();
+    show([post("linkedin")], { onRetrySettled });
+    const el = await card("LinkedIn");
+    fireEvent.click(await live(el));
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith(message, "error", { about: ["camp-1:linkedin"] }));
+    expect(onRetrySettled).toHaveBeenCalledTimes(refreshes ? 1 : 0);
+    // The answer was not saved, so the question stays until the page says otherwise.
+    expect(await live(el)).toBeInTheDocument();
+  });
+
+  it("offers only It is live on a platform removed from the Campaign", async () => {
+    show([post("linkedin", { included: false })]);
+    const el = await card("LinkedIn");
+    expect(await live(el)).toBeInTheDocument();
+    expect(again(el)).toBeNull();
+    expect(within(el).getByText(/If it is not, you can leave this as it is\.$/)).toBeInTheDocument();
+    expect(within(el).queryByText(/Post again/)).toBeNull();
+    expect(within(el).getByText("Not in this Campaign.")).toBeInTheDocument();
+  });
+
+  it("shows no failure on a removed platform whose result is known", async () => {
+    show([post("linkedin", { included: false, publish_error: "LinkedIn refused the post." })], {
+      unknownResultPlatforms: [],
+    });
+    const el = await card("LinkedIn");
+    expect(await within(el).findByText("Not in this Campaign.")).toBeInTheDocument();
+    expect(within(el).queryByText("LinkedIn refused the post.")).toBeNull();
+  });
+
+  it("asks also when the unknown result is on an older publish", async () => {
+    show([post("linkedin", { status: "pending" })], {
+      campaignStatus: { key: "published" },
+      publishJob: { ...job, status: "complete", error_details: '{"x":"success"}' },
+    });
+    const el = await card("LinkedIn");
+    expect(await live(el)).toBeInTheDocument();
+    fireEvent.click(again(el)!);
+    await waitFor(() =>
+      expect(campaignsApi.retryPublish).toHaveBeenCalledWith("camp-1", "linkedin", { postAgainAnyway: true }),
+    );
+  });
+
+  it("asks nothing while the server sends no list, whatever the newest job says", async () => {
+    show([post("linkedin", { publish_error: SERVER_TEXT })], { unknownResultPlatforms: undefined });
+    const el = await card("LinkedIn");
+    expect(await within(el).findByText(SERVER_TEXT)).toBeInTheDocument();
+    expect(within(el).queryByRole("button", { name: /^It is live/ })).toBeNull();
+  });
+
+  it("keeps It is live after the third retry, and says why there is no other one", async () => {
+    show([post("linkedin")], { publishJob: { ...job, attempt_count: 3 } });
+    const el = await card("LinkedIn");
+    expect(await live(el)).toBeInTheDocument();
+    expect(again(el)).toBeNull();
+    expect(within(el).getByText("No retries are left, so it cannot be posted again from here.")).toBeInTheDocument();
+    // The text does not send the customer to a button that is not there.
+    expect(el).toHaveTextContent(/If the post is there, choose It is live\./);
+    expect(el).not.toHaveTextContent("Post again anyway");
+  });
+
+  it.each([
+    ["needs_review", "To post it again, approve this Campaign first."],
+    ["scheduled", "To post it again, unschedule this Campaign first."],
+  ])("says how to post again while the Campaign is %s", async (key, note) => {
+    show([post("linkedin")], { campaignStatus: { key } });
+    const el = await card("LinkedIn");
+    expect(await live(el)).toBeInTheDocument();
+    expect(again(el)).toBeNull();
+    expect(within(el).getByText(note)).toBeInTheDocument();
+  });
+
+  it("answers one of several unknown posts and leaves the other", async () => {
+    vi.mocked(campaignsApi.confirmLive).mockResolvedValue({
+      platform: "x", result: "success", campaign_status: "partially_published",
+    });
+    show([post("linkedin"), post("x")], { initialXPost: "Hi", unknownResultPlatforms: ["linkedin", "x"] });
+    const x = await card("X");
+    fireEvent.click(await live(x));
+    await waitFor(() => expect(within(x).queryByRole("button", { name: /^It is live/ })).toBeNull());
+    expect(campaignsApi.confirmLive).toHaveBeenCalledWith("camp-1", "x");
+    expect(await live(await card("LinkedIn"))).toBeInTheDocument();
+  });
+
+  it("links to the account only where its address is known", async () => {
+    vi.mocked(publishingApi.listConnections).mockResolvedValue({
+      items: [
+        { platform: "x", connected: true, account_identifier: "@acme" },
+        { platform: "linkedin", connected: true, account_identifier: "Acme Studio" },
+      ],
+    } as never);
+    show([post("linkedin"), post("x")], {
+      initialXPost: "Hi", clientId: "client-1", unknownResultPlatforms: ["linkedin", "x"],
+    });
+    const link = await within(await card("X")).findByRole("link", { name: /Open @acme on X/ });
+    expect(link).toHaveAttribute("href", "https://x.com/acme");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(within(await card("LinkedIn")).queryByRole("link", { name: /^Open/ })).toBeNull();
+  });
+
+  // A plain X Post has no state of its own: only the Campaign knows it is out.
+  it("X live, LinkedIn failed: X reads Published with no Remove and no Retry, LinkedIn keeps both", async () => {
+    show([post("x", { status: "pending" }), post("linkedin", { publish_error: "LinkedIn refused the post." })], {
+      initialXPost: "Hi",
+      publishedPlatforms: ["x"],
+      unknownResultPlatforms: [],
+    });
+    const x = await card("X");
+    expect((await within(x).findAllByText(/^Published/)).length).toBeGreaterThan(0);
+    expect(within(x).queryByText("Failed")).toBeNull();
+    expect(within(x).queryByRole("button", { name: /Options for the X post|^Retry/ })).toBeNull();
+    expect(within(x).getByLabelText("Post text")).toBeDisabled();
+    const li = await card("LinkedIn");
+    expect(within(li).getByText("Failed")).toBeInTheDocument();
+    expect(within(li).getByRole("button", { name: "Retry LinkedIn" })).toBeInTheDocument();
+    expect(within(li).getByRole("button", { name: "Options for the LinkedIn post" })).toBeInTheDocument();
+  });
+
+  it("X unknown, LinkedIn live: X asks and never reads Failed, LinkedIn reads Published", async () => {
+    show([post("x", { status: "pending" }), post("linkedin", { status: "pending" })], {
+      initialXPost: "Hi",
+      publishedPlatforms: ["linkedin"],
+      unknownResultPlatforms: ["x"],
+    });
+    const x = await card("X");
+    expect(await live(x)).toBeInTheDocument();
+    expect(again(x)).toBeInTheDocument();
+    expect(within(x).getByText("May be live")).toBeInTheDocument();
+    expect(within(x).queryByText("Failed")).toBeNull();
+    // Removing a post nobody knows about is allowed.
+    expect(within(x).getByRole("button", { name: "Options for the X post" })).toBeInTheDocument();
+    const li = await card("LinkedIn");
+    expect(within(li).getAllByText(/^Published/).length).toBeGreaterThan(0);
+    expect(within(li).queryByRole("button", { name: /It is live|Options for/ })).toBeNull();
+  });
+
+  it("asks with both choices again after the platform was removed and added back", async () => {
+    const setInclusion = vi.mocked(campaignsApi.setPostInclusion);
+    setInclusion.mockImplementation(async (_id, _platform, included) => {
+      const next = post("linkedin", { included });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [next] } as never);
+      return next as never;
+    });
+    show([post("linkedin")]);
+    const el = await card("LinkedIn");
+    await live(el);
+    fireEvent.click(within(el).getByRole("button", { name: "Options for the LinkedIn post" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from Campaign" }));
+    expect(await within(el).findByText("Not in this Campaign.")).toBeInTheDocument();
+    expect(await live(el)).toBeInTheDocument();
+    expect(again(el)).toBeNull();
+    fireEvent.click(await within(el).findByRole("button", { name: "Add LinkedIn" }));
+    await waitFor(() => expect(again(el)).toBeInTheDocument());
+    expect(await live(el)).toBeInTheDocument();
+  });
+
+  it("shows the server's sentence when the post it should remove is live", async () => {
+    const message = "The LinkedIn post is published, so it stays in this Campaign.";
+    vi.mocked(campaignsApi.setPostInclusion).mockRejectedValue(new APIError(message, "POST_PUBLISHED", 409));
+    show([post("linkedin", { publish_error: "LinkedIn refused the post." })], { unknownResultPlatforms: [] });
+    const el = await card("LinkedIn");
+    fireEvent.click(await within(el).findByRole("button", { name: "Options for the LinkedIn post" }));
+    const reads = vi.mocked(campaignsApi.getPostFormats).mock.calls.length;
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from Campaign" }));
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith(message, "error", { about: ["camp-1:linkedin"] }));
+    await waitFor(() => expect(vi.mocked(campaignsApi.getPostFormats).mock.calls.length).toBeGreaterThan(reads));
+    expect(within(el).queryByText("Not in this Campaign.")).toBeNull();
+  });
+});
+
+describe("a post is being sent while others wait", () => {
+  const post = (platform: string) => ({
+    platform, post_format: "feed", available_formats: ["feed"], publish_ready: true, included: true, status: "pending",
+    validation: { valid: true, messages: [] },
+  });
+  const show = (publishingPlatforms?: string[]) => {
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [post("x"), post("linkedin"), post("threads")],
+    } as never);
+    renderEditors({
+      initialXPost: "Hi",
+      initialLinkedInPost: "Hi",
+      initialThreadsPost: "Hi",
+      readOnly: true,
+      campaignStatus: { key: "publishing" },
+      publishJob: { id: "j", status: "in_progress", error_details: null, attempt_count: 1 },
+      publishingPlatforms,
+      scheduleRuns: [{ scheduled_at: "2099-01-05T09:00:00", platforms: ["x"] }],
+    } as never);
+  };
+  const badge = async (name: string) =>
+    (await screen.findByRole("heading", { name })).closest("[data-social-section]")!.querySelector("[data-family]");
+
+  it("only that one reads Publishing: the others have their time, or are Approved", async () => {
+    show(["linkedin"]);
+    await waitFor(async () => expect(await badge("LinkedIn")).toHaveTextContent("Publishing"));
+    expect(await badge("X")).toHaveTextContent(/^Scheduled/);
+    expect(await badge("Threads")).toHaveTextContent("Approved");
+    // The foot of the card says the same as its badge.
+    expect(screen.getByText("Publishing to LinkedIn")).toBeInTheDocument();
+    expect(screen.queryByText("Publishing to X")).toBeNull();
+    expect(screen.queryByText("Publishing to Threads")).toBeNull();
+  });
+
+  it.each([undefined, []])("says Publishing on each while nobody names it: %j", async (named) => {
+    show(named);
+    for (const name of ["LinkedIn", "X", "Threads"]) {
+      await waitFor(async () => expect(await badge(name)).toHaveTextContent("Publishing"));
+    }
   });
 });

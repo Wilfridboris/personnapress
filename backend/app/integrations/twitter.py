@@ -3,7 +3,7 @@ from typing import Optional
 import httpx
 
 from app.core.config import settings
-from app.core.exceptions import PlatformError
+from app.core.exceptions import PlatformError, refusal_words
 
 
 async def refresh_access_token(refresh_token: str) -> dict:
@@ -56,6 +56,15 @@ async def exchange_code_for_tokens(
     return resp.json()
 
 
+def _created_tweet_id(resp: httpx.Response) -> str:
+    """The id of the tweet X just made, or "" when its answer does not say."""
+    try:
+        data = resp.json().get("data") or {}
+        return data.get("id") or ""
+    except (ValueError, AttributeError):
+        return ""
+
+
 async def create_tweet(
     access_token: str,
     text: str,
@@ -85,8 +94,8 @@ async def create_tweet(
     if resp.status_code == 401:
         raise PlatformError("X", 401, "X connection expired - reconnect your X account in Connections")
     if resp.status_code != 201:
-        raise PlatformError("X", resp.status_code, resp.json().get("detail", "tweet creation failed"))
-    tweet_id = resp.json().get("data", {}).get("id", "")
+        raise _tweet_refused(resp, text)
+    tweet_id = _created_tweet_id(resp)
     if not tweet_id:
         raise PlatformError("X", 201, "tweet created but response missing data.id")
     return tweet_id
@@ -125,7 +134,7 @@ async def create_poll_tweet(
     if resp.status_code == 401:
         raise PlatformError("X", 401, "X connection expired - reconnect your X account in Connections")
     if resp.status_code != 201:
-        raise PlatformError("X", resp.status_code, resp.json().get("detail", "poll creation failed"))
+        raise PlatformError("X", resp.status_code, _x_error_detail(resp, "poll creation failed"))
     tweet_id = resp.json().get("data", {}).get("id", "")
     if not tweet_id:
         raise PlatformError("X", 201, "poll created but response missing data.id")
@@ -194,14 +203,44 @@ async def create_tweet_with_media(access_token: str, text: str, media_id: str) -
     if resp.status_code == 429:
         raise PlatformError("X", 429, "rate limit exceeded, please retry later")
     if resp.status_code != 201:
-        raise PlatformError("X", resp.status_code, resp.json().get("detail", "tweet with media creation failed"))
-    tweet_id = resp.json().get("data", {}).get("id", "")
+        raise _tweet_refused(resp, text)
+    tweet_id = _created_tweet_id(resp)
     if not tweet_id:
         raise PlatformError("X", 201, "tweet created but response missing data.id")
     return tweet_id
 
 
-async def create_tweet_with_media_ids(access_token: str, text: str, media_ids: list[str]) -> str:
+class XPreviewRefusedError(PlatformError):
+    """X refused a post in a way its video cover can explain (``media.preview_media_id``, Story 36-8a).
+
+    Raised only for a definite 4xx, so nothing was posted.
+    """
+
+
+def _names_the_cover(status: int, body: dict, text: str) -> bool:
+    """True when X's own words name the cover, or a 400 is about the media of a post that has one.
+
+    Only ``detail``, ``title`` and ``errors[].message`` are read, without the
+    post text X may repeat in them. Expired media is the video, not the cover.
+    408 is an unknown outcome, never a refusal.
+    """
+    if not 400 <= status < 500 or status == 408:
+        return False
+    errors = body.get("errors")
+    errors = [error for error in errors if isinstance(error, dict)] if isinstance(errors, list) else []
+    said = " ".join(
+        part for part in (body.get("detail"), body.get("title"), *(error.get("message") for error in errors))
+        if isinstance(part, str)
+    )
+    if text and text.strip():
+        said = said.replace(text, " ").replace(text.strip(), " ")
+    said = said.lower()
+    return "preview" in said or (status == 400 and "media" in said and "expired" not in said)
+
+
+async def create_tweet_with_media_ids(
+    access_token: str, text: str, media_ids: list[str], *, preview_media_id: Optional[str] = None
+) -> str:
     """Post one tweet attaching several uploaded images (Story 28.4). Returns the tweet ID.
 
     One X v2 call: ``POST /2/tweets`` with ``media.media_ids``. X attaches the
@@ -209,7 +248,14 @@ async def create_tweet_with_media_ids(access_token: str, text: str, media_ids: l
     the caller passes the ids in ``media_refs`` order. X allows up to 4 photos
     per post; the count is validated before this call. Mirrors ``create_tweet``'s
     status handling and ``data.id`` extraction.
+
+    ``preview_media_id`` (Story 36-8a) is an uploaded image shown as the
+    video's cover (Create Post reference, checked 2026-12-28). It is sent only
+    when given.
     """
+    media: dict = {"media_ids": list(media_ids)}
+    if preview_media_id:
+        media["preview_media_id"] = preview_media_id
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
             "https://api.twitter.com/2/tweets",
@@ -219,7 +265,7 @@ async def create_tweet_with_media_ids(access_token: str, text: str, media_ids: l
             },
             json={
                 "text": text or "",
-                "media": {"media_ids": list(media_ids)},
+                "media": media,
             },
         )
     if resp.status_code == 429:
@@ -241,6 +287,8 @@ async def create_tweet_with_media_ids(access_token: str, text: str, media_ids: l
             or first_error.get("message")
             or "multi-image post creation failed"
         )
+        if preview_media_id and _names_the_cover(resp.status_code, body, text or ""):
+            raise XPreviewRefusedError("X", resp.status_code, str(detail))
         raise PlatformError("X", resp.status_code, str(detail))
     data = body.get("data")
     tweet_id = data.get("id", "") if isinstance(data, dict) else ""
@@ -320,6 +368,26 @@ def _x_error_detail(resp: httpx.Response, fallback: str) -> str:
         or fallback
     )
     return str(detail)[:300]
+
+
+def _tweet_refused(resp: httpx.Response, text: str) -> PlatformError:
+    """The refusal of a tweet, with every reason X gave.
+
+    The reason is often only in ``errors``, under a ``detail`` that says no more
+    than "One or more parameters to your request was invalid."
+    """
+    message = _x_error_detail(resp, "tweet creation failed")
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    errors = body.get("errors")
+    reasons = [body, *(e for e in (errors if isinstance(errors, list) else []) if isinstance(e, dict))]
+    words = refusal_words((reason.get(key) for reason in reasons for key in ("title", "detail", "message")), text)
+    if "duplicate" in words.lower() and "duplicate" not in message.lower():
+        message = words[:300]  # The card tells the person that the post is there already.
+    return PlatformError("X", resp.status_code, message, words)
 
 
 def _raise_media_error(resp: httpx.Response, fallback: str) -> None:

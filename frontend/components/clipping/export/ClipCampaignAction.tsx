@@ -304,7 +304,10 @@ export function ClipCampaignAction({
               </p>
             )}
           </div>
-          <p className="text-sm text-ink/80">This step does not publish anything. The Campaign waits for approval.</p>
+          <p className="text-sm text-ink/80 text-pretty">
+            This step does not publish anything. The Campaign waits for approval. We delete videos 7 days after they are
+            posted. To keep a copy, use Download in the Export step.
+          </p>
           <div className="flex flex-wrap gap-3">
             <Button
               variant="primary"

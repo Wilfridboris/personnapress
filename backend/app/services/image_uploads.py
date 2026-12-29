@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 import httpx
 from jose import JWTError, jwt
@@ -265,7 +265,7 @@ async def append_campaign_image(
     campaign_id: uuid.UUID,
     url: str,
     *,
-    problem: Optional[Callable[[Campaign], Optional[str]]] = None,
+    problem: Optional[Callable[[AsyncSession, Campaign], Awaitable[Optional[str]]]] = None,
     upload_id: Optional[str] = None,
 ) -> MediaItem:
     """Add a stored image to the Campaign's media, if the Campaign may change now. Never touches a post.
@@ -284,8 +284,7 @@ async def append_campaign_image(
     await lock_status(db, campaign)
     refusal = None
     if problem is not None:
-        await db.refresh(campaign, attribute_names=["scheduled_at"])
-        refusal = problem(campaign)
+        refusal = await problem(db, campaign)
     if refusal is None and not is_editable(campaign):
         refusal = NOT_EDITABLE_MESSAGE
     if refusal is not None:

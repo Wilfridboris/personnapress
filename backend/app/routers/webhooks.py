@@ -75,7 +75,7 @@ async def github_webhook(
                 await db.execute(
                     User.__table__.update()
                     .where(User.github_installation_id == installation_id)
-                    .values(github_installation_id=None)
+                    .values(github_installation_id=None, github_installation_proven_at=None)
                 )
                 await db.commit()
                 logger.info("GitHub App uninstalled: cleared installation_id %s", installation_id)
@@ -105,7 +105,8 @@ async def github_webhook(
     if campaign is None:
         return {"received": True}
 
-    if campaign.status == "approved":
+    # With posts that still wait for their time it stays Approved: the last one settles it.
+    if campaign.status == "approved" and campaign.scheduled_at is None:
         await update_campaign_status(db, campaign.id, "published")
         await db.commit()
         logger.info("Campaign %s published via GitHub PR merge: %s", campaign.id, pr_html_url)

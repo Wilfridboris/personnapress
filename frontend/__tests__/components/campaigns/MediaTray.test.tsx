@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within, fireEvent, act, createEvent } from "@testing-library/react";
 import { MediaTray, type MediaTrayProps } from "@/components/campaigns/MediaTray";
 import { campaignMediaApi, campaignsApi, campaignVideosApi, subscriptionsApi } from "@/lib/api";
+import { COVER_REMOVED, COVER_UNREADABLE, CoverError, imageToCover } from "@/lib/videoCover";
 import { uploadVideoResumable } from "@/lib/videoUpload";
 import type { CampaignPostFormatState, MediaItem, VideoAsset, VideoAssetListResponse } from "@/lib/types";
 
@@ -19,6 +20,12 @@ vi.mock("@/lib/api", () => ({
       this.status = status;
     }
   },
+}));
+
+// The canvas work has its own tests (videoCover.test.ts).
+vi.mock("@/lib/videoCover", async (orig) => ({
+  ...(await orig<typeof import("@/lib/videoCover")>()),
+  imageToCover: vi.fn(),
 }));
 
 const refresh = vi.fn();
@@ -113,6 +120,78 @@ beforeEach(() => {
 });
 
 describe("MediaTray (kit 6.2, Story 34-18)", () => {
+  it("shows a deleted video as Deleted, with its day and its posts and nothing to do (Story 36-9)", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(
+      videoList([video("gone", { status: "removed", url: null, removed_at: "2027-01-09T17:00:00Z" })]),
+    );
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [leg("instagram", "reel", ["gone"], "published")] });
+    renderTray();
+    const item = await trayItem("video-gone");
+    expect(item.querySelector('[data-media-thumb="removed"]')).not.toBeNull();
+    expect(within(item).getByText("Deleted")).toBeInTheDocument();
+    expect(within(item).getByText("Deleted on 9 Jan 2027.")).toBeInTheDocument();
+    expect(await within(item).findByText("Used in: Instagram Reel")).toBeInTheDocument();
+    expect(within(item).queryByText("0:24")).toBeNull();
+    // Only a published post holds it, so there is nothing to do.
+    expect(within(item).queryByRole("button")).toBeNull();
+    // Its name leads, once: the tile itself only says what it is.
+    expect(within(item).getAllByText("gone.mp4")).toHaveLength(1);
+    expect(item.innerHTML.match(/gone\.mp4/g)).toHaveLength(1);
+  });
+
+  it("offers Replace on a deleted video while a post that is not out still holds it (Story 36-9)", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(
+      videoList([video("gone", { status: "removed", url: null, removed_at: "2027-01-09T17:00:00Z" })]),
+    );
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [leg("instagram", "reel", ["gone"], "published"), leg("linkedin", "video", ["gone"])],
+    });
+    vi.mocked(campaignVideosApi.startUpload).mockReturnValue(new Promise(() => undefined));
+    const { unmount } = renderTray();
+    const menu = await openMenu("Options for deleted video 1");
+    expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Replace"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Replace" }));
+    fireEvent.change(screen.getByTestId("media-tray-replace-video"), {
+      target: { files: [new File(["x"], "new.mp4", { type: "video/mp4" })] },
+    });
+    await waitFor(() =>
+      expect(campaignVideosApi.startUpload).toHaveBeenCalledWith(
+        "camp-1",
+        expect.objectContaining({ filename: "new.mp4", replaces_id: "gone" }),
+      ),
+    );
+    unmount();
+    renderTray({ readOnly: true });
+    await trayItem("video-gone");
+    expect(screen.queryByRole("button", { name: /Options for deleted/ })).toBeNull();
+  });
+
+  it.each([false, true])("says when a posted video will be deleted and offers Download, read-only %s (Story 36-9)", async (readOnly) => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("v1", { deletes_at: "2027-01-04T17:00:00Z" })]));
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    renderTray({ readOnly });
+    const item = await trayItem("video-v1");
+    expect(within(item).getByText("Will be deleted on 4 Jan 2027.")).toBeInTheDocument();
+    const menu = await openMenu(/Options for video 1/);
+    if (readOnly) expect(within(menu).getAllByRole("menuitem")).toHaveLength(1);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Download" }));
+    expect(open).toHaveBeenCalledWith("https://cdn/v1.mp4?download=v1.mp4", "_blank", "noopener,noreferrer");
+    open.mockRestore();
+  });
+
+  it("has room for a new video next to five deleted ones (Story 36-9)", async () => {
+    const gone = ["a", "b", "c", "d", "e"].map((id) => video(id, { status: "removed", url: null }));
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList(gone));
+    vi.mocked(campaignVideosApi.startUpload).mockReturnValue(new Promise(() => undefined));
+    renderTray();
+    await trayItem("video-e");
+    fireEvent.change(screen.getByTestId("media-tray-add-input"), {
+      target: { files: [new File(["x"], "new.mp4", { type: "video/mp4" })] },
+    });
+    await waitFor(() => expect(campaignVideosApi.startUpload).toHaveBeenCalled());
+    expect(screen.queryByText(new RegExp(MAX_VIDEOS))).toBeNull();
+  });
+
   it("shows the featured image first with its tab and the video with its duration, in one tray", async () => {
     vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("other", "Desk"), image("feat", "Spring banner")] });
     vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("v1")]));
@@ -229,7 +308,7 @@ describe("MediaTray (kit 6.2, Story 34-18)", () => {
     expect(screen.getByRole("button", { name: "Add media" })).toBeEnabled();
   });
 
-  it("hides add, generate, replace and remove on a published Campaign and keeps alt text for unpublished images", async () => {
+  it("hides add, generate, replace and remove on a published Campaign and keeps alt text for unpublished images and Download", async () => {
     vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("a", "Free"), image("b", "Used")] });
     vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("v1")]));
     vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [leg("instagram", "carousel", ["b"], "published")] });
@@ -239,7 +318,11 @@ describe("MediaTray (kit 6.2, Story 34-18)", () => {
     expect(screen.queryByRole("button", { name: "Add media" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Generate image" })).toBeNull();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Options for image 2, Used" })).toBeNull());
-    expect(screen.queryByRole("button", { name: /Options for video/ })).toBeNull();
+    // A video can still be saved (Story 36-9), and nothing else.
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const videoMenu = await openMenu(/Options for video/);
+    expect(within(videoMenu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Download"]);
     expect(screen.queryByTestId("media-tray-add-input")).toBeNull();
   });
 
@@ -350,6 +433,210 @@ describe("MediaTray item menu (Story 34-19)", () => {
     await waitFor(() => expect(campaignVideosApi.remove).toHaveBeenCalledWith("camp-1", "v1"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(status()).toHaveTextContent("Video removed.");
+  });
+
+  it("says a cover's post goes back to the platform's own cover when its image is removed (Story 36-8b)", async () => {
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Frame at 0:04.2 of v1.mp4")] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [{ ...leg("instagram", "reel", ["v1"]), cover_media_id: "c", takes_cover: true }],
+    });
+    renderTray();
+    await screen.findByText("Used in: Instagram Reel cover");
+    const menu = await openMenu("Options for image 1, Frame at 0:04.2 of v1.mp4");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove this image?" });
+    expect(
+      within(dialog).getByText("It is the cover of your Instagram Reel. Instagram will pick the cover instead."),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/will need new media/)).toBeNull();
+  });
+
+  it("replaces a cover with a JPEG and keeps it the cover (Story 36-8b)", async () => {
+    vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Frame at 0:04.2 of v1.mp4")] });
+    vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+      posts: [{ ...leg("instagram", "reel", ["v1"]), cover_media_id: "c", cover_offset_ms: 4200, takes_cover: true }],
+    });
+    vi.mocked(imageToCover).mockResolvedValue(new Blob(["jpeg"], { type: "image/jpeg" }));
+    vi.mocked(campaignMediaApi.upload).mockResolvedValue(image("new"));
+    vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(leg("instagram", "reel", ["v1"]));
+    vi.mocked(campaignMediaApi.remove).mockResolvedValue(undefined);
+    renderTray();
+    await screen.findByText("Used in: Instagram Reel cover");
+    const menu = await openMenu("Options for image 1, Frame at 0:04.2 of v1.mp4");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Replace" }));
+    const file = new File(["png"], "new.png", { type: "image/png" });
+    fireEvent.change(screen.getByTestId("media-tray-replace-image"), { target: { files: [file] } });
+    await waitFor(() => expect(campaignMediaApi.remove).toHaveBeenCalledWith("camp-1", "c"));
+    expect(imageToCover).toHaveBeenCalledWith(file);
+    expect(vi.mocked(campaignMediaApi.upload).mock.calls[0][1].type).toBe("image/jpeg");
+    expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+      items: [{ media_item_id: "v1", caption: null }],
+      cover_media_id: "new",
+    });
+    // The old name says which frame it was, which the new image is not.
+    expect(campaignMediaApi.patchAlt).toHaveBeenCalledWith("camp-1", "new", "Cover for v1.mp4");
+  });
+
+  describe("covers in Media (Story 36-8b)", () => {
+    const FRAME = "Frame at 0:04.2 of v1.mp4";
+    const reel = (extra: Partial<CampaignPostFormatState> = {}) => ({
+      ...leg("instagram", "reel", ["v1"]),
+      cover_media_id: "c",
+      takes_cover: true,
+      ...extra,
+    });
+    const png = (size?: number) => {
+      const file = new File(["png"], "new.png", { type: "image/png" });
+      if (size) Object.defineProperty(file, "size", { value: size });
+      return file;
+    };
+
+    beforeEach(() => {
+      vi.mocked(imageToCover).mockReset().mockResolvedValue(new Blob(["jpeg"], { type: "image/jpeg" }));
+      vi.mocked(campaignMediaApi.upload).mockReset().mockResolvedValue(image("new"));
+      vi.mocked(campaignMediaApi.setSelection).mockResolvedValue(leg("instagram", "reel", ["v1"]));
+      vi.mocked(campaignMediaApi.patchAlt).mockResolvedValue(image("new"));
+      vi.mocked(campaignMediaApi.remove).mockResolvedValue(undefined);
+    });
+
+    async function replace(alt: string, file: File) {
+      const menu = await openMenu(`Options for image 1, ${alt}`);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Replace" }));
+      fireEvent.change(screen.getByTestId("media-tray-replace-image"), { target: { files: [file] } });
+    }
+
+    it("names both uses of an image that is in a post and a cover", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Desk")] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+        posts: [reel(), { ...leg("x", "video", ["v1"]), cover_media_id: "c", takes_cover: true }, leg("linkedin", "multi_image", ["c"])],
+      });
+      renderTray();
+      await screen.findByText(/^Used in: .*Instagram Reel cover/);
+      const menu = await openMenu("Options for image 1, Desk");
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+      const dialog = await screen.findByRole("dialog", { name: "Remove this image?" });
+      expect(within(dialog).getByText(/^It is used by LinkedIn .*Those posts will need new media\.$/)).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("It is the cover of your Instagram Reel and X Video. Each platform will pick its own cover instead."),
+      ).toBeInTheDocument();
+    });
+
+    it("does not offer Remove for the cover of a published post, and says why", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Desk")] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel({ status: "published" })] });
+      renderTray();
+      await screen.findByText("Used in: Instagram Reel cover");
+      const menu = await openMenu("Options for image 1, Desk");
+      const remove = within(menu).getByRole("menuitem", { name: /Remove/ });
+      expect(remove).toHaveAttribute("aria-disabled", "true");
+      expect(remove).toHaveAccessibleDescription("It is part of a published post.");
+      fireEvent.click(remove);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("uploads nothing and says why when the new cover cannot be read", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", FRAME)] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel()] });
+      vi.mocked(imageToCover).mockRejectedValue(new CoverError(COVER_UNREADABLE));
+      renderTray();
+      await screen.findByText("Used in: Instagram Reel cover");
+      await replace(FRAME, png());
+      expect((await screen.findAllByText(new RegExp(COVER_UNREADABLE))).length).toBeGreaterThan(0);
+      expect(campaignMediaApi.upload).not.toHaveBeenCalled();
+    });
+
+    it("checks the 5 MB limit on the JPEG a cover becomes, not on the file", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", FRAME)] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel()] });
+      renderTray();
+      await screen.findByText("Used in: Instagram Reel cover");
+      await replace(FRAME, png(9 * 1024 * 1024));
+      await waitFor(() => expect(campaignMediaApi.upload).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(campaignMediaApi.upload).mock.calls[0][1].type).toBe("image/jpeg");
+    });
+
+    it("keeps the original for a post image and makes a JPEG only for the cover", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Desk")] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel(), leg("linkedin", "multi_image", ["c", "b"])] });
+      vi.mocked(campaignMediaApi.upload).mockResolvedValueOnce(image("new")).mockResolvedValueOnce(image("jpeg"));
+      renderTray();
+      await screen.findByText(/^Used in: .*Instagram Reel cover/);
+      const file = png();
+      await replace("Desk", file);
+      await waitFor(() => expect(campaignMediaApi.remove).toHaveBeenCalledWith("camp-1", "c"));
+      expect(vi.mocked(campaignMediaApi.upload).mock.calls[0][1]).toBe(file);
+      expect(vi.mocked(campaignMediaApi.upload).mock.calls[1][1].type).toBe("image/jpeg");
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", {
+        items: [{ media_item_id: "v1", caption: null }],
+        cover_media_id: "jpeg",
+      });
+      expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "linkedin", {
+        items: [{ media_item_id: "new", caption: null }, { media_item_id: "b", caption: null }],
+      });
+    });
+
+    it("makes no JPEG when only a published post or one that takes no cover has it", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Desk")] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({
+        posts: [reel({ status: "published" }), { ...leg("facebook_page", "reel", ["v1"]), cover_media_id: "c", takes_cover: false }],
+      });
+      renderTray();
+      await screen.findByText("Used in: Instagram Reel cover");
+      const file = png();
+      await replace("Desk", file);
+      await waitFor(() => expect(campaignMediaApi.upload).toHaveBeenCalledWith("camp-1", file));
+      expect(imageToCover).not.toHaveBeenCalled();
+      expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
+    });
+
+    it("reads the posts before it decides: a cover chosen in another tab becomes a JPEG too", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", "Desk")] });
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel({ cover_media_id: null })] });
+      renderTray();
+      await screen.findByText("Not used yet");
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel()] });
+      await replace("Desk", png());
+      await waitFor(() => expect(imageToCover).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", expect.objectContaining({ cover_media_id: "new" })),
+      );
+    });
+
+    it("says that the cover went when its video is replaced", async () => {
+      vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("v1")]));
+      vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel()] });
+      vi.mocked(campaignVideosApi.startUpload).mockResolvedValue({ item: video("v2", { status: "pending" }), upload: {} as never });
+      vi.mocked(uploadVideoResumable).mockResolvedValue(undefined);
+      vi.mocked(campaignVideosApi.confirm).mockImplementation(async () => {
+        vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video("v2")]));
+        vi.mocked(campaignsApi.getPostFormats).mockResolvedValue({ posts: [reel({ media_refs: ["v2"], cover_media_id: null })] });
+        return video("v2");
+      });
+      renderTray();
+      await screen.findByText("Used in: Instagram Reel");
+      const menu = await openMenu("Options for video 1, v1.mp4");
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Replace" }));
+      fireEvent.change(screen.getByTestId("media-tray-replace-video"), {
+        target: { files: [new File(["mp4"], "v2.mp4", { type: "video/mp4" })] },
+      });
+      expect((await screen.findAllByText(new RegExp(COVER_REMOVED.replace(/\./g, "\\.")))).length).toBeGreaterThan(0);
+    });
+
+    it("never makes a cover's working name or a file name the public alt text", async () => {
+      vi.mocked(campaignMediaApi.list).mockResolvedValue({ items: [image("c", FRAME)] });
+      vi.mocked(campaignsApi.patchImage).mockResolvedValue({ image_url: "https://cdn/c.png", image_alt: "" });
+      renderTray();
+      const menu = await openMenu(`Options for image 1, ${FRAME}`);
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "Make featured image" }));
+      await waitFor(() =>
+        expect(campaignsApi.patchImage).toHaveBeenCalledWith("camp-1", { image_url: "https://cdn/c.png", image_alt: "" }),
+      );
+      await waitFor(() => expect(status()).toHaveTextContent("Featured image changed. Add alt text for it."));
+      const again = await openMenu(`Options for image 1, ${FRAME}`);
+      fireEvent.click(within(again).getByRole("menuitem", { name: "Edit alt text" }));
+      const dialog = await screen.findByRole("dialog", { name: "Edit alt text" });
+      expect(within(dialog).getByLabelText("Alt text")).toHaveValue("");
+    });
   });
 
   it("shows the API message in the dialog when removing fails", async () => {
@@ -908,6 +1195,10 @@ describe("MediaTray review fixes", () => {
         "Videos: MP4 or MOV, up to 1 GB. Use only music and sound you have the rights to. Platforms can mute or remove a video with sound you do not own.",
       ),
     ).toBeInTheDocument();
+    // How long videos are kept has its own line, in ink, read with the button.
+    const kept = "We delete videos 7 days after they are posted. Keep your own copy.";
+    expect(screen.getByText(kept)).toHaveClass("text-ink");
+    expect(screen.getByRole("button", { name: "Add media" })).toHaveAccessibleDescription(kept);
   });
 
   it("shows skeleton tiles while loading and Videos did not load. with Try again on error", async () => {

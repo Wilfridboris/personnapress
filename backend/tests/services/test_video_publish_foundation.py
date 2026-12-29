@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.db.repositories.models import utcnow
 from app.services import video_publish as vp
 from app.services.publishing import (
     PUBLISH_CLAIM_TTL_SECONDS,
@@ -186,15 +187,13 @@ async def test_threads_style_initial_delay_schedules_before_the_first_check():
         from app.db.repositories.models import PostFormat
         from app.services.publish_dispatch import STEP_REGISTRY
 
-        STEP_REGISTRY[("threads", PostFormat.video)] = STEP_REGISTRY[(PULL, PostFormat.video)]
-        try:
+        # Put back afterwards: other tests publish with the real one.
+        with patch.dict(STEP_REGISTRY, {("threads", PostFormat.video): STEP_REGISTRY[(PULL, PostFormat.video)]}):
             first = await publish_once(h.store, pull_plan())
             assert first == "processing"
             assert h.server.polls == 0
             assert h.store.meta["publish_continuation"]["next_run_at"] == pytest.approx(h.clock.now + 30)
             results = await h.run_until_settled(pull_plan())
-        finally:
-            STEP_REGISTRY.pop(("threads", PostFormat.video), None)
     assert results[-1] == "success"
 
 
@@ -320,19 +319,23 @@ async def test_run_publish_keeps_the_job_in_progress_and_schedules_a_continuatio
     ctx = MagicMock()
     ctx.__aenter__ = AsyncMock(return_value=db)
     ctx.__aexit__ = AsyncMock(return_value=False)
-    update_job = AsyncMock()
-    status = AsyncMock()
+    update_job = AsyncMock(return_value=SimpleNamespace(result=None))
+    finalize = AsyncMock()
     schedule = AsyncMock()
     with (
         patch.object(worker, "get_session_context", return_value=ctx),
         patch.object(worker, "dispatch_publish", AsyncMock(return_value={"x": "success", "instagram": "processing"})),
         patch.object(worker, "update_job", update_job),
-        patch.object(worker, "update_campaign_status", status),
-        patch.object(worker, "update_campaign_scheduled_at", AsyncMock()),
+        patch.object(worker, "_reason_not_to_start", AsyncMock(return_value=None)),
+        patch.object(worker, "get_campaign", AsyncMock(return_value=SimpleNamespace(id=campaign_id, scheduled_at=None))),
+        patch.object(worker, "_remember_targets", AsyncMock()),
+        patch.object(worker, "finalize_publish_results", finalize),
+        patch("app.services.campaign_schedule.waiting_runs", AsyncMock(return_value=[])),
+        patch("app.services.campaign_schedule.for_each_platform", AsyncMock(side_effect=lambda _db, _job, results, _why: results)),
         patch("app.workers.publish_continuation.schedule_publish_continuation", schedule),
     ):
         await worker.run_publish(job_id, campaign_id, [])
-    status.assert_not_awaited()  # never failed or published early
+    finalize.assert_not_awaited()  # never failed or published early
     final = update_job.await_args_list[-1].kwargs
     assert final["status"] == "in_progress"
     assert json.loads(final["error_details"]) == {"x": "success", "instagram": "processing"}
@@ -363,7 +366,7 @@ async def test_continuation_finishes_the_same_job_and_derives_the_campaign_statu
         patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
         patch.object(cont, "get_job", AsyncMock(return_value=_job(details={"x": "success", "instagram": "processing"}))),
         patch.object(cont, "list_campaign_posts_for_campaign", AsyncMock(return_value=[leg])),
-        patch.object(cont, "get_campaign", AsyncMock(return_value=SimpleNamespace(status="approved"))),
+        patch.object(cont, "get_campaign", AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4(), status="approved"))),
         patch("app.services.publishing.dispatch_publish_for_platform", dispatch),
         patch("app.workers.publish.finalize_publish_results", finalize),
     ):
@@ -388,9 +391,8 @@ async def _continue(job, legs, dispatch_result=None, dispatch_error=None, now=1_
         patch.object(cont, "get_session_context", return_value=_session_ctx(AsyncMock())),
         patch.object(cont, "get_job", AsyncMock(return_value=job)),
         patch.object(cont, "list_campaign_posts_for_campaign", AsyncMock(return_value=legs)),
-        patch.object(cont, "get_campaign", AsyncMock(return_value=SimpleNamespace(status="approved"))),
+        patch.object(cont, "get_campaign", AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4(), status="approved"))),
         patch.object(cont, "update_job", update),
-        patch.object(cont, "update_campaign_status", AsyncMock()),
         patch.object(cont, "set_publish_failure", AsyncMock()),
         patch.object(cont, "set_publish_meta", AsyncMock()),
         patch.object(cont, "clear_publish_meta", clear),
@@ -398,6 +400,7 @@ async def _continue(job, legs, dispatch_result=None, dispatch_error=None, now=1_
         patch.object(vp, "wall_now", lambda: now),
         patch("app.services.publishing.dispatch_publish_for_platform", dispatch),
         patch("app.workers.publish.finalize_publish_results", finalize),
+        patch("app.services.campaign_schedule.is_superseded", AsyncMock(return_value=False)),
     ):
         await cont.run_publish_continuation(str(job.id), str(uuid.uuid4()))
     return SimpleNamespace(schedule=schedule, finalize=finalize, update=update, clear=clear, dispatch=dispatch)
@@ -405,7 +408,8 @@ async def _continue(job, legs, dispatch_result=None, dispatch_error=None, now=1_
 
 def _job_obj(details, status="in_progress", attempt_count=0):
     return SimpleNamespace(id=uuid.uuid4(), status=status, error_details=json.dumps(details),
-                           attempt_count=attempt_count)
+                           attempt_count=attempt_count, result=None, campaign_id=uuid.uuid4(),
+                           created_at=utcnow())
 
 
 @pytest.mark.asyncio
@@ -475,29 +479,32 @@ async def test_continuation_error_reschedules_then_gives_up_and_closes_the_job()
 
 @pytest.mark.asyncio
 async def test_continuation_of_a_closed_job_clears_its_legs_and_dispatches_nothing():
+    from app.workers import publish_continuation as cont
+
     job = _job_obj({"instagram": "processing"}, status="failed")
     out = await _continue(job, [_cont_leg(job.id)], {"instagram": "success"})
     out.dispatch.assert_not_awaited()
     # Epic 29 retro FN-1: the stranded leg is failed plainly, never left pending.
     out.clear.assert_awaited_once()
-    out.finalize.assert_not_awaited()
+    assert out.finalize.await_args.args[3] == {"instagram": cont.CONTINUATION_STRANDED}
 
 
 @pytest.mark.asyncio
 async def test_retry_worker_holds_the_same_job_while_the_leg_is_processing():
     from app.workers import publish_retry as retry
 
-    hold, status = AsyncMock(), AsyncMock()
+    hold, finalize = AsyncMock(), AsyncMock()
     with (
         patch.object(retry, "get_session_context", return_value=_session_ctx(AsyncMock())),
         patch.object(retry, "update_job", AsyncMock()),
         patch.object(retry, "get_job", AsyncMock(return_value=_job_obj({"x": "success", "instagram": "boom"}))),
         patch.object(retry, "dispatch_publish_for_platform", AsyncMock(return_value={"instagram": "processing"})),
         patch.object(retry, "hold_publish_for_continuation", hold),
-        patch.object(retry, "update_campaign_status", status),
+        patch.object(retry, "finalize_publish_results", finalize),
+        patch.object(retry, "get_campaign", AsyncMock(return_value=None)),
     ):
         await retry.run_publish_retry(uuid.uuid4(), uuid.uuid4(), "instagram")
-    status.assert_not_awaited()
+    finalize.assert_not_awaited()
     assert hold.await_args.args[3] == {"x": "success", "instagram": "processing"}
 
 
@@ -507,7 +514,6 @@ async def test_hold_survives_a_scheduler_failure_and_leaves_recovery_to_the_swee
 
     with (
         patch.object(worker, "update_job", AsyncMock()),
-        patch.object(worker, "update_campaign_scheduled_at", AsyncMock()),
         patch("app.workers.publish_continuation.schedule_publish_continuation",
               AsyncMock(side_effect=RuntimeError("scheduler down"))),
     ):

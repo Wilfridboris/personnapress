@@ -31,6 +31,8 @@ export interface DestinationCardBodyProps {
   state?: CampaignPostFormatState;
   /** The Campaign cannot change now. */
   readOnly: boolean;
+  /** Nobody knows whether the post went out: its media waits for the answer. */
+  resultUnknown?: boolean;
   /** The Campaign's own text for a Post, saved to the Campaign columns. */
   feed: {
     id: string;
@@ -73,6 +75,7 @@ export function DestinationCardBody({
   platformName,
   state,
   readOnly,
+  resultUnknown = false,
   feed,
   needsFeaturedImage = false,
   draft,
@@ -192,6 +195,7 @@ export function DestinationCardBody({
           slides={draft?.slides ?? {}}
           onSlideChange={(id, value) => onDraft({ slides: { ...draft?.slides, [id]: value } }, `slide-${id}`)}
           errors={errors}
+          resultUnknown={resultUnknown}
           onVideoWaitingChange={onVideoWaitingChange}
         />
         {hasCaption(state) ? (

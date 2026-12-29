@@ -76,6 +76,7 @@ def _make_article(
     published_at=None,
     updated_at=None,
     campaign_id=None,
+    origin=None,
 ) -> MagicMock:
     a = MagicMock()
     a.id = uuid.uuid4()
@@ -95,6 +96,7 @@ def _make_article(
     a.published_at = published_at or _utc()
     a.updated_at = updated_at or _utc()
     a.campaign_id = campaign_id
+    a.origin = origin or ("campaign" if campaign_id else "api")
     return a
 
 
@@ -246,7 +248,7 @@ async def test_list_item_contains_id_status_edit_url():
 
 
 async def test_api_authored_true_for_ingest_article():
-    """api_authored is True when campaign_id is None (created via ingestion API)."""
+    """api_authored is True for an article created via the ingestion API."""
     from app.routers.public_articles import list_authored_articles
     import json
 

@@ -7,33 +7,46 @@ closed before BackgroundTasks execute).
 
 import json
 import logging
+from contextlib import nullcontext
+from datetime import timedelta
+from enum import StrEnum
+from typing import Optional
 from uuid import UUID
 
 from app.core.exceptions import PlatformError
-from app.db.repositories.models import ArticleStatus
 from app.core.security import decrypt_credential, encrypt_credential
 from app.db.connection import get_session_context
-from app.db.repositories.campaigns import get_campaign, update_campaign_scheduled_at, update_campaign_status
-from app.db.repositories.jobs import update_job
+from app.db.repositories.campaigns import get_campaign
+from app.db.repositories.jobs import publishes_with_blog, read_scheduled_platforms, update_job
 from app.db.repositories.models import CampaignStatus, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client, upsert_connection
 from app.integrations import github as github_integration
 from app.services import running_work
-from app.services.articles import create_or_update_article_from_campaign
+from app.services import campaign_schedule
+from app.services.publish_results import failure_result
 from app.services.publishing import (
     derive_campaign_status,
     dispatch_publish,
     generate_github_post_file,
     has_publish_continuation,
-    has_publish_in_flight,
     _refresh_token_if_needed,
 )
-from app.db.repositories.articles import get_article_by_campaign_id
 from app.services.video_publish import publish_job_context
+from app.workers.running_publishes import a_place_for_a_scheduled_one, stopping, tracked
 
 logger = logging.getLogger(__name__)
 
 
+class PublishOutcome(StrEnum):
+    """What a call of ``run_publish`` came to."""
+
+    sent = "sent"  # at least one post is out, or its video is on its way
+    held = "held"  # nothing sent, the job still waits as it was
+    refused = "refused"  # nothing sent, this job is not to be sent (now)
+    failed = "failed"  # tried, and no post is out
+
+
+@tracked
 @running_work.ends(running_work.GITHUB_PUBLISH)
 async def publish_github_job(
     job_id: UUID,
@@ -93,22 +106,29 @@ async def publish_github_job(
                 commit_sha = await github_integration.create_file_commit(
                     installation_token, repo_full_name, file_path, file_content, commit_message
                 )
+                campaign = await campaign_schedule.lock_campaign(db, campaign_id) or campaign
                 campaign.github_pr_url = None
+                in_review = _status_value(campaign) in campaign_schedule.IN_REVIEW_STATUSES
+                # With social posts that still have to go out it stays Approved: the last one settles it.
+                # Edited meanwhile, it waits for review: approving it does.
+                if not in_review and not await campaign_schedule.waiting_runs(db, campaign_id):
+                    campaign.status = CampaignStatus.published.value
+                    campaign.updated_at = utcnow()
                 db.add(campaign)
-                await update_campaign_status(db, campaign_id, "published")
-                await update_job(
+                job = await update_job(
                     db, job_id, status="complete",
                     error_details=json.dumps({"commit_sha": commit_sha, "repo_full_name": repo_full_name}),
                     completed_at=utcnow(),
                 )
+                with_blog = publishes_with_blog(job)
+                key = await campaign_schedule.current_key(db, campaign_id)
+                follows = not in_review and not (key and await campaign_schedule.blog_written(db, campaign_id, key))
+                if key:  # the posts of that schedule do not put the Blog live a second time
+                    campaign_schedule.join_schedule(job, key)
+                    db.add(job)
                 await db.commit()
-                campaign = await get_campaign(db, campaign_id)
-                if campaign is not None:
-                    try:
-                        await create_or_update_article_from_campaign(db, campaign)
-                        await db.commit()
-                    except Exception:
-                        logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
+                if follows:
+                    await campaign_schedule.write_blog(db, campaign_id, job_id, with_blog)
 
         except Exception as exc:
             logger.error("GitHub publish error job=%s: %s", job_id, exc, exc_info=True)
@@ -121,44 +141,46 @@ async def publish_github_job(
             await db.commit()
 
 
-async def finalize_publish_results(db, job_id, campaign_id, results: dict) -> None:
-    """Derive the Campaign status from a FINAL result set and close the job.
+async def finalize_publish_results(db, job_id, campaign_id, results: dict, *, final: bool = False) -> None:
+    """Close the job with a FINAL result set, settle the Campaign, and let its Blog follow.
 
     Shared by ``run_publish`` and the video continuation worker (Story 29.3),
     so a job that finished in a later continuation ends exactly like one that
     finished inline. The caller has already checked that no leg is still
     uploading or processing.
     """
-    campaign_status = derive_campaign_status(results)
-    # A leg another run is still publishing makes this result set not
-    # final: leave the Campaign status to the run that holds the claim.
-    in_flight = has_publish_in_flight(results)
-    if in_flight:
-        logger.info("run_publish: a leg is already being published campaign=%s", campaign_id)
-    if campaign_status == CampaignStatus.published and not in_flight:
-        await update_campaign_status(db, campaign_id, campaign_status.value)
-        await update_campaign_scheduled_at(db, campaign_id, None)
-        await update_job(db, job_id, status="complete", error_details=json.dumps(results), completed_at=utcnow())
-        await db.commit()
-        campaign = await get_campaign(db, campaign_id)
-        if campaign is not None:
-            try:
-                await create_or_update_article_from_campaign(db, campaign)
-                await db.commit()
-            except Exception:
-                logger.error("Article creation failed for campaign=%s", campaign_id, exc_info=True)
-    else:
-        if not in_flight:
-            await update_campaign_status(db, campaign_id, campaign_status.value)
-        await update_campaign_scheduled_at(db, campaign_id, None)
-        await update_job(
-            db,
-            job_id,
-            status="failed",
-            error_details=json.dumps(results),
-            completed_at=utcnow(),
-        )
+    closed = await campaign_schedule.close_run(db, job_id, campaign_id, results, final=final)
     await db.commit()
+    if closed.blog_follows:
+        await campaign_schedule.write_blog(db, campaign_id, job_id, closed.with_blog)
+
+
+async def settle_publish(db, job_id, campaign_id, results: dict) -> None:
+    """Write down what a run did: close the job, or hold it while a video is still going."""
+    if has_publish_continuation(results):
+        await hold_publish_for_continuation(db, job_id, campaign_id, results)
+    else:
+        await finalize_publish_results(db, job_id, campaign_id, results)
+
+
+async def _settle_after_error(db, job_id, campaign_id, results: Optional[dict], error: Exception) -> None:
+    """The run raised. What it already sent is written down again, never lost behind a general failure.
+
+    Never raises. When this fails too, the job stays open and
+    ``publish_continuation`` closes it from what each post recorded: a post
+    without a record ends as ``outcome_unknown``, never as not sent.
+    """
+    try:
+        await db.rollback()  # After a failed query nothing else can be written.
+        if results is not None:
+            await settle_publish(db, job_id, campaign_id, results)
+            return
+        # ``dispatch_publish`` raises only when nothing was sent.
+        results = await campaign_schedule.for_each_platform(db, job_id, {"general": str(error)}, failure_result(error))
+        await campaign_schedule.close_run(db, job_id, campaign_id, results)
+        await db.commit()
+    except Exception:
+        logger.exception("could not record how publish job=%s ended", job_id)
 
 
 async def hold_publish_for_continuation(db, job_id, campaign_id, results: dict) -> None:
@@ -166,12 +188,11 @@ async def hold_publish_for_continuation(db, job_id, campaign_id, results: dict) 
 
     The partial results are stored on the job (the continuation merges into
     them), the Campaign status is left as it is (never failed or published
-    early), ``scheduled_at`` is cleared so the catch-up never re-dispatches the
-    whole Campaign, and one APScheduler continuation is scheduled.
+    early), and one APScheduler continuation is scheduled. Another run of the
+    Campaign that comes due meanwhile waits until this job is closed.
     """
     from app.workers.publish_continuation import schedule_publish_continuation
 
-    await update_campaign_scheduled_at(db, campaign_id, None)
     await update_job(db, job_id, status="in_progress", error_details=json.dumps(results))
     await db.commit()
     try:
@@ -191,7 +212,9 @@ async def _remember_targets(db, job_id: UUID, campaign_id: UUID, platforms: list
         job = await get_job(db, job_id)
         campaign = await get_campaign(db, campaign_id)
         if isinstance(job, Job) and campaign is not None:
-            targets = await resolve_publish_targets(db, campaign, platforms)
+            # In a savepoint: a query that fails here would otherwise undo the caller's mark that the job has started.
+            async with db.begin_nested():
+                targets = await resolve_publish_targets(db, campaign, platforms)
             job.result = {**(job.result or {}), "targets": targets}
             db.add(job)
     except Exception:
@@ -210,70 +233,50 @@ def _status_value(campaign) -> str | None:
     return status.value if hasattr(status, "value") else status
 
 
-async def _hold_for_review(db, job, campaign_id: UUID) -> bool:
+async def _hold_for_review(db, job, campaign) -> Optional[PublishOutcome]:
     """Story 34-24 (D5): what a scheduled run does when its Campaign is not approved.
 
-    Returns True when the run must not start (the job lock is released):
+    Returns ``held`` or ``refused`` when the run must not start (the job lock is released), else None:
     - Needs review (edited after approval): held. Nothing is dispatched, the
       job stays ``scheduled`` and the Campaign keeps its ``scheduled_at``
-      (put back from the job when the catch-up sweep had already cleared it),
+      (put back from the job when a catch-up before Story 36-4 had cleared it),
       so the page still shows the time. Approving before the time lets the
-      schedule fire as planned; approving after it drops the schedule.
-    - Rejected: the job is cancelled (deleted) and the time cleared.
-    - The Campaign cannot be read, or its row is gone: held (fail closed).
+      run fire as planned; approving after it drops the run.
+    - Rejected: the job is cancelled (deleted), and its time with it.
+    - The Campaign's row is gone: held (fail closed).
     Every other status runs as before this hold existed.
     """
-    try:
-        campaign = await get_campaign(db, campaign_id)
-    except Exception:
-        # Fail closed: the job stays scheduled and the catch-up sweep runs it
-        # once the Campaign can be read and is approved.
-        logger.warning("run_publish: could not read campaign=%s, scheduled job=%s held", campaign_id, job.id, exc_info=True)
-        await db.rollback()
-        return True
     if campaign is None:
-        logger.warning("run_publish: campaign=%s not found, scheduled job=%s held", campaign_id, job.id)
+        logger.warning("run_publish: campaign=%s not found, scheduled job=%s held", job.campaign_id, job.id)
         await db.rollback()
-        return True
+        return PublishOutcome.held
     status = _status_value(campaign)
     if status == CampaignStatus.rejected.value:
-        logger.info(REJECTED_BEFORE_PUBLISH_LOG, campaign_id, job.id)
-        await db.delete(job)
-        campaign.scheduled_at = None
-        campaign.updated_at = utcnow()
-        db.add(campaign)
+        logger.info(REJECTED_BEFORE_PUBLISH_LOG, campaign.id, job.id)
+        await campaign_schedule.cancel_runs(db, campaign, [job])
         await db.commit()
-        return True
+        return PublishOutcome.refused
     if status != CampaignStatus.pending_approval.value:
-        return False
-    logger.info("run_publish: campaign=%s needs review, scheduled job=%s held until it is approved", campaign_id, job.id)
-    if getattr(campaign, "scheduled_at", None) is None and getattr(job, "scheduled_at", None) is not None:
-        campaign.scheduled_at = job.scheduled_at
-        db.add(campaign)
-        await db.commit()
-    else:
-        await db.rollback()
-    return True
+        return None
+    logger.info("run_publish: campaign=%s needs review, scheduled job=%s held until it is approved", campaign.id, job.id)
+    await campaign_schedule.set_next_time(db, campaign)
+    await db.commit()
+    return PublishOutcome.held
 
 
-async def _refuse_changed_after_approval(db, job, campaign_id: UUID) -> bool:
+async def _refuse_changed_after_approval(db, job, campaign) -> bool:
     """Story 34-24: a publish now that starts after an edit sent its Campaign back to review.
 
     Publish now needs an Approved (or already published) Campaign. When the
     Campaign changed between the click and the run, the job is failed with a
     plain reason and nothing is sent. Returns True when refused. A Campaign
-    that cannot be read is refused the same way (fail closed).
+    whose row is gone is refused the same way (fail closed).
     """
-    try:
-        campaign = await get_campaign(db, campaign_id)
-    except Exception:
-        logger.warning("run_publish: could not read campaign=%s before publishing job=%s", campaign_id, job.id, exc_info=True)
-        campaign = None
     if campaign is not None and _status_value(campaign) in (
         CampaignStatus.approved.value, CampaignStatus.published.value,
     ):
         return False
-    logger.warning("run_publish: campaign=%s is not approved, publish job=%s not sent", campaign_id, job.id)
+    logger.warning("run_publish: campaign=%s is not approved, publish job=%s not sent", job.campaign_id, job.id)
     job.status = "failed"
     job.completed_at = utcnow()
     job.error_details = json.dumps({"general": CHANGED_AFTER_APPROVAL_MESSAGE})
@@ -282,136 +285,146 @@ async def _refuse_changed_after_approval(db, job, campaign_id: UUID) -> bool:
     return True
 
 
-async def _start_allowed(db, job_id: UUID, campaign_id: UUID) -> bool:
-    """True when this run may start: its job is still waiting, and no other publish of the campaign is open.
+_NOT_SENT = "Publishing stopped before it finished, so this post was not sent. Retry to post it."
+#: A trigger may fire this much before the time on the job.
+_EARLY = timedelta(seconds=5)
 
-    Locks the job row; the caller marks it in progress in the same transaction.
-    A scheduled publish that fires while a publish-now runs (or after one
-    already ended the job) must not post a second time.
+
+async def _reason_not_to_start(
+    db, job_id: UUID, campaign_id: UUID, platforms: Optional[list[str]] = None
+) -> Optional[PublishOutcome]:
+    """None when this run may start: its job is still waiting, and no other publish of the campaign is open.
+
+    Locks the Campaign and then the job row; the caller marks the job in progress
+    in the same transaction. So of two publishes that start at once the second sees
+    that the first is open: a scheduled one waits for it and is tried again
+    (Story 36-6a), a publish now is refused.
     """
     from sqlalchemy import select
 
     from app.db.repositories.models import Job
 
+    campaign = await campaign_schedule.lock_campaign(db, campaign_id)
     job = (
         await db.execute(select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True))
     ).scalar_one_or_none()
     if job is None:
         # The job is gone (a schedule cancelled as it fired): nothing may be sent.
         logger.warning("run_publish: job=%s no longer exists, not starting", job_id)
-        return False
-    if not isinstance(job, Job):
-        return True  # a test double that cannot be checked; the publish proceeds as before
+        return PublishOutcome.refused
     if job.status not in ("pending", "scheduled"):
         logger.warning("run_publish: job=%s is %s, not starting", job_id, job.status)
-        return False
-    if job.status == "scheduled" and await _hold_for_review(db, job, campaign_id):
-        return False
-    if job.status == "pending" and await _refuse_changed_after_approval(db, job, campaign_id):
-        return False
-    others = (
-        await db.execute(
-            select(Job.id).where(
-                Job.campaign_id == campaign_id,
-                Job.id != job_id,
-                Job.job_type.in_(["publish", "scheduled_publish"]),
-                Job.status.in_(["pending", "in_progress"]),
-            )
-        )
-    ).scalars().all()
-    if others:
+        return PublishOutcome.refused
+    if job.status == "pending":
+        if await _refuse_changed_after_approval(db, job, campaign):
+            return PublishOutcome.refused
+        if await campaign_schedule.open_publish(db, campaign_id, but=job.id) is None:
+            return None
         logger.warning("run_publish: another publish of campaign=%s is open, job=%s not started", campaign_id, job_id)
         job.status = "failed"
         job.completed_at = utcnow()
         job.error_details = json.dumps({"general": "Another publish of this campaign was running, so this one was not sent."})
         db.add(job)
         await db.commit()
-        return False
-    return True
+        return PublishOutcome.refused
+
+    if job.scheduled_at is not None and job.scheduled_at > utcnow() + _EARLY:
+        # Moved to a later time just as it was to start: it waits for that time.
+        logger.info("run_publish: job=%s is not due any more, not starting", job_id)
+        return PublishOutcome.held
+    if outcome := await _hold_for_review(db, job, campaign):
+        return outcome
+    if job.scheduled_at is not None and utcnow() - job.scheduled_at > campaign_schedule.STILL_SENT:
+        # It waited too long. The catch-up ends it, and says so at its posts.
+        logger.warning("run_publish: job=%s is too late, not starting", job_id)
+        return PublishOutcome.held
+    if await campaign_schedule.open_publish(db, campaign_id, but=job.id) is None:
+        return None
+    logger.info("run_publish: another publish of campaign=%s is open, job=%s waits for it", campaign_id, job_id)
+    try:
+        campaign_schedule.register(job, at=utcnow() + campaign_schedule.TRY_AGAIN_AFTER, platforms=platforms)
+    except Exception:
+        logger.warning("run_publish: no new trigger for job=%s, the catch-up sends it", job_id, exc_info=True)
+    await db.rollback()
+    return PublishOutcome.held
 
 
-async def run_publish(job_id: UUID, campaign_id: UUID, platforms: list[str] | None = None) -> None:
-    """BackgroundTask entry point for multi-platform publishing."""
-    if platforms is None:
-        platforms = []
+@tracked
+async def run_publish(
+    job_id: UUID, campaign_id: UUID, platforms: list[str] | None = None, at_once: bool = False
+) -> PublishOutcome:
+    """Entry point for multi-platform publishing: the trigger of a schedule, the catch-up, and publish now.
+
+    ``at_once`` is for a publish somebody just asked for. The others wait for
+    one of a few places. One that waits has not started: its job is still
+    ``scheduled``, so a stop leaves it to the catch-up, and when the catch-up
+    got to it as well the lock on the job lets only the first of the two send it.
+    """
+    # A trigger keeps them as text.
+    job_id, campaign_id = UUID(str(job_id)), UUID(str(campaign_id))
+    async with nullcontext() if at_once else a_place_for_a_scheduled_one():
+        if not at_once and stopping():
+            logger.info("run_publish: job=%s not started, the process is stopping", job_id)
+            return PublishOutcome.held
+        return await _publish(job_id, campaign_id, platforms or [])
+
+
+async def _publish(job_id: UUID, campaign_id: UUID, platforms: list[str]) -> PublishOutcome:
     async with get_session_context() as db:
         try:
-            allowed = await _start_allowed(db, job_id, campaign_id)
+            outcome = await _reason_not_to_start(db, job_id, campaign_id, platforms)
+            if outcome is not None:
+                return outcome
+            job = await update_job(db, job_id, status="in_progress", started_at=utcnow())
+            # The list on the job is the one somebody chose last; a trigger can be older.
+            stored = read_scheduled_platforms(job)
+            platforms = platforms if stored is None else stored
+            await campaign_schedule.set_next_time(db, await get_campaign(db, campaign_id))
+            await _remember_targets(db, job_id, campaign_id, platforms)
+            await db.commit()
         except Exception:
-            logger.warning("run_publish: could not check job=%s before starting", job_id, exc_info=True)
-            allowed = True
-        if not allowed:
-            return
-        await update_job(db, job_id, status="in_progress", started_at=utcnow())
-        await _remember_targets(db, job_id, campaign_id, platforms)
-        await db.commit()
-        try:
-            # The run stays registered until its outcome is written, so the
-            # interrupted-job sweep never closes it under a live run.
-            with publish_job_context(job_id):
+            # Without the lock and the mark this could be the second run. A scheduled job goes to
+            # the next catch-up, a pending one is closed as not sent (``publish_continuation``).
+            logger.error("run_publish: could not check or mark job=%s, not starting", job_id, exc_info=True)
+            try:
+                await db.rollback()
+            except Exception:
+                logger.warning("run_publish: rollback failed job=%s", job_id, exc_info=True)
+            return PublishOutcome.held
+        results = None
+        # The run stays registered until its outcome is written, so the
+        # interrupted-job sweep never closes it under a live run.
+        with publish_job_context(job_id):
+            try:
                 # Epic 29 retro FN-6: re-validate at fire time (a scheduled
                 # publish may have been edited since it was gated).
                 results = await dispatch_publish(db, campaign_id, job_id, platforms, fire_time_gate=True)
-                if has_publish_continuation(results):
-                    await hold_publish_for_continuation(db, job_id, campaign_id, results)
-                    return
-                await finalize_publish_results(db, job_id, campaign_id, results)
-        except Exception as exc:
-            logger.error("Fatal publish error job=%s: %s", job_id, exc, exc_info=True)
-            await update_campaign_status(db, campaign_id, "failed")
-            await update_campaign_scheduled_at(db, campaign_id, None)
-            await update_job(
-                db,
-                job_id,
-                status="failed",
-                error_details=json.dumps({"general": str(exc)}),
-                completed_at=utcnow(),
-            )
-            await db.commit()
+                results = await campaign_schedule.for_each_platform(db, job_id, results, _NOT_SENT)
+                await settle_publish(db, job_id, campaign_id, results)
+            except Exception as exc:
+                logger.error("Fatal publish error job=%s: %s", job_id, exc, exc_info=True)
+                await _settle_after_error(db, job_id, campaign_id, results, exc)
+        if results is None:
+            return PublishOutcome.failed
+        nothing_out = not has_publish_continuation(results) and derive_campaign_status(results) == CampaignStatus.failed
+        return PublishOutcome.failed if nothing_out else PublishOutcome.sent
 
 
+@tracked(also_when_stopping=True)  # its trigger is gone once it fires
 async def run_publish_headless(campaign_id_str: str) -> None:
-    """APScheduler fires this to flip a scheduled headless article from hidden to published."""
-    from uuid import UUID as _UUID
+    """A Blog trigger of a release before Story 36-1a: articles now go out from ``publish_due_articles``.
+
+    The migration moved every waiting time to its article and removed these
+    triggers, which name this function by its path. One can be left only when
+    the old release scheduled a Blog while the migration ran, and fires here when
+    it is due before ``take_over_from_old_release`` got to it.
+    """
+    from app.workers.publish_articles import take_over_old_schedule
+
     try:
-        campaign_id = _UUID(campaign_id_str)
-    except (ValueError, AttributeError):
-        logger.error("run_publish_headless: invalid campaign_id=%r — skipping", campaign_id_str)
+        campaign_id = UUID(campaign_id_str)
+    except (ValueError, AttributeError, TypeError):
+        logger.error("run_publish_headless: invalid campaign_id=%r, skipping", campaign_id_str)
         return
     async with get_session_context() as db:
-        # Story 34-24 (D5): the same fire-time hold as ``run_publish``. A
-        # Campaign edited after approval keeps its Blog schedule but nothing
-        # goes out until it is approved again; a rejected one loses it.
-        try:
-            campaign = await get_campaign(db, campaign_id)
-        except Exception:
-            logger.warning("run_publish_headless: could not read campaign=%s, held", campaign_id, exc_info=True)
-            return
-        if campaign is None:
-            logger.warning("run_publish_headless: campaign=%s not found, held", campaign_id)
-            return
-        status = _status_value(campaign)
-        if status == CampaignStatus.rejected.value:
-            logger.info("run_publish_headless: campaign=%s was rejected, Blog schedule cancelled", campaign_id)
-            campaign.scheduled_at = None
-            campaign.updated_at = utcnow()
-            db.add(campaign)
-            await db.commit()
-            return
-        if status == CampaignStatus.pending_approval.value:
-            logger.info("run_publish_headless: campaign=%s needs review, Blog publish held", campaign_id)
-            return
-        article = await get_article_by_campaign_id(db, campaign_id)
-        if not article:
-            logger.warning("run_publish_headless: no article for campaign=%s — skipping", campaign_id)
-            return
-        if article.status == ArticleStatus.published:
-            logger.info("run_publish_headless: article=%s already published — skipping", article.id)
-            return
-        now = utcnow()
-        article.status = ArticleStatus.published
-        article.published_at = now
-        article.updated_at = now
-        db.add(article)
-        await db.commit()
-        logger.info("run_publish_headless: article=%s published (campaign=%s)", article.id, campaign_id)
+        await take_over_old_schedule(db, campaign_id, utcnow(), fired=True)

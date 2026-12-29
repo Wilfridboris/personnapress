@@ -99,7 +99,11 @@ async def get_week_plan(api: ApiCaller, week_plan_id: WeekPlanId, wait_seconds: 
         view["failure"] = "The week plan could not be written."
     return {
         **view,
-        "posts": [pick(c, _POST_KEYS) for c in plan["campaigns"]],
+        "posts": [
+            # Only where there is one: a failed post on these platforms may be live.
+            pick(c, (*_POST_KEYS, "unknown_result_platforms") if c.get("unknown_result_platforms") else _POST_KEYS)
+            for c in plan["campaigns"]
+        ],
         "next": _PLAN_NEXT.get(plan["status"], ""),
     }
 

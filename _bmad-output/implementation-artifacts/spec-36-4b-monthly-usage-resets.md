@@ -2,7 +2,7 @@
 title: 'Monthly plan usage starts again each month'
 type: 'bugfix'
 created: '2026-12-28'
-status: 'ready-for-dev'
+status: 'in-review'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md']
 ---
@@ -59,3 +59,18 @@ context: ['{project-root}/_bmad-output/project-context.md']
 
 **Commands:**
 - `cd backend && .venv/Scripts/python -m pytest -q -p no:cacheprovider tests -k "subscription or stripe or webhook or limit"` -- expected: all pass
+
+## Suggested Review Order
+
+**Counting**
+
+- Usage belongs to the current period
+  [`subscription_service.py:666`](../../backend/app/services/subscription_service.py#L666)
+
+- Existing counters move over
+  [`20261228_1421_09055409acd5_count_plan_usage_for_the_current_period_.py:46`](../../backend/alembic/versions/20261228_1421_09055409acd5_count_plan_usage_for_the_current_period_.py#L46)
+
+**Tests**
+
+- The migration
+  [`test_usage_counter_migration.py:52`](../../backend/tests/test_usage_counter_migration.py#L52)

@@ -6,6 +6,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.exceptions import PlatformError
+from app.integrations.public_request import nothing_public_yet
 
 logger = logging.getLogger(__name__)
 
@@ -64,31 +65,32 @@ async def fetch_collections(token: str) -> list[dict]:
 
 async def publish_post(creds: dict, campaign) -> str:
     """Create and publish a Webflow CMS item. Returns the item ID."""
-    token = creds["token"]
-    collection_id = creds["collection_id"]
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "accept": "application/json",
-        "Content-Type": "application/json",
-    }
-    title = _extract_title(campaign.blog_html)
     async with httpx.AsyncClient(timeout=30.0) as client:
-        create_resp = await client.post(
-            f"https://api.webflow.com/v2/collections/{collection_id}/items",
-            headers=headers,
-            json={
-                "isArchived": False,
-                "isDraft": False,
-                "fieldData": {
-                    "name": title,
-                    "slug": _slugify(title),
-                    "post-body": campaign.blog_html,
+        with nothing_public_yet():
+            token = creds["token"]
+            collection_id = creds["collection_id"]
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "accept": "application/json",
+                "Content-Type": "application/json",
+            }
+            title = _extract_title(campaign.blog_html)
+            create_resp = await client.post(
+                f"https://api.webflow.com/v2/collections/{collection_id}/items",
+                headers=headers,
+                json={
+                    "isArchived": False,
+                    "isDraft": False,
+                    "fieldData": {
+                        "name": title,
+                        "slug": _slugify(title),
+                        "post-body": campaign.blog_html,
+                    },
                 },
-            },
-        )
-        if create_resp.status_code not in (200, 201):
-            raise PlatformError("webflow", create_resp.status_code, "CMS item creation failed")
-        item_id = create_resp.json()["id"]
+            )
+            if create_resp.status_code not in (200, 201):
+                raise PlatformError("webflow", create_resp.status_code, "CMS item creation failed")
+            item_id = create_resp.json()["id"]
 
         pub_resp = await client.post(
             f"https://api.webflow.com/v2/collections/{collection_id}/items/publish",

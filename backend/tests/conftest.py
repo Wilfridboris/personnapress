@@ -109,3 +109,42 @@ def _no_real_health_session(monkeypatch):
         _refusing_health_session,
     )
     yield
+
+
+# Story 36-4: a stopping process starts no publish. A test that ends the
+# lifespan leaves that switch on in this one.
+@_pytest.fixture(autouse=True)
+def _publishes_may_start():
+    from app.workers import running_publishes
+
+    running_publishes.allow_starting()
+    yield
+
+
+# Story 36-8a: every publish first asks where the Campaign's posts already are.
+# A test with a mocked session has none, unless it patches the answer itself. Its Blog is not live either.
+@_pytest.fixture(autouse=True)
+def _nothing_published_on_a_mocked_session(monkeypatch):
+    from unittest.mock import NonCallableMock
+
+    from app.services import publishing
+
+    real = publishing.get_published_platforms_for_campaign
+
+    async def answer(db, campaign_id):
+        return set() if isinstance(db, NonCallableMock) else await real(db, campaign_id)
+
+    real_last = publishing.get_last_publish_results
+
+    async def last(db, campaign_id):
+        return {} if isinstance(db, NonCallableMock) else await real_last(db, campaign_id)
+
+    monkeypatch.setattr(publishing, "get_last_publish_results", last)
+    real_blog = publishing.blog_is_live
+
+    async def blog(db, campaign_id):
+        return False if isinstance(db, NonCallableMock) else await real_blog(db, campaign_id)
+
+    monkeypatch.setattr(publishing, "get_published_platforms_for_campaign", answer)
+    monkeypatch.setattr(publishing, "blog_is_live", blog)
+    yield

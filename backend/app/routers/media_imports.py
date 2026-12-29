@@ -125,7 +125,7 @@ async def import_media_for_campaign(
 ) -> MediaImportResponse:
     """Import an image or a video from a public link into the Campaign's media. No post changes."""
     campaign = await _editable_campaign(campaign_id, current_user, db)
-    target = Target.of_campaign(uuid.UUID(current_user["user_id"]), campaign)
+    target = await Target.of_campaign(db, uuid.UUID(current_user["user_id"]), campaign)
     return await _start(target, body, db)
 
 

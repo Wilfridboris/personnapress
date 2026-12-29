@@ -122,14 +122,13 @@ export function PlatformConnectionsClient({
     const error = params.get("error");
     if (!success && !error) return;
     handledRef.current = true;
-    if (success === "github-requested") {
-      addToast("GitHub install requested. It connects once an owner of the organization approves it.", "info");
-    } else if (success) {
+    if (success) {
       const message =
         success === "x" ? "Connected to X." :
         success === "linkedin" ? "Connected to LinkedIn." :
         success === "wordpress-com" ? "WordPress.com connected." :
-        success === "github" ? "GitHub connected. Select a repository to publish to." :
+        success === "github" ? "GitHub connected. Choose a repository to publish to." :
+        success === "github-kept" ? "GitHub connected. Posts go to the same repository as before." :
         success === "meta" ? "Meta platforms connected." :
         success === "threads" ? "Threads connected." :
         `Connected to ${success}.`;

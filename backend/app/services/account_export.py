@@ -9,7 +9,7 @@ assembles::
      connected_apps: [...], clients: [...]}
 
 Each client holds its connections, delivery tokens, roadmaps, campaigns (with
-their posts, media items and published posts with metrics), articles (with
+their posts with metrics, media items and published posts), articles (with
 revisions), recordings (with their transcript) and clips.
 
 Every section is an explicit allow-list of keys (``*_KEYS`` below). Rows that
@@ -65,6 +65,7 @@ from app.schemas.clip import ClipResponse
 from app.schemas.recording import RecordingResponse
 from app.services.clipping.clip_export import INTERNAL_EXPORT_KEYS
 from app.services.document_render import DOCUMENT_RENDER_KEY
+from app.services.video_removed import STATUS_REMOVED, is_removed
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,9 @@ FORMAT_VERSION = 1
 #: provider payloads, audio part paths, file fingerprints, word timings, publish
 #: bookkeeping. The allow-lists below never include these names.
 OMITTED_FIELDS: dict[str, tuple[str, ...]] = {
-    "account": ("hashed_password", "google_sub", "stripe_customer_id", "github_installation_id"),
+    "account": (
+        "hashed_password", "google_sub", "stripe_customer_id", "github_installation_id", "github_installation_proven_at",
+    ),
     "subscription": ("stripe_sub_id", "reengagement_email_sent_at"),
     "agent_tokens": ("token_hash",),
     "connected_apps": ("app_id", "tokens"),
@@ -91,7 +94,7 @@ OMITTED_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "posts": ("meta.publish_progress", "meta.publish_attempt", "meta.publish_claim",
               "meta.publish_checkpoint", "meta.publish_continuation", "meta.publish_failure",
-              "meta.publish_timeout"),
+              "meta.publish_timeout", "meta.publish_sent_before", "meta.confirmed_live", "meta.sent_media"),
 }
 
 ACCOUNT_KEYS = ("id", "email", "verified", "onboarding_completed", "onboarding_step", "created_at",
@@ -122,10 +125,11 @@ POST_META_DOCUMENT_KEYS = ("status", "url", "page_count", "media_item_id")
 MEDIA_ITEM_KEYS = ("id", "url", "alt", "media_type", "position", "created_at")
 PUBLISHED_POST_KEYS = ("id", "platform", "platform_post_id", "permalink", "published_at", "created_at")
 METRIC_KEYS = ("id", "platform", "captured_at", "impressions", "engagements", "likes", "comments", "shares",
-               "unavailable_reason")
+               "reach", "avg_watch_ms", "unavailable_reason")
 ARTICLE_KEYS = ("id", "client_id", "campaign_id", "slug", "title", "html", "excerpt", "meta_description",
                 "featured_image_url", "featured_image_alt", "author", "tags", "category", "status",
-                "reading_time_minutes", "published_at", "created_at", "updated_at")
+                "reading_time_minutes", "published_at", "scheduled_at", "unscheduled_reason", "first_published_at",
+                "origin", "created_at", "updated_at")
 REVISION_KEYS = ("revision_number", "title", "html", "excerpt", "meta_description", "tags", "category",
                  "author", "source", "created_at")
 RECORDING_KEYS = ("id", "client_id", "file_name", "byte_size", "duration_seconds", "width", "height",
@@ -145,7 +149,8 @@ USAGE_SUGGESTION_KEYS = ("client_id", "month", "runs", "updated_at")
 
 #: Media item statuses that are exported; an item with no status (images,
 #: rendered documents) counts as ready. Pending or cancelled uploads are left out.
-_EXPORTED_MEDIA_STATUSES = {"ready", None}
+#: A video deleted 7 days after it was posted (Story 36-9) is listed as removed, without an address.
+_EXPORTED_MEDIA_STATUSES = {"ready", None, STATUS_REMOVED}
 
 
 def _jsonable(value: Any) -> Any:
@@ -323,6 +328,8 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
     media_by_campaign: dict = {}
     published_by_campaign: dict = {}
     metrics_by_post: dict = {}
+    # Readings the old release took just before 36-5a, until the next sweep joins them to their post.
+    old_metrics_by_published: dict = {}
     revisions_by_article: dict = {}
     transcripts: dict = {}
 
@@ -363,12 +370,12 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
                 PublishedPost.client_id.in_(client_ids),
             ).order_by(PublishedPost.published_at))
             published_by_campaign = _group(published_rows, "campaign_id")
-            published_ids = [p.id for p in published_rows]
-            if published_ids:
-                metrics_by_post = _group(await _all(db, select(PostMetric).where(
-                    PostMetric.published_post_id.in_(published_ids),
-                    PostMetric.client_id.in_(client_ids),
-                ).order_by(PostMetric.captured_at)), "published_post_id")
+            # Only what is written below: ``raw`` holds the whole answer of the platform.
+            metric_columns = (getattr(PostMetric, k) for k in ("campaign_post_id", "published_post_id", *METRIC_KEYS))
+            metric_rows = (await db.execute(select(*metric_columns).where(
+                PostMetric.client_id.in_(client_ids)).order_by(PostMetric.captured_at))).all()
+            metrics_by_post = _group([m for m in metric_rows if m.campaign_post_id], "campaign_post_id")
+            old_metrics_by_published = _group([m for m in metric_rows if not m.campaign_post_id], "published_post_id")
 
         article_ids = [a.id for a in article_rows]
         if article_ids:
@@ -384,17 +391,25 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
             transcripts = latest_by_recording(transcript_rows)
 
     def _media_item(item: MediaItem) -> dict:
-        return _only(MediaItemResponse.model_validate(item).model_dump(mode="json"), MEDIA_ITEM_KEYS)
+        data = _only(MediaItemResponse.model_validate(item).model_dump(mode="json"), MEDIA_ITEM_KEYS)
+        if is_removed(item):
+            data.update(url=None, status=STATUS_REMOVED, removed_at=item.meta.get("removed_at"))
+        return data
+
+    def _post(post: CampaignPost) -> dict:
+        data = _campaign_post(post)
+        data["metrics"] = [_pick(m, METRIC_KEYS) for m in metrics_by_post.get(post.id, [])]
+        return data
 
     def _published(post: PublishedPost) -> dict:
         data = _pick(post, PUBLISHED_POST_KEYS)
-        data["metrics"] = [_pick(m, METRIC_KEYS) for m in metrics_by_post.get(post.id, [])]
+        data["metrics"] = [_pick(m, METRIC_KEYS) for m in old_metrics_by_published.get(post.id, [])]
         return data
 
     def _campaign(campaign: Campaign) -> dict:
         data = _pick(campaign, CAMPAIGN_FIELDS)
         data["status"] = _enum_value(campaign.status)
-        data["posts"] = [_campaign_post(p) for p in posts_by_campaign.get(campaign.id, [])]
+        data["posts"] = [_post(p) for p in posts_by_campaign.get(campaign.id, [])]
         data["media_items"] = _dump_all("media_item", media_by_campaign.get(campaign.id, []), _media_item)
         data["published_posts"] = [_published(p) for p in published_by_campaign.get(campaign.id, [])]
         return data

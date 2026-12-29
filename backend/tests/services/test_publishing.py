@@ -67,7 +67,8 @@ async def test_dispatch_publish_partial_failure():
         results = await dispatch_publish(db, campaign.id, uuid.uuid4())
 
     assert results["wordpress"] == "success"
-    assert "rate limit exceeded" in results["x"]
+    # Nobody knows whether X got it.
+    assert results["x"] == "outcome_unknown"
 
 
 async def test_credentials_not_logged(caplog):

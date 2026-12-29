@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.waiting_runs import waiting
+
 @pytest.fixture(autouse=True)
 def _no_open_publish():
     """No other publish of the campaign is open (the routes refuse a second one)."""
@@ -61,6 +63,9 @@ async def test_connect_github_success():
 
     with (
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.settings.GITHUB_APP_CLIENT_SECRET", ""),
+        patch("app.routers.publishing._check_installation_without_sign_in", AsyncMock()),
+        patch("app.routers.publishing.lock_github_credential", AsyncMock(return_value=None)),
         patch("app.routers.publishing.github_integration.get_installation_token", AsyncMock(return_value=token_data)),
         patch("app.routers.publishing.upsert_connection", AsyncMock(return_value=stored_conn)),
     ):
@@ -379,6 +384,8 @@ async def test_publish_campaign_now_allows_published_status():
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
         patch("app.routers.publishing.get_connections_for_client", AsyncMock(return_value=[conn])),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
+        patch("app.routers.publishing.get_last_publish_results", AsyncMock(return_value={})),
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
         patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
         patch("app.routers.publishing.run_publish", MagicMock()),
     ):
@@ -412,8 +419,11 @@ async def test_publish_campaign_now_allows_approved_status():
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
         patch("app.routers.publishing.get_connections_for_client", AsyncMock(return_value=[conn])),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
+        patch("app.routers.publishing.get_last_publish_results", AsyncMock(return_value={})),
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
         patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
         patch("app.routers.publishing.run_publish", MagicMock()),
+        waiting(),
     ):
         bg = BackgroundTasks()
         result = await publish_campaign_now(
@@ -477,6 +487,7 @@ async def test_publish_headless_approved_campaign_200():
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     campaign = _make_campaign(client_id=client.id, status="approved")
+    campaign.blog_html = "<p>x</p>"
     article = _make_headless_article()
     db = AsyncMock()
     db.commit = AsyncMock()
@@ -487,6 +498,7 @@ async def test_publish_headless_approved_campaign_200():
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
         patch("app.routers.publishing.create_or_update_article_from_campaign", AsyncMock(return_value=article)),
+        patch("app.services.articles._has_posts_to_send", AsyncMock(return_value=False)),
     ):
         result = await publish_headless(
             campaign_id=campaign.id,
@@ -496,7 +508,7 @@ async def test_publish_headless_approved_campaign_200():
 
     assert result["article_id"] == str(article.id)
     assert result["slug"] == "my-headless-article"
-    assert campaign.status == "published"
+    assert campaign.status == result["campaign_status"] == "published"
     db.commit.assert_called_once()
 
 
@@ -508,6 +520,7 @@ async def test_publish_headless_published_campaign_200():
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     campaign = _make_campaign(client_id=client.id, status="published")
+    campaign.blog_html = "<p>x</p>"
     article = _make_headless_article()
     db = AsyncMock()
     db.commit = AsyncMock()
@@ -565,6 +578,7 @@ async def test_publish_headless_trial_expired_raises():
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     campaign = _make_campaign(client_id=client.id, status="approved")
+    campaign.blog_html = "<p>x</p>"
     db = AsyncMock()
 
     with (
@@ -594,13 +608,14 @@ async def test_publish_headless_no_content_400():
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     campaign = _make_campaign(client_id=client.id, status="approved")
+    campaign.blog_html = "<p> </p>"
     db = AsyncMock()
 
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
-        patch("app.routers.publishing.create_or_update_article_from_campaign", AsyncMock(return_value=None)),
+        patch("app.routers.publishing.create_or_update_article_from_campaign", AsyncMock()) as make,
     ):
         with pytest.raises(HTTPException) as exc_info:
             await publish_headless(
@@ -611,6 +626,7 @@ async def test_publish_headless_no_content_400():
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail["error"]["code"] == "NO_CONTENT"
+    make.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -641,6 +657,7 @@ async def test_publish_headless_404_wrong_owner():
     other_user_id = uuid.uuid4()
     client = _make_client(user_id=other_user_id)
     campaign = _make_campaign(client_id=client.id, status="approved")
+    campaign.blog_html = "<p>x</p>"
     db = AsyncMock()
 
     with (
@@ -669,6 +686,7 @@ async def test_publish_headless_immediate_no_body():
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     campaign = _make_campaign(client_id=client.id, status="approved")
+    campaign.blog_html = "<p>x</p>"
     article = _make_headless_article()
     db = AsyncMock()
     db.commit = AsyncMock()
@@ -679,6 +697,7 @@ async def test_publish_headless_immediate_no_body():
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
         patch("app.routers.publishing.create_or_update_article_from_campaign", AsyncMock(return_value=article)),
+        patch("app.services.articles._has_posts_to_send", AsyncMock(return_value=False)),
     ):
         result = await publish_headless(
             campaign_id=campaign.id,
@@ -694,143 +713,70 @@ async def test_publish_headless_immediate_no_body():
 
 @pytest.mark.asyncio
 async def test_publish_headless_scheduled():
-    """Body with scheduled_at → article created as hidden, APScheduler job registered."""
+    """Body with scheduled_at → the hidden article gets the time; the Campaign and APScheduler do not."""
     from datetime import timedelta
-    from app.routers.publishing import publish_headless
+    from app.db.repositories.models import Article
+    from app.routers import publishing
     from app.schemas.publishing import PublishHeadlessRequest
 
     user_id = uuid.uuid4()
     client = _make_client(user_id=user_id)
     campaign = _make_campaign(client_id=client.id, status="approved")
-    article = _make_headless_article()
-    article.status = "hidden"
+    campaign.blog_html = "<p>x</p>"
+    campaign.scheduled_at = None
+    article = Article(client_id=client.id, campaign_id=campaign.id, slug="a", title="T", html="<p>x</p>", status="hidden")
     db = AsyncMock()
-    db.commit = AsyncMock()
-    db.refresh = AsyncMock()
-    mock_scheduler = MagicMock()
-    future_dt = datetime.now(timezone.utc) + timedelta(hours=1)
+    db.add = MagicMock()
+    scheduler = MagicMock()
+    make = AsyncMock(return_value=article)
 
     with (
-        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock()),
-        patch("app.routers.publishing.create_or_update_article_from_campaign", AsyncMock(return_value=article)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        patch.object(publishing, "get_campaign", AsyncMock(return_value=campaign)),
+        patch.object(publishing, "get_client", AsyncMock(return_value=client)),
+        patch.object(publishing, "check_trial_not_expired", AsyncMock()),
+        patch.object(publishing, "create_or_update_article_from_campaign", make),
+        patch.object(publishing, "copy_campaign_text", AsyncMock(return_value=True)),
+        patch("app.scheduler.scheduler.scheduler", scheduler),
     ):
-        result = await publish_headless(
-            campaign_id=campaign.id,
-            current_user={"user_id": str(user_id)},
-            db=db,
-            request=PublishHeadlessRequest(scheduled_at=future_dt),
-        )
-
-    assert result["status"] == "scheduled"
-    assert result["article_id"] == str(article.id)
-    # Campaign must NOT be marked published yet
-    assert campaign.status != "published"
-    # APScheduler add_job must be called with headless job id — and BEFORE db.commit
-    mock_scheduler.add_job.assert_called_once()
-    call_kwargs = mock_scheduler.add_job.call_args[1]
-    assert call_kwargs["id"] == f"headless_{campaign.id}"
-    assert str(campaign.id) in call_kwargs["args"]
-    assert call_kwargs["misfire_grace_time"] == 3600
-
-
-@pytest.mark.asyncio
-async def test_publish_headless_schedule_replace_existing():
-    """Scheduling headless twice uses replace_existing=True — no duplicate job."""
-    from datetime import timedelta
-    from app.routers.publishing import publish_headless
-    from app.schemas.publishing import PublishHeadlessRequest
-
-    user_id = uuid.uuid4()
-    client = _make_client(user_id=user_id)
-    campaign = _make_campaign(client_id=client.id, status="approved")
-    article = _make_headless_article()
-    article.status = "hidden"
-    db = AsyncMock()
-    db.commit = AsyncMock()
-    db.refresh = AsyncMock()
-    mock_scheduler = MagicMock()
-    future_dt = datetime.now(timezone.utc) + timedelta(hours=2)
-
-    with (
-        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock()),
-        patch("app.routers.publishing.create_or_update_article_from_campaign", AsyncMock(return_value=article)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
-    ):
-        for _ in range(2):
-            await publish_headless(
-                campaign_id=campaign.id,
-                current_user={"user_id": str(user_id)},
-                db=db,
-                request=PublishHeadlessRequest(scheduled_at=future_dt),
+        for hours in (1, 2):  # scheduling again moves it
+            at = datetime.now(timezone.utc) + timedelta(hours=hours)
+            result = await publishing.publish_headless(
+                campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db,
+                request=PublishHeadlessRequest(scheduled_at=at),
             )
+            assert article.scheduled_at == at.replace(tzinfo=None)
 
-    assert mock_scheduler.add_job.call_count == 2
-    for call in mock_scheduler.add_job.call_args_list:
-        assert call[1]["replace_existing"] is True
-
-
-# ---------------------------------------------------------------------------
-# run_publish_headless worker (AC 10)
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_run_publish_headless_flips_status():
-    """Given article with status='hidden', run_publish_headless sets it to 'published'."""
-    from app.workers.publish import run_publish_headless
-
-    campaign_id = uuid.uuid4()
-    article = MagicMock()
-    article.id = uuid.uuid4()
-    article.status = "hidden"
-
-    db_mock = AsyncMock()
-    db_mock.commit = AsyncMock()
-
-    async def fake_get_article_by_campaign_id(db, cid):
-        return article
-
-    with (
-        patch("app.workers.publish.get_article_by_campaign_id", side_effect=fake_get_article_by_campaign_id),
-        patch("app.workers.publish.get_session_context") as mock_ctx,
-    ):
-        mock_ctx.return_value.__aenter__ = AsyncMock(return_value=db_mock)
-        mock_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
-
-        await run_publish_headless(str(campaign_id))
-
-    assert article.status == "published"
-    assert article.published_at is not None
-    db_mock.commit.assert_called_once()
+    assert result == {
+        "article_id": str(article.id), "slug": "a", "status": "scheduled", "campaign_status": "approved",
+    }
+    assert make.await_args.kwargs == {"status_override": "hidden"}
+    assert article.status == "hidden"
+    assert campaign.status == "approved" and campaign.scheduled_at is None
+    scheduler.add_job.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_run_publish_headless_missing_article():
-    """If no article exists for campaign, logs warning and returns without error."""
-    from app.workers.publish import run_publish_headless
-    import logging
+async def test_publish_headless_refuses_to_schedule_a_live_blog():
+    from app.routers import publishing
+    from app.schemas.publishing import PublishHeadlessRequest
 
-    campaign_id = uuid.uuid4()
-    db_mock = AsyncMock()
-    db_mock.commit = AsyncMock()
-
+    user_id = uuid.uuid4()
+    client = _make_client(user_id=user_id)
+    campaign = _make_campaign(client_id=client.id, status="published")
+    campaign.blog_html = "<p>x</p>"
     with (
-        patch("app.workers.publish.get_article_by_campaign_id", AsyncMock(return_value=None)),
-        patch("app.workers.publish.get_session_context") as mock_ctx,
+        patch.object(publishing, "get_campaign", AsyncMock(return_value=campaign)),
+        patch.object(publishing, "get_client", AsyncMock(return_value=client)),
+        patch.object(publishing, "check_trial_not_expired", AsyncMock()),
+        patch.object(publishing, "create_or_update_article_from_campaign", AsyncMock(return_value=_make_headless_article())),
+        pytest.raises(HTTPException) as exc_info,
     ):
-        mock_ctx.return_value.__aenter__ = AsyncMock(return_value=db_mock)
-        mock_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
-
-        # Should not raise
-        await run_publish_headless(str(campaign_id))
-
-    db_mock.commit.assert_not_called()
+        await publishing.publish_headless(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=AsyncMock(),
+            request=PublishHeadlessRequest(scheduled_at=datetime(2099, 1, 1, tzinfo=timezone.utc)),
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["error"]["code"] == "ALREADY_PUBLISHED"
 
 
 # ---------------------------------------------------------------------------

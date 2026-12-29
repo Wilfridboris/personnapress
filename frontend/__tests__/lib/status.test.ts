@@ -1,16 +1,22 @@
 import { describe, it, expect } from "vitest";
 import * as statusModule from "@/lib/status";
 import {
+  articleDisplayStatus,
+  campaignBadgeStatus,
   campaignDisplayStatus,
   clipDisplayStatus,
   exportDisplayStatus,
+  formatDateTime,
   formatScheduledDetail,
+  nextServerTime,
   planDisplayStatus,
   postDisplayStatus,
   recordingDisplayStatus,
   statusEntry,
   statusLabel,
   subscriptionDisplayStatus,
+  timeZoneLabel,
+  timeZoneText,
   trialDaysRemaining,
 } from "@/lib/status";
 import type { CampaignStatusInput, StatusDomain, StatusEntry } from "@/lib/status";
@@ -28,7 +34,51 @@ function campaign(overrides: Partial<CampaignStatusInput> = {}): CampaignStatusI
   return { status: "pending_approval", generation_job_status: null, publish_job: null, scheduled_at: null, ...overrides };
 }
 
+describe("article status and time", () => {
+  it("reads Scheduled only for a hidden article with a time", () => {
+    expect(articleDisplayStatus({ status: "hidden", scheduled_at: TOMORROW_9AM })).toEqual({ key: "scheduled" });
+    expect(articleDisplayStatus({ status: "hidden", scheduled_at: null })).toEqual({ key: "hidden" });
+    expect(articleDisplayStatus({ status: "published" })).toEqual({ key: "published" });
+    expect(statusLabel("article", "scheduled")).toBe("Scheduled");
+  });
+
+  it("writes every time one way: weekday, day, month, year and a 12-hour clock", () => {
+    expect(formatDateTime(new Date(2027, 0, 5, 9, 0))).toBe("Tue 5 Jan 2027, 9:00 AM");
+    expect(formatDateTime(new Date(2027, 0, 5, 0, 5))).toBe("Tue 5 Jan 2027, 12:05 AM");
+    expect(formatDateTime(new Date(2027, 0, 5, 12, 30))).toBe("Tue 5 Jan 2027, 12:30 PM");
+    // The same on every machine: no "Sept".
+    expect(formatDateTime(new Date(2026, 8, 1, 18, 0))).toBe("Tue 1 Sep 2026, 6:00 PM");
+  });
+
+  it("names the time zone of a server time, and nothing for a bad one", () => {
+    expect(timeZoneLabel("2026-06-18T07:00:00")).toBeTruthy();
+    expect(timeZoneLabel(null)).toBeUndefined();
+    expect(timeZoneLabel("soon")).toBeUndefined();
+    // The zone by its city: right before and after the clocks change.
+    expect(timeZoneText("America/Toronto")).toBe("Times are in Toronto time");
+    expect(timeZoneText("America/Argentina/Buenos_Aires")).toBe("Times are in Buenos Aires time");
+    expect(timeZoneText("UTC")).toBe("Times are in UTC");
+    expect(timeZoneText("Etc/GMT+5")).toBe("Times are in Etc/GMT+5");
+  });
+});
+
 describe("campaignDisplayStatus", () => {
+  it("reads Scheduled when only the Blog has a time, and shows what goes out first", () => {
+    const later = new Date(2026, 5, 19, 9, 0).toISOString();
+    expect(campaignDisplayStatus(campaign({ status: "approved", article_scheduled_at: TOMORROW_9AM }), NOW)).toEqual({
+      key: "scheduled",
+      detail: "Thu 18 Jun 2026, 9:00 AM",
+    });
+    expect(
+      campaignDisplayStatus(campaign({ status: "approved", scheduled_at: later, article_scheduled_at: TOMORROW_9AM }), NOW)
+        .detail,
+    ).toBe("Thu 18 Jun 2026, 9:00 AM");
+    expect(campaignDisplayStatus(campaign({ status: "approved", article_scheduled_at: YESTERDAY }), NOW)).toEqual({
+      // The server clears the time when the Blog goes out: a passed one still waits, with no time beside it.
+      key: "scheduled",
+    });
+  });
+
   it("reads Writing while generation runs, over every other rule", () => {
     expect(campaignDisplayStatus(campaign({ generation_job_status: "in_progress" }), NOW)).toEqual({ key: "writing" });
     expect(campaignDisplayStatus(campaign({ generation_job_status: "pending" }), NOW)).toEqual({ key: "writing" });
@@ -77,7 +127,7 @@ describe("campaignDisplayStatus", () => {
   it("reads Scheduled with the time for an approved Campaign with a future scheduled_at", () => {
     expect(campaignDisplayStatus(campaign({ status: "approved", scheduled_at: TOMORROW_9AM }), NOW)).toEqual({
       key: "scheduled",
-      detail: "Thu 18 Jun, 9:00 AM",
+      detail: "Thu 18 Jun 2026, 9:00 AM",
     });
   });
 
@@ -136,7 +186,7 @@ describe("postDisplayStatus", () => {
   });
 
   it("otherwise inherits the Campaign key and detail", () => {
-    const scheduled = { key: "scheduled", detail: "Thu 18 Jun, 9:00 AM" };
+    const scheduled = { key: "scheduled", detail: "Thu 18 Jun 2026, 9:00 AM" };
     expect(postDisplayStatus({ status: "pending", included: true, campaign: scheduled })).toEqual(scheduled);
     expect(postDisplayStatus({ status: "pending", included: true, campaign: { key: "needs_review" } }).key).toBe(
       "needs_review",
@@ -150,6 +200,13 @@ describe("postDisplayStatus inherited keys", () => {
     expect(result).toEqual({ key: "rejected" });
     expect(statusEntry("post", result.key)).toMatchObject({ label: "Rejected", family: "closed" });
     expect(statusEntry("post", result.key)?.plain).toBeFalsy();
+  });
+
+  it("reads what the Campaign knows before the post's own row", () => {
+    const campaign = { key: "partly_published" };
+    expect(postDisplayStatus({ status: "pending", live: true, included: true, campaign }).key).toBe("published");
+    expect(postDisplayStatus({ status: "failed", unknownResult: true, included: true, campaign }).key).toBe("may_be_live");
+    expect(postDisplayStatus({ status: "failed", unknownResult: true, included: false, campaign }).key).toBe("not_included");
   });
 
   it("reads Failed for a pending post in a partly published Campaign", () => {
@@ -252,20 +309,40 @@ describe("trialDaysRemaining", () => {
 
 describe("formatScheduledDetail", () => {
   it("formats local time as weekday, day, month and time", () => {
-    expect(formatScheduledDetail(TOMORROW_9AM)).toBe("Thu 18 Jun, 9:00 AM");
-    expect(formatScheduledDetail(new Date(2026, 11, 3, 15, 30).toISOString())).toBe("Thu 3 Dec, 3:30 PM");
+    expect(formatScheduledDetail(TOMORROW_9AM)).toBe("Thu 18 Jun 2026, 9:00 AM");
+    expect(formatScheduledDetail(new Date(2026, 11, 3, 15, 30).toISOString())).toBe("Thu 3 Dec 2026, 3:30 PM");
   });
 
   it("reads a naive server time as UTC (b05 deferral)", () => {
     const local = new Date(2026, 5, 18, 9, 0);
     // The server sends "2026-06-18T07:00:00" with no zone: that is UTC.
     const naive = local.toISOString().replace(/\.\d{3}Z$/, "");
-    expect(formatScheduledDetail(naive)).toBe("Thu 18 Jun, 9:00 AM");
+    expect(formatScheduledDetail(naive)).toBe("Thu 18 Jun 2026, 9:00 AM");
   });
 
   it("returns undefined for a missing or invalid date", () => {
     expect(formatScheduledDetail(null)).toBeUndefined();
     expect(formatScheduledDetail("not a date")).toBeUndefined();
+  });
+});
+
+describe("nextServerTime", () => {
+  const LATER = new Date(2026, 5, 19, 9, 0).toISOString();
+  it("gives the earliest time still ahead", () => {
+    expect(nextServerTime([LATER, TOMORROW_9AM], NOW)).toBe(TOMORROW_9AM);
+    expect(nextServerTime([YESTERDAY, LATER], NOW)).toBe(LATER);
+  });
+
+  it("leaves out passed, missing, invalid and just reached times", () => {
+    expect(nextServerTime([YESTERDAY, null, undefined, "", "soon"], NOW)).toBeNull();
+    expect(nextServerTime([NOW.toISOString()], NOW)).toBeNull();
+    expect(nextServerTime([], NOW)).toBeNull();
+  });
+
+  it("reads a naive server time as UTC", () => {
+    const now = new Date("2026-06-17T12:00:00Z");
+    expect(nextServerTime(["2026-06-17T12:00:01"], now)).toBe("2026-06-17T12:00:01");
+    expect(nextServerTime(["2026-06-17T11:59:59"], now)).toBeNull();
   });
 });
 
@@ -332,5 +409,42 @@ describe("clip and export display status (kit 2.5)", () => {
     expect(statusLabel("export", "exporting")).toBe("Exporting");
     expect(statusLabel("export", "exported")).toBe("Exported");
     expect(statusLabel("export", "export_failed")).toBe("Export failed");
+  });
+});
+
+describe("campaignBadgeStatus", () => {
+  const job = (results: object) => ({ status: "failed", error_details: JSON.stringify(results) });
+  const key = (c: Parameters<typeof campaignBadgeStatus>[0]) => campaignBadgeStatus(c, NOW).key;
+  const failedCampaign = (extra: object) => ({ ...campaign({ status: "failed" }), ...extra });
+
+  it("reads May be live when an unknown result is the only problem", () => {
+    const base = { unknown_result_platforms: ["x"] };
+    expect(key(failedCampaign(base))).toBe("may_be_live");
+    expect(key(failedCampaign({ ...base, posts: [{ platform: "x", status: "failed" }] }))).toBe("may_be_live");
+    expect(key(failedCampaign({ ...base, publish_job: job({ x: "outcome_unknown", threads: "skipped" }) }))).toBe("may_be_live");
+    // A failed post that was removed since is no problem any more.
+    expect(
+      key(failedCampaign({ ...base, excluded_platforms: ["linkedin"], publish_job: job({ x: "outcome_unknown", linkedin: "down" }) })),
+    ).toBe("may_be_live");
+    expect(statusLabel("campaign", "may_be_live")).toBe("May be live");
+  });
+
+  it("stays Failed next to a real failure, and without the field", () => {
+    const base = { unknown_result_platforms: ["x"] };
+    const linkedin = { platform: "linkedin", status: "failed" };
+    expect(key(failedCampaign({ ...base, posts: [{ platform: "x", status: "failed" }, linkedin] }))).toBe("failed");
+    expect(key(failedCampaign({ ...base, publish_job: job({ x: "outcome_unknown", wordpress: "down" }) }))).toBe("failed");
+    expect(key(failedCampaign({ ...base, publish_failure_reason: "The plan ended." }))).toBe("failed");
+    expect(key(failedCampaign({ ...base, failed_platforms: ["linkedin"] }))).toBe("failed");
+    expect(key(failedCampaign({ ...base, failed_platforms: [] }))).toBe("may_be_live");
+    expect(key(failedCampaign({ ...base, publish_job: { status: "failed", error_details: "not json" } }))).toBe("failed");
+    expect(key(failedCampaign({ unknown_result_platforms: [] }))).toBe("failed");
+    expect(key(failedCampaign({}))).toBe("failed");
+  });
+
+  it("leaves every other status alone, and the status the page works with", () => {
+    const partly = { ...campaign({ status: "partially_published" }), unknown_result_platforms: ["x"] };
+    expect(key(partly)).toBe("partly_published");
+    expect(campaignDisplayStatus(failedCampaign({ unknown_result_platforms: ["x"] }), NOW).key).toBe("failed");
   });
 });

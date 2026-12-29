@@ -323,6 +323,16 @@ async def _guard(campaign, roadmap_status, live=(), on_refresh=None):
     return db
 
 
+async def test_guard_refuses_an_approved_post_whose_blog_has_a_time():
+    campaign = _plan_campaign(status="approved")
+    waiting = {campaign.id: (campaign.id, uuid.uuid4(), datetime(2026, 12, 8, 9))}
+    with patch("app.routers.plan_post_guard.waiting_articles_by_campaign", AsyncMock(return_value=waiting)) as read:
+        with pytest.raises(HTTPException) as exc:
+            await _guard(campaign, RoadmapStatus.approved)
+    assert read.await_args.args[1] == [campaign.id]
+    _refused(exc, "This post is already scheduled with its week plan.")
+
+
 def _refused(exc_info, message):
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail["error"]["code"] == "PLAN_NOT_EDITABLE"

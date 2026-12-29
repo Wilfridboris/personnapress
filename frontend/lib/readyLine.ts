@@ -24,6 +24,8 @@ export interface ReadyLineMedia {
   durationSeconds?: number | null;
   /** False while a video is still uploading or processing. */
   ready?: boolean;
+  /** True for a video that was deleted after it was posted (Story 36-9). */
+  removed?: boolean;
 }
 
 export interface ReadyLineContext {
@@ -34,6 +36,9 @@ export interface ReadyLineContext {
 }
 
 export const WAITING_FOR_VIDEO = "Waiting for the video to finish processing.";
+/** A post that would send a video that was deleted after it was posted (Story 36-9). */
+export const NOT_READY_VIDEO_DELETED =
+  "Not ready: this video was deleted after it was posted. Upload it again or choose another.";
 /** A refused post whose backend gave no message (a format with no publisher yet). */
 export const NOT_READY_FALLBACK = "this format cannot publish yet";
 
@@ -112,8 +117,10 @@ function readySummary(state: CampaignPostFormatState, context: ReadyLineContext)
     case "feed":
       return context.hasFeaturedImage ? "Post with an image" : "Post";
     case "reel":
-    case "video":
-      return refs.length > 0 ? `${label} with ${oneItem(items[0] ?? { kind: "video" })}` : label;
+    case "video": {
+      const kind = state.trial ? "Trial Reel" : label;
+      return refs.length > 0 ? `${kind} with ${oneItem(items[0] ?? { kind: "video" })}` : kind;
+    }
     case "story":
       return refs.length > 0 ? `${label} with ${oneItem(items[0])}` : label;
     case "carousel":
@@ -154,10 +161,14 @@ export function isPostReady(state: CampaignPostFormatState): boolean {
 
 /**
  * The card's ready line: waiting while a chosen video processes, else
- * "Not ready: ..." with the backend messages, else "Ready: ...".
+ * "Not ready: ..." with the backend messages, else "Ready: ...". A post with
+ * a deleted video never reads ready, also when its check is older than that.
  */
 export function readyLine(state: CampaignPostFormatState, context: ReadyLineContext = {}): ReadyLine {
   if (waitsForVideo(state, context)) return { tone: "waiting", text: WAITING_FOR_VIDEO };
   if (!isPostReady(state)) return { tone: "not_ready", text: notReadyText(state.validation?.messages ?? []) };
+  if ((state.media_refs ?? []).some((id) => context.media?.(id)?.removed)) {
+    return { tone: "not_ready", text: NOT_READY_VIDEO_DELETED };
+  }
   return { tone: "ready", text: `Ready: ${readySummary(state, context)}.` };
 }

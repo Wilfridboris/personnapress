@@ -1,21 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 
-// Mock next/navigation (required by some layout imports)
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
-  usePathname: () => "/analytics",
-}));
-
-// Mock zustand client store
-const mockClientId = "client-abc";
-vi.mock("@/lib/stores/useClientStore", () => ({
-  useClientStore: (selector: (s: { activeClientId: string | null }) => unknown) =>
-    selector({ activeClientId: mockClientId }),
-}));
-
-// Mock the hooks
 vi.mock("@/hooks/usePostMetrics", () => ({
   useAnalyticsSummary: vi.fn(),
   usePostMetrics: vi.fn(),
@@ -23,385 +10,286 @@ vi.mock("@/hooks/usePostMetrics", () => ({
 
 import { useAnalyticsSummary, usePostMetrics } from "@/hooks/usePostMetrics";
 import { AnalyticsDashboard } from "@/app/(app)/analytics/AnalyticsDashboard";
+import { fmt } from "@/lib/formatters";
+import { useClientStore } from "@/lib/stores/useClientStore";
+import type { ClientSummary, PostMetricItem } from "@/hooks/usePostMetrics";
+import { HOUR, activeClient, ago, bestPost, noNumbers, post, query, summary } from "./fixtures";
 
-const mockUseAnalyticsSummary = useAnalyticsSummary as ReturnType<typeof vi.fn>;
-const mockUsePostMetrics = usePostMetrics as ReturnType<typeof vi.fn>;
+const mockSummary = useAnalyticsSummary as ReturnType<typeof vi.fn>;
+const mockPosts = usePostMetrics as ReturnType<typeof vi.fn>;
 
-/** The popup an info button controls (null when it is closed). */
-function popupFor(button: HTMLElement): HTMLElement | null {
-  const id = button.getAttribute("aria-controls");
-  return id ? document.getElementById(id) : null;
+const list = (items: PostMetricItem[]) => ({ client_id: "client-a", items, freshest_captured_at: null, last_checked_at: null });
+
+function show(items: PostMetricItem[] = [post()], totals: ClientSummary = summary()) {
+  mockSummary.mockReturnValue(query.loaded(totals));
+  mockPosts.mockReturnValue(query.loaded(list(items)));
+  return render(<AnalyticsDashboard />);
 }
 
-function makeQueryClient() {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
+const cards = () => screen.getByRole("region", { name: "All platforms" });
+const posts = () => screen.getByRole("region", { name: "Posts" });
 
-function Wrapper({ children }: { children: React.ReactNode }) {
-  return (
-    <QueryClientProvider client={makeQueryClient()}>
-      {children}
-    </QueryClientProvider>
-  );
-}
+beforeEach(activeClient);
+afterEach(() => vi.useRealTimers());
 
-const baseSummary = {
-  client_id: mockClientId,
-  total_impressions: 12_000,
-  total_engagements: 450,
-  total_likes: 300,
-  total_comments: 80,
-  total_shares: 40,
-  engagement_rate: 0.0375,
-  posts_tracked: 3,
-  best_post: null,
-  freshest_captured_at: new Date(Date.now() - 3_600_000).toISOString(), // 1h ago
-};
-
-const basePost = {
-  published_post_id: "pp-1",
-  platform: "instagram",
-  campaign_title: "Test Campaign",
-  campaign_excerpt: null,
-  latest_impressions: 5_000,
-  latest_engagements: 200,
-  latest_likes: 150,
-  latest_comments: 30,
-  latest_shares: 20,
-  engagement_rate: 0.04,
-  permalink: "https://instagram.com/p/abc",
-  captured_at: new Date().toISOString(),
-  series: [
-    { captured_at: new Date(Date.now() - 86_400_000).toISOString(), impressions: 4_500, engagements: 180 },
-    { captured_at: new Date().toISOString(), impressions: 5_000, engagements: 200 },
-  ],
-  unavailable_reason: null,
-};
-
-const baseMetrics = {
-  client_id: mockClientId,
-  items: [basePost],
-  freshest_captured_at: basePost.captured_at,
-};
-
-describe("AnalyticsDashboard", () => {
-  beforeEach(() => {
-    mockUseAnalyticsSummary.mockReturnValue({ data: baseSummary, isLoading: false });
-    mockUsePostMetrics.mockReturnValue({ data: baseMetrics, isLoading: false });
+describe("the totals", () => {
+  it("the best post comes first, then the numbers", () => {
+    show([post()], summary({ best_post: bestPost() }));
+    expect(cards()).toHaveTextContent(
+      /Best post.*Total impressions12KTotal engagements450300 likes80 comments40 sharesEngagement rate3\.8%/,
+    );
+    expect(cards()).toHaveTextContent("Engagements divided by impressions, for posts that have both.");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
   });
 
-  it("renders summary cards with correct values", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    expect(screen.getByText("Total Impressions")).toBeInTheDocument();
-    expect(screen.getByText("12K")).toBeInTheDocument();
-
-    expect(screen.getByText("Total Engagements")).toBeInTheDocument();
-    expect(screen.getByText("450")).toBeInTheDocument();
-
-    expect(screen.getByText("Engagement Rate")).toBeInTheDocument();
-    expect(screen.getByText("3.8%")).toBeInTheDocument();
+  it("leaves out totals that no platform gave", () => {
+    show([post()], summary({
+      total_impressions: null, total_engagements: 0, total_likes: null, total_comments: 0, total_shares: null, engagement_rate: null,
+    }));
+    expect(cards()).toHaveTextContent("Total impressionsNo numbers yet");
+    expect(cards()).toHaveTextContent("Total engagements00 comments");
+    expect(cards()).toHaveTextContent("Engagement rateNo numbers yet");
+    expect(cards()).not.toHaveTextContent(/N\/A|\u2014|like/);
   });
 
-  it("renders engagement rate card with correct percentage", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-    expect(screen.getByText("Engagement Rate")).toBeInTheDocument();
-    // 0.0375 * 100 = 3.750... -> "3.8%"
-    expect(screen.getAllByText("3.8%").length).toBeGreaterThan(0);
+  it("says how many posts the impressions are from when some gave none", () => {
+    const { unmount } = show([post()], summary({ posts_with_impressions: 8, posts_total: 12 }));
+    expect(cards()).toHaveTextContent("Total impressions12KFrom 8 of 12 posts");
+    unmount();
+    show();
+    expect(cards()).not.toHaveTextContent("From");
   });
 
-  it("renders per-post table rows", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    expect(screen.getByText("Test Campaign")).toBeInTheDocument();
-    expect(screen.getByText("5K")).toBeInTheDocument();
-    expect(screen.getByText("200")).toBeInTheDocument();
+  it("leaves out a total that is lower than its parts", () => {
+    show([post()], summary({ total_engagements: 100 }));
+    expect(cards()).toHaveTextContent("Total engagements300 likes80 comments40 shares");
   });
 
-  it("renders freshness indicator", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-    expect(screen.getByText(/Updated.*ago/)).toBeInTheDocument();
+  it("no card has the hard shadow of something to press", () => {
+    show();
+    expect(cards().innerHTML).not.toContain("shadow");
+  });
+});
+
+describe("the best post", () => {
+  it("says its format, that it is a trial, and opens its Campaign", () => {
+    show([post()], summary({ best_post: bestPost({ trial: "manual" }) }));
+    expect(cards()).toHaveTextContent("Instagram Reel");
+    expect(within(cards()).getByText("Trial")).toBeInTheDocument();
+    expect(within(cards()).getByRole("link", { name: "Spring launch" })).toHaveAttribute("href", "/campaigns/c1");
+    expect(within(cards()).getByRole("link", { name: /^View live on Instagram: Spring launch/ })).toHaveAttribute("href", "https://example.com/p/1");
   });
 
-  it("shows loading skeletons while data is loading", () => {
-    mockUseAnalyticsSummary.mockReturnValue({ data: undefined, isLoading: true });
-    mockUsePostMetrics.mockReturnValue({ data: undefined, isLoading: true });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    expect(screen.getByLabelText("Loading analytics summary")).toBeInTheDocument();
-    expect(screen.getByLabelText("Loading post metrics")).toBeInTheDocument();
+  it("an older API leaves fields out: the list has them", () => {
+    const best = bestPost({ trial: undefined, published_at: undefined, campaign_id: undefined });
+    show([post({ post_format: "reel", trial: "auto" })], summary({ best_post: best }));
+    expect(within(cards()).getByText("Trial")).toBeInTheDocument();
+    expect(within(cards()).getByText("Spring launch")).toBeInTheDocument();
   });
 
-  it("shows empty state when no posts tracked", () => {
-    mockUseAnalyticsSummary.mockReturnValue({
-      data: { ...baseSummary, posts_tracked: 0 },
-      isLoading: false,
-    });
-    mockUsePostMetrics.mockReturnValue({
-      data: { client_id: mockClientId, items: [], freshest_captured_at: null },
-      isLoading: false,
-    });
+  it("a Story: a link while it is up, Ended after that, neither while its age is unknown", () => {
+    const story = (published_at: string | null) =>
+      show([post({ published_post_id: "other" })], summary({ best_post: bestPost({ post_format: "story", published_at }) }));
+    const live = story(ago(2 * HOUR));
+    expect(within(cards()).getByRole("link", { name: /View live/ })).toBeInTheDocument();
+    live.unmount();
+    const over = story(ago(30 * HOUR));
+    expect(cards()).toHaveTextContent("Ended");
+    expect(within(cards()).queryByRole("link", { name: /View live/ })).toBeNull();
+    over.unmount();
+    story(null);
+    expect(cards()).not.toHaveTextContent("Ended");
+    expect(within(cards()).queryByRole("link", { name: /View live/ })).toBeNull();
+  });
 
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
+  it.each([null, bestPost({ engagements: 0 }), bestPost({ engagements: null })])("none without engagements", (best_post) => {
+    show([post()], summary({ best_post }));
+    expect(cards()).toHaveTextContent("Best postNo engagements yet");
+  });
+});
 
+describe("when the numbers are from", () => {
+  it.each([
+    [ago(HOUR), ago(HOUR), "Newest numbers from 1 hour ago."],
+    [ago(50 * HOUR), ago(HOUR / 6), "Newest numbers from 2 days ago. Last checked 10 minutes ago."],
+    [null, ago(HOUR / 60), "Last checked 1 minute ago."],
+    [ago(0), ago(0), "Newest numbers from just now."],
+  ])("%s, %s", (freshest_captured_at, last_checked_at, text) => {
+    show([post()], summary({ freshest_captured_at, last_checked_at }));
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+
+  it("reads a time without a zone as UTC", () => {
+    const naive = ago(HOUR).replace("Z", "");
+    show([post()], summary({ freshest_captured_at: naive, last_checked_at: naive }));
+    expect(screen.getByText("Newest numbers from 1 hour ago.")).toBeInTheDocument();
+  });
+
+  it("moves on by itself on an open page, and so does Ended", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-28T12:00:00Z") });
+    show(
+      [post({ post_format: "story", published_at: "2026-12-27T12:01:30Z" })],
+      summary({ freshest_captured_at: "2026-12-28T12:00:00Z", last_checked_at: "2026-12-28T12:00:00Z" }),
+    );
+    expect(screen.getByText("Newest numbers from just now.")).toBeInTheDocument();
+    expect(posts()).not.toHaveTextContent("Ended");
+    act(() => void vi.advanceTimersByTime(120_000));
+    expect(screen.getByText("Newest numbers from 2 minutes ago.")).toBeInTheDocument();
+    expect(posts()).toHaveTextContent("Ended");
+  });
+});
+
+describe("connections that need attention", () => {
+  it("one alert for each platform, above the totals; the rows stay calm", () => {
+    show([
+      post({ platform: "threads", unavailable_reason: "token_expired" }),
+      post({ published_post_id: "p2", platform: "threads", unavailable_reason: "token_expired" }),
+    ]);
+    const again = screen.getAllByText("Already reconnected? New numbers come within about an hour.");
+    expect(again).toHaveLength(1);
+    expect(screen.getByText("The Threads connection has expired. New numbers stop until you reconnect.")).toBeInTheDocument();
+    expect(again[0].compareDocumentPosition(cards()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.querySelectorAll(".lucide-triangle-alert")).toHaveLength(1);
+    const links = screen.getAllByRole("link", { name: "Reconnect Threads" });
+    expect(links).toHaveLength(3);
+    links.forEach((link) => expect(link).toHaveAttribute("href", "/clients/client-a/connections"));
+  });
+});
+
+describe("loading, empty and failed", () => {
+  it("one loading line while both load, also without a connection", () => {
+    mockSummary.mockReturnValue({ ...query.pending(), isLoading: false, fetchStatus: "paused" });
+    mockPosts.mockReturnValue({ ...query.pending(), isLoading: false, fetchStatus: "paused" });
+    render(<AnalyticsDashboard />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading Analytics");
+    expect(document.body).not.toHaveTextContent("No numbers yet");
+  });
+
+  it("shows the half that is there while the other one loads", () => {
+    mockSummary.mockReturnValue(query.loaded(summary()));
+    mockPosts.mockReturnValue(query.pending());
+    render(<AnalyticsDashboard />);
+    expect(cards()).toHaveTextContent("12K");
+    expect(screen.getByText("Loading Analytics")).toBeInTheDocument();
+  });
+
+  it("no posts: a text that fits all platforms, X included", () => {
+    show([], summary({ posts_tracked: 0 }));
+    expect(screen.getByRole("heading", { name: "No numbers yet." })).toBeInTheDocument();
     expect(
-      screen.getByText(/No analytics yet.*Publish a post/i)
+      screen.getByText("Publish a post to Instagram, Facebook, Threads or LinkedIn, and its numbers appear here. PersonPress does not show numbers for X posts yet."),
     ).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("Meta");
   });
 
-  it("shows unavailable state for platform with no metrics", () => {
-    const unavailablePost = {
-      ...basePost,
-      platform: "facebook_page",
-      latest_impressions: null,
-      latest_engagements: null,
-      latest_likes: null,
-      latest_comments: null,
-      latest_shares: null,
-      engagement_rate: null,
-      series: [],
-      unavailable_reason: "page_under_100_likes",
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [unavailablePost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    expect(screen.getByText("Analytics not available for this platform.")).toBeInTheDocument();
+  it("a post that was not read yet is a row, not the empty state", () => {
+    show(
+      [post({ ...noNumbers, published_at: ago(HOUR / 2), last_checked_at: null, unavailable_reason: "no_snapshot" })],
+      summary({
+        posts_tracked: 0, posts_total: 0, posts_with_impressions: 0, total_impressions: null, total_engagements: null,
+        total_likes: null, total_comments: null, total_shares: null, engagement_rate: null,
+        freshest_captured_at: null, last_checked_at: null,
+      }),
+    );
+    expect(screen.getByText(/has not been checked yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "No numbers yet." })).toBeNull();
+    expect(document.body).not.toHaveTextContent(/Last checked|Newest numbers/);
   });
 
-  it("shows tooltip content for page_under_100_likes unavailability", () => {
-    const unavailablePost = {
-      ...basePost,
-      platform: "facebook_page",
-      latest_impressions: null,
-      latest_engagements: null,
-      latest_likes: null,
-      latest_comments: null,
-      latest_shares: null,
-      engagement_rate: null,
-      series: [],
-      unavailable_reason: "page_under_100_likes",
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [unavailablePost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    const infoButton = screen.getByRole("button", { name: /why is analytics unavailable/i });
-    fireEvent.click(infoButton);
-
-    // Story 25-2 dropped role="tooltip" (the popup can hold a reconnect link, which
-    // a tooltip role must not contain); the popup is reached via aria-controls.
-    expect(infoButton).toHaveAttribute("aria-expanded", "true");
-    expect(popupFor(infoButton)).toHaveTextContent(/100\+ likes/i);
+  it("checked, but never numbers", () => {
+    show([post({ ...noNumbers, unavailable_reason: "token_expired" })], summary({ freshest_captured_at: null }));
+    expect(screen.getByText("Last checked 1 hour ago.")).toBeInTheDocument();
   });
 
-  it("tooltip is keyboard-dismissible via Escape", () => {
-    const unavailablePost = {
-      ...basePost,
-      platform: "facebook_page",
-      latest_impressions: null,
-      latest_engagements: null,
-      latest_likes: null,
-      latest_comments: null,
-      latest_shares: null,
-      engagement_rate: null,
-      series: [],
-      unavailable_reason: "page_under_100_likes",
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [unavailablePost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    const infoButton = screen.getByRole("button", { name: /why is analytics unavailable/i });
-    fireEvent.click(infoButton);
-    expect(popupFor(infoButton)).toBeInTheDocument();
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(popupFor(infoButton)).toBeNull();
-    expect(infoButton).toHaveAttribute("aria-expanded", "false");
+  it("no Client: the same words and way out as Content", () => {
+    useClientStore.setState({ activeClientId: null, clients: [] });
+    show();
+    expect(screen.getByRole("heading", { name: "No client selected." })).toBeInTheDocument();
+    expect(screen.getByText("Choose a client in the sidebar or create one.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "New client" })).toHaveAttribute("href", "/clients/new");
   });
 
-  it("platform filter chips filter by platform", () => {
-    const facebookPost = {
-      ...basePost,
-      published_post_id: "pp-2",
-      platform: "facebook_page",
-      campaign_title: "Facebook Campaign",
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [basePost, facebookPost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    // Both visible initially
-    expect(screen.getByText("Test Campaign")).toBeInTheDocument();
-    expect(screen.getByText("Facebook Campaign")).toBeInTheDocument();
-
-    // Click Facebook filter
-    fireEvent.click(screen.getByRole("button", { name: /Facebook/i }));
-
-    expect(screen.queryByText("Test Campaign")).not.toBeInTheDocument();
-    expect(screen.getByText("Facebook Campaign")).toBeInTheDocument();
+  it("a saved Client that is gone is no Client", () => {
+    useClientStore.setState({ activeClientId: "deleted" });
+    show();
+    expect(screen.getByRole("heading", { name: "No client selected." })).toBeInTheDocument();
+    expect(mockPosts).toHaveBeenLastCalledWith(null);
   });
 
-  it("table has proper <th scope> headers for accessibility", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    const headers = screen.getAllByRole("columnheader");
-    headers.forEach((th) => {
-      expect(th).toHaveAttribute("scope", "col");
-    });
+  it("waits for the Clients before it says that there is none", () => {
+    useClientStore.setState({ activeClientId: null, isInitialized: false });
+    show();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading Analytics");
   });
 
-  it("platform icons are aria-hidden", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    // Filter chip icons and table icons should be aria-hidden
-    const svgIcons = document.querySelectorAll('svg[aria-hidden="true"]');
-    expect(svgIcons.length).toBeGreaterThan(0);
+  it("the Clients did not load", () => {
+    useClientStore.setState({ activeClientId: null, loadFailed: true });
+    show();
+    expect(screen.getByRole("alert")).toHaveTextContent("Analytics did not load. Refresh the page to try again.");
   });
 
-  // ---------------------------------------------------------------------------
-  // Story 24.4 — breakdown line in post table (AC #7, #8, #10, #13)
-  // ---------------------------------------------------------------------------
-
-  it("renders engagement breakdown line with correct Instagram labels", () => {
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    // Instagram post: should show "150 likes", "30 comments", "20 shares"
-    expect(screen.getByLabelText("150 likes")).toBeInTheDocument();
-    expect(screen.getByLabelText("30 comments")).toBeInTheDocument();
-    expect(screen.getByLabelText("20 shares")).toBeInTheDocument();
+  it("a failed load can be tried again", () => {
+    const refetch = vi.fn();
+    mockSummary.mockReturnValue(query.failed(refetch));
+    mockPosts.mockReturnValue(query.failed(refetch));
+    render(<AnalyticsDashboard />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The numbers could not be loaded.Check your connection, then try again.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalledTimes(2);
   });
 
-  it("renders Threads-specific nouns (Replies, Reposts) in breakdown line", () => {
-    const threadsPost = {
-      ...basePost,
-      published_post_id: "pp-threads",
-      platform: "threads",
-      campaign_title: "Threads Post",
-      latest_likes: 10,
-      latest_comments: 5,
-      latest_shares: 3,
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [threadsPost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    expect(screen.getByLabelText("10 likes")).toBeInTheDocument();
-    expect(screen.getByLabelText("5 replies")).toBeInTheDocument();
-    expect(screen.getByLabelText("3 reposts")).toBeInTheDocument();
-    // No "comments" or "shares" nouns for Threads
-    expect(screen.queryByLabelText(/5 comments/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/3 shares/i)).not.toBeInTheDocument();
+  it("only the totals fail: the posts stay, and only the totals are asked for again", () => {
+    const refetch = vi.fn();
+    const other = vi.fn();
+    mockSummary.mockReturnValue(query.failed(refetch));
+    mockPosts.mockReturnValue({ ...query.loaded(list([post()])), refetch: other });
+    render(<AnalyticsDashboard />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The totals could not be loaded.");
+    expect(posts()).toHaveTextContent("Spring launch");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
   });
 
-  it("renders em-dash placeholder for NULL component values", () => {
-    const postWithNullComponents = {
-      ...basePost,
-      latest_likes: null,
-      latest_comments: null,
-      latest_shares: null,
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [postWithNullComponents] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    // All three should show em-dash for NULL values
-    const likesDashes = screen.getAllByLabelText(/— likes/);
-    expect(likesDashes.length).toBeGreaterThan(0);
+  it("only the posts fail: the totals stay", () => {
+    mockSummary.mockReturnValue(query.loaded(summary()));
+    mockPosts.mockReturnValue(query.failed());
+    render(<AnalyticsDashboard />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The posts could not be loaded.");
+    expect(cards()).toHaveTextContent("12K");
   });
 
-  it("hides breakdown line on unavailable rows (AC #10)", () => {
-    // Reset summary to have no breakdown data so summary card doesn't interfere
-    mockUseAnalyticsSummary.mockReturnValue({
-      data: {
-        ...baseSummary,
-        total_likes: null,
-        total_comments: null,
-        total_shares: null,
-        engagement_rate: null,
-      },
-      isLoading: false,
-    });
-
-    const unavailablePost = {
-      ...basePost,
-      platform: "facebook_page",
-      latest_impressions: null,
-      latest_engagements: null,
-      latest_likes: null,
-      latest_comments: null,
-      latest_shares: null,
-      engagement_rate: null,
-      series: [],
-      unavailable_reason: "page_under_100_likes",
-    };
-
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [unavailablePost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    // The post table section should have no breakdown icons (scoped to the table section)
-    const tableSection = screen.getByRole("region", { name: "Post performance metrics" });
-    expect(within(tableSection).queryByLabelText(/likes/)).not.toBeInTheDocument();
-    expect(within(tableSection).queryByLabelText(/comments/)).not.toBeInTheDocument();
-    expect(within(tableSection).queryByLabelText(/shares/)).not.toBeInTheDocument();
-
-    // But the unavailable state IS shown
-    expect(screen.getByText("Analytics not available for this platform.")).toBeInTheDocument();
+  it.each(["totals", "posts"])("a failed refresh of the %s keeps the old numbers and says so", (which) => {
+    const refetch = vi.fn();
+    mockSummary.mockReturnValue(which === "totals" ? query.failed(refetch, summary()) : query.loaded(summary()));
+    mockPosts.mockReturnValue(which === "posts" ? query.failed(refetch, list([post()])) : query.loaded(list([post()])));
+    render(<AnalyticsDashboard />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The latest numbers did not load.");
+    expect(cards()).toHaveTextContent("12K");
+    expect(posts()).toHaveTextContent("Spring launch");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
+});
 
-  it("renders Facebook-specific nouns (Comments, Shares) in breakdown line (AC #8, #13)", () => {
-    const fbPost = {
-      ...basePost,
-      published_post_id: "pp-facebook",
-      platform: "facebook_page",
-      campaign_title: "Facebook Post",
-      latest_likes: 25,
-      latest_comments: 8,
-      latest_shares: 3,
-    };
+describe("the contract with the API", () => {
+  const schema = readFileSync(resolve(__dirname, "../../../../backend/app/schemas/analytics.py"), "utf8")
+    .replace(/\r\n/g, "\n")
+    .replace(/"""[\s\S]*?"""/g, "");
+  const fields = (name: string) =>
+    [...schema.split(`class ${name}(BaseModel):`)[1].split(/\nclass /)[0].matchAll(/^ {4}(\w+): /gm)].map((match) => match[1]).sort();
 
-    mockUsePostMetrics.mockReturnValue({
-      data: { ...baseMetrics, items: [fbPost] },
-      isLoading: false,
-    });
-
-    render(<AnalyticsDashboard />, { wrapper: Wrapper });
-
-    expect(screen.getByLabelText("25 likes")).toBeInTheDocument();
-    expect(screen.getByLabelText("8 comments")).toBeInTheDocument();
-    expect(screen.getByLabelText("3 shares")).toBeInTheDocument();
-    // Facebook does NOT use Threads nouns
-    expect(screen.queryByLabelText(/8 replies/i)).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/3 reposts/i)).not.toBeInTheDocument();
+  it.each([
+    ["PostMetricItem", post()],
+    ["BestPost", bestPost()],
+    ["ClientSummaryResponse", summary()],
+    ["ClientPostMetricsResponse", list([])],
+  ])("%s: the page reads exactly the fields of the schema", (name, sample) => {
+    expect(Object.keys(sample).sort()).toEqual(fields(name));
   });
+});
+
+describe("fmt", () => {
+  it.each([[0, "0"], [999, "999"], [1_000, "1K"], [12_340, "12.3K"], [999_949, "999.9K"], [999_950, "1M"], [1_250_000, "1.3M"]])(
+    "%s is %s", (n, text) => expect(fmt(n)).toBe(text));
 });

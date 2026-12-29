@@ -7,20 +7,25 @@ order, not the Postgres semantics of the conditional UPDATE (see
 ``test_publish_claim_sql_*`` for the statement shape only).
 """
 import json
+import ssl
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
 
 from app.core.exceptions import PlatformError
 from app.db.repositories.models import PostFormat
+from app.integrations import meta
 from app.services.publish_dispatch import (
     PublishAlreadyRunningError,
     PublishOutcomeUnknownError,
     PublishStepResult,
+    PublishStoppedError,
     ReconcileResult,
+    is_duplicate_refusal,
     is_outcome_unknown,
 )
 
@@ -203,6 +208,30 @@ async def test_definite_4xx_clears_the_marker_so_a_normal_retry_is_allowed():
     assert kinds.index("attempt") < kinds.index("clear_attempt")
 
 
+@pytest.mark.parametrize("before, unknown", [({"step": "post"}, True), ({"step": "other"}, False), (None, False)])
+async def test_a_duplicate_after_an_unknown_result_stays_unknown(before, unknown):
+    """The customer chose "Post again anyway", and X says that it has the post."""
+    repo = _Repo(leg=_leg({"publish_sent_before": before} if before else {}))
+    refused = AsyncMock(side_effect=PlatformError("X", 403, "Tweet with duplicate content"))
+    with pytest.raises(PublishOutcomeUnknownError if unknown else PlatformError) as info:
+        await _run(repo, refused)
+    assert ("clear_attempt" in repo.kinds()) is not unknown
+    if unknown:
+        assert "already has this post" in info.value.message and "Retry" not in info.value.message
+        assert "It is live" in info.value.message and "Post again anyway" in info.value.message
+
+
+@pytest.mark.parametrize("stored", [None, RuntimeError("no database")])
+async def test_the_result_is_unknown_also_when_that_cannot_be_stored(stored):
+    from app.services import publishing
+
+    halt = PublishOutcomeUnknownError("x", "post")
+    with patch("app.services.publishing.set_publish_failure", AsyncMock(side_effect=stored)):
+        assert await publishing._publish_halted(
+            AsyncMock(), MagicMock(), platform="x", fmt="poll", halt=halt
+        ) == "outcome_unknown"
+
+
 @pytest.mark.parametrize(
     "exc",
     [
@@ -299,6 +328,49 @@ async def test_marker_from_an_earlier_plan_blocks_the_new_plan():
     step.assert_not_awaited()
 
 
+_TWO_STEPS = [
+    {"name": "container", "kwargs": {}},
+    {"name": "post", "kwargs": {}, "refs_from": {"creation_id": "container"}, "non_idempotent": True},
+]
+
+
+@pytest.mark.asyncio
+async def test_an_open_marker_without_its_container_never_makes_a_new_one():
+    """A new container would read as "never posted", while the first one may be live."""
+    repo = _Repo(leg=_leg({"publish_attempt": {"step": "post"}, "publish_progress": []}))
+    step, reconcile = AsyncMock(return_value=PublishStepResult(ref="new")), AsyncMock()
+    with pytest.raises(PublishOutcomeUnknownError):
+        await _run(repo, step, _TWO_STEPS, reconcile)
+    step.assert_not_awaited()
+    reconcile.assert_not_awaited()
+    assert "clear_attempt" not in repo.kinds() and "progress" not in repo.kinds()
+
+
+@pytest.mark.asyncio
+async def test_an_open_marker_is_settled_with_the_recorded_container():
+    record = {"step": "container", "ref": "first", "done_at": "2020-01-01T00:00:00"}
+    repo = _Repo(leg=_leg({"publish_attempt": {"step": "post"}, "publish_progress": [record]}))
+    step = AsyncMock(return_value=PublishStepResult(ref="live"))
+    reconcile = AsyncMock(return_value=ReconcileResult.not_created())
+    await _run(repo, step, _TWO_STEPS, reconcile)
+    reconcile.assert_awaited_once_with(creation_id="first")
+    step.assert_awaited_once_with(creation_id="first")
+
+
+@pytest.mark.parametrize("meta, kept", [
+    ({}, False), ({"publish_attempt": None}, False), ({"publish_attempt": {"step": "post"}}, True),
+])
+def test_records_are_dropped_by_age_only_while_no_result_is_unknown(meta, kept):
+    from app.services import publishing
+
+    records = [{"step": "ig_story_container_a", "ref": "c", "done_at": "2020-01-01T00:00:00"}]
+    meta = {**meta, "publish_progress": records}
+    found = publishing._records_to_resume(
+        meta, {"ig_story_container_a"}, publishing.prune_instagram_story_progress
+    )
+    assert found == (records if kept else [])
+
+
 def test_outcome_classification():
     assert is_outcome_unknown(httpx.ReadTimeout("t"))
     assert is_outcome_unknown(httpx.WriteError("w"))
@@ -309,7 +381,48 @@ def test_outcome_classification():
     assert not is_outcome_unknown(httpx.ConnectTimeout("t"))
     assert not is_outcome_unknown(PlatformError("X", 400, "e"))
     assert not is_outcome_unknown(PlatformError("X", 429, "rate"))
-    assert not is_outcome_unknown(ValueError("our own check"))
+    # Once the request is on its way, everything else is unknown.
+    for error in (ssl.SSLError("eof"), httpx.TooManyRedirects("loop"), httpx.InvalidURL("odd"), KeyError("id"),
+                  ConnectionResetError(), PlatformError("X", 302, "moved"), PlatformError("X", 201, "no id")):
+        assert is_outcome_unknown(error), error
+    # PersonPress stopped by itself, or its database did not answer.
+    for error in (OperationalError("select 1", {}, Exception()), PublishStoppedError("No."), PlatformError("X", 0, "e")):
+        assert not is_outcome_unknown(error), error
+
+
+@pytest.mark.parametrize("answer, unknown", [
+    ({"code": 1}, True), ({"code": 2}, True), ({"code": -1}, True), ({"code": 100, "is_transient": True}, True),
+    ({"code": 100, "is_transient": False}, False), ({"code": 190}, False), ({"code": 506}, False),
+    # Meta marks its rate limits as temporary. Nothing was posted.
+    ({"code": 4, "is_transient": True}, False), ({"code": 32, "is_transient": True}, False),
+])
+@pytest.mark.parametrize("error_of", [
+    lambda r: meta._graph_error("threads", r), meta._instagram_video_error, meta._facebook_page_error,
+    meta._facebook_reel_error, meta._threads_error,
+])
+def test_graph_says_when_a_refusal_is_not_clear(error_of, answer, unknown):
+    response = httpx.Response(400, json={"error": {"message": "An unknown error", **answer}})
+    assert is_outcome_unknown(error_of(response)) is unknown
+
+
+def test_a_known_video_refusal_keeps_what_graph_said():
+    response = httpx.Response(400, json={"error": {"code": 1, "error_subcode": 2207020, "message": "no"}})
+    assert is_outcome_unknown(meta._instagram_video_error(response))
+
+
+@pytest.mark.parametrize("error, duplicate", [
+    (PlatformError("X", 403, "You are not allowed to create a Tweet with duplicate content."), True),
+    (PlatformError("LinkedIn", 422, "Content is a duplicate of urn:li:share:7"), True),
+    (PlatformError("LinkedIn", 409, "Duplicate post is detected"), True),
+    (meta._facebook_page_error(httpx.Response(400, json={"error": {"code": 506, "message": "Same status"}})), True),
+    # Threads shows a generic line for a text with an address in it.
+    (meta._threads_error(httpx.Response(400, json={"error": {"code": 9, "message": "Duplicate of https://t"}})), True),
+    (PlatformError("X", 403, "Not permitted"), False),
+    (PlatformError("X", 500, "duplicate key"), False),
+    (RuntimeError("duplicate"), False),
+])
+def test_a_duplicate_refusal(error, duplicate):
+    assert is_duplicate_refusal(error) is duplicate
 
 
 # --- Unknown outcome through a publisher -------------------------------------
@@ -482,17 +595,18 @@ async def test_retry_worker_leaves_campaign_status_to_the_running_publish():
         async def __aexit__(self, *a):
             return False
 
-    status = AsyncMock()
+    finalize = AsyncMock()
     update_job = AsyncMock()
     with (
         patch.object(publish_retry, "get_session_context", lambda: _Ctx()),
         patch.object(publish_retry, "get_job", AsyncMock(return_value=job)),
         patch.object(publish_retry, "update_job", update_job),
-        patch.object(publish_retry, "update_campaign_status", status),
+        patch.object(publish_retry, "finalize_publish_results", finalize),
+        patch.object(publish_retry, "get_campaign", AsyncMock(return_value=None)),
         patch.object(
             publish_retry, "dispatch_publish_for_platform", AsyncMock(return_value={"x": "already_publishing"})
         ),
     ):
         await publish_retry.run_publish_retry(uuid.uuid4(), uuid.uuid4(), "x")
-    status.assert_not_awaited()
+    finalize.assert_not_awaited()
     assert json.loads(update_job.await_args.kwargs["error_details"]) == {"x": "already_publishing"}

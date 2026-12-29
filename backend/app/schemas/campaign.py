@@ -1,8 +1,11 @@
 import uuid
-from datetime import datetime
-from typing import Literal, Optional
+from datetime import datetime, timezone
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+
+#: A stored time (naive UTC) that says so in the answer: it ends in "Z".
+UtcTime = Annotated[datetime, AfterValidator(lambda at: at if at.tzinfo else at.replace(tzinfo=timezone.utc))]
 
 
 class PublishJobInfo(BaseModel):
@@ -59,9 +62,11 @@ class CampaignCreate(BaseModel):
 class CampaignListPost(BaseModel):
     """One post on a Content list row (Story 34-25).
 
-    ``status`` is the stored post status. ``scheduled_at`` is the Campaign's
-    time when this post is in the scheduled run; ``published_at`` and
-    ``permalink`` are set only once it is published.
+    ``status`` is the stored post status. ``scheduled_at`` is the time of the
+    scheduled run this post is in (Story 36-6a); ``published_at`` and
+    ``permalink`` are set only once it is published. ``sent_at`` is set only for a
+    platform in ``unknown_result_platforms``: when it was sent to the platform, which
+    never answered. It is not a publish time.
     """
 
     platform: str
@@ -70,6 +75,7 @@ class CampaignListPost(BaseModel):
     permalink: Optional[str] = None
     published_at: Optional[datetime] = None
     scheduled_at: Optional[datetime] = None
+    sent_at: Optional[UtcTime] = None
 
 
 class CampaignThumbnail(BaseModel):
@@ -159,16 +165,49 @@ class CampaignOrigin(BaseModel):
 CampaignResponse.model_rebuild()
 
 
+class ScheduleRun(BaseModel):
+    """One waiting run of a Campaign's schedule (Story 36-6a)."""
+
+    scheduled_at: UtcTime
+    # As ``scheduled_platforms``: [] means every connected platform, None not known.
+    platforms: Optional[list[str]] = None
+
+
 class CampaignDetailResponse(CampaignResponse):
     publish_job: Optional[PublishJobInfo] = None
     article_id: Optional[uuid.UUID] = None
     article_slug: Optional[str] = None
-    # Platforms a pending scheduled publish will post to; [] means all
-    # connected platforms, None means not scheduled or not known.
+    # "published" or "hidden"; the time is set only while it waits to go out.
+    # ``scheduled_at`` is the social posts' time (Story 36-1a).
+    article_status: Optional[str] = None
+    article_scheduled_at: Optional[datetime] = None
+    # Why its Blog lost its time (``UnscheduledReason``), None when it did not.
+    article_unscheduled_reason: Optional[str] = None
+    # Platforms the waiting scheduled publishes will post to, over all of them; [] means
+    # all connected platforms, None means not scheduled or not known.
     scheduled_platforms: Optional[list[str]] = None
+    # Story 36-6a: every publish that waits for its time, the next one first. ``scheduled_at``
+    # is the time of the first. Empty when nothing waits.
+    schedule_runs: list[ScheduleRun] = Field(default_factory=list)
+    # Story 36-6a: while a run waits, whether the Campaign's Blog goes live with the first post that
+    # goes out. False: it stays out, because somebody chose so, it has a time of its own
+    # (``article_scheduled_at``), it is live already or there is none. None: no post waits.
+    with_blog: Optional[bool] = None
+    # The platforms whose posts are being published right now, one whose video is processed or whose
+    # retry has not run yet included. Empty when no publish is open.
+    publishing_platforms: list[str] = Field(default_factory=list)
     # Story 34-23: the plain reason the last publish failed as a whole (the
     # job's ``general`` or ``error`` result, not one platform's); None otherwise.
     publish_failure_reason: Optional[str] = None
+    # Story 36-8a: platforms whose last post may be live, over every finished
+    # publish. The page offers both ways out for each: "It is live"
+    # (publish/confirm-live) and "Post again anyway" (publish/retry). Empty while
+    # a publish runs. One that was removed from the Campaign can be in it, and
+    # can only be confirmed.
+    unknown_result_platforms: list[str] = Field(default_factory=list)
+    # The platforms that failed, also those of runs that ended while others wait (Story 36-6a).
+    # Blog platforms too. None that is out, was removed, or may be live.
+    failed_platforms: list[str] = Field(default_factory=list)
 
 
 class CampaignListItem(CampaignResponse):
@@ -185,6 +224,16 @@ class CampaignListItem(CampaignResponse):
     published_at: Optional[datetime] = None
     posts: list[CampaignListPost] = Field(default_factory=list)
     thumbnail: Optional[CampaignThumbnail] = None
+    # The Campaign's Blog article and its own time (Story 36-1a).
+    article_id: Optional[uuid.UUID] = None
+    article_status: Optional[str] = None
+    article_scheduled_at: Optional[datetime] = None
+    # Story 36-8a, as on the Campaign itself: a post of these platforms reads "failed" in
+    # ``posts`` but may be live.
+    unknown_result_platforms: list[str] = Field(default_factory=list)
+    # As on the Campaign itself: ``posts`` has no blog platform, and no failure of a whole publish.
+    failed_platforms: list[str] = Field(default_factory=list)
+    publish_failure_reason: Optional[str] = None
 
 
 class CampaignListResponse(BaseModel):
@@ -371,6 +420,14 @@ class CampaignPostFormatState(BaseModel):
     # Story 34-24: the Campaign status after this request. A content edit to
     # an Approved Campaign returns it to ``pending_approval`` (Decision D5).
     campaign_status: Optional[str] = None
+    # Story 36-8a: the cover image of the video (a pool image id), the frame it
+    # came from, and the Trial Reel choice; whether this platform and format
+    # take a cover; and whether the published post went out without its cover.
+    cover_media_id: Optional[str] = None
+    cover_offset_ms: Optional[int] = None
+    trial: Optional[Literal["manual", "auto"]] = None
+    takes_cover: bool = False
+    cover_left_out: bool = False
 
 
 class PollLimitsInfo(BaseModel):
@@ -428,6 +485,9 @@ class MediaItemResponse(BaseModel):
     # change (an alt text edit on an image a post uses sends an Approved
     # Campaign back to Needs review); None elsewhere.
     campaign_status: Optional[str] = None
+    # Story 36-8a: set by the pool list, True for an image that only serves as
+    # a video's cover (``video_cover.cover_only_ids``); None elsewhere.
+    cover_only: Optional[bool] = None
 
 
 class MediaItemListResponse(BaseModel):
@@ -463,7 +523,17 @@ class SetMediaSelectionRequest(BaseModel):
     ``caption`` replaces the post caption when present; omitted keeps it.
     ``share_to_feed`` (Story 29.4, Reel legs only) replaces the Reel's choice to
     also show in the Feed; omitted keeps it. Ignored for every other format.
+
+    Story 36-8a, single-video posts only: ``cover_media_id`` (a JPEG of the
+    Campaign's images), ``cover_offset_ms`` (the frame it came from) and
+    ``trial`` (Instagram Reel). A field left out keeps its value, null clears
+    it, and another video clears the cover. Another cover, or null, also clears
+    a frame that is not sent with it.
     """
     items: list[MediaSelectionItem] = Field(default_factory=list, max_length=_MEDIA_SELECTION_MAX_ITEMS)
     caption: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)
     share_to_feed: Optional[bool] = None
+    cover_media_id: Optional[str] = Field(None, max_length=64)
+    # No bound here: the route answers with a plain sentence.
+    cover_offset_ms: Optional[int] = None
+    trial: Optional[Literal["manual", "auto"]] = None

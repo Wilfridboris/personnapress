@@ -145,6 +145,8 @@ class World:
         self.users: list[uuid.UUID] = []
         self.inner: list[tuple[str, str]] = []
         self.last: Optional[tuple] = None
+        #: The last one that was not a read.
+        self.sent: Optional[tuple] = None
 
     async def user(self, **fields) -> uuid.UUID:
         async with self.sessions() as s:
@@ -273,6 +275,8 @@ async def world(request, monkeypatch, tmp_path):
     async def _seen(self, method, path, query, body):
         here.inner.append((method, path.removeprefix("/api/v1")))
         here.last = (method, path, query, body)
+        if method != "GET":
+            here.sent = here.last
         return await real_send(self, method, path, query, body)
 
     monkeypatch.setattr(ApiCaller, "_send", _seen)

@@ -4,6 +4,7 @@ Instagram and Facebook Page use graph.facebook.com/v25.0.
 Threads uses graph.threads.com/v1.0 (a separate host per the official Threads API).
 """
 import asyncio
+import json
 import logging
 from typing import Literal, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -12,6 +13,8 @@ import httpx
 
 from app.core.config import settings
 from app.core.exceptions import PlatformError
+from app.core.sentry import error_place, unrecorded_requests
+from app.integrations.public_request import nothing_public_yet
 
 logger = logging.getLogger(__name__)
 
@@ -80,8 +83,21 @@ def _graph_error(platform: str, resp: httpx.Response) -> PlatformError:
     Meta reports an expired or revoked token as HTTP 400 with OAuthException
     code 190; keeping the code lets the publisher mark the connection signed out.
     """
-    err = PlatformError(platform, resp.status_code, _extract_error(resp))
-    err.graph_code = _graph_code_of(resp)
+    return _with_graph_error(PlatformError(platform, resp.status_code, _extract_error(resp)), resp)
+
+
+def _with_graph_error(err: PlatformError, resp: httpx.Response) -> PlatformError:
+    """Keep on ``err`` what Graph itself said, whatever plain message or status ``err`` has.
+
+    ``graph_code`` (unless the error already has one), ``is_transient`` and
+    ``graph_text``: they tell a clear refusal from an answer that leaves open
+    whether the post was made (``publish_dispatch.is_outcome_unknown``).
+    """
+    error = _json_dict(resp).get("error")
+    if getattr(err, "graph_code", None) is None:
+        err.graph_code = _graph_code_of(resp)
+    err.is_transient = isinstance(error, dict) and error.get("is_transient") is True
+    err.graph_text = _graph_error_text(resp)
     return err
 
 
@@ -111,15 +127,16 @@ async def exchange_code_for_short_lived_token(code: str, redirect_uri: str) -> s
 async def exchange_short_lived_for_long_lived_token(short_lived_token: str) -> str:
     """Exchange a short-lived user token for a 60-day long-lived token."""
     async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{META_GRAPH_BASE}/oauth/access_token",
-            params={
-                "grant_type": "fb_exchange_token",
-                "client_id": settings.META_APP_ID,
-                "client_secret": settings.META_APP_SECRET,
-                "fb_exchange_token": short_lived_token,
-            },
-        )
+        with unrecorded_requests():  # The token is in the address.
+            resp = await client.get(
+                f"{META_GRAPH_BASE}/oauth/access_token",
+                params={
+                    "grant_type": "fb_exchange_token",
+                    "client_id": settings.META_APP_ID,
+                    "client_secret": settings.META_APP_SECRET,
+                    "fb_exchange_token": short_lived_token,
+                },
+            )
     if resp.status_code != 200:
         body = resp.json() if resp.content else {}
         detail = body.get("error", {}).get("message") or "long-lived token exchange failed"
@@ -138,15 +155,16 @@ async def renew_long_lived_user_token(token: str) -> str:
     for future use if user-level token storage is added.
     """
     async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{META_GRAPH_BASE}/oauth/access_token",
-            params={
-                "grant_type": "fb_exchange_token",
-                "client_id": settings.META_APP_ID,
-                "client_secret": settings.META_APP_SECRET,
-                "fb_exchange_token": token,
-            },
-        )
+        with unrecorded_requests():  # The token is in the address.
+            resp = await client.get(
+                f"{META_GRAPH_BASE}/oauth/access_token",
+                params={
+                    "grant_type": "fb_exchange_token",
+                    "client_id": settings.META_APP_ID,
+                    "client_secret": settings.META_APP_SECRET,
+                    "fb_exchange_token": token,
+                },
+            )
     if resp.status_code != 200:
         try:
             body = resp.json() if resp.content else {}
@@ -180,13 +198,13 @@ async def discover_accounts(long_lived_user_token: str) -> list[dict]:
     return resp.json().get("data", [])
 
 
-async def publish_instagram_feed_post(
+async def _ready_instagram_feed_container(
     instagram_user_id: str,
     page_access_token: str,
     image_url: str,
     caption: str,
 ) -> str:
-    """Create and publish an Instagram feed image post. Returns the published media_id."""
+    """Create the container of a feed image post and wait until it is ready. Returns its id."""
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
             f"{META_GRAPH_BASE}/{instagram_user_id}/media",
@@ -220,6 +238,20 @@ async def publish_instagram_feed_post(
             raise PlatformError("instagram", 422, f"container processing failed: {status_code}")
     else:
         raise PlatformError("instagram", 408, "instagram container processing timed out after 50s")
+    return container_id
+
+
+async def publish_instagram_feed_post(
+    instagram_user_id: str,
+    page_access_token: str,
+    image_url: str,
+    caption: str,
+) -> str:
+    """Create and publish an Instagram feed image post. Returns the published media_id."""
+    with nothing_public_yet():
+        container_id = await _ready_instagram_feed_container(
+            instagram_user_id, page_access_token, image_url, caption
+        )
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         pub_resp = await client.post(
@@ -228,7 +260,7 @@ async def publish_instagram_feed_post(
         )
     if pub_resp.status_code != 200:
         raise _graph_error("instagram", pub_resp)
-    media_id = pub_resp.json().get("id", "")
+    media_id = _json_dict(pub_resp).get("id", "")
     if not media_id:
         raise PlatformError("instagram", 200, "media_publish returned no id")
     return media_id
@@ -373,11 +405,60 @@ def _graph_error_subcode(resp: httpx.Response) -> Optional[int]:
     return subcode if isinstance(subcode, int) and not isinstance(subcode, bool) else None
 
 
+def _graph_error_text(resp: httpx.Response) -> str:
+    """Every sentence of a Graph error: ``message``, ``error_user_title`` and ``error_user_msg``."""
+    try:
+        body = resp.json()
+    except Exception:
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    parts = (error.get(key) for key in ("message", "error_user_title", "error_user_msg"))
+    return " ".join(part for part in parts if isinstance(part, str))
+
+
 def _instagram_video_error(resp: httpx.Response) -> PlatformError:
     subcode = _graph_error_subcode(resp)
     if subcode in INSTAGRAM_VIDEO_SUBCODE_MESSAGES:
-        return InstagramMediaRefusedError(resp.status_code, INSTAGRAM_VIDEO_SUBCODE_MESSAGES[subcode], subcode)
-    return _graph_error("instagram", resp)
+        refused = InstagramMediaRefusedError(resp.status_code, INSTAGRAM_VIDEO_SUBCODE_MESSAGES[subcode], subcode)
+        return _with_graph_error(refused, resp)
+    err = _graph_error("instagram", resp)
+    # Story 36-8a: the publisher reads the subcode (a refused cover) and
+    # ``graph_text`` (a refused Trial Reel, which has no documented code).
+    err.subcode = subcode
+    return err
+
+
+# Story 36-8a. Subcodes that can name the cover, from the Graph error-code
+# reference (checked 2026-12-28; each is an HTTP 400 and nothing is created):
+# 2207004 image too large, 2207005 image format not supported, 2207009 image
+# aspect ratio, 2207052 the media could not be fetched, 2207057 thumbnail
+# offset outside the video, 2207003 the download took too long (video or cover).
+INSTAGRAM_COVER_SUBCODES: frozenset[int] = frozenset({2207003, 2207004, 2207005, 2207009, 2207052, 2207057})
+_INSTAGRAM_DAILY_LIMIT_SUBCODE = 2207042
+_GRAPH_SIGN_IN_CODES = frozenset({102, 190})
+
+
+def is_definite_media_refusal(exc: PlatformError) -> bool:
+    """True when Instagram clearly refused a container for what is in it (Story 36-8a).
+
+    Not for a sign-in error, a rate or daily limit, a 408 or a 5xx: those say
+    nothing about the video or its cover.
+    """
+    code = getattr(exc, "graph_code", None)
+    return (
+        400 <= (exc.status_code or 0) < 500
+        and exc.status_code not in (401, 408, 429)
+        and code not in _GRAPH_SIGN_IN_CODES
+        and code not in _GRAPH_RATE_LIMIT_ERROR_CODES
+        and not (isinstance(code, int) and 80000 <= code < 80100)  # the per-product limits
+        and getattr(exc, "subcode", None) != _INSTAGRAM_DAILY_LIMIT_SUBCODE
+    )
+# ``trial_params`` (IG User Media reference, checked 2026-12-28): REELS only,
+# ``graduation_strategy`` MANUAL (the person shares it to followers in the
+# Instagram app) or SS_PERFORMANCE (Instagram shares it when it does well).
+INSTAGRAM_TRIAL_STRATEGIES: dict[str, str] = {"manual": "MANUAL", "auto": "SS_PERFORMANCE"}
 
 
 async def create_instagram_reel_container(
@@ -386,13 +467,21 @@ async def create_instagram_reel_container(
     video_url: str,
     caption: str,
     share_to_feed: bool = True,
+    *,
+    cover_url: Optional[str] = None,
+    thumb_offset: Optional[int] = None,
+    trial: Optional[str] = None,
 ) -> str:
     """Create a Reel container (``media_type=REELS``) from a public video URL.
 
     Story 29.4. ONE call; Instagram pulls ``video_url`` itself and processes it
     asynchronously, so the container is published only after its status reads
-    FINISHED. No cover option is sent: Instagram uses the first frame
-    (``thumb_offset`` default 0). Returns the container id.
+    FINISHED. Returns the container id.
+
+    Story 36-8a: ``cover_url`` is a public JPEG, ``thumb_offset`` a frame in
+    milliseconds (sent only without a cover image, which wins at Instagram
+    anyway), and ``trial`` (``manual`` or ``auto``) makes it a Trial Reel.
+    Without them nothing is sent and Instagram uses the first frame.
     """
     data = {
         "media_type": "REELS",
@@ -400,6 +489,13 @@ async def create_instagram_reel_container(
         "caption": caption or "",
         "share_to_feed": "true" if share_to_feed else "false",
     }
+    if cover_url:
+        data["cover_url"] = cover_url
+    elif thumb_offset is not None:
+        data["thumb_offset"] = str(int(thumb_offset))
+    if trial:
+        # An object inside a form body goes as JSON text.
+        data["trial_params"] = json.dumps({"graduation_strategy": INSTAGRAM_TRIAL_STRATEGIES[trial]})
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
             f"{META_GRAPH_BASE}/{instagram_user_id}/media",
@@ -522,7 +618,7 @@ async def publish_facebook_page_post(
         raise PlatformError("facebook_page", 401, "Facebook connection expired. Reconnect it in Connections.")
     if resp.status_code != 200:
         raise _graph_error("facebook_page", resp)
-    body = resp.json()
+    body = _json_dict(resp)
     # Photo posts return both "id" (photo object) and "post_id" (Page feed story).
     # Insights API keys on the feed post_id, so prefer it for photo posts.
     post_id = body.get("post_id") or body.get("id", "")
@@ -557,18 +653,14 @@ def _facebook_page_error(resp: httpx.Response) -> PlatformError:
     the publisher can show a plain reason whatever HTTP status Meta used.
     """
     code = _graph_error_code(resp)
-    status = resp.status_code
+    status, message = resp.status_code, _extract_error(resp)
     if status == 401 or code in _GRAPH_TOKEN_ERROR_CODES:
-        expired = PlatformError(
-            "facebook_page", 401, "Facebook connection expired. Reconnect it in Connections."
-        )
-        expired.graph_code = code
-        return expired
-    if status == 429 or code in _GRAPH_RATE_LIMIT_ERROR_CODES:
-        return PlatformError("facebook_page", 429, "Facebook Page rate limit reached")
-    if status == 403 or code in _GRAPH_PERMISSION_ERROR_CODES:
-        return PlatformError("facebook_page", 403, _extract_error(resp))
-    return PlatformError("facebook_page", status, _extract_error(resp))
+        status, message = 401, "Facebook connection expired. Reconnect it in Connections."
+    elif status == 429 or code in _GRAPH_RATE_LIMIT_ERROR_CODES:
+        status, message = 429, "Facebook Page rate limit reached"
+    elif status == 403 or code in _GRAPH_PERMISSION_ERROR_CODES:
+        status = 403
+    return _with_graph_error(PlatformError("facebook_page", status, message), resp)
 
 
 def _json_dict(resp: httpx.Response) -> dict:
@@ -785,7 +877,7 @@ def _facebook_reel_error(resp: httpx.Response, kind: FacebookVideoKind = "reel")
     messages = FACEBOOK_VIDEO_STORY_REFUSAL_MESSAGES if kind == "story" else FACEBOOK_REEL_REFUSAL_MESSAGES
     for code in (_graph_error_subcode(resp), _graph_error_code(resp)):
         if code in messages:
-            return FacebookVideoRefusedError(resp.status_code, messages[code], code)
+            return _with_graph_error(FacebookVideoRefusedError(resp.status_code, messages[code], code), resp)
     return _facebook_page_error(resp)
 
 
@@ -943,13 +1035,13 @@ async def finish_facebook_video_story(page_id: str, page_access_token: str, vide
     return body
 
 
-async def publish_threads_post(
+async def _ready_threads_container(
     threads_user_id: str,
     user_access_token: str,
     text: str,
     image_url: Optional[str] = None,
 ) -> str:
-    """Create and publish a Threads post. Returns Threads post ID.
+    """Create the container of a Threads post and wait until it is ready. Returns its id.
 
     With image_url: IMAGE container. Without: TEXT container.
     """
@@ -978,10 +1070,11 @@ async def publish_threads_post(
     for _ in range(15):
         await asyncio.sleep(5)
         async with httpx.AsyncClient(timeout=10.0) as status_client:
-            status_resp = await status_client.get(
-                f"{THREADS_GRAPH_BASE}/{container_id}",
-                params={"fields": "status,error_message", "access_token": user_access_token},
-            )
+            with unrecorded_requests():  # The token is in the address.
+                status_resp = await status_client.get(
+                    f"{THREADS_GRAPH_BASE}/{container_id}",
+                    params={"fields": "status,error_message", "access_token": user_access_token},
+                )
         if status_resp.status_code != 200:
             raise _graph_error("threads", status_resp)
         status_data = status_resp.json()
@@ -995,6 +1088,18 @@ async def publish_threads_post(
             )
     else:
         raise PlatformError("threads", 500, "Threads container did not finish processing after 75s")
+    return container_id
+
+
+async def publish_threads_post(
+    threads_user_id: str,
+    user_access_token: str,
+    text: str,
+    image_url: Optional[str] = None,
+) -> str:
+    """Create and publish a Threads post, with an image when given one. Returns Threads post ID."""
+    with nothing_public_yet():
+        container_id = await _ready_threads_container(threads_user_id, user_access_token, text, image_url)
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         pub_resp = await client.post(
@@ -1007,7 +1112,7 @@ async def publish_threads_post(
         raise PlatformError("threads", 401, "Threads connection expired - reconnect in Connections")
     if pub_resp.status_code != 200:
         raise _graph_error("threads", pub_resp)
-    post_id = pub_resp.json().get("id", "")
+    post_id = _json_dict(pub_resp).get("id", "")
     if not post_id:
         raise PlatformError("threads", 200, "threads_publish returned no id")
     return post_id
@@ -1062,6 +1167,10 @@ def _threads_error(resp: httpx.Response) -> PlatformError:
     Anything else keeps Threads' own message, unless it is not plain text or
     carries a URL, which is replaced by a generic line.
     """
+    return _with_graph_error(_plain_threads_error(resp), resp)
+
+
+def _plain_threads_error(resp: httpx.Response) -> PlatformError:
     body = _json_dict(resp)
     error = body.get("error") if isinstance(body.get("error"), dict) else {}
     code = error.get("code")
@@ -1069,9 +1178,7 @@ def _threads_error(resp: httpx.Response) -> PlatformError:
     # A non-JSON body (an HTML error page) or a message carrying a URL is never shown.
     message = raw[:200] if raw and "http" not in raw.lower() and "<" not in raw else THREADS_GENERIC_ERROR_MESSAGE
     if resp.status_code == 401 or code == 190:
-        expired = ThreadsRefusedError(resp.status_code, THREADS_EXPIRED_MESSAGE)
-        expired.graph_code = code
-        return expired
+        return ThreadsRefusedError(resp.status_code, THREADS_EXPIRED_MESSAGE)
     if resp.status_code == 429 or code in (4, 17, 32, 613):
         return ThreadsRefusedError(resp.status_code, THREADS_RATE_LIMIT_MESSAGE)
     if resp.status_code == 403 or code in (10, 200):
@@ -1137,10 +1244,11 @@ async def get_threads_container_status(container_id: str, access_token: str) -> 
     ERROR, EXPIRED; empty strings when absent).
     """
     async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{THREADS_GRAPH_BASE}/{container_id}",
-            params={"fields": "status,error_message", "access_token": access_token},
-        )
+        with unrecorded_requests():  # The token is in the address.
+            resp = await client.get(
+                f"{THREADS_GRAPH_BASE}/{container_id}",
+                params={"fields": "status,error_message", "access_token": access_token},
+            )
     if resp.status_code != 200:
         raise _threads_error(resp)
     body = _json_dict(resp)
@@ -1229,15 +1337,16 @@ async def fetch_threads_permalink(post_id: str, user_access_token: str) -> Optio
     """Best-effort fetch of the permalink for a Threads post. Returns None on any failure."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(
-                f"{THREADS_GRAPH_BASE}/{post_id}",
-                params={"fields": "permalink", "access_token": user_access_token},
-            )
+            with unrecorded_requests():  # The token is in the address.
+                resp = await client.get(
+                    f"{THREADS_GRAPH_BASE}/{post_id}",
+                    params={"fields": "permalink", "access_token": user_access_token},
+                )
         if resp.status_code == 200:
             return resp.json().get("permalink")
         logger.warning("fetch_threads_permalink non-200 status=%s post_id=%s", resp.status_code, post_id)
-    except Exception:
-        logger.warning("fetch_threads_permalink failed for post_id=%s", post_id, exc_info=True)
+    except Exception as exc:
+        logger.warning("fetch_threads_permalink failed for post_id=%s: %s", post_id, error_place(exc))
     return None
 
 

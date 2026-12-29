@@ -90,7 +90,7 @@ GROUPS: tuple[tuple[str, str, dict[str, str]], ...] = (
             "Writes the post text that is still missing in a Campaign made from your media or a clip."
         ),
         "list_campaign_media": "Lists the images and videos in a Campaign and where each video fits.",
-        "set_post_media": "Chooses which images or which video a post uses, and its caption.",
+        "set_post_media": "Chooses which images or which video a post uses, its caption, its cover and whether a Reel is a trial.",
         "update_image_alt": "Writes the description of an image, for people who cannot see it.",
         "remove_campaign_media": "Deletes an image or a video from a Campaign for good.",
     }),
@@ -139,19 +139,21 @@ GROUPS: tuple[tuple[str, str, dict[str, str]], ...] = (
     }),
     ("publishing", "Approve, schedule and publish", {
         "approve_campaign": (
-            "Approves a Campaign, so it can be published. If it still has a scheduled time, it goes out then."
+            "Approves a Campaign, so it can be published. What still has a scheduled time goes out then."
         ),
         "publish_campaign": (
             "Publishes an approved Campaign to your real accounts right away. If it has a blog, that also goes on"
-            " the blog PersonPress serves to your site."
+            " the blog PersonPress serves to your site, unless you leave it out."
         ),
         "schedule_campaign": (
-            "Schedules an approved Campaign, or moves it to another time or other platforms. If it has a blog, "
-            "that also goes on the blog PersonPress serves to your site."
+            "Schedules an approved Campaign, all at one time or each platform at its own, and changes those times "
+            "later. No waiting post is dropped unless the agent asks for it. One that was published before can get a "
+            "time for the posts that are not out yet. If it has a blog, that also goes on the "
+            "blog PersonPress serves to your site, unless you leave it out."
         ),
         "cancel_schedule": (
-            "Cancels a Campaign's scheduled time, so it does not go out. A blog you scheduled on its own in "
-            "PersonPress keeps its time."
+            "Cancels everything of a Campaign that is scheduled: its posts and its blog. When the blog has a time of "
+            "its own, the agent has to confirm that it should stop too."
         ),
         "retry_publish": (
             "Tries one platform again after a post failed there, with at most three attempts. If PersonPress "
@@ -159,10 +161,11 @@ GROUPS: tuple[tuple[str, str, dict[str, str]], ...] = (
         ),
         "publish_blog": (
             "Publishes only the blog of an approved Campaign: to the blog PersonPress serves to your site, or to "
-            "GitHub, as a pull request or straight into your repository."
+            "GitHub, as a pull request or straight into your repository. Straight into your repository also puts it on "
+            "the blog PersonPress serves."
         ),
     }),
-    ("articles", "Look after your articles", {
+    ("articles", "Write, schedule and look after your articles", {
         "list_articles": "Lists a Client's articles, published and hidden.",
         "get_article": "Shows an article with its full text and the earlier versions of that text.",
         "update_article": (
@@ -170,6 +173,18 @@ GROUPS: tuple[tuple[str, str, dict[str, str]], ...] = (
             "Copies already sent to WordPress, Webflow or GitHub do not change."
         ),
         "restore_article_revision": "Brings back an earlier version of an article's text.",
+        "create_article": (
+            "Saves an article the agent wrote in your Blog, without a Campaign. It stays hidden until it is published "
+            "or scheduled."
+        ),
+        "publish_article": (
+            "Puts a hidden article live on your site right away. It does not go to WordPress, Webflow or GitHub."
+        ),
+        "schedule_article": (
+            "Gives a hidden article a time to go live, or moves it to another time. This also works for the blog of a "
+            "Campaign, apart from its posts."
+        ),
+        "cancel_article_schedule": "Cancels the time of an article, so it stays hidden. Its text stays.",
     }),
     ("results", "See results and progress", {
         "get_analytics": (

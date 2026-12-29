@@ -21,7 +21,7 @@ export default function PrivacyPage() {
       </p>
 
       <h1>Privacy Policy</h1>
-      <p className="lead">Effective date: {aiAgentsEnabled() ? "25 December 2026" : "July 2026"}</p>
+      <p className="lead">Effective date: 29 December 2026</p>
       <p>{BRAND_NAME} was formerly named {LEGACY_BRAND_NAME}.</p>
 
       <p>
@@ -210,9 +210,17 @@ export default function PrivacyPage() {
 
       <h2>4. Data Retention</h2>
       <p>
-        Your data is retained for the lifetime of your account. OAuth tokens
-        for connected platforms are deleted immediately when you disconnect a
-        platform or when your account is deleted.
+        Except for videos you have posted, your data is retained for the
+        lifetime of your account. OAuth tokens for connected platforms are
+        deleted immediately when you disconnect a platform or when your
+        account is deleted.
+      </p>
+      <p>
+        Videos you upload are deleted from our storage 7 days after they are
+        posted everywhere you chose. When a posted video was made from a clip,
+        the finished export of that clip is deleted too. A clip you have not
+        posted yet is kept. This does not change the posts on your social
+        accounts.
       </p>
       <p>After your free trial expires and you do not upgrade:</p>
       <ul>

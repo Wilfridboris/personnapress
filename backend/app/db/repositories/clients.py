@@ -17,6 +17,7 @@ from app.db.repositories.models import (
     Job,
     PlatformConnection,
     Roadmap,
+    UnscheduledReason,
 )
 
 
@@ -96,6 +97,25 @@ async def update_client(
     return client
 
 
+async def unlink_articles(session: AsyncSession, campaign_ids: Sequence[uuid.UUID]) -> None:
+    """Take these Campaigns off the articles of other Clients before the Campaigns are deleted.
+
+    Such an article is not the deleted Client's data: it stays, and without the
+    link the Campaign delete cannot fail on the foreign key. A scheduled one
+    loses its time and says why, since nobody can approve its text any more.
+    """
+    await session.execute(
+        update(Article).where(Article.campaign_id.in_(campaign_ids)).values(
+            campaign_id=None,
+            scheduled_at=None,
+            unscheduled_reason=case(
+                (Article.scheduled_at.is_not(None), UnscheduledReason.blog_removed.value),
+                else_=Article.unscheduled_reason,
+            ),
+        )
+    )
+
+
 async def delete_client_rows(
     session: AsyncSession,
     client_ids: Sequence[uuid.UUID],
@@ -133,15 +153,10 @@ async def delete_client_rows(
     await session.execute(delete(ArticleRevision).where(ArticleRevision.article_id.in_(article_ids)))
     await session.execute(delete(Article).where(Article.client_id.in_(ids)))
     if campaign_ids:
-        # An article of another Client that points at these Campaigns is not
-        # this Client's data: keep it and unlink it so the Campaign delete
-        # cannot fail on the foreign key.
-        await session.execute(
-            update(Article).where(Article.campaign_id.in_(campaign_ids)).values(campaign_id=None)
-        )
+        await unlink_articles(session, campaign_ids)
 
     # Rows that reference those Campaigns without a cascade
-    # (published_posts and their metrics, campaign_posts, media_items).
+    # (the metrics of its posts, published_posts, campaign_posts, media_items).
     await delete_campaign_children(session, campaign_ids)
     await session.execute(delete(Campaign).where(Campaign.client_id.in_(ids)))
 

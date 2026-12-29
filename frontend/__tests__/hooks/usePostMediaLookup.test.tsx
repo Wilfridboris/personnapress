@@ -57,6 +57,27 @@ describe("ready line through usePostMediaLookup (acceptance criterion 1)", () =>
     expect(await screen.findByText("Ready: Reel with a 0:24 video.")).toBeInTheDocument();
   });
 
+  it("gives the backend's reason for a deleted video, not a wait that never ends (Story 36-9)", async () => {
+    await mockVideo("removed");
+    const message = "This video was deleted after it was posted. Upload it again to use it here.";
+    renderLine({ ...reel, validation: { valid: false, messages: [message] } });
+    // Once the video list is there, it would say "Waiting" for a video on its way.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText(/this video was deleted after it was posted/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Waiting for the video/)).toBeNull();
+  });
+
+  it("never calls a post with a deleted video ready, also when the server's check is older (Story 36-9)", async () => {
+    await mockVideo("removed");
+    renderLine(reel);
+    expect(
+      await screen.findByText(
+        "Not ready: this video was deleted after it was posted. Upload it again or choose another.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^Ready/)).toBeNull();
+  });
+
   it("waits while the Reel's video is still processing", async () => {
     await mockVideo("processing");
     const { container } = renderLine(reel);

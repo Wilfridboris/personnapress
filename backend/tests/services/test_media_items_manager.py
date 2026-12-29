@@ -680,11 +680,13 @@ async def test_list_media_items_returns_pool():
         patch("app.routers.campaign_media.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.campaign_media.get_client", AsyncMock(return_value=_owner(user_id))),
         patch("app.routers.campaign_media.list_media_items_for_campaign", AsyncMock(return_value=items)),
+        patch("app.routers.campaign_media.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
     ):
         resp = await list_campaign_media_items(
             campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=AsyncMock(),
         )
     assert [i.id for i in resp.items] == [items[0].id, items[1].id]
+    assert [i.cover_only for i in resp.items] == [False, False]
 
 
 def _upload(name, data):
@@ -1281,6 +1283,35 @@ async def test_get_post_formats_exposes_media_fields():
     assert state.media_limits.slide_caption_max_chars == 1000
     assert "alt text" in state.media_limits.slide_caption_hint
     assert state.validation.messages == ["An Instagram Carousel needs between 2 and 10 images."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turned", [False, True])
+async def test_get_post_formats_gives_the_row_that_the_publisher_takes(turned):
+    """Two rows on one platform: the published one, in whatever order they come."""
+    from app.routers.campaigns import get_campaign_post_formats
+
+    user_id = uuid.uuid4()
+    campaign = _campaign()
+    rows = [_cp("instagram", "feed", [], {"text": "out"}), _cp("instagram", "reel", [], {})]
+    rows[0].status, rows[1].status = "published", "pending"
+    with (
+        patch("app.routers.campaigns.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.campaigns.get_client", AsyncMock(return_value=_owner(user_id))),
+        patch(
+            "app.routers.campaigns.get_connections_for_client",
+            AsyncMock(return_value=[SimpleNamespace(platform="instagram")]),
+        ),
+        patch(
+            "app.routers.campaigns.list_campaign_posts_for_campaign",
+            AsyncMock(return_value=rows[::-1] if turned else rows),
+        ),
+        patch("app.routers.campaigns.get_active_format_generation_job", AsyncMock(return_value=None)),
+    ):
+        resp = await get_campaign_post_formats(
+            campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=AsyncMock(),
+        )
+    assert [state.post_format for state in resp.posts] == ["feed"]
 
 
 @pytest.mark.asyncio

@@ -63,7 +63,13 @@ async def get_client(api: ApiCaller, client_id: ClientId) -> dict[str, Any]:
         "not_connected": [i["platform"] for i in connections["items"] if not i.get("connected")],
         "needs_review_total": dashboard["needs_review"]["total"],
         "going_out_next": [
-            {"campaign_id": item["campaign"]["id"], "scheduled_at": item["scheduled_at"], "platforms": item["platforms"]}
+            {
+                # An article written directly in PersonPress has no Campaign.
+                **({"campaign_id": item["campaign"]["id"]} if item.get("campaign") else {}),
+                **({"article_id": item["article"]["id"]} if item.get("article") else {}),
+                "scheduled_at": item["scheduled_at"], "platforms": item["platforms"],
+                "has_social_posts": item["has_social_posts"],
+            }
             for item in dashboard["going_out_next"]
         ],
         "next": next_step,

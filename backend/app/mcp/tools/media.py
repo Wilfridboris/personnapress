@@ -41,7 +41,7 @@ def _upload_request(ticket: dict[str, Any]) -> dict[str, Any]:
 
 
 def _video_view(video: dict[str, Any]) -> dict[str, Any]:
-    view = pick(video, ("id", "status", "filename", "url"))
+    view = pick(video, ("id", "status", "filename", "url", "removed_at", "deletes_at"))
     facts = video.get("metadata") or {}
     view.update(pick(facts, ("duration_seconds", "width", "height", "byte_size")))
     view["fits"] = [pick(f, ("platform", "post_format", "fits", "messages", "blocker")) for f in video.get("fits") or []]
@@ -54,11 +54,13 @@ def _video_view(video: dict[str, Any]) -> dict[str, Any]:
 )
 async def list_campaign_media(api: ApiCaller, campaign_id: CampaignId) -> dict[str, Any]:
     """List the images and videos a Campaign holds, with their ids, and for each video which platforms and formats
-    it fits. Also gives the upload rules for videos."""
+    it fits. An image with cover_only is a video's cover, not a picture for a post. Videos are deleted 7 days after
+    they are posted: deletes_at says when, and one with status removed has no url and no post can use it again. Also
+    gives the upload rules for videos."""
     media = await api.get("/campaigns/{campaign_id}/media-items", campaign_id=campaign_id)
     videos = await api.get("/campaigns/{campaign_id}/videos", campaign_id=campaign_id)
     return {
-        "images": [pick(i, ("id", "url", "alt", "position")) for i in media["items"] if i["media_type"] == "image"],
+        "images": [pick(i, ("id", "url", "alt", "position", "cover_only")) for i in media["items"] if i["media_type"] == "image"],
         "videos": [_video_view(v) for v in videos["items"]],
         "video_upload_rules": pick(videos["upload_limits"], ("max_bytes", "container_summary", "mime_types", "max_items")),
         "next": "Call set_post_media to use them in a post, or import_media_from_link to add an image or a video.",
@@ -127,11 +129,26 @@ async def set_post_media(
     media: Annotated[list[PostMedia], Field(max_length=50, description="The images or the video, in order. It replaces the current choice.")],
     caption: Annotated[Optional[str], Field(max_length=70_000, description="The post's text. Leave out to keep the current one.")] = None,
     share_to_feed: Annotated[Optional[bool], Field(description="Reels only: also show it in the feed.")] = None,
+    cover_image_id: Annotated[
+        Optional[UUID | Literal["none"]],
+        Field(
+            description="The cover of a reel on instagram or a video on x or linkedin: the id of a JPEG image of this "
+            "Campaign, up to 5 MB. none takes the cover off. Leave out to keep the current one."
+        ),
+    ] = None,
+    trial_reel: Annotated[
+        Optional[Literal["manual", "auto", "off"]],
+        Field(
+            description="A reel on instagram only: show it first to people who do not follow the account. manual: the "
+            "person shares it with followers in the Instagram app. auto: Instagram does when it performs well. off: a "
+            "normal reel. Leave out to keep the current choice."
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Choose which images or which video one platform's post uses, and its caption. Set the format first with
     set_post_format: reel and video take one video, story takes one image or one video, carousel takes two or more
     images, and multi_image one or more on x and two or more on linkedin. A video must be ready (confirm_video_upload
-    or a finished import) and fit the format."""
+    or a finished import) and fit the format. Choosing another video takes the cover off."""
     body: dict[str, Any] = {
         "items": [{"media_item_id": str(m.media_id), "caption": m.caption} for m in media],
     }
@@ -139,6 +156,12 @@ async def set_post_media(
         body["caption"] = caption
     if share_to_feed is not None:
         body["share_to_feed"] = share_to_feed
+    if cover_image_id is not None:
+        body["cover_media_id"] = None if cover_image_id == "none" else str(cover_image_id)
+        # The stored frame belonged to the earlier cover.
+        body["cover_offset_ms"] = None
+    if trial_reel is not None:
+        body["trial"] = None if trial_reel == "off" else trial_reel
     async with campaign_edit(api, campaign_id):
         data = await api.put(
             "/campaigns/{campaign_id}/post-formats/{platform}/media", body, campaign_id=campaign_id, platform=platform,
@@ -167,7 +190,7 @@ async def start_video_upload(
     """Get a private address to upload one MP4 or MOV video to. You need to be able to read the file and send an
     HTTP PUT request yourself, for example with curl. If you cannot send files, use import_media_from_link. Give
     client_id to post the person's own video as a new Campaign, or campaign_id to add it to a Campaign that exists.
-    Then send the file and call confirm_video_upload."""
+    Then send the file and call confirm_video_upload. Videos are deleted 7 days after they are posted."""
     _one_target(client_id, campaign_id)
     if replaces_video_id is not None and campaign_id is None:
         raise ApiError("INVALID_INPUT", "replaces_video_id works only with campaign_id.", status=422)
@@ -272,7 +295,8 @@ async def import_media_from_link(
     Dropbox share page, YouTube, TikTok and Instagram do not work. Use only files the person may post. Give client_id
     to make a new Campaign from the file, or campaign_id to add it to a Campaign that exists; it is then in no post
     until you call set_post_media. It runs in the background, one file after the other, with 3 open and 60 a day at
-    most. A large video can take half an hour, and longer when it has to wait for others."""
+    most. A large video can take half an hour, and longer when it has to wait for others. Videos are deleted 7 days
+    after they are posted."""
     _one_target(client_id, campaign_id)
     if campaign_id is not None:
         async with campaign_edit(api, campaign_id):
@@ -388,7 +412,8 @@ async def create_media_campaign(
 ) -> dict[str, Any]:
     """Make a Campaign from uploaded media, for example a video as an Instagram Reel. The captions are written in
     the background in the Client's voice. Nothing is published: the Campaign waits for review. It counts toward the
-    plan's Campaign limit. Calling it again with the same media returns the same Campaign."""
+    plan's Campaign limit. Calling it again with the same media returns the same Campaign. Videos are deleted 7 days
+    after they are posted."""
     data = await api.post(
         "/clients/{client_id}/media-campaigns",
         {"items": media_tokens, "platforms": [p.model_dump() for p in platforms], "text_only": text_only or [], "note": note or ""},

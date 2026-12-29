@@ -197,6 +197,25 @@ async def test_uncommitted_draft_belongs_to_the_caller(pg):
     assert (await pg.leg()).content == {}
 
 
+@needs_postgres
+@pytest.mark.parametrize("choices", [
+    {}, {"trial": "auto"}, {"cover_media_id": "c", "cover_offset_ms": 0, "trial": "manual"},
+], ids=["seed", "trial", "all"])
+async def test_a_late_clip_caption_is_written_beside_a_cover_and_a_trial(pg, choices):
+    """Story 36-8a."""
+    from app.services.clipping.clip_copy import write_leg_captions
+
+    seed = {"caption": "", "slides": None, "share_to_feed": True}
+    await pg.add_leg(platform="instagram", post_format="reel", media_refs=["v"], content={**seed, **choices})
+    async with pg.sessions() as s:
+        assert await write_leg_captions(s, pg.campaign_id, {"instagram": "Hello"}) == ["instagram"]
+        # Text that is there is never replaced.
+        assert await write_leg_captions(s, pg.campaign_id, {"instagram": "Again"}) == []
+        await s.commit()
+    assert (await pg.leg()).content == {**seed, **choices, "caption": "Hello"}
+    assert await pg.json_type("content") == "object"
+
+
 # ---------------------------------------------------------------------------
 # Progress and failure
 # ---------------------------------------------------------------------------

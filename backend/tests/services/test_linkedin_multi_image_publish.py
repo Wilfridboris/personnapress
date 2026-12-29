@@ -806,10 +806,19 @@ async def test_author_lookup_failure_reports_platform_reason():
 async def test_unexpected_error_reports_plain_reason_without_internals():
     leg, pool, _ = _three_image_leg()
     mocks = _li_mocks()
-    mocks["create_multi_image_post"] = AsyncMock(side_effect=RuntimeError("pool exhausted at 0x1f"))
+    mocks["upload_image"] = AsyncMock(side_effect=RuntimeError("pool exhausted at 0x1f"))
     result, repo = await _run(leg, pool, mocks)
     assert result == "LinkedIn Multi-image publishing failed unexpectedly. Try publishing again."
     assert repo.failures[-1]["reason"] == result
+
+
+async def test_an_unexpected_error_while_posting_is_an_unknown_result():
+    leg, pool, _ = _three_image_leg()
+    mocks = _li_mocks()
+    mocks["create_multi_image_post"] = AsyncMock(side_effect=RuntimeError("pool exhausted at 0x1f"))
+    result, repo = await _run(leg, pool, mocks)
+    assert result == "outcome_unknown"
+    assert "may already be live" in repo.failures[-1]["reason"] and "0x1f" not in repo.failures[-1]["reason"]
 
 
 async def test_empty_post_urn_is_stamped_without_permalink():

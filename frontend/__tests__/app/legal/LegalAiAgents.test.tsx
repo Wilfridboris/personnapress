@@ -6,18 +6,18 @@ import TermsPage from "@/app/(public)/terms/page";
 import { REQUEST_SECONDS, SIGN_IN_SECONDS, SIGN_UP_SECONDS } from "@/lib/loginReturn";
 
 const cases = [
-  { name: "Terms", Page: TermsPage, text: /responsible for what an agent you connect does/ },
-  { name: "Privacy", Page: PrivacyPage, text: /that app can read the content of your account/ },
+  { name: "Terms", Page: TermsPage, text: /responsible for what an agent you connect does/, on: "25 December 2026", off: "July 2026" },
+  { name: "Privacy", Page: PrivacyPage, text: /that app can read the content of your account/, on: "29 December 2026", off: "29 December 2026" },
 ];
 
 describe("AI agents in the legal pages", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each(cases)("$name names AI agents once the feature is on", ({ Page, text }) => {
+  it.each(cases)("$name names AI agents once the feature is on", ({ Page, text, on }) => {
     vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "true");
     render(<Page />);
     expect(screen.getByText(text)).toBeInTheDocument();
-    expect(screen.getByText("Effective date: 25 December 2026")).toBeInTheDocument();
+    expect(screen.getByText(`Effective date: ${on}`)).toBeInTheDocument();
   });
 
   it("Privacy says what is kept of an app that signs in, how long, and names both cookies", () => {
@@ -38,10 +38,19 @@ describe("AI agents in the legal pages", () => {
     expect(text).toContain("(login_return, httpOnly, expires after 10 minutes, or 2 hours when you sign up)");
   });
 
-  it.each(cases)("$name says nothing about agents while it is off", ({ Page }) => {
+  it("Privacy says when a posted video is deleted (Story 36-9)", () => {
+    const { container } = render(<PrivacyPage />);
+    const text = container.textContent!.replace(/\s+/g, " ");
+    expect(text).toContain(
+      "Videos you upload are deleted from our storage 7 days after they are posted everywhere you chose. When a posted video was made from a clip, the finished export of that clip is deleted too. A clip you have not posted yet is kept. This does not change the posts on your social accounts.",
+    );
+    expect(text).toContain("Except for videos you have posted, your data is retained for the lifetime of your account.");
+  });
+
+  it.each(cases)("$name says nothing about agents while it is off", ({ Page, off }) => {
     vi.stubEnv("NEXT_PUBLIC_AI_AGENTS_ENABLED", "");
     const { container } = render(<Page />);
     expect(container.textContent).not.toMatch(/AI agent|AI app|access key|Draft only|oauth_request|login_return/i);
-    expect(container.textContent).toContain("Effective date: July 2026");
+    expect(container.textContent).toContain(`Effective date: ${off}`);
   });
 });

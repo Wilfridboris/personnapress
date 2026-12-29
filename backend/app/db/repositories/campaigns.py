@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime
 from typing import Optional, Sequence
 
 from sqlalchemy import delete
@@ -19,9 +18,9 @@ from app.db.repositories.models import (
 async def delete_campaign_children(session: AsyncSession, campaign_ids: Sequence[uuid.UUID]) -> None:
     """Delete the rich-media rows that reference these Campaigns, in FK order.
 
-    ``post_metrics`` (references ``published_posts``), then ``published_posts``,
-    ``campaign_posts``, and ``media_items``. None of these foreign keys cascade,
-    so a Campaign delete fails without this. Explicit ordered deletes in the
+    ``post_metrics`` (references ``published_posts`` and ``campaign_posts``), then
+    ``published_posts``, ``campaign_posts``, and ``media_items``. Only the key from
+    ``post_metrics`` to ``campaign_posts`` cascades, so a Campaign delete fails without this. Explicit ordered deletes in the
     service (not ``ON DELETE CASCADE``): every delete path already runs inside
     one transaction that collects the Campaign ids first, so the stored files
     (rendered LinkedIn Document PDFs) are still removed after the commit, and
@@ -31,6 +30,8 @@ async def delete_campaign_children(session: AsyncSession, campaign_ids: Sequence
     if not ids:
         return
     published_ids = select(PublishedPost.id).where(PublishedPost.campaign_id.in_(ids))
+    post_ids = select(CampaignPost.id).where(CampaignPost.campaign_id.in_(ids))
+    await session.execute(delete(PostMetric).where(PostMetric.campaign_post_id.in_(post_ids)))
     await session.execute(delete(PostMetric).where(PostMetric.published_post_id.in_(published_ids)))
     await session.execute(delete(PublishedPost).where(PublishedPost.campaign_id.in_(ids)))
     await session.execute(delete(CampaignPost).where(CampaignPost.campaign_id.in_(ids)))
@@ -77,6 +78,14 @@ async def get_campaign(
     return result.scalar_one_or_none()
 
 
+async def campaign_statuses(session: AsyncSession, campaign_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """The status of each of these Campaigns, in one query."""
+    if not campaign_ids:
+        return {}
+    result = await session.execute(select(Campaign.id, Campaign.status).where(Campaign.id.in_(campaign_ids)))
+    return {campaign_id: getattr(status, "value", status) for campaign_id, status in result.all()}
+
+
 async def update_campaign_status(
     session: AsyncSession,
     campaign_id: uuid.UUID,
@@ -90,45 +99,6 @@ async def update_campaign_status(
     await session.flush()
     await session.refresh(campaign)
     return campaign
-
-
-async def update_campaign_scheduled_at(
-    session: AsyncSession,
-    campaign_id: uuid.UUID,
-    scheduled_at: Optional[datetime],
-) -> Optional[Campaign]:
-    campaign = await get_campaign(session, campaign_id)
-    if not campaign:
-        return None
-    campaign.scheduled_at = scheduled_at
-    campaign.updated_at = utcnow()
-    await session.flush()
-    await session.refresh(campaign)
-    return campaign
-
-
-async def get_due_scheduled_campaigns(
-    session: AsyncSession,
-    cutoff: datetime,
-    limit: int,
-) -> Sequence[Campaign]:
-    """Return approved campaigns whose scheduled_at has passed the cutoff.
-
-    Uses ``with_for_update(skip_locked=True)`` so concurrent workers never
-    claim the same campaign.  Callers should set ``cutoff = utcnow() -
-    timedelta(seconds=60)`` to avoid racing an on-time APScheduler fire.
-    """
-    result = await session.execute(
-        select(Campaign)
-        .where(
-            Campaign.status == "approved",
-            Campaign.scheduled_at.is_not(None),
-            Campaign.scheduled_at <= cutoff,
-        )
-        .limit(limit)
-        .with_for_update(skip_locked=True)
-    )
-    return result.scalars().all()
 
 
 async def update_campaign_content(

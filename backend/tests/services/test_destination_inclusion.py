@@ -19,6 +19,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.db.repositories.models import Campaign, CampaignPostStatus, PostFormat
+from tests.waiting_runs import waiting
 
 DEST = "app.routers.campaign_destinations"
 PUB_ROUTER = "app.routers.publishing"
@@ -70,6 +71,10 @@ def _db():
     return db
 
 
+def _waiting(platforms):
+    return SimpleNamespace(id=uuid.uuid4(), result={"scheduled_platforms": platforms}, scheduled_at=datetime(2026, 12, 20))
+
+
 class _DestPatched:
     """Patches the lookups the destination routes make."""
 
@@ -84,7 +89,7 @@ class _DestPatched:
             patch(f"{DEST}.list_campaign_posts_for_campaign", AsyncMock(return_value=list(legs))),
             patch(f"{DEST}.get_active_format_generation_job", AsyncMock(return_value=format_job)),
             patch(f"{DEST}.get_publish_job_for_campaign", AsyncMock(return_value=publish_job)),
-            patch(f"{DEST}.get_scheduled_job", AsyncMock(return_value=scheduled_job)),
+            patch(f"{DEST}.waiting_runs", AsyncMock(return_value=[scheduled_job] if scheduled_job else [])),
             patch(f"{DEST}.post_format_file_messages", AsyncMock(return_value=[])),
             patch(f"{DEST}.post_format_file_warnings", AsyncMock(return_value=[])),
             patch(f"{DEST}.selected_item_is_video", AsyncMock(return_value=False)),
@@ -93,12 +98,12 @@ class _DestPatched:
 
     def __enter__(self):
         for p in self.patches:
-            p.start()
+            p.__enter__()
         return self
 
     def __exit__(self, *exc):
-        for p in self.patches:
-            p.stop()
+        for p in reversed(self.patches):
+            p.__exit__(None, None, None)
 
 
 async def _set_inclusion(campaign, user_id, platform, included, db=None):
@@ -576,6 +581,7 @@ def _route_patches(campaign, user_id, connections):
         patch(f"{PUB_ROUTER}.get_connections_for_client", AsyncMock(return_value=[_conn(p) for p in connections])),
         patch("app.services.publishing.get_connections_for_client", AsyncMock(return_value=[_conn(p) for p in connections])),
         patch(f"{PUB_ROUTER}.get_publish_job_for_campaign", AsyncMock(return_value=None)),
+        waiting(),
     ]
 
 
@@ -585,11 +591,11 @@ class _Many:
 
     def __enter__(self):
         for p in self.patches:
-            p.start()
+            p.__enter__()
 
     def __exit__(self, *exc):
-        for p in self.patches:
-            p.stop()
+        for p in reversed(self.patches):
+            p.__exit__(None, None, None)
 
 
 async def test_publish_now_422_when_every_platform_is_removed():
@@ -653,10 +659,10 @@ async def test_reschedule_422_when_every_platform_is_removed():
     user_id = uuid.uuid4()
     campaign = _campaign(status="approved", excluded=["x"])
     campaign.scheduled_at = datetime(2026, 12, 20)
-    job = SimpleNamespace(id=uuid.uuid4(), result={"scheduled_platforms": []}, scheduled_at=None)
+    job = _waiting([])
     body = ScheduleRequest(scheduled_at=datetime.now(timezone.utc) + timedelta(days=2))
     with _Many(_route_patches(campaign, user_id, ["x"]) + [
-        patch(f"{PUB_ROUTER}.get_scheduled_job", AsyncMock(return_value=job)),
+        waiting(job),
     ]):
         with pytest.raises(HTTPException) as exc:
             await reschedule_campaign_publish(
@@ -753,7 +759,7 @@ SCHEDULE_MESSAGE = "This Campaign is scheduled. Keep at least one of its platfor
 async def test_removal_409_when_the_schedule_names_only_that_platform():
     user_id = uuid.uuid4()
     campaign = _campaign(status="approved")
-    job = SimpleNamespace(result={"scheduled_platforms": ["instagram"]})
+    job = _waiting(["instagram"])
     with _DestPatched(campaign, user_id, connections=("instagram", "x"), scheduled_job=job):
         with pytest.raises(HTTPException) as exc:
             await _set_inclusion(campaign, user_id, "instagram", False)
@@ -765,7 +771,7 @@ async def test_removal_409_when_the_schedule_names_only_that_platform():
 async def test_removal_409_when_no_included_platform_would_remain():
     user_id = uuid.uuid4()
     campaign = _campaign(status="approved", excluded=["x"])
-    job = SimpleNamespace(result={"scheduled_platforms": []})
+    job = _waiting([])
     with _DestPatched(campaign, user_id, connections=("instagram", "x"), scheduled_job=job):
         with pytest.raises(HTTPException) as exc:
             await _set_inclusion(campaign, user_id, "instagram", False)
@@ -776,7 +782,7 @@ async def test_removal_409_when_no_included_platform_would_remain():
 async def test_removal_allowed_when_the_schedule_keeps_a_platform():
     user_id = uuid.uuid4()
     campaign = _campaign(status="approved")
-    job = SimpleNamespace(result={"scheduled_platforms": ["instagram", "x"]})
+    job = _waiting(["instagram", "x"])
     with _DestPatched(campaign, user_id, connections=("instagram", "x"), scheduled_job=job):
         state = await _set_inclusion(campaign, user_id, "instagram", False)
     assert state.included is False and campaign.excluded_platforms == ["instagram"]
@@ -785,7 +791,7 @@ async def test_removal_allowed_when_the_schedule_keeps_a_platform():
 async def test_adding_a_platform_back_never_checks_the_schedule():
     user_id = uuid.uuid4()
     campaign = _campaign(status="approved", excluded=["instagram"])
-    job = SimpleNamespace(result={"scheduled_platforms": ["instagram"]})
+    job = _waiting(["instagram"])
     with _DestPatched(campaign, user_id, connections=("instagram",), scheduled_job=job):
         state = await _set_inclusion(campaign, user_id, "instagram", True)
     assert state.included is True
@@ -799,10 +805,13 @@ def _publish_job(results, status="failed"):
     )
 
 
-async def test_removing_the_only_failed_platform_publishes_the_campaign():
+@pytest.mark.parametrize("with_blog", [True, False])
+async def test_removing_the_only_failed_platform_publishes_the_campaign(with_blog):
     user_id = uuid.uuid4()
     campaign = _campaign(status="partially_published")
     job = _publish_job({"x": "success", "instagram": "Instagram refused the image."})
+    if not with_blog:
+        job.result = {"with_blog": False}
     article = AsyncMock()
     with (
         _DestPatched(campaign, user_id, connections=("instagram", "x"), publish_job=job),
@@ -813,6 +822,7 @@ async def test_removing_the_only_failed_platform_publishes_the_campaign():
     assert campaign.status == "published"
     assert job.status == "complete"
     article.assert_awaited_once()
+    assert article.await_args.kwargs == {"with_blog": with_blog}
 
 
 async def test_removing_one_of_two_failures_keeps_the_campaign_failed():
@@ -842,7 +852,7 @@ async def test_retry_worker_drops_removed_platforms_before_merging():
 
     job = MagicMock()
     job.error_details = json.dumps({"instagram": "Instagram refused.", "x": "X refused."})
-    update_status = AsyncMock()
+    finalize = AsyncMock()
     db = AsyncMock()
     db.__aenter__ = AsyncMock(return_value=db)
     db.__aexit__ = AsyncMock(return_value=False)
@@ -850,13 +860,12 @@ async def test_retry_worker_drops_removed_platforms_before_merging():
         patch("app.workers.publish_retry.get_session_context", return_value=db),
         patch("app.workers.publish_retry.get_job", AsyncMock(return_value=job)),
         patch("app.workers.publish_retry.dispatch_publish_for_platform", AsyncMock(return_value={"x": "success"})),
-        patch("app.workers.publish_retry.update_campaign_status", update_status),
+        patch("app.workers.publish_retry.finalize_publish_results", finalize),
         patch("app.workers.publish_retry.update_job", AsyncMock()),
         patch("app.workers.publish_retry.get_campaign", AsyncMock(return_value=_campaign(excluded=["instagram"]))),
-        patch("app.workers.publish_retry.create_or_update_article_from_campaign", AsyncMock()),
     ):
         await run_publish_retry(uuid.uuid4(), uuid.uuid4(), "x")
-    update_status.assert_any_await(db, ANY_ID, "published")
+    finalize.assert_awaited_once_with(db, ANY_ID, ANY_ID, {"x": "success"}, final=True)
 
 
 class _AnyId:

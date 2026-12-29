@@ -1,20 +1,30 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { MediaThumb } from "@/components/ui/MediaThumb";
 import { FitLine, fitFor } from "@/components/campaigns/videoFit";
 import { APIError, campaignsApi } from "@/lib/api";
-import { useSetMediaSelection } from "@/hooks/useCampaignMedia";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { useCampaignMediaItems, useSetMediaSelection } from "@/hooks/useCampaignMedia";
+import { postFormatsKey, readPostFormats, useCampaignPostFormats } from "@/hooks/useCampaignPostFormats";
 import { campaignVideosKey, useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { kindOfFile, useMediaTrayUploads } from "@/hooks/useMediaTrayUploads";
 import { pickReason } from "@/lib/mediaPick";
-import { isExpired } from "@/lib/videoAssets";
+import {
+  VIDEO_KEPT_NOTICE,
+  VIDEO_REMOVED_MESSAGE,
+  isExpired,
+  isRemovedVideo,
+  videoDeletedLine,
+  videoThumbState,
+} from "@/lib/videoAssets";
+import { COVER_REMOVED_IN_PLAN, TRIAL_PLANNED, coverSource, lostCover, switchLoses } from "@/lib/videoCover";
 import type { PostFormat, VideoAsset } from "@/lib/types";
 import {
   asFormatFit,
@@ -100,6 +110,13 @@ export function PostVideoSection({
   const videosQuery = useCampaignVideos(campaign.id, isVideo);
   const videos = (videosQuery.data?.items ?? []).filter((v) => !isExpired(v));
   const selection = useSetMediaSelection(campaign.id);
+  // The cover and the Trial Reel choice are made on the Campaign page: here they only show.
+  const { data: postsData } = useCampaignPostFormats(campaign.id, isVideo);
+  const post = isVideo ? postsData?.posts.find((p) => p.platform === platform && p.post_format === format) : undefined;
+  // The image's name tells a frame of another video from an own image; a moment needs no name.
+  const coverId = post && typeof post.cover_offset_ms !== "number" ? (post.cover_media_id ?? null) : null;
+  const imagesQuery = useCampaignMediaItems(campaign.id, !!coverId);
+  const cover = post ? coverSource(post, imagesQuery.data?.items.find((item) => item.id === coverId)?.alt) : null;
 
   // The chosen video: the server list's copy once loaded, the summary's before.
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -110,6 +127,9 @@ export function PostVideoSection({
   const [waitingId, setWaitingId] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<{ title?: string; text: string } | null>(null);
+  const [coverRemoved, setCoverRemoved] = useState(false);
+  /** A format switch that takes the cover or the trial away, until it is confirmed. */
+  const [pendingSwitch, setPendingSwitch] = useState<{ format: PostFormat; loses: string } | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -161,6 +181,7 @@ export function PostVideoSection({
   /** Puts the video in the post, or refuses it with the backend's reason. */
   function choose(video: VideoAsset) {
     setError(null);
+    setCoverRemoved(false);
     const reason = pickReason(
       { platform, format: format as PostFormat, limits: null, selectedCount: 0 },
       { kind: "video", video, selected: false },
@@ -173,7 +194,8 @@ export function PostVideoSection({
     selection.mutate(
       { platform, items: [{ media_item_id: video.id }] },
       {
-        onSuccess: () => {
+        onSuccess: (saved) => {
+          if (post) setCoverRemoved(lostCover(post, saved));
           const postVideo = toPostVideo(video);
           const fit = toPostFit(video, platform, format);
           setSelectedId(video.id);
@@ -227,11 +249,24 @@ export function PostVideoSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outcome]);
 
-  async function switchFormat(next: PostFormat) {
+  async function switchFormat(next: PostFormat, confirmed = false) {
     if (next === format || busy || !editable) return;
     setError(null);
+    setCoverRemoved(false);
     setSwitching(true);
     try {
+      if (isVideo && !confirmed) {
+        // As the server has the post now: its cover may have been chosen on the Campaign page.
+        const now = await readPostFormats(queryClient, campaign.id).then(
+          ({ posts }) => posts.find((p) => p.platform === platform),
+          () => post,
+        );
+        const loses = switchLoses(now);
+        if (loses) {
+          setPendingSwitch({ format: next, loses });
+          return;
+        }
+      }
       const state = await campaignsApi.setPostFormat(campaign.id, platform, next);
       const ref = takesVideo(next) ? (state.media_refs?.[0] ?? null) : null;
       setSelectedId(ref);
@@ -268,7 +303,8 @@ export function PostVideoSection({
       ? summaryVideo
       : null;
   const shownFit = listed ? fitFor(listed, platform, format) : asFormatFit(summaryFit, platform, format);
-  const others = videos.filter((v) => v.id !== selectedId && v.id !== waitingId);
+  // A deleted video cannot be used again, so it is no choice.
+  const others = videos.filter((v) => v.id !== selectedId && v.id !== waitingId && !isRemovedVideo(v));
   const limits = videosQuery.data?.upload_limits;
   const accept = limits ? [...limits.mime_types, ...limits.extensions].join(",") : "video/mp4,video/quicktime,.mp4,.mov";
 
@@ -305,17 +341,38 @@ export function PostVideoSection({
                 index={1}
                 total={1}
                 size="md"
-                state={shownVideo.status === "ready" ? "ready" : "processing"}
+                state={videoThumbState(shownVideo.status)}
                 durationSeconds={shownVideo.duration_seconds ?? null}
               />
               <div className="min-w-0 flex-1 space-y-1">
                 {listed?.filename ? <p className="break-all text-sm text-ink">{listed.filename}</p> : null}
-                <FitLine fit={shownFit} formatLabel={name} />
+                {shownVideo.status === "removed" ? (
+                  <p className="text-sm text-ink text-pretty">
+                    {editable ? VIDEO_REMOVED_MESSAGE : videoDeletedLine(listed?.removed_at)}
+                  </p>
+                ) : (
+                  <FitLine fit={shownFit} formatLabel={name} />
+                )}
               </div>
             </div>
+          ) : selectedId && videosQuery.isPending ? (
+            <p role="status" className="text-sm text-graphite">Loading the video.</p>
+          ) : selectedId && videosQuery.isError ? (
+            <p className="text-sm text-ink">The video did not load. Close this panel and open it again.</p>
           ) : (
             <p className="text-sm text-graphite">No video chosen for this {name} yet.</p>
           )}
+          {shownVideo && (post?.trial || cover) ? (
+            <div className="space-y-1 text-sm text-graphite text-pretty" data-post-video-choices="">
+              {post?.trial ? <p>Posts as a Trial Reel. {TRIAL_PLANNED[post.trial]}</p> : null}
+              {cover ? <p>Cover: {cover}</p> : null}
+            </div>
+          ) : null}
+          {coverRemoved ? (
+            <InlineAlert tone="info" live>
+              {COVER_REMOVED_IN_PLAN}
+            </InlineAlert>
+          ) : null}
 
           {videoUploads.map((u) => (
             <div key={u.key} className="flex items-start gap-3" data-video-upload={u.state}>
@@ -366,9 +423,11 @@ export function PostVideoSection({
                 onClick={() => fileInputRef.current?.click()}
                 disabled={busy}
                 disabledReason={busy ? "Wait for the current video to finish." : undefined}
+                aria-describedby={`${uid}-kept`}
               >
                 Add a video
               </Button>
+              <p id={`${uid}-kept`} className="text-sm text-ink text-pretty">{VIDEO_KEPT_NOTICE}</p>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -398,7 +457,7 @@ export function PostVideoSection({
                             index={i + 1}
                             total={others.length}
                             size="sm"
-                            state={video.status === "ready" ? "ready" : "processing"}
+                            state={videoThumbState(video.status)}
                             durationSeconds={video.metadata?.duration_seconds ?? null}
                           />
                           <div className="min-w-0 flex-1 space-y-1">
@@ -430,6 +489,24 @@ export function PostVideoSection({
           {error.text}
         </InlineAlert>
       )}
+
+      {/* In the body: this panel is moved by a transform, which would hold a dialog inside it. */}
+      {pendingSwitch
+        ? createPortal(
+            <ConfirmDialog
+              isOpen
+              onClose={() => setPendingSwitch(null)}
+              onConfirm={() => {
+                setPendingSwitch(null);
+                void switchFormat(pendingSwitch.format, true);
+              }}
+              title={`Switch the ${platformLabel} format?`}
+              description={pendingSwitch.loses}
+              confirmLabel="Switch format"
+            />,
+            document.body,
+          )
+        : null}
     </section>
   );
 }

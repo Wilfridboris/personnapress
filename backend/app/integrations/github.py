@@ -1,6 +1,10 @@
 import base64
+import logging
 import re
 import time
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from datetime import datetime, timezone
 
 from bs4 import BeautifulSoup
 
@@ -10,6 +14,8 @@ from markdownify import markdownify as _md
 
 from app.core.config import settings
 from app.core.exceptions import PlatformError
+
+logger = logging.getLogger(__name__)
 
 _GITHUB_API_VERSION = "2026-03-10"
 
@@ -70,19 +76,190 @@ async def get_installation_token(installation_id: str) -> dict:
     return {"token": token, "expires_at": expires_at}
 
 
+_PAGE_SIZE = 100
+_MAX_PAGES = 100
+#: For one person's repositories in one installation: the names are kept, so there is a limit.
+_MAX_PAGES_OF_A_PERSON = 20
+
+#: What a malformed answer raises. Never let one out: its frames hold a token.
+_ODD_ANSWER = (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError)
+
+
+class GitHubListError(PlatformError):
+    """GitHub did not give a list. ``closed``: it will not, for this token. Otherwise asking again can help."""
+
+    def __init__(self, status_code: int, closed: bool = False):
+        super().__init__("github", status_code, f"GitHub answered {status_code}." if status_code else "GitHub did not answer.")
+        self.closed = closed
+
+
+def _list_error(resp: httpx.Response) -> GitHubListError:
+    limited = (
+        "retry-after" in resp.headers
+        or resp.headers.get("x-ratelimit-remaining") == "0"
+        or "rate limit" in resp.text.lower()
+    )
+    return GitHubListError(resp.status_code, closed=resp.status_code in (401, 403, 404) and not limited)
+
+
+async def _pages(url: str, token: str, key: str, max_pages: int = _MAX_PAGES) -> AsyncGenerator[list[dict], None]:
+    """The pages of a GitHub list, one by one. Entries that are no objects are left out."""
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for page in range(1, max_pages + 1):
+                resp = await client.get(
+                    url,
+                    params={"per_page": _PAGE_SIZE, "page": page},
+                    headers={**GITHUB_HEADERS, "Authorization": f"Bearer {token}"},
+                )
+                if resp.status_code != 200:
+                    raise _list_error(resp)
+                batch = resp.json()[key]
+                if not isinstance(batch, list):
+                    raise TypeError(key)
+                yield [item for item in batch if isinstance(item, dict)]
+                if len(batch) < _PAGE_SIZE:
+                    return
+        logger.warning("GitHub list %s was cut after %s entries", url, max_pages * _PAGE_SIZE)
+    except _ODD_ANSWER:
+        raise GitHubListError(0) from None
+
+
+def _repository(item: dict) -> dict | None:
+    """{id, full_name, private, push} of a repository, or None when GitHub left out what we need."""
+    number, name = item.get("id"), item.get("full_name")
+    if not isinstance(number, int) or not isinstance(name, str) or not name:
+        return None
+    permissions = item.get("permissions")
+    return {
+        "id": number,
+        "full_name": name,
+        "private": item.get("private") is not False,
+        "push": isinstance(permissions, dict) and permissions.get("push") is True,
+    }
+
+
+async def _repositories(url: str, token: str, max_pages: int = _MAX_PAGES) -> AsyncGenerator[dict, None]:
+    async with aclosing(_pages(url, token, "repositories", max_pages)) as pages:
+        async for page in pages:
+            for item in page:
+                repository = _repository(item)
+                if repository:
+                    yield repository
+
+
+_INSTALLATION_REPOSITORIES = "https://api.github.com/installation/repositories"
+
+
 async def get_installation_repositories(installation_token: str) -> list[dict]:
-    """List repositories accessible to the installation. Returns list of {full_name, private}."""
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(
-            "https://api.github.com/installation/repositories",
-            params={"per_page": 100},
-            headers={**GITHUB_HEADERS, "Authorization": f"Bearer {installation_token}"},
-        )
-    if resp.status_code != 200:
-        raise PlatformError("github", resp.status_code, resp.text[:300])
+    """List repositories accessible to the installation. Returns list of {id, full_name, private}."""
     return [
-        {"full_name": r["full_name"], "private": r["private"]}
-        for r in resp.json().get("repositories", [])
+        {"id": r["id"], "full_name": r["full_name"], "private": r["private"]}
+        async for r in _repositories(_INSTALLATION_REPOSITORIES, installation_token)
+    ]
+
+
+async def find_installation_repository(installation_token: str, full_name: str) -> dict | None:
+    """The installation's repository of that name, {id, full_name, private}. Reads no page after the match."""
+    async with aclosing(_repositories(_INSTALLATION_REPOSITORIES, installation_token)) as repositories:
+        async for r in repositories:
+            if r["full_name"].lower() == full_name.lower():
+                return {"id": r["id"], "full_name": r["full_name"], "private": r["private"]}
+    return None
+
+
+async def get_installation_created_at(installation_id: str) -> datetime:
+    """When the app was installed, as GitHub knows it, in UTC."""
+    app_jwt = generate_app_jwt()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"https://api.github.com/app/installations/{installation_id}",
+                headers={**GITHUB_HEADERS, "Authorization": f"Bearer {app_jwt}"},
+            )
+        if resp.status_code != 200:
+            raise _list_error(resp)
+        created_at = datetime.fromisoformat(resp.json()["created_at"].replace("Z", "+00:00"))
+        if created_at.tzinfo is None:
+            raise ValueError("no time zone")
+        return created_at.astimezone(timezone.utc)
+    except _ODD_ANSWER:
+        raise PlatformError("github", 0, "GitHub did not say when the app was installed.") from None
+
+
+async def exchange_sign_in_code(code: str, code_verifier: str, redirect_uri: str) -> str:
+    """The user token for a sign-in code. The caller uses it at once and drops it.
+
+    GitHub answers 200 with an ``error`` field for a bad code. Only the error's name goes
+    into the exception, never the answer: a good answer holds the token.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": settings.GITHUB_APP_CLIENT_ID,
+                    "client_secret": settings.GITHUB_APP_CLIENT_SECRET,
+                    "code": code,
+                    "code_verifier": code_verifier,
+                    "redirect_uri": redirect_uri,
+                },
+            )
+        body = resp.json()
+        token, error = body.get("access_token"), body.get("error")
+    except _ODD_ANSWER:
+        raise PlatformError("github", 0, "GitHub did not answer the sign-in.") from None
+    if resp.status_code != 200 or error or not isinstance(token, str) or not token:
+        name = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,60}", error) else "no token"
+        raise PlatformError("github", resp.status_code, f"GitHub refused the sign-in: {name}")
+    return token
+
+
+async def revoke_user_token(token: str) -> None:
+    """End one user token at GitHub. Best effort: it never raises. The person's authorization stays."""
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.request(
+                "DELETE",
+                f"https://api.github.com/applications/{settings.GITHUB_APP_CLIENT_ID}/token",
+                headers=GITHUB_HEADERS,
+                auth=(settings.GITHUB_APP_CLIENT_ID, settings.GITHUB_APP_CLIENT_SECRET),
+                json={"access_token": token},
+            )
+        if resp.status_code != 204:
+            logger.warning("GitHub did not end a user token: it answered %s", resp.status_code)
+    except Exception as e:
+        logger.warning("GitHub did not end a user token: %s", type(e).__name__)
+
+
+async def list_user_installations(user_token: str) -> list[dict]:
+    """Installations of our app this person can see: {id, login, type, suspended}, newest first."""
+    found: list[dict] = []
+    async with aclosing(_pages("https://api.github.com/user/installations", user_token, "installations")) as pages:
+        async for page in pages:
+            found.extend(i for i in page if isinstance(i.get("id"), int))
+    found.sort(key=lambda i: str(i.get("created_at") or ""), reverse=True)
+
+    def shown(i: dict) -> dict:
+        account = i.get("account") if isinstance(i.get("account"), dict) else {}
+        return {
+            "id": str(i["id"]),
+            "login": str(account.get("login") or account.get("slug") or i["id"]),
+            "type": str(i.get("target_type") or account.get("type") or ""),
+            "suspended": bool(i.get("suspended_at")),
+        }
+
+    return [shown(i) for i in found]
+
+
+async def list_writable_repositories(user_token: str, installation_id: str) -> list[dict]:
+    """The installation's repositories this person can push to: {id, name}."""
+    url = f"https://api.github.com/user/installations/{installation_id}/repositories"
+    return [
+        {"id": r["id"], "name": r["full_name"]}
+        async for r in _repositories(url, user_token, _MAX_PAGES_OF_A_PERSON)
+        if r["push"]
     ]
 
 
@@ -227,13 +404,23 @@ async def create_pull_request(
     title: str,
     body: str,
 ) -> str:
-    """Create a PR and return its html_url."""
+    """Create a PR and return its html_url, or that of the one already open for ``head``.
+
+    GitHub answers 422 when the branch has an open one: a publish that was cut
+    off after this call, or done again, has made it before.
+    """
+    url = f"https://api.github.com/repos/{repo}/pulls"
+    headers = {**GITHUB_HEADERS, "Authorization": f"Bearer {installation_token}"}
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            f"https://api.github.com/repos/{repo}/pulls",
-            headers={**GITHUB_HEADERS, "Authorization": f"Bearer {installation_token}"},
-            json={"title": title, "head": head, "base": base, "body": body},
-        )
+        resp = await client.post(url, headers=headers, json={"title": title, "head": head, "base": base, "body": body})
+        if resp.status_code == 422:
+            owner = repo.split("/", 1)[0]
+            found = await client.get(
+                url, headers=headers, params={"head": f"{owner}:{head}", "base": base, "state": "open"}
+            )
+            pulls = found.json() if found.status_code == 200 else None
+            if isinstance(pulls, list) and pulls and pulls[0].get("html_url"):
+                return pulls[0]["html_url"]
     if resp.status_code not in (200, 201):
         raise PlatformError("github", resp.status_code, resp.text[:300])
     html_url = resp.json().get("html_url")
@@ -261,11 +448,12 @@ async def create_file_commit(
     if branch != "HEAD":
         body["branch"] = branch
 
-    # Check if file exists to get its SHA (required for updates)
+    # Check if the file exists, on the branch it goes to, to get its SHA (required for updates)
     async with httpx.AsyncClient(timeout=15.0) as client:
         check_resp = await client.get(
             f"https://api.github.com/repos/{repo_full_name}/contents/{file_path}",
             headers=headers,
+            params={"ref": branch} if branch != "HEAD" else None,
         )
         if check_resp.status_code == 200:
             existing_sha = check_resp.json().get("sha")

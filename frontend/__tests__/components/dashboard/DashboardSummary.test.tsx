@@ -139,8 +139,8 @@ beforeEach(() => {
 
 describe("formatDashboardTime", () => {
   it("reads a naive server time as UTC and shows it in the browser zone", () => {
-    expect(formatDashboardTime(serverTime(2026, 6, 18, 9, 0))?.text).toBe("Thu 18 Jun, 9:00 AM");
-    expect(formatDashboardTime(serverTime(2026, 6, 18, 21, 5))?.text).toBe("Thu 18 Jun, 9:05 PM");
+    expect(formatDashboardTime(serverTime(2026, 6, 18, 9, 0))?.text).toBe("Thu 18 Jun 2026, 9:00 AM");
+    expect(formatDashboardTime(serverTime(2026, 6, 18, 21, 5))?.text).toBe("Thu 18 Jun 2026, 9:05 PM");
   });
 
   it("gives nothing for a missing or invalid time", () => {
@@ -194,7 +194,7 @@ describe("DashboardSummary", () => {
     mockQuery({ data: summary({ has_campaigns: false }) });
     render(<DashboardSummary />, { wrapper });
     expect(screen.getByRole("heading", { level: 2, name: "No Campaigns yet." })).toBeInTheDocument();
-    expect(screen.getByText("Start from notes, media, a recording or a week plan.")).toBeInTheDocument();
+    expect(screen.getByText("Start from notes, media, a recording or a week plan, or write an article.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Write from my notes" })).toHaveAttribute("href", "/campaigns/new");
     expect(screen.queryByRole("heading", { name: "Needs review" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Going out next" })).toBeNull();
@@ -232,7 +232,7 @@ describe("DashboardSummary", () => {
     expect(within(section("Needs review")).getByText(/Nothing needs review\./)).toBeInTheDocument();
     expect(screen.getByText(/New Campaigns appear here when they are written\./)).toBeInTheDocument();
     expect(within(section("Going out next")).getByText(/Nothing scheduled\./)).toBeInTheDocument();
-    expect(screen.getByText(/Approved Campaigns you schedule appear here\./)).toBeInTheDocument();
+    expect(screen.getByText(/Campaigns and articles you schedule appear here\./)).toBeInTheDocument();
     expect(within(section("Recent results")).getByText(/Nothing published yet\./)).toBeInTheDocument();
     expect(screen.getByText(/Published posts appear here with a link to the live post\./)).toBeInTheDocument();
   });
@@ -243,11 +243,13 @@ describe("DashboardSummary", () => {
         going_out_next: [
           {
             campaign: makeCampaign({ id: "s1", status: "approved", x_post: "Soonest" }),
+            article: null,
             scheduled_at: serverTime(2026, 6, 18, 9, 0),
             platforms: ["linkedin", "x"],
           },
           {
             campaign: makeCampaign({ id: "s2", status: "approved", x_post: "Later" }),
+            article: null,
             scheduled_at: serverTime(2026, 6, 19, 14, 30),
             platforms: ["facebook_page", "instagram", "threads"],
           },
@@ -261,14 +263,133 @@ describe("DashboardSummary", () => {
     expect(rows).toHaveLength(2);
     const first = rows[0] as HTMLElement;
     expect(within(first).getByRole("link", { name: "Soonest" })).toHaveAttribute("href", "/campaigns/s1");
-    expect(within(first).getByText("Thu 18 Jun, 9:00 AM").tagName).toBe("TIME");
+    expect(within(first).getByText("Thu 18 Jun 2026, 9:00 AM").tagName).toBe("TIME");
     const platforms = within(first).getByRole("list", { name: "Platforms" });
     expect(within(platforms).getAllByTestId("platform-icon").map((i) => i.dataset.platform)).toEqual(["linkedin", "x"]);
     expect(within(platforms).getByText("LinkedIn")).toHaveClass("sr-only");
     expect(within(platforms).getByText("X")).toHaveClass("sr-only");
     const second = rows[1] as HTMLElement;
-    expect(within(second).getByText("Fri 19 Jun, 2:30 PM")).toBeInTheDocument();
+    expect(within(second).getByText("Fri 19 Jun 2026, 2:30 PM")).toBeInTheDocument();
     expect(within(second).getByText("Facebook")).toBeInTheDocument();
+  });
+
+  it("shows a Campaign once per time, each with its own platforms", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const campaign = makeCampaign({ id: "s1", status: "approved", x_post: "Several times" });
+    const run = (day: number, platforms: string[]) => ({
+      campaign,
+      article: null,
+      scheduled_at: serverTime(2026, 6, day, 9, 0),
+      platforms,
+    });
+    mockQuery({ data: summary({ going_out_next: [run(18, ["x"]), run(19, ["linkedin", "threads"])] }) });
+    render(<DashboardSummary />, { wrapper });
+    const rows = [...within(section("Going out next")).getAllByRole("list")[0].children] as HTMLElement[];
+    expect(rows.map((r) => within(r).getAllByTestId("platform-icon").map((i) => i.dataset.platform))).toEqual([
+      ["x"],
+      ["linkedin", "threads"],
+    ]);
+    expect(within(rows[1]).getByText("Fri 19 Jun 2026, 9:00 AM")).toBeInTheDocument();
+    // No two rows with one React key.
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it("links an article written directly in Blog to the article", () => {
+    mockQuery({
+      data: summary({
+        going_out_next: [
+          {
+            campaign: null,
+            article: { id: "a1", title: "Written in Blog" },
+            scheduled_at: serverTime(2026, 6, 18, 9, 0),
+            platforms: ["headless"],
+          },
+        ],
+      }),
+    });
+    render(<DashboardSummary />, { wrapper });
+    const going = section("Going out next");
+    expect(within(going).getByRole("link", { name: "Written in Blog" })).toHaveAttribute("href", "/articles/a1");
+    expect(within(going).getByText("Blog")).toHaveClass("sr-only");
+  });
+
+  it("shows two rows for a Campaign whose posts and Blog go out at different times", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const campaign = makeCampaign({ id: "s1", status: "approved", x_post: "The posts" });
+    const article = { id: "a1", title: "The article" };
+    mockQuery({
+      data: summary({
+        going_out_next: [
+          { campaign, article: null, scheduled_at: serverTime(2026, 6, 18, 9, 0), platforms: ["x"] },
+          { campaign, article, scheduled_at: serverTime(2026, 6, 19, 9, 0), platforms: ["headless"] },
+        ],
+      }),
+    });
+    render(<DashboardSummary />, { wrapper });
+    const going = section("Going out next");
+    expect(within(going).getByRole("link", { name: "The posts" })).toHaveAttribute("href", "/campaigns/s1");
+    expect(within(going).getByRole("link", { name: "The article" })).toHaveAttribute("href", "/articles/a1");
+    // Two rows of one Campaign must not share a key.
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it("opens the Campaign when its posts and Blog go out together", () => {
+    mockQuery({
+      data: summary({
+        going_out_next: [
+          {
+            campaign: makeCampaign({ id: "s1", status: "approved", x_post: "Together" }),
+            article: { id: "a1", title: "The article" },
+            scheduled_at: serverTime(2026, 6, 18, 9, 0),
+            platforms: ["x", "headless"],
+          },
+        ],
+      }),
+    });
+    render(<DashboardSummary />, { wrapper });
+    expect(screen.getByRole("link", { name: "Together" })).toHaveAttribute("href", "/campaigns/s1");
+    expect(screen.queryByRole("link", { name: "The article" })).toBeNull();
+  });
+
+  it("says that posts go out too when their platforms are not known", () => {
+    mockQuery({
+      data: summary({
+        going_out_next: [
+          {
+            campaign: makeCampaign({ id: "s1", status: "approved", x_post: "Together" }),
+            article: { id: "a1", title: "The article" },
+            scheduled_at: serverTime(2026, 6, 18, 9, 0),
+            platforms: ["headless"],
+            has_social_posts: true,
+          },
+        ],
+      }),
+    });
+    render(<DashboardSummary />, { wrapper });
+    const going = section("Going out next");
+    expect(within(going).getByRole("link", { name: "Together" })).toHaveAttribute("href", "/campaigns/s1");
+    expect(within(going).getByText("Posts and Blog")).toBeInTheDocument();
+  });
+
+  it("shows a scheduled article for a Client with no Campaigns", () => {
+    mockQuery({
+      data: summary({
+        has_campaigns: false,
+        going_out_next: [
+          {
+            campaign: null,
+            article: { id: "a1", title: "Written in Blog" },
+            scheduled_at: serverTime(2026, 6, 18, 9, 0),
+            platforms: ["headless"],
+          },
+        ],
+      }),
+    });
+    render(<DashboardSummary />, { wrapper });
+    expect(within(section("Going out next")).getByRole("link", { name: "Written in Blog" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "No Campaigns yet." })).toBeInTheDocument();
   });
 
   it("shows View live only for a post with a link, named for the platform", () => {
@@ -294,7 +415,7 @@ describe("DashboardSummary", () => {
     const linkedin = rows[0];
     expect(within(linkedin).getByText("LinkedIn Post")).toBeInTheDocument();
     expect(within(linkedin).getByRole("link", { name: "Spring launch recap" })).toHaveAttribute("href", "/campaigns/camp-r");
-    expect(within(linkedin).getByText(/^Published/)).toHaveTextContent("Published Thu 18 Jun, 9:02 AM");
+    expect(within(linkedin).getByText(/^Published/)).toHaveTextContent("Published Thu 18 Jun 2026, 9:02 AM");
     const live = within(linkedin).getByRole("link", { name: "View live on LinkedIn, opens in a new tab" });
     expect(live).toHaveAttribute("href", "https://www.linkedin.com/feed/update/urn:li:share:1");
     expect(live).toHaveAttribute("target", "_blank");
@@ -382,7 +503,10 @@ describe("DashboardSummary", () => {
       within(section("Recent results")).getByRole("link", { name: /^A very long Campaign title/ }),
     ];
     for (const link of links) {
-      expect(link).toHaveClass("line-clamp-2", "break-words", "min-w-0");
+      expect(link).toHaveClass("break-words", "min-w-0");
+      expect(link.firstElementChild).toHaveClass("line-clamp-2");
+      // 44px to press on a phone: 20px of text and 12px on both sides, taken back by the margin.
+      expect(link).toHaveClass("max-md:py-3", "max-md:-my-3");
     }
   });
 

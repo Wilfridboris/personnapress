@@ -49,6 +49,29 @@ class ArticleStatus(str, Enum):
     hidden = "hidden"
 
 
+class ArticleOrigin(str, Enum):
+    """Where an article came from: a Campaign, the Blog of the app, or the public write API."""
+
+    campaign = "campaign"
+    app = "app"
+    api = "api"
+
+
+class UnscheduledReason(str, Enum):
+    """Why an article lost its scheduled time. None after a Campaign was unscheduled with its social posts."""
+
+    #: Somebody unscheduled or hid the article itself, or unscheduled a Campaign of which only the Blog was
+    #: waiting. It stays hidden when the social posts go out, until somebody publishes or schedules the Blog.
+    by_hand = "by_hand"
+    #: The Campaign was approved again only after the time had passed. It stays hidden like ``by_hand``.
+    time_passed = "time_passed"
+    campaign_rejected = "campaign_rejected"
+    #: The blog was taken out of the Campaign, or the Campaign was deleted.
+    blog_removed = "blog_removed"
+    #: Its time came, and there was nothing in it.
+    empty = "empty"
+
+
 class PostFormat(str, Enum):
     feed = "feed"
     reel = "reel"
@@ -79,6 +102,11 @@ class User(SQLModel, table=True):
     google_sub: Optional[str] = None
     stripe_customer_id: Optional[str] = None
     github_installation_id: Optional[str] = Field(default=None, nullable=True)
+    # When GitHub last confirmed that this person can write to repositories of the
+    # installation above (story 36-3). NULL: never confirmed.
+    github_installation_proven_at: Optional[datetime] = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
     verified: bool = Field(default=False)
     onboarding_completed: bool = Field(default=False)
     onboarding_step: Optional[int] = Field(
@@ -218,6 +246,7 @@ class Campaign(SQLModel, table=True):
         default=None, sa_column=Column(JSONB, nullable=True)
     )
     rejection_reason: Optional[str] = None
+    # When the social posts go out. The Blog's time is ``Article.scheduled_at``.
     scheduled_at: Optional[datetime] = None
     image_regen_count: int = Field(default=0)
     target_keyword: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -333,7 +362,20 @@ class Article(SQLModel, table=True):
         ),
     )
     reading_time_minutes: int = Field(default=1)
+    # Never null: until the article is published it holds when it was made.
     published_at: datetime = Field(default_factory=utcnow)
+    # The article's own time (Story 36-1a), set only while it is hidden and
+    # waiting. ``publish_articles.publish_due_articles`` publishes what is due.
+    scheduled_at: Optional[datetime] = Field(default=None, nullable=True, index=True)
+    # An ``UnscheduledReason`` value while it has no time any more, for the screens.
+    unscheduled_reason: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
+    # Null until it is published for the first time.
+    first_published_at: Optional[datetime] = Field(default=None, nullable=True)
+    # An ``ArticleOrigin`` value.
+    origin: str = Field(
+        default=ArticleOrigin.campaign.value,
+        sa_column=Column(Text, nullable=False, server_default=ArticleOrigin.campaign.value),
+    )
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -460,11 +502,36 @@ class MediaItem(SQLModel, table=True):
 
 
 class PostMetric(SQLModel, table=True):
+    """One reading of one post's numbers.
+
+    The sweep only adds rows. Three things change one afterwards, all for readings
+    of the release before 36-5a (``post_metrics.adopt_old_readings``): it is joined
+    to its post, LinkedIn page totals are emptied, and the texts of Facebook
+    comments are removed.
+    """
+
     __tablename__ = "post_metrics"
+    __table_args__ = (
+        CheckConstraint(
+            "campaign_post_id IS NOT NULL OR published_post_id IS NOT NULL", name="post_metrics_has_a_post"
+        ),
+    )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    published_post_id: uuid.UUID = Field(
-        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("published_posts.id"), nullable=False)
+    # The post (Story 36-5a). NULL for a reading of the old release that was not
+    # joined to one: it is about an earlier publish, or the next sweep joins it.
+    campaign_post_id: Optional[uuid.UUID] = Field(
+        default=None,
+        sa_column=Column(
+            PGUUID(as_uuid=True),
+            ForeignKey("campaign_posts.id", name="post_metrics_campaign_post_id_fkey", ondelete="CASCADE"),
+            nullable=True,
+        ),
+    )
+    # Only readings from before 36-5a have it. Goes with ``published_posts``.
+    published_post_id: Optional[uuid.UUID] = Field(
+        default=None,
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("published_posts.id"), nullable=True),
     )
     client_id: uuid.UUID = Field(
         sa_column=Column(PGUUID(as_uuid=True), ForeignKey("clients.id"), nullable=False)
@@ -476,6 +543,8 @@ class PostMetric(SQLModel, table=True):
     likes: Optional[int] = Field(default=None, sa_column=Column(BigInteger, nullable=True))
     comments: Optional[int] = Field(default=None, sa_column=Column(BigInteger, nullable=True))
     shares: Optional[int] = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    reach: Optional[int] = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    avg_watch_ms: Optional[int] = Field(default=None, sa_column=Column(BigInteger, nullable=True))
     raw: Optional[dict] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     unavailable_reason: Optional[str] = Field(
         default=None,
@@ -484,13 +553,19 @@ class PostMetric(SQLModel, table=True):
 
 
 # post_metrics indexes, created in migration 444913f949d4 (the composite one by
-# raw SQL). Declared here so the metadata matches the database: without them
-# every `alembic revision --autogenerate` proposed dropping both (as the
-# autogenerated 5c08a8909153 did). Names and column order must stay identical.
+# raw SQL) and 34be9a2c8b80 (the one on campaign_post_id). Declared here so the
+# metadata matches the database: without them every `alembic revision
+# --autogenerate` proposed dropping them (as the autogenerated 5c08a8909153
+# did). Names and column order must stay identical.
 Index("ix_post_metrics_client_id", PostMetric.__table__.c.client_id)
 Index(
     "ix_post_metrics_post_captured",
     PostMetric.__table__.c.published_post_id,
+    PostMetric.__table__.c.captured_at.desc(),
+)
+Index(
+    "ix_post_metrics_campaign_post_captured",
+    PostMetric.__table__.c.campaign_post_id,
     PostMetric.__table__.c.captured_at.desc(),
 )
 

@@ -1,4 +1,5 @@
 import { FORMAT_LABELS } from "@/lib/formatHint";
+import { NOT_READY_VIDEO_DELETED } from "@/lib/readyLine";
 import type {
   PostFormat,
   RoadmapCampaignSummary,
@@ -62,7 +63,7 @@ export interface NotReady {
  * are the backend's own sentences (`fit`), never recomputed here.
  * - missing: no video chosen;
  * - processing: the video is still being checked (`pending`);
- * - dead: any other video status (failed, expired): choose another one;
+ * - dead: deleted after it was posted, or any other video status (failed, expired): choose another one;
  * - unfit: the backend says the video does not fit, or the format is blocked.
  */
 export function notReadyReason(post: RoadmapPost): NotReady | null {
@@ -73,6 +74,7 @@ export function notReadyReason(post: RoadmapPost): NotReady | null {
   const video = post.video;
   if (!video) return { kind: "missing", text: `Not ready: choose a video for this ${name}.` };
   if (video.status === "pending") return { kind: "processing", text: "Not ready: the video is still processing." };
+  if (video.status === "removed") return { kind: "dead", text: NOT_READY_VIDEO_DELETED };
   if (video.status !== "ready") return { kind: "dead", text: `Not ready: choose another video for this ${name}.` };
   const fit = post.fit;
   if (!fit) return null;

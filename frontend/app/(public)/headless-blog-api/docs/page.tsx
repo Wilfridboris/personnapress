@@ -1382,6 +1382,17 @@ export default function HeadlessBlogApiDocsPage() {
                     capped at 200 KB.
                   </p>
                   <p>
+                    Update and unpublish work on every article of the client, including one made in
+                    PersonPress, because your request says which one by its id. A create request is
+                    different: when its slug already belongs to an article written in PersonPress,
+                    that article stays as it is and the request returns{" "}
+                    <code className="font-mono text-sm bg-border text-ink px-1.5 py-0.5">
+                      409 SLUG_CONFLICT_APP_ARTICLE
+                    </code>
+                    . An article that is scheduled in PersonPress keeps its time when you update it,
+                    and loses it when you unpublish it.
+                  </p>
+                  <p>
                     This is a{" "}
                     <strong>full replace, not a partial patch</strong>. Send the article&apos;s
                     complete new state: any optional field you omit ({" "}

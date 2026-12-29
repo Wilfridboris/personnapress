@@ -139,6 +139,104 @@ async def test_stopping_waits_for_agent_work_with_the_scheduler_paused(world, se
     await asyncio.sleep(0.05)
 
 
+@pytest.mark.parametrize("switch", [True, False], ids=["on", "off"])
+@pytest.mark.parametrize("ends", [True, False], ids=["ends", "hangs"])
+async def test_a_stop_lets_a_running_publish_end(world, monkeypatch, switch, ends):
+    """Story 36-4: with and without the agents. One that hangs is cut off with the process, not waited for."""
+    from app.workers import running_publishes
+
+    app = Started(world, monkeypatch, switch)
+    release = asyncio.Event()
+
+    @running_publishes.tracked
+    async def publish(name):
+        app.events.append(f"{name} started")
+        await release.wait()
+        app.events.append(f"{name} recorded")
+
+    async def _no_imports():
+        app.events.append("imports ended")
+
+    monkeypatch.setattr(app.main, "stop_imports", _no_imports)
+    monkeypatch.setattr(running_publishes, "STOP_WAIT_SECONDS", 10.0 if ends else 0.3)
+
+    async def _live():
+        async with app.main.lifespan(app.main.app):
+            await running_publishes.detached(publish)("first")
+            await asyncio.sleep(0)
+
+    life = asyncio.create_task(_live())
+    while "imports ended" not in app.events:
+        await asyncio.sleep(0.02)
+        assert not life.done() or life.result() is None
+    await asyncio.wait_for(publish("second"), 1)
+    if ends:
+        await asyncio.sleep(0.1)
+        assert not life.done()
+        release.set()
+    await asyncio.wait_for(life, 5)
+    done = ["first recorded"] if ends else []
+    assert app.events == [
+        "scheduler started", "first started", "scheduler paused", "imports ended", *done, "scheduler shut down",
+    ]
+    release.set()
+    await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["on", "off"])
+@pytest.mark.parametrize("goes_wrong", ["nothing", "the pause", "the imports", "the imports hang"])
+async def test_a_stop_always_waits_for_publishes_once(world, monkeypatch, switch, goes_wrong):
+    """Story 36-4: whatever goes wrong before it, and with the time the drop-in counts on."""
+    from app.workers import running_publishes
+
+    app = Started(world, monkeypatch, switch)
+    waits = []
+
+    async def _wait(seconds):
+        waits.append((seconds, running_publishes.stopping()))
+
+    async def _imports():
+        if goes_wrong == "the imports":
+            raise RuntimeError("no database")
+        if goes_wrong == "the imports hang":
+            await asyncio.Event().wait()
+
+    def _pause():
+        raise RuntimeError("not running")
+
+    monkeypatch.setattr(running_publishes, "wait_for_running", _wait)
+    monkeypatch.setattr(app.main, "stop_imports", _imports)
+    monkeypatch.setattr(app.main, "STOP_IMPORTS_SECONDS", 0.2)
+    if goes_wrong == "the pause":
+        app.pause = _pause
+
+    async def _live():
+        async with app.main.lifespan(app.main.app):
+            assert not running_publishes.stopping()
+
+    await asyncio.wait_for(_live(), 5)
+    assert waits == [(90.0, True)] and app.events[-1] == "scheduler shut down"
+
+
+def test_the_whole_stop_fits_in_the_time_systemd_gives():
+    """The drop-in for the server, uvicorn's variable in it, and the waits of the app itself."""
+    from uvicorn.main import main as command
+
+    from app.services.media_import import STOP_SECONDS as imports
+    from app.workers.running_publishes import STOP_WAIT_SECONDS as publishes
+
+    drop_in = (BACKEND / "deploy/personnapress-api.service.d/drain.conf").read_text(encoding="utf-8")
+    values = dict(line.split("=", 1) for line in drop_in.splitlines() if "=" in line and not line.startswith("#"))
+    name, seconds = values["Environment"].split("=")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(name, seconds)
+        # What ``ExecStart`` runs: the uvicorn command reads its options from UVICORN_*.
+        context = command.make_context("uvicorn", ["app.main:app"], **command.context_settings)
+    requests = context.params["timeout_graceful_shutdown"]
+    assert requests == 20
+    assert requests + imports + publishes + server.SHUTDOWN_WAIT_SECONDS + 20 <= int(values["TimeoutStopSec"])
+
+
 # ── Error reports ────────────────────────────────────────────────────────────
 
 _REPORTS = """
@@ -244,6 +342,38 @@ print(json.dumps({"runs": job.func.__name__, "soon": (job.next_run_time - dateti
                   "every": job.trigger.interval.total_seconds()}))
 """)
     assert seen == {"runs": "media_import_recovery", "soon": True, "every": 120.0}
+
+
+def test_the_scheduler_publishes_due_articles_every_minute():
+    """Story 36-1a: also right after a start, so what came due during a deploy goes out."""
+    seen = _python("""
+import json
+from datetime import datetime, timezone
+import apscheduler.jobstores.sqlalchemy as store
+from apscheduler.jobstores.memory import MemoryJobStore
+store.SQLAlchemyJobStore = lambda url: MemoryJobStore()
+from app.scheduler.scheduler import scheduler
+job = next(j for j, *_ in scheduler._pending_jobs if j.id == "publish_due_articles")
+print(json.dumps({"runs": job.func.__name__, "soon": (job.next_run_time - datetime.now(timezone.utc)).total_seconds() < 5,
+                  "every": job.trigger.interval.total_seconds()}))
+""")
+    assert seen == {"runs": "publish_due_articles", "soon": True, "every": 60.0}
+
+
+def test_the_scheduler_closes_cut_off_jobs_soon_after_the_start_and_again():
+    """Story 36-4: again, for when the database could not be reached at the start."""
+    seen = _python("""
+import json
+from datetime import datetime, timezone
+import apscheduler.jobstores.sqlalchemy as store
+from apscheduler.jobstores.memory import MemoryJobStore
+store.SQLAlchemyJobStore = lambda url: MemoryJobStore()
+from app.scheduler.scheduler import scheduler
+job = next(j for j, *_ in scheduler._pending_jobs if j.id == "cut_off_jobs")
+print(json.dumps({"runs": job.func.__name__, "soon": (job.next_run_time - datetime.now(timezone.utc)).total_seconds() < 5,
+                  "every": job.trigger.interval.total_seconds()}))
+""")
+    assert seen == {"runs": "close_cut_off_jobs", "soon": True, "every": 300.0}
 
 
 def test_the_scheduler_checks_the_linkedin_version_every_day():

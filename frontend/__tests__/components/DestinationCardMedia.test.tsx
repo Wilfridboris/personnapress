@@ -20,6 +20,12 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
+vi.mock("@/lib/videoUpload", async (orig) => ({
+  ...(await orig<typeof import("@/lib/videoUpload")>()),
+  uploadVideoResumable: vi.fn(async () => undefined),
+  readVideoFacts: vi.fn(async () => null),
+}));
+
 const images = [
   { id: "m1", url: "https://example.test/1.png", alt: "First", media_type: "image", position: 0, created_at: "" },
   { id: "m2", url: "https://example.test/2.png", alt: "Second", media_type: "image", position: 1, created_at: "" },
@@ -131,6 +137,131 @@ describe("DestinationCardMedia (s21)", () => {
     expect(await screen.findByText("This post is publishing.")).toBeInTheDocument();
     const rows = within(screen.getByRole("list", { name: /in order/ })).getAllByRole("listitem");
     expect(within(rows[0]).getByText("First")).toBeInTheDocument();
+  });
+
+  it("says that the chosen video was deleted, and asks nothing more about it (Story 36-9)", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(
+      videoList([video({ status: "removed", url: null, removed_at: "2027-01-09T17:00:00Z" })]) as never,
+    );
+    const { container } = renderMedia({
+      platform: "instagram",
+      post_format: "reel",
+      available_formats: ["feed", "reel"],
+      locked: false,
+      media_refs: ["v1"],
+      content: { caption: "Post", share_to_feed: true },
+      trial: null,
+      takes_cover: true,
+      cover_media_id: "m1",
+      cover_offset_ms: 4200,
+    });
+    expect(await screen.findByText("Deleted on 9 Jan 2027. Press Choose from media to upload it again or pick another video.")).toBeInTheDocument();
+    expect(container.querySelector('[data-media-thumb="removed"]')).not.toBeNull();
+    // No cover, Trial Reel or feed choice, and no fit: only another video helps.
+    expect(screen.queryByRole("button", { name: /cover/i })).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText(/is checked when you publish/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Choose from media" })).toBeEnabled();
+    // The picker shows it, with the reason and not chosen, and says that videos are not kept.
+    fireEvent.click(screen.getByRole("button", { name: "Choose from media" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: /clip\.mp4/ })).toHaveAttribute("aria-pressed", "false");
+    expect(within(dialog).getByText("Nothing chosen.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Upload new" })).toHaveAccessibleDescription(
+      "We delete videos 7 days after they are posted. Keep your own copy.",
+    );
+    expect(within(dialog).getByText("We delete videos 7 days after they are posted. Keep your own copy.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Deleted")).toBeInTheDocument();
+  });
+
+  describe("a new upload for a post whose video was deleted (Story 36-9)", () => {
+    const reel: CampaignPostFormatState = {
+      platform: "instagram", post_format: "reel", available_formats: ["feed", "reel"], locked: false,
+      media_refs: ["v1"], content: { caption: "Post" },
+    };
+    const gone = video({ status: "removed", url: null, removed_at: "2027-01-09T17:00:00Z" });
+    const fresh = video({ id: "v9", filename: "again.mp4" });
+    let finish: () => void;
+
+    async function uploadInPicker() {
+      vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([gone]) as never);
+      vi.mocked(campaignVideosApi.startUpload).mockResolvedValue({ item: { id: "v9" }, upload: {} } as never);
+      vi.mocked(campaignVideosApi.confirm).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = () => {
+              vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([gone, fresh]) as never);
+              resolve(fresh as never);
+            };
+          }),
+      );
+      vi.mocked(campaignMediaApi.setSelection).mockResolvedValue({ ...reel, media_refs: ["v9"] } as never);
+      renderMedia(reel);
+      await screen.findByText(/^Deleted on/);
+      fireEvent.click(screen.getByRole("button", { name: "Choose from media" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.change(within(dialog).getByTestId("media-picker-upload-input"), {
+        target: { files: [new File(["x"], "again.mp4", { type: "video/mp4" })] },
+      });
+      await waitFor(() => expect(campaignVideosApi.confirm).toHaveBeenCalled());
+      return dialog;
+    }
+
+    it("chooses it once it is ready, and Save puts it in the post", async () => {
+      const dialog = await uploadInPicker();
+      finish();
+      const tile = await within(dialog).findByRole("button", { name: /again\.mp4/ });
+      await waitFor(() => expect(tile).toHaveAttribute("aria-pressed", "true"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save media" }));
+      await waitFor(() =>
+        expect(campaignMediaApi.setSelection).toHaveBeenCalledWith("camp-1", "instagram", { items: [{ media_item_id: "v9" }] }),
+      );
+    });
+
+    it("leaves the post alone, without an error, when the picker is closed", async () => {
+      const dialog = await uploadInPicker();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      const reads = vi.mocked(campaignVideosApi.list).mock.calls.length;
+      finish();
+      await waitFor(() => expect(vi.mocked(campaignVideosApi.list).mock.calls.length).toBeGreaterThan(reads));
+      expect(campaignMediaApi.setSelection).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("button", { name: "Choose from media" })).toBeEnabled();
+    });
+  });
+
+  it("only shows the media while nobody knows whether the post went out (Story 36-9)", async () => {
+    vi.mocked(campaignVideosApi.list).mockResolvedValue(videoList([video({})]) as never);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <DestinationCardMedia
+          campaignId="camp-1"
+          platformName="Instagram"
+          state={{
+            platform: "instagram", post_format: "reel", available_formats: ["feed", "reel"], locked: false,
+            media_refs: ["v1"], content: { caption: "Post", share_to_feed: true }, trial: null, takes_cover: true,
+          }}
+          slides={{}}
+          onSlideChange={vi.fn()}
+          resultUnknown
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("clip.mp4")).toBeInTheDocument();
+    expect(
+      screen.getByText("This post may already be live. Its media can change once you have answered above."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+  });
+
+  it("says nothing about videos in the picker of a format that takes images only (Story 36-9)", async () => {
+    renderMedia(carousel());
+    fireEvent.click(await screen.findByRole("button", { name: "Choose from media" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/We delete videos/)).toBeNull();
   });
 
   it("disables a video that is too long for a Facebook Reel, with the backend message", async () => {

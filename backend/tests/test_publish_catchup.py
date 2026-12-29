@@ -1,15 +1,15 @@
 """Tests for the scheduled-publish catch-up worker (spec: fix-scheduled-publish-catchup-reconciler).
 
 Covers every row in the I/O & Edge-Case Matrix:
-  1. Social orphaned       -> run_publish called, scheduled_at cleared
+  1. Social orphaned       -> run_publish called, which clears scheduled_at when it ends
   2. Social within grace   -> no dispatch, scheduled_at unchanged
-  3. Headless orphaned     -> run_publish_headless called, scheduled_at cleared
-  4. Headless within grace -> no dispatch, scheduled_at unchanged
-  5. Already fulfilled     -> scheduled_at cleared, no dispatch
-  6. In-flight social      -> no dispatch, left untouched
-  7. Dispatch throws       -> other campaigns still dispatched
-  8. No due campaigns      -> no-op
-  9. Query guard           -> get_due_scheduled_campaigns SQL restricts by status / IS NOT NULL / <=
+  3. In-flight social      -> no dispatch, left untouched
+  4. Dispatch throws       -> other campaigns still dispatched
+  5. No due campaigns      -> no-op
+  6. Query guard           -> get_due_runs only reads waiting jobs of approved Campaigns
+
+What a restart does to it is in tests/db/test_safe_restarts.py.
+Scheduled articles have their own sweep: tests/db/test_article_schedule_postgres.py.
 """
 
 import uuid
@@ -18,8 +18,6 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch, call
 
 import pytest
-
-from app.db.repositories.models import ArticleStatus
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -45,16 +43,9 @@ def _job(job_id=None, campaign_id=None):
     j.campaign_id = campaign_id or uuid.uuid4()
     j.job_type = "scheduled_publish"
     j.status = "scheduled"
+    j.scheduled_at = None
     j.result = None  # an older job: no stored platform list, so all connected
     return j
-
-
-def _article(status: ArticleStatus = ArticleStatus.hidden, campaign_id=None):
-    a = MagicMock()
-    a.id = uuid.uuid4()
-    a.campaign_id = campaign_id or uuid.uuid4()
-    a.status = status
-    return a
 
 
 def _make_session(campaigns):
@@ -69,15 +60,21 @@ def _make_session(campaigns):
     return _factory, session
 
 
+def _reader(campaigns):
+    """``get_campaign``: the sweep reads each Campaign again right before it is sent."""
+    async def _get(_db, campaign_id):
+        return next((c for c in campaigns if c.id == campaign_id), None)
+
+    return _get
+
+
 # ── Helper to run catchup with all collaborators mocked ─────────────────────
 
 async def _catchup(
     campaigns,
     scheduled_job=None,
-    article=None,
     scheduler_get_job_return=None,
     run_publish=None,
-    run_publish_headless=None,
 ):
     """Run scheduled_publish_catchup with mocked collaborators.
 
@@ -89,7 +86,6 @@ async def _catchup(
     from app.workers.publish_catchup import scheduled_publish_catchup
 
     run_publish = run_publish or AsyncMock()
-    run_publish_headless = run_publish_headless or AsyncMock()
 
     mock_scheduler = MagicMock()
     if callable(scheduler_get_job_return) and not isinstance(scheduler_get_job_return, MagicMock):
@@ -98,40 +94,41 @@ async def _catchup(
         mock_scheduler.get_job.return_value = scheduler_get_job_return
 
     factory, session = _make_session(campaigns)
+    due = [(scheduled_job.id if scheduled_job else uuid.uuid4(), campaign.id) for campaign in campaigns]
 
     with (
         patch("app.workers.publish_catchup.async_session_factory", factory),
-        patch("app.workers.publish_catchup.get_due_scheduled_campaigns", AsyncMock(return_value=campaigns)),
-        patch("app.workers.publish_catchup.get_scheduled_job", AsyncMock(return_value=scheduled_job)),
-        patch("app.workers.publish_catchup.get_article_by_campaign_id", AsyncMock(return_value=article)),
+        patch("app.workers.publish_catchup.get_due_runs", AsyncMock(return_value=due)),
+        patch("app.workers.publish_catchup.get_campaign", AsyncMock(side_effect=_reader(campaigns))),
+        patch("app.workers.publish_catchup.get_job", AsyncMock(return_value=scheduled_job)),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
         patch("app.workers.publish.run_publish", run_publish),
-        patch("app.workers.publish.run_publish_headless", run_publish_headless),
     ):
         await scheduled_publish_catchup()
 
-    return run_publish, run_publish_headless, mock_scheduler, session
+    return run_publish, mock_scheduler, session
 
 
 # ── 1. Social orphaned ────────────────────────────────────────────────────────
 
 async def test_social_orphaned_v2():
-    """Social: job row present, APScheduler job gone -> run_publish dispatched, scheduled_at=None."""
+    """Social: job row present, APScheduler job gone -> run_publish dispatched.
+
+    The sweep leaves the time alone: a restart in between must not lose the post.
+    """
     campaign = _campaign()
     original_scheduled_at = campaign.scheduled_at
     job = _job(campaign_id=campaign.id)
 
-    run_publish, run_publish_headless, sched, session = await _catchup(
+    run_publish, sched, session = await _catchup(
         campaigns=[campaign],
         scheduled_job=job,
-        article=None,
         scheduler_get_job_return=None,  # APScheduler job gone
     )
 
     run_publish.assert_awaited_once_with(job.id, campaign.id, [])
-    run_publish_headless.assert_not_awaited()
-    assert campaign.scheduled_at is None
-    session.commit.assert_awaited()
+    assert campaign.scheduled_at == original_scheduled_at
+    session.commit.assert_not_awaited()
 
 
 async def test_social_orphaned_runs_with_the_stored_platform_list():
@@ -140,10 +137,9 @@ async def test_social_orphaned_runs_with_the_stored_platform_list():
     job = _job(campaign_id=campaign.id)
     job.result = {"scheduled_platforms": ["instagram", "linkedin"]}
 
-    run_publish, _headless, _sched, _session = await _catchup(
+    run_publish, _sched, _session = await _catchup(
         campaigns=[campaign],
         scheduled_job=job,
-        article=None,
         scheduler_get_job_return=None,
     )
 
@@ -159,101 +155,36 @@ async def test_social_within_grace():
     job = _job(campaign_id=campaign.id)
     live_job = MagicMock()  # APScheduler job present
 
-    run_publish, run_publish_headless, sched, session = await _catchup(
+    run_publish, sched, session = await _catchup(
         campaigns=[campaign],
         scheduled_job=job,
-        article=None,
         scheduler_get_job_return=live_job,
     )
 
     run_publish.assert_not_awaited()
-    run_publish_headless.assert_not_awaited()
     # scheduled_at should be unchanged (still the original value)
     assert campaign.scheduled_at == original_scheduled_at
 
 
-# ── 3. Headless orphaned ──────────────────────────────────────────────────────
-
-async def test_headless_orphaned():
-    """Headless: no job row, hidden article, no live APScheduler job -> run_publish_headless."""
-    campaign = _campaign()
-    article = _article(status=ArticleStatus.hidden, campaign_id=campaign.id)
-
-    run_publish, run_publish_headless, sched, session = await _catchup(
-        campaigns=[campaign],
-        scheduled_job=None,       # no scheduled_publish job row
-        article=article,
-        scheduler_get_job_return=None,  # APScheduler job gone
-    )
-
-    run_publish_headless.assert_awaited_once_with(str(campaign.id))
-    run_publish.assert_not_awaited()
-    assert campaign.scheduled_at is None
-    session.commit.assert_awaited()
-
-
-# ── 4. Headless within grace ──────────────────────────────────────────────────
-
-async def test_headless_within_grace():
-    """Headless: hidden article, APScheduler job still alive -> skip."""
-    campaign = _campaign()
-    original_scheduled_at = campaign.scheduled_at
-    article = _article(status=ArticleStatus.hidden, campaign_id=campaign.id)
-    live_job = MagicMock()
-
-    run_publish, run_publish_headless, sched, session = await _catchup(
-        campaigns=[campaign],
-        scheduled_job=None,
-        article=article,
-        scheduler_get_job_return=live_job,
-    )
-
-    run_publish.assert_not_awaited()
-    run_publish_headless.assert_not_awaited()
-    assert campaign.scheduled_at == original_scheduled_at
-
-
-# ── 5. Already fulfilled (housekeeping) ──────────────────────────────────────
-
-async def test_already_fulfilled_clears_scheduled_at():
-    """Published article + no job row -> clear scheduled_at, no dispatch."""
-    campaign = _campaign()
-    article = _article(status=ArticleStatus.published, campaign_id=campaign.id)
-
-    run_publish, run_publish_headless, sched, session = await _catchup(
-        campaigns=[campaign],
-        scheduled_job=None,
-        article=article,
-        scheduler_get_job_return=None,
-    )
-
-    run_publish.assert_not_awaited()
-    run_publish_headless.assert_not_awaited()
-    assert campaign.scheduled_at is None
-    session.commit.assert_awaited()
-
-
-# ── 6. In-flight social ───────────────────────────────────────────────────────
+# ── 3. In-flight social ───────────────────────────────────────────────────────
 
 async def test_in_flight_social_left_untouched():
-    """In-flight: no job row (moved to in_progress) and no article -> leave untouched."""
+    """In-flight: no job row (moved to in_progress) -> leave untouched."""
     campaign = _campaign()
     original_scheduled_at = campaign.scheduled_at
 
-    run_publish, run_publish_headless, sched, session = await _catchup(
+    run_publish, sched, session = await _catchup(
         campaigns=[campaign],
         scheduled_job=None,    # job_type changed away from scheduled / in_progress
-        article=None,
         scheduler_get_job_return=None,
     )
 
     run_publish.assert_not_awaited()
-    run_publish_headless.assert_not_awaited()
     # scheduled_at should remain unchanged (campaign left alone)
     assert campaign.scheduled_at == original_scheduled_at
 
 
-# ── 7. Dispatch throws — fault isolation ─────────────────────────────────────
+# ── 4. Dispatch throws — fault isolation ─────────────────────────────────────
 
 async def test_dispatch_throws_others_still_dispatched():
     """If one dispatch raises, remaining campaigns are still dispatched."""
@@ -272,84 +203,61 @@ async def test_dispatch_throws_others_still_dispatched():
         if call_count == 1:
             raise RuntimeError("simulated publish error")
 
-    run_publish_headless = AsyncMock()
     mock_scheduler = MagicMock()
     mock_scheduler.get_job.return_value = None
 
     factory, session = _make_session([campaign1, campaign2])
 
-    async def get_sched_job_by_campaign(db_session, cid):
-        if cid == campaign1.id:
-            return job1
-        return job2
+    async def _get_job(_db, job_id):
+        return job1 if job_id == job1.id else job2
 
     with (
         patch("app.workers.publish_catchup.async_session_factory", factory),
-        patch("app.workers.publish_catchup.get_due_scheduled_campaigns",
-              AsyncMock(return_value=[campaign1, campaign2])),
-        patch("app.workers.publish_catchup.get_scheduled_job",
-              AsyncMock(side_effect=get_sched_job_by_campaign)),
-        patch("app.workers.publish_catchup.get_article_by_campaign_id", AsyncMock(return_value=None)),
+        patch("app.workers.publish_catchup.get_due_runs",
+              AsyncMock(return_value=[(job1.id, campaign1.id), (job2.id, campaign2.id)])),
+        patch("app.workers.publish_catchup.get_campaign", AsyncMock(side_effect=_reader([campaign1, campaign2]))),
+        patch("app.workers.publish_catchup.get_job", AsyncMock(side_effect=_get_job)),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
         patch("app.workers.publish.run_publish", flaky_run_publish),
-        patch("app.workers.publish.run_publish_headless", run_publish_headless),
     ):
         await scheduled_publish_catchup()
 
-    # Both campaigns had scheduled_at cleared (claimed before dispatch)
-    assert campaign1.scheduled_at is None
-    assert campaign2.scheduled_at is None
     # Second campaign was still dispatched despite first raising
     assert call_count == 2
 
 
-# ── 8. No due campaigns — no-op ──────────────────────────────────────────────
+# ── 5. No due campaigns — no-op ──────────────────────────────────────────────
 
 async def test_no_due_campaigns_noop():
     """No campaigns returned -> worker does nothing."""
-    run_publish, run_publish_headless, sched, session = await _catchup(
+    run_publish, sched, session = await _catchup(
         campaigns=[],
         scheduled_job=None,
-        article=None,
     )
 
     run_publish.assert_not_awaited()
-    run_publish_headless.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
-# ── 9. Query guard for get_due_scheduled_campaigns ───────────────────────────
+# ── 6. Query guard for get_due_runs ──────────────────────────────────────────
 
-def test_get_due_scheduled_campaigns_sql_restrictions():
-    """The compiled SQL for get_due_scheduled_campaigns must include the required WHERE clauses."""
-    from sqlmodel import select
+async def test_get_due_runs_sql_restrictions():
+    """The statement the function really sends."""
     from sqlalchemy.dialects import postgresql
-    from app.db.repositories.campaigns import get_due_scheduled_campaigns
-    from app.db.repositories.models import Campaign
 
-    cutoff = datetime(2026, 9, 22, 10, 0, 0)
-    limit = 20
+    from app.db.repositories.jobs import get_due_runs
 
-    # Build the same select statement that the function uses, then compile it
-    stmt = (
-        select(Campaign)
-        .where(
-            Campaign.status == "approved",
-            Campaign.scheduled_at.is_not(None),
-            Campaign.scheduled_at <= cutoff,
-        )
-        .limit(limit)
-    )
+    result = MagicMock()
+    result.all.return_value = []
+    session = AsyncMock()
+    session.execute.return_value = result
+    await get_due_runs(session, datetime(2026, 9, 22, 10, 0, 0), 20)
 
-    compiled = stmt.compile(
-        dialect=postgresql.dialect(),
-        compile_kwargs={"literal_binds": True},
-    )
-    sql = str(compiled)
-
-    assert "approved" in sql, "SQL must filter by status='approved'"
-    assert "IS NOT NULL" in sql.upper() or "is not null" in sql, "SQL must filter scheduled_at IS NOT NULL"
-    assert "scheduled_at" in sql, "SQL must reference scheduled_at column"
-    # The <= cutoff comparison must be present; "scheduled_at" alone is not sufficient
-    assert "<=" in sql, "SQL must have a scheduled_at <= cutoff clause"
-    assert "LIMIT" in sql.upper(), "SQL must have a LIMIT clause"
+    sql = " ".join(str(session.execute.await_args.args[0].compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    )).split())
+    assert "campaigns.status = 'approved'" in sql
+    assert "coalesce(jobs.scheduled_at, campaigns.scheduled_at) <= '2026-09-22 10:00:00'" in sql
+    assert "jobs.job_type = 'scheduled_publish' AND jobs.status = 'scheduled'" in sql
+    assert "ORDER BY coalesce(jobs.scheduled_at, campaigns.scheduled_at), jobs.created_at, jobs.id" in sql
+    assert sql.endswith("LIMIT 20")

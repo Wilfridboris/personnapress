@@ -14,8 +14,8 @@ from app.mcp.caller import Route
 Level = Literal["draft", "full"]
 
 #: ``draft``: open to every token (Campaign writes still need a Campaign that
-#: waits for review and is not scheduled, see ``guards``). ``full``: approves,
-#: schedules, publishes or changes live articles.
+#: waits for review and is not scheduled, see ``guards``; a new article is always
+#: hidden). ``full``: approves, schedules, publishes or changes articles.
 TOOL_LEVELS: dict[str, Level] = {
     # Clients and voice
     "list_clients": "draft",
@@ -81,8 +81,12 @@ TOOL_LEVELS: dict[str, Level] = {
     # Articles
     "list_articles": "draft",
     "get_article": "draft",
+    "create_article": "draft",
     "update_article": "full",
     "restore_article_revision": "full",
+    "publish_article": "full",
+    "schedule_article": "full",
+    "cancel_article_schedule": "full",
     # Results and jobs
     "get_analytics": "draft",
     "get_job": "draft",

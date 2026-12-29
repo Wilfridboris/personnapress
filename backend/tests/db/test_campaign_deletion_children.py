@@ -91,8 +91,11 @@ async def _seed(session) -> tuple[uuid.UUID, uuid.UUID]:
     session.add(published)
     await session.flush()
     session.add(PostMetric(published_post_id=published.id, client_id=client.id, platform="x", captured_at=utcnow()))
-    session.add(CampaignPost(campaign_id=campaign.id, client_id=client.id, platform="linkedin",
-                             post_format="document", content={}, status="pending", meta={}, media_refs=[]))
+    document = CampaignPost(campaign_id=campaign.id, client_id=client.id, platform="linkedin",
+                            post_format="document", content={}, status="published", meta={}, media_refs=[])
+    session.add(document)
+    await session.flush()
+    session.add(PostMetric(campaign_post_id=document.id, client_id=client.id, platform="linkedin", captured_at=utcnow()))
     session.add(MediaItem(campaign_id=campaign.id, client_id=client.id, url="https://a/1.pdf",
                           media_type="document", position=0))
     session.add(SourceRecording(

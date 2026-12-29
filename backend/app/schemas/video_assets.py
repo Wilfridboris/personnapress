@@ -37,11 +37,15 @@ class VideoFormatFit(BaseModel):
 
 class VideoAsset(BaseModel):
     id: str
-    status: Literal["pending", "ready"]
-    url: str
+    # "removed": deleted from our storage after it was posted (Story 36-9). No url, and ``removed_at`` says when.
+    status: Literal["pending", "ready", "removed"]
+    url: Optional[str] = None
     filename: Optional[str] = None
     created_at: datetime
     expires_at: Optional[datetime] = None
+    removed_at: Optional[datetime] = None
+    # When a ready video will be deleted. Only while nothing needs it any more; it moves when a post needs it again.
+    deletes_at: Optional[datetime] = None
     metadata: Optional[VideoAssetMetadata] = None
     fits: list[VideoFormatFit] = Field(default_factory=list)
 

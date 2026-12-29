@@ -12,10 +12,12 @@ import { DestinationCard } from "@/components/campaigns/DestinationCard";
 import { DestinationCardBody } from "@/components/campaigns/DestinationCardBody";
 import { PostMediaSavedContext } from "@/components/campaigns/DestinationCardMedia";
 import { PostFailureAlert } from "@/components/campaigns/PostFailureAlert";
+import { UnknownResultAlert, postAgainState } from "@/components/campaigns/UnknownResult";
 import { PublishedLine, ReadyLine } from "@/components/campaigns/ReadyLine";
 import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
 import {
   postFormatsKey,
+  readPostFormats,
   useCampaignPostFormats,
   useSetCampaignPostFormat,
   useSetPostInclusion,
@@ -24,8 +26,10 @@ import { useAutosave } from "@/hooks/useAutosave";
 import { usePostMediaLookup } from "@/hooks/usePostMediaLookup";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { usePostFormatDrafts } from "@/hooks/usePostFormatDrafts";
-import { OUTCOME_UNKNOWN, usePublishRetry } from "@/hooks/usePublishRetry";
+import { useConfirmLive } from "@/hooks/useConfirmLive";
+import { usePublishRetry } from "@/hooks/usePublishRetry";
 import { campaignMediaKey } from "@/hooks/useCampaignMedia";
+import { accountLink } from "@/lib/accountLink";
 import { isPublishJobOpen } from "@/lib/publishJob";
 import {
   DESTINATION_NAMES,
@@ -37,12 +41,15 @@ import {
   type DestinationPlatform,
   type SocialSectionKey,
 } from "@/lib/destinationCard";
+import { postToastKey } from "@/lib/publishReadiness";
 import { readyLine } from "@/lib/readyLine";
+import { switchLoses } from "@/lib/videoCover";
 import { connectionsHref } from "@/lib/oauthState";
 import { useSaveTracker, type SaveTracker } from "@/lib/saveTracker";
-import { formatScheduledDetail, postDisplayStatus, type DisplayStatus } from "@/lib/status";
+import { postWaits, runsAreKnown, waitingTime } from "@/lib/campaignRuns";
+import { formatScheduledDetail, nextServerTime, postDisplayStatus, type DisplayStatus } from "@/lib/status";
 import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
-import type { CampaignPostFormatState, CampaignStatus, PostFormat, PublishJobInfo } from "@/lib/types";
+import type { CampaignPostFormatState, CampaignStatus, PostFormat, PublishJobInfo, ScheduleRun } from "@/lib/types";
 
 interface MetaContext {
   threads?: boolean;
@@ -79,16 +86,33 @@ interface SocialPostEditorsProps {
    * format, format text, media, Add or Remove, or a new Document. It carries
    * the Campaign status the server returned; null when the answer had none,
    * so the page reads the Campaign again. An edit to an Approved Campaign
-   * returns it to review.
+   * returns it to review. `coverPosts` is how many posts one cover save
+   * changed, when more than one.
    */
-  onPostSaved?: (platform: string, campaignStatus: CampaignStatus | null) => void;
+  onPostSaved?: (platform: string, campaignStatus: CampaignStatus | null, coverPosts?: number) => void;
   /**
    * The Campaign's last publish job (s23): a failed post's card offers its
-   * retry with the attempt count, and a post sent with no answer offers
-   * "Post again anyway".
+   * retry with the attempt count.
    */
   publishJob?: PublishJobInfo | null;
-  /** A retry from a card ended: the page reloads its data. */
+  /**
+   * Platforms whose post is out, as the Campaign knows it: a plain Post can be
+   * live with no state of its own. Those cards are Published, with no Retry
+   * and no Remove.
+   */
+  publishedPlatforms?: string[];
+  /**
+   * Platforms whose post was sent with no answer, on any publish: their cards
+   * offer "It is live" and "Post again anyway". Absent from an older server.
+   */
+  unknownResultPlatforms?: string[];
+  /** Platforms whose post failed, also while others still wait for their time. */
+  failedPlatforms?: string[];
+  /** The posts that are being sent now; empty or left out when nobody says which. */
+  publishingPlatforms?: string[];
+  /** The times posts still go out at, the next first: each card shows its own. Left out when they are not known. */
+  scheduleRuns?: ScheduleRun[];
+  /** A retry from a card ended, or a post was marked as live: the page reloads its data. */
   onRetrySettled?: () => void;
 }
 
@@ -137,22 +161,6 @@ export function feedFallbackHint(
   return `Empty, so the ${fallback.name} post text is published.`;
 }
 
-/** Each platform's string result on the last publish job; anything unreadable is empty. */
-function parseJobResults(raw: string | null | undefined): Record<string, string> {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed as Record<string, unknown>).filter(
-        (entry): entry is [string, string] => typeof entry[1] === "string",
-      ),
-    );
-  } catch {
-    return {};
-  }
-}
-
 const hasContent = (state: CampaignPostFormatState | undefined) =>
   !!state?.content && Object.keys(state.content).length > 0;
 
@@ -177,6 +185,11 @@ export const SocialPostEditors = forwardRef<
   onVisibleSectionsChange,
   onPostSaved,
   publishJob,
+  publishedPlatforms,
+  unknownResultPlatforms,
+  failedPlatforms,
+  publishingPlatforms,
+  scheduleRuns: givenRuns,
   onRetrySettled,
 }, ref) => {
   const startTexts = (): Record<FeedField, string> => ({
@@ -234,13 +247,23 @@ export const SocialPostEditors = forwardRef<
     isError: isFormatsError,
   } = useCampaignPostFormats(campaignId, true);
   const setPostFormatMutation = useSetCampaignPostFormat(campaignId);
-  const formatStates = postFormatsData?.posts ?? [];
+  const savedStates = postFormatsData?.posts ?? [];
+  // A post the Campaign knows is out reads as published everywhere below.
+  const formatStates = savedStates.map((state) =>
+    state.status !== "published" &&
+    state.included !== false &&
+    state.publish_activity?.in_flight !== true &&
+    publishedPlatforms?.includes(state.platform) &&
+    !unknownResultPlatforms?.includes(state.platform)
+      ? { ...state, status: "published" as const, locked: true, publish_error: null }
+      : state,
+  );
   // One card per connected social platform comes from the post-format states
   // (s20). Until they load, or when they fail, the older rules stand in so the
   // feed text stays editable.
   const formatsReady = postFormatsData !== undefined;
   const setInclusionMutation = useSetPostInclusion(campaignId);
-  const drafts = usePostFormatDrafts(campaignId, formatStates, (saved) =>
+  const drafts = usePostFormatDrafts(campaignId, savedStates, (saved) =>
     onPostSaved?.(saved.platform, saved.campaign_status ?? null),
   );
   const mediaLookup = usePostMediaLookup(campaignId);
@@ -255,10 +278,48 @@ export const SocialPostEditors = forwardRef<
       onRetrySettled?.();
     },
   });
-  const jobResults = parseJobResults(publishJob?.error_details);
+  const confirmLive = useConfirmLive({
+    campaignId,
+    unknownPlatforms: unknownResultPlatforms,
+    // The alert goes away with its buttons: go on from the card's heading,
+    // unless the person is somewhere else by now.
+    onLeaving: (platform) => {
+      const card = document.getElementById(`post-${sectionKeyFor(platform as DestinationPlatform)}`);
+      const active = document.activeElement;
+      if (card && (active === document.body || card.contains(active))) card.querySelector("h3")?.focus();
+    },
+    onChanged: () => onRetrySettled?.(),
+  });
   const publishRunning = isPublishJobOpen(publishJob);
   // Retry is offered only where the server takes it.
   const canRetry = campaignStatus?.key === "failed" || campaignStatus?.key === "partly_published";
+  const scheduleRuns = givenRuns ?? [];
+  const waitsKnown = runsAreKnown(scheduleRuns);
+  const waits = (platform: string) => waitingTime(scheduleRuns, platform) !== null;
+  /** Its own publish ended with a failure, whether or not other posts still wait. */
+  const canRetryPost = (platform: string) =>
+    canRetry ||
+    ((campaignStatus?.key === "approved" || campaignStatus?.key === "scheduled") &&
+      !!failedPlatforms?.includes(platform) &&
+      waitsKnown &&
+      !waits(platform));
+  /** It failed, and nothing of it waits or is being sent, while the Campaign goes on with the others. */
+  const failedHere = (platform: string) =>
+    ["approved", "scheduled", "publishing"].includes(campaignStatus?.key ?? "") &&
+    !!failedPlatforms?.includes(platform) &&
+    !waits(platform) &&
+    !publishingPlatforms?.includes(platform);
+  /** The Campaign's status as it is for this one post: its own time, or Approved without one. */
+  const statusForPost = (platform: string): DisplayStatus | undefined => {
+    // Another post is being sent: this one waits for its own time, or has none.
+    const whileOthersGo =
+      campaignStatus?.key === "publishing" && !!publishingPlatforms?.length && !publishingPlatforms.includes(platform);
+    if (!whileOthersGo && (campaignStatus?.key !== "scheduled" || scheduleRuns.length === 0)) return campaignStatus;
+    if (!waitsKnown) return campaignStatus;
+    const at = waitingTime(scheduleRuns, platform);
+    if (!at) return { key: "approved" };
+    return { key: "scheduled", detail: formatScheduledDetail(nextServerTime([at])) };
+  };
   const { data: connectionsData } = useQuery({
     queryKey: ["platform-connections", clientId],
     queryFn: () => publishingApi.listConnections(clientId as string),
@@ -281,8 +342,16 @@ export const SocialPostEditors = forwardRef<
       return next;
     });
 
-  // A format switch that would drop this card's unsaved format edits asks first.
-  const [pendingSwitch, setPendingSwitch] = useState<{ platform: DestinationPlatform; format: PostFormat } | null>(null);
+  // A format switch asks first when it would drop this card's unsaved format
+  // edits, or the cover and the Trial Reel choice of a video post.
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    platform: DestinationPlatform;
+    format: PostFormat;
+    /** Edits that could not save. */
+    unsaved: boolean;
+    /** What else the switch removes, as a sentence. */
+    loses: string | null;
+  } | null>(null);
 
   async function handleSelectFormat(platform: DestinationPlatform, format: PostFormat) {
     // Waiting edits save first; only edits that could not save are dropped,
@@ -290,8 +359,19 @@ export const SocialPostEditors = forwardRef<
     const saved = readOnly ? true : await tracker.flushAll();
     const unsaved =
       tracker.status(`post-format-${platform}`) !== null || tracker.status(`post-text-${platform}`) !== null;
-    if (!saved && unsaved) {
-      setPendingSwitch({ platform, format });
+    const dropsEdits = !saved && unsaved;
+    let current = formatStateFor(platform);
+    if (current && isSingleVideoPostFormat(current.post_format)) {
+      // As the server has the post now: its cover may have been chosen in another tab.
+      const shown = current;
+      current = await readPostFormats(queryClient, campaignId).then(
+        ({ posts }) => posts.find((post) => post.platform === platform),
+        () => shown,
+      );
+    }
+    const loses = switchLoses(current);
+    if (dropsEdits || loses) {
+      setPendingSwitch({ platform, format, unsaved: dropsEdits, loses });
       return;
     }
     // Everything waiting just saved (or nothing was): no second save.
@@ -362,7 +442,12 @@ export const SocialPostEditors = forwardRef<
           const name = DESTINATION_NAMES[platform];
           const message =
             err instanceof APIError ? err.message : `${name} could not be ${included ? "added" : "removed"}. Try again.`;
-          addToast(message, "error");
+          addToast(message, "error", { about: [postToastKey(campaignId, platform)] });
+          // Refused for what is true now (the post is live, a publish runs): show that.
+          if (err instanceof APIError && err.status === 409) {
+            invalidatePostFormats();
+            router.refresh();
+          }
         },
       },
     );
@@ -414,16 +499,24 @@ export const SocialPostEditors = forwardRef<
       status: publishRetry.retrying[platform]
         ? { key: "publishing" }
         : postDisplayStatus({
-            status: state?.status,
+            // A failed post with a new time waits again.
+            status:
+              state?.status === "failed" && waits(platform)
+                ? "pending"
+                : failedHere(platform) && state?.status !== "published"
+                  ? "failed"
+                  : state?.status,
             included: state?.included !== false,
+            unknownResult: confirmLive.unknown.includes(platform),
             videoReady: !videoProcessing,
             draftWriting: isDrafting(platform, state),
-            campaign: campaignStatus,
+            campaign: statusForPost(platform),
           }),
       // The card locks its own format and inclusion while the post is sent,
       // with the reason; its body (below) goes read-only.
       readOnly,
       videoProcessing: videoProcessing || !!videoWaiting[platform],
+      resultUnknown: confirmLive.unknown.includes(platform),
       formatSaving: setPostFormatMutation.isPending && setPostFormatMutation.variables?.platform === platform,
       inclusionSaving: inclusionPending?.platform === platform,
       inclusionBusyReason,
@@ -557,36 +650,65 @@ export const SocialPostEditors = forwardRef<
    */
   function footerFor(platform: DestinationPlatform, state: CampaignPostFormatState | undefined) {
     if (!state || state.included === false) return undefined;
+    // Its alert asks whether it is live: "Ready" under it would be wrong.
+    if (confirmLive.unknown.includes(platform) && !isPublishingPost(platform, state)) return undefined;
     const name = DESTINATION_NAMES[platform];
     if (state.locked || state.status === "published") {
       return (
         <PublishedLine
           at={formatScheduledDetail(state.published_at)}
           permalink={state.permalink}
+          storyPostedAt={state.post_format === "story" ? state.published_at : undefined}
           platformName={name}
         />
       );
     }
-    if (isPublishingPost(platform, state) || (campaignStatus?.key === "publishing" && readOnly)) {
+    if (isPublishingPost(platform, state) || (statusForPost(platform)?.key === "publishing" && readOnly)) {
       return <ReadyLine line={{ tone: "waiting", text: `Publishing to ${name}` }} />;
     }
     return <ReadyLine line={readyLine(state, { media: mediaLookup, hasFeaturedImage })} />;
   }
 
-  /** A failed post's alert with its Retry, at the top of its card (s23). */
+  /**
+   * At the top of a card (s23): a failed post's reason with its Retry, or the
+   * two answers for a post whose result nobody knows.
+   */
   function alertFor(platform: DestinationPlatform, state: CampaignPostFormatState | undefined) {
-    if (!state || state.included === false || !state.publish_error) return undefined;
-    if (state.status === "published" || isPublishingPost(platform, state)) return undefined;
+    if (!state || isPublishingPost(platform, state)) return undefined;
+    if (confirmLive.unknown.includes(platform)) {
+      const removed = state.included === false;
+      return (
+        <UnknownResultAlert
+          platformName={DESTINATION_NAMES[platform]}
+          message={state.publish_error}
+          removed={removed}
+          account={accountLink(platform, connectionsData?.items)}
+          again={postAgainState({
+            statusKey: campaignStatus?.key,
+            attemptCount: publishJob?.attempt_count,
+            removed,
+            waits: postWaits(givenRuns, platform),
+          })}
+          confirming={!!confirmLive.confirming[platform]}
+          retrying={false}
+          onConfirm={() => void confirmLive.confirm(platform)}
+          onPostAgain={() => void publishRetry.retry(platform, true)}
+        />
+      );
+    }
+    if (state.included === false || state.status === "published" || !state.publish_error) return undefined;
+    // It has a new time: what went wrong before is over.
+    if (waits(platform)) return undefined;
     return (
       <PostFailureAlert
         platformName={DESTINATION_NAMES[platform]}
         message={state.publish_error}
-        attemptCount={publishJob?.attempt_count ?? 0}
-        canRetry={canRetry && !!publishJob}
+        // A job that still waits says nothing about how often this post was tried.
+        attemptCount={publishJob?.status === "scheduled" ? null : (publishJob?.attempt_count ?? 0)}
+        canRetry={canRetryPost(platform) && !!publishJob}
         publishRunning={publishRunning}
         retrying={!!publishRetry.retrying[platform]}
-        outcomeUnknown={jobResults[platform] === OUTCOME_UNKNOWN}
-        onRetry={(postAgainAnyway) => void publishRetry.retry(platform, postAgainAnyway)}
+        onRetry={() => void publishRetry.retry(platform)}
       />
     );
   }
@@ -636,6 +758,7 @@ export const SocialPostEditors = forwardRef<
                 platformName={DESTINATION_NAMES[platform]}
                 state={state}
                 readOnly={cardReadOnly(platform, state)}
+                resultUnknown={confirmLive.unknown.includes(platform)}
                 feed={{
                   id,
                   value: texts[field],
@@ -674,15 +797,18 @@ export const SocialPostEditors = forwardRef<
         onConfirm={() => {
           const target = pendingSwitch;
           setPendingSwitch(null);
-          if (target) void switchFormat(target.platform, target.format, "drop");
+          if (target) void switchFormat(target.platform, target.format, target.unsaved ? "drop" : "save");
         }}
         title={
-          pendingSwitch
-            ? `Switch format and drop the unsaved ${DESTINATION_NAMES[pendingSwitch.platform]} edits?`
-            : "Switch format"
+          !pendingSwitch
+            ? "Switch format"
+            : pendingSwitch.unsaved
+              ? `Switch format and drop the unsaved ${DESTINATION_NAMES[pendingSwitch.platform]} edits?`
+              : `Switch the ${DESTINATION_NAMES[pendingSwitch.platform]} format?`
         }
+        description={pendingSwitch?.loses ?? undefined}
         confirmLabel="Switch format"
-        cancelLabel="Keep editing"
+        cancelLabel={pendingSwitch?.unsaved ? "Keep editing" : "Cancel"}
       />
     </div>
     </PostMediaSavedContext.Provider>

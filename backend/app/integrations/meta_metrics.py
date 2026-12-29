@@ -1,118 +1,78 @@
-"""Meta Graph API insights integration for Facebook Page, Instagram, and Threads posts.
+"""Post numbers from Meta: Facebook Page, Instagram and Threads.
 
-Normalized metric mapping (AD-A3 convention):
-  impressions  <- FB: post_media_view (probe candidate, likely NULL — see Story 24.5 Dev Notes)
-                     | IG: views (fallback reach) | Threads: views
-  engagements  <- FB: sum(post_reactions_*_total)+comments+shares (NULL-safe) | IG: likes+comments+saved+shares | Threads: likes+replies+reposts+quotes
-  likes        <- FB: sum of post_reactions_*_total individual counters | IG: likes | Threads: likes
-  comments     <- FB: comments.summary(true).total_count (object-edge) | IG: comments | Threads: replies
-  shares       <- FB: shares.count (object-edge) | IG: shares | Threads: reposts
+Which numbers a Post Format is asked for, and the column each one goes into, is in
+``metric_table.py``. This file asks for them and turns every refusal into a reason.
 
-Story 24.4 amendment (AD-A7): the normalized set now includes a bounded set of
-  engagement-component columns (likes, comments, shares) alongside engagements.
-  AD-A7 previously allowed only (impressions, engagements). engagements formula is
-  unchanged; saves (IG) is NOT promoted — it stays inside engagements + raw.
-
-Story 24.5 (Meta API drift fix):
-  - FB: removed deprecated post_impressions/post_engaged_users/post_reactions_by_type_total.
-    Reactions mapped via individual post_reactions_*_total counters (June 2026 deprecation).
-    post_media_view included as a probe for impressions — expected NULL per Meta docs.
-    impressions = NULL is the primary outcome; engagements = reactions+comments+shares.
-  - Threads: fixed host from graph.facebook.com -> graph.threads.com (THREADS_GRAPH_BASE).
-    Fixed _threads_metrics_dict to read values[0].value (list form, matching FB/IG).
-  - Constants: both FB/IG base and Threads base now derived from meta.py (single source of truth).
-
-FB Page insights require 100+ page likes; below that threshold the API returns an
-  error and we record unavailable_reason="page_under_100_likes" (no fabricated zeros).
-
-Instagram `impressions` was removed in Graph v21 (Jan 2025); `views` is the replacement.
-Instagram continues to work at v25 — no metric set changes needed (Story 24.5 AC #7).
-
-Threads endpoint/metric names: VERIFY against live Threads API at deploy time.
-  Requires threads_manage_insights permission.
-  The endpoint and field names below are correct as of Aug 2026 but Meta evolves them.
-
-Facebook Page Insights metric set post-June-2026-deprecation:
-  post_impressions, post_engaged_users, post_reactions_by_type_total are all INVALID
-  as of June 15 2026 (Meta Page Insights deprecation). The valid per-post metrics are
-  the individual post_reactions_*_total counters plus the speculative post_media_view.
-  If no views metric returns 200, impressions is NULL (primary expected outcome, not fallback).
-  Do NOT use post_impressions or page_impressions_unique (page-level reach, not per-post).
-
-Facebook comments/shares are NOT available from the insights endpoint:
-  They come from a second object-edge call GET /{post_id}?fields=comments.summary(true),shares
-  (AC #4). This second call is fault-isolated — failure degrades comments/shares to NULL
-  without losing the primary impressions/engagements snapshot (AD-A10).
+- Meta refuses a whole call when the post does not have one of the numbers (code 100, with
+  a message about a metric). The core list is then asked for once more. After that the
+  optional numbers, or all of them when the core list is refused too, are asked for one at a
+  time, so that losing one of them costs only that one. What was refused is left out for a day.
+- A number that Meta does not give is None, never 0. A 0 that Meta gives is stored.
+- A sum of which a part did not come this time is None, so that the last full one stays.
+- Facebook comments and shares are not insights. They come from a second call to the
+  post itself, and a failure there costs only those two and their sum (AD-A10).
+- A rate limit ends the batch. A reading that lost something to a passing trouble says so
+  in ``raw`` (``metric_table.TEMPORARY``), and the sweep asks for the post again soon.
+- Facebook gives no post insights for Pages under 100 likes: ``page_under_100_likes``.
+- Facebook Reels: Meta lists ``pages_manage_engagement`` for their numbers, and the app
+  does not ask for it (docs/meta-app-setup-and-approval.md). A refusal is expected there,
+  so the video's own likes and comments are read instead, and nobody is told to reconnect.
+- Threads has its own host (THREADS_GRAPH_BASE) and needs ``threads_manage_insights``.
 """
 
 import asyncio
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Awaitable, Callable, Iterable, Optional
 
 import httpx
 import sentry_sdk
 
+from app.core.sentry import error_place, unrecorded_requests
 from app.integrations.meta import META_GRAPH_BASE, THREADS_GRAPH_BASE
+from app.integrations.metric_table import (
+    FACEBOOK, INSTAGRAM, NO_ANSWER, RATE_LIMITED, SERVER_ERROR, TEMPORARY, THREADS, MetricSet, format_of,
+    log_unreadable, metrics_for, refused, report_refused,
+)
 
 logger = logging.getLogger(__name__)
 
 SUPPORTS_METRICS = True
-META_PLATFORMS = frozenset({"facebook_page", "instagram", "threads"})
+META_PLATFORMS = frozenset({FACEBOOK, INSTAGRAM, THREADS})
 
-# Facebook Page post metric set (post-June-2026-deprecation).
-# post_impressions, post_engaged_users, and post_reactions_by_type_total are all
-# invalid after Meta's June 15 2026 Page Insights deprecation — the API rejects the
-# entire call if any deprecated metric is present (#100 "not a valid insights metric").
-# post_media_view is a speculative probe for per-post views; expected to return NULL
-# on standard-tier tokens (Meta docs show no confirmed per-post impressions metric).
-# Reactions via individual per-type counters are the only confirmed valid per-post metrics.
-_FB_METRICS = (
-    "post_reactions_like_total,"
-    "post_reactions_love_total,"
-    "post_reactions_wow_total,"
-    "post_reactions_haha_total,"
-    "post_reactions_sorry_total,"
-    "post_reactions_anger_total,"
-    "post_media_view"
-)
-
-# Instagram media metric set (impressions removed in v21; views is the replacement)
-_IG_METRICS = "views,reach,likes,comments,saved,shares"
-
-# Threads media metric set (verify field names against live API at deploy time)
-_THREADS_METRICS = "views,likes,replies,reposts,quotes"
-
-# Per-type Facebook reaction counters (replaces deprecated post_reactions_by_type_total).
-# If Meta adds a new reaction type (e.g. post_reactions_care_total), add it here.
-_FB_REACTION_METRICS = frozenset({
-    "post_reactions_like_total",
-    "post_reactions_love_total",
-    "post_reactions_wow_total",
-    "post_reactions_haha_total",
-    "post_reactions_sorry_total",
-    "post_reactions_anger_total",
-})
-
-# Unavailability reason codes (machine-readable; consumed by Story 24-3)
+# Unavailability reason codes (machine-readable; each has its text in the frontend)
 _REASON_PAGE_UNDER_100_LIKES = "page_under_100_likes"
 _REASON_PERMISSION_MISSING = "permission_missing"
 _REASON_NO_DATA_YET = "no_data_yet"
 _REASON_TOKEN_EXPIRED = "token_expired"
+_REASON_NOT_ENOUGH_VIEWERS = "not_enough_viewers"
+_REASON_POST_STATS_UNSUPPORTED = "post_stats_unsupported"
 _REASON_UNKNOWN = "unknown"
+# Inside this file only. For the first two ``MetricSet.refused_reason`` is stored, for the others ``unknown``.
+_NUMBER_REFUSED = "number_refused"  # the post does not have one of the numbers
+_POST_REFUSED = "post_refused"  # the post has none of them
+_REFUSED = frozenset({_NUMBER_REFUSED, _POST_REFUSED})
+_PASSING = frozenset({RATE_LIMITED, SERVER_ERROR, NO_ANSWER})
+# The next reading will not give more either, so what else there is may be added up.
+_FINAL = _REFUSED | {_REASON_PAGE_UNDER_100_LIKES, _REASON_NOT_ENOUGH_VIEWERS, _REASON_POST_STATS_UNSUPPORTED}
+
+# developers.facebook.com/docs/graph-api/overview/rate-limiting
+_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613, *range(80000, 80015)})
+_OBJECT_NUMBERS = ("object_likes", "object_comments", "object_shares")
 
 
 @dataclass
 class MetricSnapshot:
     """Normalized engagement snapshot for one post at one point in time.
 
-    When `unavailable_reason` is set the row is an unavailability record —
-    impressions/engagements are None, raw carries the API error payload.
+    `unavailable_reason` says why numbers are missing; raw then carries the API's answer.
+    An answer without a single number is one too: `no_data_yet`.
     Only ever INSERTed; never updated (AD-A3).
     """
-    published_post_id: uuid.UUID
+    campaign_post_id: uuid.UUID
     client_id: uuid.UUID
     platform: str
     captured_at: datetime
@@ -121,79 +81,78 @@ class MetricSnapshot:
     likes: Optional[int] = None
     comments: Optional[int] = None
     shares: Optional[int] = None
+    reach: Optional[int] = None
+    avg_watch_ms: Optional[int] = None
     raw: dict = field(default_factory=dict)
     unavailable_reason: Optional[str] = None
 
+    def __post_init__(self) -> None:
+        numbers = (self.impressions, self.engagements, self.likes, self.comments, self.shares, self.reach,
+                   self.avg_watch_ms)
+        if self.unavailable_reason is None and all(number is None for number in numbers):
+            self.unavailable_reason = _REASON_NO_DATA_YET
 
-# ── Shared component extraction ────────────────────────────────────────────────
 
-def extract_components_from_raw(platform: str, raw: dict) -> tuple[Optional[int], Optional[int], Optional[int]]:
-    """Derive (likes, comments, shares) from a stored raw JSONB payload.
+# ── Reading an answer ─────────────────────────────────────────────────────────
 
-    This is the single authoritative mapping used by both the live integration
-    (MetricSnapshot construction) and the Alembic migration backfill so neither
-    can drift. Never fabricates a zero — an absent field returns None (-> NULL).
+def _values(raw: dict) -> dict[str, Optional[int]]:
+    """Every number of an answer by its name, those of the post itself as ``object_*``."""
+    values: dict[str, Optional[int]] = {}
+    # Only the total since the post went out is its number. A day or a week is not.
+    for item in _items(raw):
+        if item.get("period", "lifetime") != "lifetime":
+            continue
+        entries = item.get("values")
+        first = entries[0] if isinstance(entries, list) and entries else None
+        given = first.get("value") if isinstance(first, dict) else None
+        values[str(item.get("name", ""))] = _int_or_none(given)
+        if item.get("name") == "post_video_social_actions" and isinstance(given, dict):
+            for key, count in given.items():
+                if (kind := str(key).lower().rstrip("s")) in ("comment", "share"):
+                    values[f"social_{kind}s"] = _int_or_none(count)
+    post = raw.get("_object")
+    if isinstance(post, dict):
+        for name in ("likes", "comments"):
+            values[f"object_{name}"] = _count_in(post, name, "summary", "total_count")
+        values["object_shares"] = _count_in(post, "shares", "count")
+    return values
 
-    For Facebook, comments/shares come from raw["_object"] (the second object-edge
-    call result stored alongside the insights data). Pre-24.4 rows without that key
-    will have NULL comments/shares after backfill — that is correct.
-    """
-    if not isinstance(raw, dict) or not raw.get("data"):
-        return None, None, None
 
-    if platform == "facebook_page":
-        # likes = sum of all individual post_reactions_*_total counters (see _FB_REACTION_METRICS).
-        # post_reactions_by_type_total is deprecated (June 2026); use per-type counters.
-        reaction_total = 0
-        has_any_reaction = False
-        for item in raw.get("data", []):
-            if item.get("name") in _FB_REACTION_METRICS:
-                values = item.get("values", [])
-                val = values[0].get("value", 0) if values and isinstance(values[0], dict) else 0
-                v = _int_or_none(val)
-                if v is not None:
-                    reaction_total += v
-                    has_any_reaction = True
-        likes = reaction_total if has_any_reaction else None
-        obj = raw.get("_object", {})
-        comments = None
-        shares = None
-        if obj:
-            c = (obj.get("comments") or {}).get("summary", {}).get("total_count")
-            if c is not None:
-                comments = _int_or_none(c)
-            s = (obj.get("shares") or {}).get("count")
-            if s is not None:
-                shares = _int_or_none(s)
-        return likes, comments, shares
+def _items(raw: dict) -> list[dict]:
+    data = raw.get("data")
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
-    if platform == "instagram":
-        m = _ig_metrics_dict(raw)
-        likes = m["likes"] if "likes" in m else None
-        comments = m["comments"] if "comments" in m else None
-        shares = m["shares"] if "shares" in m else None
-        return likes, comments, shares
 
-    if platform == "threads":
-        m = _threads_metrics_dict(raw)
-        likes = m["likes"] if "likes" in m else None
-        comments = m["replies"] if "replies" in m else None
-        shares = m["reposts"] if "reposts" in m else None
-        return likes, comments, shares
+def _count_in(part: object, *path: str) -> Optional[int]:
+    for key in path:
+        part = part.get(key) if isinstance(part, dict) else None
+    return _int_or_none(part)
 
-    return None, None, None
 
+def _counts_only(answer: dict) -> dict:
+    """The counts in an answer about a post itself, in its own shape. Nothing that a person wrote."""
+    counts: dict = {}
+    for name in ("likes", "comments"):
+        if (count := _count_in(answer, name, "summary", "total_count")) is not None:
+            counts[name] = {"summary": {"total_count": count}}
+    if (count := _count_in(answer, "shares", "count")) is not None:
+        counts["shares"] = {"count": count}
+    return counts
+
+
+# ── Asking ────────────────────────────────────────────────────────────────────
 
 async def fetch(
-    posts: list,  # list[PublishedPost]
+    posts: list,  # list[workers.analytics.DuePost]
     creds: dict,
     platform: str,
 ) -> list[MetricSnapshot]:
     """Fetch insights for a batch of published posts from a single Meta platform.
 
     Fault-isolated per item (AD-A10): one post failing is caught, logged to Sentry,
-    and skipped. The sweep continues for all other posts.
-    Credentials never logged (decrypted creds stay in local scope only).
+    and skipped. The sweep continues for all other posts. A rate limit ends the batch:
+    the posts after it have no reading, so the next sweep asks for them again.
+    Neither the credentials nor an exception, which can hold them, go into the log.
     """
     results: list[MetricSnapshot] = []
     now = datetime.now(timezone.utc)
@@ -205,394 +164,295 @@ async def fetch(
                 await asyncio.sleep(0.2)
             try:
                 snapshot = await _fetch_one(client, post, creds, platform, now)
-                results.append(snapshot)
             except Exception as exc:
                 logger.error(
-                    "meta_metrics fetch error platform=%s post_id=%s: %s",
-                    platform,
-                    getattr(post, "platform_post_id", "?"),
-                    exc,
-                    exc_info=True,
-                )
-                sentry_sdk.capture_exception(exc)
+                    "meta_metrics fetch error platform=%s format=%s: %s", platform, format_of(post), error_place(exc))
+                continue
+            results.append(snapshot)
+            if snapshot.raw.get(TEMPORARY) == RATE_LIMITED:
+                logger.warning(
+                    "meta_metrics: %s limits our calls, %d post(s) wait for the next sweep",
+                    platform, len(posts) - i - 1)
+                break
     return results
 
 
-async def _fetch_one(
-    client: httpx.AsyncClient,
-    post,
-    creds: dict,
-    platform: str,
-    now: datetime,
-) -> MetricSnapshot:
-    if platform == "facebook_page":
-        return await _fetch_facebook(client, post, creds, now)
-    if platform == "instagram":
-        return await _fetch_instagram(client, post, creds, now)
-    if platform == "threads":
-        return await _fetch_threads(client, post, creds, now)
-    raise ValueError(f"meta_metrics: unsupported platform '{platform}'")
+@dataclass
+class _Reading:
+    """What is known about one post so far."""
+    raw: dict
+    reason: Optional[str] = None
+    # Numbers that did not come this time and may come the next (``MetricSet.read``).
+    missing: set[str] = field(default_factory=set)
+    temporary: Optional[str] = None  # one of ``_PASSING``
+
+    def lose(self, names: Iterable[str], why: str) -> None:
+        self.missing.update(names)
+        if why in _PASSING and self.temporary != RATE_LIMITED:
+            self.temporary = why
 
 
-# ── Facebook Page ─────────────────────────────────────────────────────────────
+# Asks Meta at a path with parameters: the answer, and why it has no numbers if Meta refused.
+_Ask = Callable[[str, dict], Awaitable[tuple[dict, Optional[str]]]]
 
-async def _fetch_facebook(client, post, creds: dict, now: datetime) -> MetricSnapshot:
-    token = creds["page_access_token"]
-    resp = await client.get(
-        f"{META_GRAPH_BASE}/{post.platform_post_id}/insights",
-        params={"metric": _FB_METRICS},
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    raw = _safe_json(resp)
 
-    if resp.status_code != 200:
-        reason = _fb_unavailable_reason(raw.get("error") or {})
-        if reason:
-            logger.info(
-                "meta_metrics FB unavailable post=%s reason=%s",
-                post.platform_post_id,
-                reason,
-            )
-            return MetricSnapshot(
-                published_post_id=post.id,
-                client_id=post.client_id,
-                platform="facebook_page",
-                captured_at=now,
-                raw=raw,
-                unavailable_reason=reason,
-            )
-        logger.warning("meta_metrics FB unexpected non-200 post=%s status=%s body=%s", post.platform_post_id, resp.status_code, raw)
-        resp.raise_for_status()
+async def _fetch_one(client: httpx.AsyncClient, post, creds: dict, platform: str, now: datetime) -> MetricSnapshot:
+    if platform not in META_PLATFORMS:
+        raise ValueError(f"meta_metrics: unsupported platform '{platform}'")
+    post_format = format_of(post)
+    metrics = metrics_for(platform, post_format)
 
-    # Second fault-isolated call for comments + shares (object-edge fields, not insights).
-    # On failure: log + continue; primary snapshot is still recorded (AD-A10).
-    obj_data: dict = {}
-    try:
-        obj_resp = await client.get(
-            f"{META_GRAPH_BASE}/{post.platform_post_id}",
-            params={"fields": "comments.summary(true),shares"},
-            headers={"Authorization": f"Bearer {token}"},
+    async def ask(path: str, params: dict) -> tuple[dict, Optional[str]]:
+        try:
+            status, raw = await _get(client, platform, creds, path, params)
+        except httpx.HTTPError as exc:
+            logger.error("meta_metrics: no answer platform=%s format=%s: %s", platform, post_format, error_place(exc))
+            return {}, NO_ANSWER
+        return raw, None if status == 200 else _refusal_reason(platform, post_format, status, raw)
+
+    reading = await _read_insights(ask, post, platform, post_format, metrics)
+    if reading.reason is None:
+        reading.reason = _reason_for_nothing(reading, platform, post_format, metrics)
+    if reading.reason is not None and reading.reason not in _FINAL:
+        reading.lose(metrics.names, reading.reason)
+    if (
+        metrics.object_fields and not (metrics.object_instead and reading.reason is None)
+        and reading.reason != _REASON_TOKEN_EXPIRED and reading.temporary != RATE_LIMITED
+    ):
+        await _read_object(ask, post, metrics, reading)
+
+    values = _values(reading.raw)
+    if reading.reason is None and not reading.missing:
+        # Meta leaves out a number that it does not have at the moment.
+        absent = set(metrics.core) - set(values) - set(reading.raw.get("_refused", []))
+        if absent:
+            reading.reason = _REASON_NO_DATA_YET
+            reading.lose(absent, reading.reason)
+
+    reason = reading.reason
+    if reason in _REFUSED:
+        reason = metrics.refused_reason
+    elif reason in _PASSING or (reason is None and reading.missing):
+        reason = _REASON_UNKNOWN
+    if reason:
+        logger.info(
+            "meta_metrics unavailable platform=%s format=%s post=%s reason=%s",
+            platform, post_format, post.platform_post_id, reason,
         )
-        if obj_resp.status_code == 200:
-            obj_data = _safe_json(obj_resp)
+    return MetricSnapshot(
+        campaign_post_id=post.id,
+        client_id=post.client_id,
+        platform=platform,
+        captured_at=now,
+        raw={**reading.raw, TEMPORARY: reading.temporary} if reading.temporary else reading.raw,
+        unavailable_reason=reason,
+        **metrics.read(values, reading.missing - metrics.also_on_object),
+    )
+
+
+def _reason_for_nothing(reading: _Reading, platform: str, post_format: str, metrics: MetricSet) -> Optional[str]:
+    """Why an accepted answer has no numbers, or None when it has some."""
+    values = _values(reading.raw)
+    if any(values.get(name) is not None for name in metrics.names):
+        return None
+    if reading.missing:
+        return _REASON_UNKNOWN
+    if reading.raw.get("data") == []:
+        return _REASON_NO_DATA_YET
+    log_unreadable(platform, post_format)
+    return _REASON_UNKNOWN
+
+
+async def _read_insights(ask: _Ask, post, platform: str, post_format: str, metrics: MetricSet) -> _Reading:
+    """The insights of a post. ``raw["_refused"]`` names the numbers that Meta does not give for its format."""
+    async def numbers(names: Iterable[str]) -> tuple[dict, Optional[str]]:
+        return await ask(f"{post.platform_post_id}/{metrics.endpoint}", {"metric": ",".join(names), **metrics.params})
+
+    edge = ("edge", post.client_id)
+    if metrics.object_instead and edge in refused:
+        return _Reading({}, _POST_REFUSED)
+
+    names = tuple(name for name in metrics.names if (platform, post_format, name) not in refused) or metrics.names
+    raw, reason = await numbers(names)
+    if reason == _REASON_NOT_ENOUGH_VIEWERS and metrics.when_small:
+        few, again = await numbers(metrics.when_small)
+        reading = _Reading(few if again is None else raw, reason)
+        if again in _PASSING:
+            reading.lose(metrics.when_small, again)
+        return reading
+
+    reading = _Reading(raw, reason)
+    if ("post", post.id) not in refused and (
+        reason == _NUMBER_REFUSED or (reason == _REASON_PERMISSION_MISSING and set(names) & set(metrics.optional))
+    ):
+        reading = await _read_in_parts(numbers, reading, post, platform, post_format, metrics, names)
+    if metrics.object_instead and reading.reason == _REASON_PERMISSION_MISSING:
+        # A reconnect does not give a permission that the app does not ask for.
+        refused.add(edge)
+        report_refused(platform, post_format, metrics.endpoint, _error(reading.raw).get("code"))
+        reading.reason = _POST_REFUSED
+    if reading.reason is None and (left_out := [name for name in metrics.names if name not in names]):
+        reading.raw = {**reading.raw, "_refused": [*left_out, *reading.raw.get("_refused", [])]}
+    return reading
+
+
+async def _read_in_parts(
+    numbers: Callable[[Iterable[str]], Awaitable[tuple[dict, Optional[str]]]],
+    refusal: _Reading, post, platform: str, post_format: str, metrics: MetricSet, names: tuple[str, ...],
+) -> _Reading:
+    """Find out which of ``names`` Meta refuses, and read the others."""
+    core = tuple(name for name in names if name in metrics.core)
+    todo = names
+    accepted, items, gone = False, [], {}
+    if len(names) == 1:
+        gone, todo = {names[0]: _error(refusal.raw).get("code")}, ()
+    elif core and core != names:
+        answer, reason = await numbers(core)
+        if reason is None:
+            accepted, items = True, _items(answer)
+        elif reason != _NUMBER_REFUSED:
+            return _Reading(answer, reason)
+        elif len(core) == 1:
+            gone = {core[0]: _error(answer).get("code")}
+        if accepted or gone:
+            todo = tuple(name for name in names if name not in core)
+
+    reading = _Reading({})
+    for i, name in enumerate(todo):
+        answer, reason = await numbers((name,))
+        if reason is None:
+            accepted = True
+            items += _items(answer)
+        elif reason in (_NUMBER_REFUSED, _REASON_PERMISSION_MISSING):
+            gone[name] = _error(answer).get("code")
         else:
-            logger.warning(
-                "meta_metrics FB object-edge call non-200 post=%s status=%s",
-                post.platform_post_id,
-                obj_resp.status_code,
-            )
-    except Exception as obj_exc:
-        logger.warning(
-            "meta_metrics FB object-edge call failed post=%s: %s",
-            post.platform_post_id,
-            obj_exc,
+            reading.lose(todo[i:], reason)
+            if not accepted:
+                return _Reading(answer, reason)
+            break
+
+    if not accepted:
+        # This post has nothing. That says nothing about its format, so only the post is remembered.
+        refused.add(("post", post.id))
+        error = _error(refusal.raw)
+        report_refused(platform, post_format, ",".join(names), error.get("code"), _position(error, names))
+        return _Reading(refusal.raw, _NUMBER_REFUSED)
+    for name, code in gone.items():
+        refused.add((platform, post_format, name))
+        report_refused(platform, post_format, name, code)
+    reading.raw = {"data": items, "_refused": list(gone)}
+    return reading
+
+
+async def _read_object(ask: _Ask, post, metrics: MetricSet, reading: _Reading) -> None:
+    """Add the counts of the post itself to ``reading``. Without them when that call fails (AD-A10)."""
+    if metrics.object_instead and _error(reading.raw):
+        reading.raw = {"_insights_error": _error(reading.raw)}
+    answer, reason = await ask(post.platform_post_id, {"fields": metrics.object_fields})
+    if reason is None and "_raw" not in answer and "_raw_text" not in answer:
+        reading.raw = {**reading.raw, "_object": _counts_only(answer)}
+        return
+    reason = reason or _REASON_UNKNOWN
+    reading.raw = {**reading.raw, "_object_error": _error(answer).get("code")}
+    if reason in _FINAL or reason == _REASON_PERMISSION_MISSING:
+        return
+    reading.lose(_OBJECT_NUMBERS, reason)
+    # A Reel: neither its insights nor the video itself.
+    if reason == _REASON_TOKEN_EXPIRED or reading.reason in _REFUSED:
+        reading.reason = reason
+
+
+async def _get(
+    client: httpx.AsyncClient, platform: str, creds: dict, path: str, params: dict,
+) -> tuple[int, dict]:
+    if platform == THREADS:
+        # Threads wants its token in the address, and Sentry keeps the address of every request it sees.
+        params = {**params, "access_token": creds["user_access_token"]}
+        with unrecorded_requests():
+            resp = await client.get(f"{THREADS_GRAPH_BASE}/{path}", params=params)
+    else:
+        resp = await client.get(
+            f"{META_GRAPH_BASE}/{path}", params=params,
+            headers={"Authorization": f"Bearer {creds['page_access_token']}"},
         )
-
-    # Merge object-edge data into raw under "_object" key for storage and backfill parity.
-    if obj_data:
-        raw = {**raw, "_object": obj_data}
-
-    return _map_facebook_snapshot(post, raw, now)
+    return resp.status_code, _safe_json(resp)
 
 
-def _fb_unavailable_reason(error: dict) -> Optional[str]:
-    """Map a Meta API error dict to a machine-readable unavailability reason.
+# ── Why there are no numbers ──────────────────────────────────────────────────
 
-    Returns None if the error is transient (should be raised, not recorded as unavailable).
-
-    UNCERTAINTY — subcode 33: Meta docs describe code=100, subcode=33 as
-    "Object with ID does not exist, cannot be loaded due to missing permissions,
-    or does not support this operation" — a generic object-not-found/permission error,
-    NOT the under-100-likes condition. The genuine under-100-likes condition surfaces
-    as empty/zero insight data or a distinct message, not subcode 33. We cannot verify
-    this against a real response in the sandbox right now, so the original mapping is
-    preserved below but clearly marked. A Sentry breadcrumb captures the raw error body
-    to settle this from production data (AC #12).
-    """
-    code = error.get("code")
-    subcode = error.get("error_subcode")
-
-    # UNCERTAIN: subcode 33 may be object-not-found/permission, not under-100-likes.
-    # See docstring above. Preserve original mapping pending production verification.
-    if code == 100 and subcode == 33:
-        sentry_sdk.add_breadcrumb(
-            category="meta_metrics",
-            message="FB error code=100 subcode=33 hit — verify whether this is truly under-100-likes or object-not-found",
-            data={"error": error},
-            level="warning",
-        )
-        return _REASON_PAGE_UNDER_100_LIKES
-    # Permission not granted (read_insights missing)
-    if code == 10 or code == 200:
+def _refusal_reason(platform: str, post_format: str, status: int, raw: dict) -> str:
+    """The reason in Meta's error answer, or one of ``_REFUSED`` and ``_PASSING``."""
+    error = _error(raw)
+    code, subcode, message = error.get("code"), error.get("error_subcode"), str(error.get("message", "")).lower()
+    if status == 429 or code in _RATE_LIMIT_CODES:
+        return RATE_LIMITED
+    if code == 190:
+        return _REASON_TOKEN_EXPIRED
+    if code == 10 and "not enough viewers" in message:
+        return _REASON_NOT_ENOUGH_VIEWERS  # Instagram, for a Story with a value below 5.
+    if code == 10 or (isinstance(code, int) and 200 <= code <= 299):
         return _REASON_PERMISSION_MISSING
-    # Post too new / no data collected yet
     if code == 100 and subcode == 2108006:
-        return _REASON_NO_DATA_YET
-    # Token expired / invalid — record as unavailable; client must re-auth to recover
-    if code == 190:
-        return _REASON_TOKEN_EXPIRED
-    # Unknown unavailability or non-standard error body — record rather than raise so sweep continues
+        # The post is older than the business account. Not in Meta's list of errors, but reported
+        # by several tools that read insights: those numbers never come.
+        return _REASON_POST_STATS_UNSUPPORTED
+    if code == 100 and subcode == 33:
+        return _missing_object_reason(platform, post_format, error)
+    # Code 100 is any wrong parameter. Only the message tells which.
+    if code == 100 and "nonexisting field" in message:
+        return _POST_REFUSED
+    if code == 100 and "metric" in message:
+        return _NUMBER_REFUSED
+    if status >= 500 or code in (1, 2) or error.get("is_transient") is True:
+        return SERVER_ERROR
     return _REASON_UNKNOWN
 
 
-def _map_facebook_snapshot(post, raw: dict, now: datetime) -> MetricSnapshot:
-    """Map a FB insights API response to normalized columns (post-June-2026-deprecation).
+def _position(error: dict, names: tuple[str, ...]) -> Optional[int]:
+    """The place in ``names`` that a message such as "metric[2] must be one of" speaks of."""
+    found = re.search(r"metric\[(\d+)\]", str(error.get("message", "")))
+    return int(found[1]) if found and int(found[1]) < len(names) else None
 
-    raw["data"] is a list of {name, values} dicts. Each metric has a list of
-    values with {value, end_time}; we take the first (most recent period).
-    raw["_object"] (if present) carries comments.summary and shares from the
-    second object-edge call (see _fetch_facebook).
 
-    impressions <- post_media_view if present in data, else NULL (primary expected outcome).
-      post_media_view is a speculative probe — Meta removed per-post impressions in June 2026.
-      NULL impressions is NOT an unavailable row: engagements are still real and recorded.
-      Do not set unavailable_reason for NULL impressions.
+def _missing_object_reason(platform: str, post_format: str, error: dict) -> str:
+    """Subcode 33: the object does not exist, may not be read, or has no such call.
 
-    likes <- sum(_FB_REACTION_METRICS counters) — individual integers, summed.
-    engagements <- reactions + comments + shares (NULL-safe; no post_engaged_users anymore).
+    UNCERTAIN for Facebook feed posts: it is read as the 100 likes rule since Story
+    24.2, but may as well be a deleted post. The breadcrumb is there to settle it.
     """
-    metrics_by_name: dict[str, object] = {}
-    for item in raw.get("data", []):
-        name = item.get("name", "")
-        values = item.get("values", [{}])
-        val = values[0].get("value", 0) if values and isinstance(values[0], dict) else 0
-        metrics_by_name[name] = val
-
-    # Impressions: probe candidate post_media_view; NULL is the primary expected outcome.
-    impressions = _int_or_none(metrics_by_name.get("post_media_view"))
-
-    # likes = sum of all individual reaction counters (see _FB_REACTION_METRICS).
-    reaction_total = sum(
-        _int_or_none(metrics_by_name.get(m)) or 0
-        for m in _FB_REACTION_METRICS
+    if platform != FACEBOOK:
+        return _REASON_UNKNOWN
+    if post_format in ("story", "reel"):
+        return _POST_REFUSED
+    sentry_sdk.add_breadcrumb(
+        category="meta_metrics",
+        message="FB error code=100 subcode=33: verify whether this is under-100-likes or object-not-found",
+        data={"code": error.get("code"), "error_subcode": error.get("error_subcode")},
+        level="warning",
     )
-    likes_from_reactions = reaction_total or None
-
-    # comments and shares come from the object-edge call stored in raw["_object"].
-    _, comments, shares = extract_components_from_raw("facebook_page", raw)
-    likes = likes_from_reactions
-
-    # engagements = reactions + comments + shares (NULL-safe; no fabricated zeros).
-    engagement_total = (likes or 0) + (comments or 0) + (shares or 0)
-    engagements = engagement_total or None
-
-    return MetricSnapshot(
-        published_post_id=post.id,
-        client_id=post.client_id,
-        platform="facebook_page",
-        captured_at=now,
-        impressions=impressions,
-        engagements=engagements,
-        likes=likes,
-        comments=comments,
-        shares=shares,
-        raw=raw,
-    )
-
-
-# ── Instagram ─────────────────────────────────────────────────────────────────
-
-async def _fetch_instagram(client, post, creds: dict, now: datetime) -> MetricSnapshot:
-    token = creds["page_access_token"]
-    resp = await client.get(
-        f"{META_GRAPH_BASE}/{post.platform_post_id}/insights",
-        params={"metric": _IG_METRICS},
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    raw = _safe_json(resp)
-
-    if resp.status_code != 200:
-        reason = _ig_unavailable_reason(raw.get("error") or {})
-        if reason:
-            logger.info(
-                "meta_metrics IG unavailable post=%s reason=%s",
-                post.platform_post_id,
-                reason,
-            )
-            return MetricSnapshot(
-                published_post_id=post.id,
-                client_id=post.client_id,
-                platform="instagram",
-                captured_at=now,
-                raw=raw,
-                unavailable_reason=reason,
-            )
-        logger.warning("meta_metrics IG unexpected non-200 post=%s status=%s body=%s", post.platform_post_id, resp.status_code, raw)
-        resp.raise_for_status()
-
-    return _map_instagram_snapshot(post, raw, now)
-
-
-def _ig_unavailable_reason(error: dict) -> Optional[str]:
-    code = error.get("code")
-    if code == 10 or code == 200:
-        return _REASON_PERMISSION_MISSING
-    if code == 100:
-        return _REASON_NO_DATA_YET
-    if code == 190:
-        return _REASON_TOKEN_EXPIRED
-    return _REASON_UNKNOWN
-
-
-def _map_instagram_snapshot(post, raw: dict, now: datetime) -> MetricSnapshot:
-    """Map an IG insights API response to normalized columns.
-
-    impressions <- views (IG v21+ replacement for the removed `impressions` metric)
-                   fallback to reach if views absent.
-    engagements <- likes + comments + saved + shares
-    likes/comments/shares <- individual IG fields (saves not promoted, stays in engagements + raw)
-    """
-    m = _ig_metrics_dict(raw)
-
-    impressions = m.get("views") or m.get("reach") or None
-    engagements = (
-        (m.get("likes") or 0)
-        + (m.get("comments") or 0)
-        + (m.get("saved") or 0)
-        + (m.get("shares") or 0)
-    ) or None
-
-    likes, comments, shares = extract_components_from_raw("instagram", raw)
-
-    return MetricSnapshot(
-        published_post_id=post.id,
-        client_id=post.client_id,
-        platform="instagram",
-        captured_at=now,
-        impressions=impressions,
-        engagements=engagements,
-        likes=likes,
-        comments=comments,
-        shares=shares,
-        raw=raw,
-    )
-
-
-def _ig_metrics_dict(raw: dict) -> dict[str, int]:
-    result: dict[str, int] = {}
-    for item in raw.get("data", []):
-        name = item.get("name", "")
-        # IG insights values list has one entry per period; take the first
-        values = item.get("values", [{}])
-        val = values[0].get("value", 0) if values else 0
-        result[name] = int(val) if val else 0
-    return result
-
-
-# ── Threads ───────────────────────────────────────────────────────────────────
-
-async def _fetch_threads(client, post, creds: dict, now: datetime) -> MetricSnapshot:
-    # Threads uses user_access_token (not page_access_token).
-    # Requires threads_manage_insights permission.
-    # Host: graph.threads.com/v1.0 (NOT graph.facebook.com — Threads tokens are invalid there).
-    token = creds["user_access_token"]
-    resp = await client.get(
-        f"{THREADS_GRAPH_BASE}/{post.platform_post_id}/insights",
-        params={"metric": _THREADS_METRICS, "access_token": token},
-    )
-    raw = _safe_json(resp)
-
-    if resp.status_code != 200:
-        reason = _threads_unavailable_reason(raw.get("error") or {})
-        if reason:
-            logger.info(
-                "meta_metrics Threads unavailable post=%s reason=%s",
-                post.platform_post_id,
-                reason,
-            )
-            return MetricSnapshot(
-                published_post_id=post.id,
-                client_id=post.client_id,
-                platform="threads",
-                captured_at=now,
-                raw=raw,
-                unavailable_reason=reason,
-            )
-        logger.warning("meta_metrics Threads unexpected non-200 post=%s status=%s body=%s", post.platform_post_id, resp.status_code, raw)
-        resp.raise_for_status()
-
-    return _map_threads_snapshot(post, raw, now)
-
-
-def _threads_unavailable_reason(error: dict) -> Optional[str]:
-    code = error.get("code")
-    if code == 10 or code == 200:
-        return _REASON_PERMISSION_MISSING
-    if code == 100:
-        return _REASON_NO_DATA_YET
-    if code == 190:
-        return _REASON_TOKEN_EXPIRED
-    return _REASON_UNKNOWN
-
-
-def _map_threads_snapshot(post, raw: dict, now: datetime) -> MetricSnapshot:
-    """Map a Threads insights API response to normalized columns.
-
-    impressions <- views
-    engagements <- likes + replies + reposts + quotes
-    likes       <- likes
-    comments    <- replies  (Threads vocab: replies = comments)
-    shares      <- reposts  (Threads vocab: reposts = shares)
-    Field names verified against Threads API Aug 2026; re-verify on Meta changelog updates.
-    """
-    m = _threads_metrics_dict(raw)
-
-    impressions = m.get("views") or None
-    engagements = (
-        (m.get("likes") or 0)
-        + (m.get("replies") or 0)
-        + (m.get("reposts") or 0)
-        + (m.get("quotes") or 0)
-    ) or None
-
-    likes, comments, shares = extract_components_from_raw("threads", raw)
-
-    return MetricSnapshot(
-        published_post_id=post.id,
-        client_id=post.client_id,
-        platform="threads",
-        captured_at=now,
-        impressions=impressions,
-        engagements=engagements,
-        likes=likes,
-        comments=comments,
-        shares=shares,
-        raw=raw,
-    )
-
-
-def _threads_metrics_dict(raw: dict) -> dict[str, int]:
-    """Parse Threads insights payload into a name->int mapping.
-
-    Threads insights uses the same list form as FB/IG:
-      {"data": [{"name": "likes", "values": [{"value": 100}]}, ...]}
-    NOT the flat {"name": "likes", "value": 100} form.
-    Read values[0].value (list form) — the old item.get("value") path was wrong.
-    """
-    result: dict[str, int] = {}
-    for item in raw.get("data", []):
-        name = item.get("name", "")
-        values = item.get("values", [])
-        val = values[0].get("value", 0) if values and isinstance(values[0], dict) else 0
-        result[name] = int(val) if val else 0
-    return result
+    return _REASON_PAGE_UNDER_100_LIKES
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+def _error(raw: dict) -> dict:
+    error = raw.get("error")
+    return error if isinstance(error, dict) else {}
+
+
 def _safe_json(resp: httpx.Response) -> dict:
     try:
-        return resp.json()
+        body = resp.json()
     except Exception:
         return {"_raw_text": resp.text[:500]}
+    return body if isinstance(body, dict) else {"_raw": body}
 
 
 def _int_or_none(val) -> Optional[int]:
-    if val is None:
-        return None
+    """A count, or the sum of a map of counts. An empty map says nothing."""
     if isinstance(val, dict):
-        total = sum(v for v in val.values() if isinstance(v, int))
-        return total or None
+        counts = [v for v in val.values() if isinstance(v, int)]
+        return sum(counts) if counts else None
     try:
         return int(val)
     except (TypeError, ValueError):

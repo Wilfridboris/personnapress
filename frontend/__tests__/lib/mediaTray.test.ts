@@ -3,10 +3,12 @@ import {
   buildTrayItems,
   expiryLine,
   formatUsesMedia,
+  heldByPublishedPost,
   legsToSwap,
   itemName,
   joinNames,
   legName,
+  openUses,
   swappedSelection,
   usedInLine,
   usesOf,
@@ -127,6 +129,28 @@ describe("buildTrayItems", () => {
     expect(items[0]).toMatchObject({ state: "failed", unconfirmed: true, expiresInDays: 2, error: "Upload not finished." });
     expect(items[1]).toMatchObject({ state: "expired", error: "Expired. Upload again." });
   });
+
+  it("puts a video deleted after it was posted last, with its day (Story 36-9)", () => {
+    const upload: LocalUpload = {
+      key: "u1", kind: "video", file: new File(["x"], "clip.mp4"), state: "uploading", progress: 10,
+      error: null, replaces: null, serverId: null,
+    };
+    const items = buildTrayItems({
+      images: [image("a")],
+      videos: [video("gone", { status: "removed", url: null, removed_at: "2027-01-09T17:00:00" }), video("v1")],
+      featuredUrl: null, featuredAlt: null, uploads: [upload], now: NOW,
+    });
+    expect(items.map((i) => i.key)).toEqual(["image-a", "video-v1", "u1", "video-gone"]);
+    expect(items[3]).toMatchObject({
+      state: "removed", url: null, deletedLine: "Deleted on 9 Jan 2027.", unconfirmed: false, error: null,
+    });
+    expect(items[1].deletedLine).toBeNull();
+    const soon = buildTrayItems({
+      images: [], videos: [video("v1", { deletes_at: "2027-01-04T17:00:00Z" })],
+      featuredUrl: null, featuredAlt: null, uploads: [], now: NOW,
+    });
+    expect(soon[0]).toMatchObject({ state: "ready", deletedLine: "Will be deleted on 4 Jan 2027." });
+  });
 });
 
 describe("Used in", () => {
@@ -181,6 +205,38 @@ describe("Used in", () => {
   it("says Not used yet and flags a published use", () => {
     expect(usedInLine(usesOf({ id: "zzz", featured: false }, legs))).toBe("Not used yet");
     expect(usesOf({ id: "a", featured: false }, legs)[0]).toMatchObject({ name: "Instagram Carousel", published: true });
+  });
+
+  it("counts a video's cover as a use and swaps it with a replaced image (Story 36-8b)", () => {
+    const reel = { ...leg("instagram", "reel", ["v"]), cover_media_id: "c", takes_cover: true };
+    const posted = { ...leg("x", "video", ["v"], "published"), cover_media_id: "c", takes_cover: true };
+    const cover = usesOf({ id: "c", featured: false }, [reel, posted]);
+    expect(usedInLine(cover)).toBe("Used in: Instagram Reel cover, X Video cover");
+    expect(cover.map((use) => use.cover)).toEqual([true, true]);
+    expect(legsToSwap([reel, posted], "c").map((l) => l.platform)).toEqual(["instagram"]);
+    expect(swappedSelection(reel, "c", "n")).toEqual([{ media_item_id: "v", caption: null }]);
+  });
+
+  it("counts no cover that a post does not take, or went out without (Story 36-8b)", () => {
+    const noCover = { ...leg("facebook_page", "reel", ["v"]), cover_media_id: "c", takes_cover: false };
+    const leftOut = { ...leg("x", "video", ["v"], "published"), cover_media_id: "c", takes_cover: true, cover_left_out: true };
+    expect(usesOf({ id: "c", featured: false }, [noCover, leftOut])).toEqual([]);
+    expect(openUses([noCover, leftOut], "c")).toEqual({ asMedia: false, asCover: false });
+    // The server still keeps the file of a published post.
+    expect(heldByPublishedPost("c", [noCover])).toBe(false);
+    expect(heldByPublishedPost("c", [leftOut])).toBe(true);
+    expect(heldByPublishedPost(null, [leftOut])).toBe(false);
+  });
+
+  it("counts use in a post and use as a cover apart (Story 36-8b)", () => {
+    const reel = { ...leg("instagram", "reel", ["v"]), cover_media_id: "c", takes_cover: true };
+    const slides = leg("linkedin", "multi_image", ["c"]);
+    const posted = { ...leg("x", "video", ["v"], "published"), cover_media_id: "c", takes_cover: true };
+    expect(usedInLine(usesOf({ id: "c", featured: false }, [reel, slides]))).toMatch(/Instagram Reel cover, LinkedIn/);
+    expect(openUses([reel, slides], "c")).toEqual({ asMedia: true, asCover: true });
+    expect(openUses([reel], "c")).toEqual({ asMedia: false, asCover: true });
+    expect(openUses([slides], "c")).toEqual({ asMedia: true, asCover: false });
+    expect(openUses([posted], "c")).toEqual({ asMedia: false, asCover: false });
   });
 
   it("joins names for the remove dialog", () => {

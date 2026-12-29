@@ -24,6 +24,7 @@ from app.db.repositories.campaign_posts import (
     list_campaign_posts_for_campaign,
     update_campaign_post_content_if_empty,
 )
+from app.db.repositories.jobs import TEXT_WRITTEN_KEY, note_on_job
 from app.db.repositories.models import Campaign, Client, Job, PostFormat
 from app.schemas.content_schemas import validate_content
 from app.services.document_render import needs_render, render_document_leg
@@ -241,6 +242,7 @@ async def run_generation_pipeline(job_id: uuid.UUID, db: AsyncSession) -> None:
         campaign.threads_post = social.get("threads_post")
 
         # ── Step 5: Single atomic DB write ────────────────────────────────────
+        note_on_job(job, TEXT_WRITTEN_KEY, True)
         await db.commit()
         logger.info(
             "run_generation_pipeline: campaign %s text content committed", campaign.id
@@ -462,6 +464,7 @@ async def run_social_only_pipeline(job_id: uuid.UUID, db: AsyncSession) -> None:
         campaign.facebook_post = social.get("facebook_post")
         campaign.threads_post = social.get("threads_post")
         campaign.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        note_on_job(job, TEXT_WRITTEN_KEY, True)
         await db.commit()
 
         logger.info(

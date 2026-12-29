@@ -15,12 +15,29 @@ class DashboardNeedsReview(BaseModel):
     total: int = 0
 
 
-class DashboardScheduledItem(BaseModel):
-    """One scheduled Campaign: when it goes out and to which platforms."""
+class DashboardArticle(BaseModel):
+    """The scheduled Blog article of a Going out next row."""
 
-    campaign: CampaignResponse
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+
+
+class DashboardScheduledItem(BaseModel):
+    """What goes out at one time: a Campaign's social posts, its Blog, both, or an article of its own.
+
+    ``campaign`` is None for an article written directly in Blog. ``article``
+    is set when the Blog goes out, and ``platforms`` then has ``headless``.
+    ``has_social_posts`` says whether the Campaign's social posts go out: their
+    platforms can be unknown, so do not tell it from ``platforms``.
+    """
+
+    campaign: Optional[CampaignResponse] = None
+    article: Optional[DashboardArticle] = None
     scheduled_at: datetime
     platforms: list[str] = Field(default_factory=list)
+    has_social_posts: bool = False
 
 
 class DashboardCampaignTitle(BaseModel):

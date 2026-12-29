@@ -35,7 +35,7 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("@/lib/stores/useUIStore", () => ({
   useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ addToast: vi.fn(), showUpgradePrompt: vi.fn() }),
+    selector({ addToast: vi.fn(), settleToasts: vi.fn(), showUpgradePrompt: vi.fn() }),
 }));
 vi.mock("@/lib/stores/useClientStore", () => ({ useClientStore: () => undefined }));
 vi.mock("@/components/campaigns/MediaTray", () => ({ MediaTray: vi.fn(() => null) }));

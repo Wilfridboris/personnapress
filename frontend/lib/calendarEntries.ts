@@ -1,21 +1,25 @@
 import { campaignListTitle } from "@/lib/campaignTitle";
 import { FORMAT_LABELS } from "@/lib/formatHint";
-import { platformName } from "@/lib/publishReadiness";
-import { campaignDisplayStatus } from "@/lib/status";
+import { hasUnknownResult } from "@/lib/contentList";
+import { platformName, postHref } from "@/lib/publishReadiness";
+import { articleGate } from "@/lib/articleSchedule";
+import { articleDisplayStatus, campaignDisplayStatus } from "@/lib/status";
 import { asUtcDate } from "@/lib/utcDate";
-import type { CampaignListItem } from "@/lib/types";
+import type { ArticleListItem, CampaignListItem } from "@/lib/types";
 
 /** Platforms a Calendar entry (one post) can be on, in filter order. */
 export const CALENDAR_PLATFORMS = ["x", "linkedin", "instagram", "facebook_page", "threads"] as const;
 
-export type CalendarEntryKind = "published" | "scheduled";
+/** "sent": it went to the platform, which never answered, so it may be live. */
+export type CalendarEntryKind = "published" | "scheduled" | "sent";
 
-/** One post on the Calendar, or one "Blog" entry for a blog-only Campaign (s27). */
+/** One post on the Calendar, or one "Blog" entry for an article (s27). */
 export interface CalendarEntry {
   id: string;
-  campaign: CampaignListItem;
+  /** The page it opens: a post's Campaign, or the article. */
+  href: string;
   title: string;
-  /** Null for the Blog entry of a blog-only Campaign. */
+  /** Null for a Blog entry. */
   platform: string | null;
   /** "Instagram Reel" or "Blog". */
   label: string;
@@ -23,6 +27,8 @@ export interface CalendarEntry {
   at: Date;
   /** Needs review with a time: shown faint with a "Needs review" badge. */
   held: boolean;
+  /** Its time has passed, and it has not gone out. */
+  late?: boolean;
 }
 
 /** Campaign statuses whose stored time no longer goes out. */
@@ -62,59 +68,112 @@ export function calendarTitle(campaign: CampaignListItem): string {
   return campaign.title?.trim() || campaignListTitle(campaign);
 }
 
+/** The one Blog entry of an article, or null when it is not published and will not go out. */
+function articleEntry(article: ArticleListItem): CalendarEntry | null {
+  const { key } = articleDisplayStatus(article);
+  if (key !== "published" && key !== "scheduled") return null;
+  const gate = articleGate(article);
+  if (key === "scheduled" && gate === "rejected") return null;
+  const at = validDate(key === "published" ? article.published_at : article.scheduled_at);
+  if (!at) return null;
+  return {
+    id: `article-${article.id}`,
+    href: `/articles/${article.id}`,
+    title: article.title.trim() || "Untitled article",
+    platform: null,
+    label: "Blog",
+    kind: key,
+    at,
+    held: key === "scheduled" && gate === "needs_review",
+  };
+}
+
 /**
- * Every Calendar entry for these Campaigns: published posts at their
- * `published_at`, scheduled posts at their `scheduled_at`, a blog-only Campaign
- * as one "Blog" entry. With a platform filter, only that platform's posts.
- * Sorted by time.
+ * The Blog entry a Campaign gives when its article is not in the loaded list:
+ * the articles did not load, or the blog went to a site outside Blog. Null when
+ * the article speaks for itself, so one article never has two entries.
+ */
+function campaignBlogEntry(
+  campaign: CampaignListItem,
+  articlesLoaded: boolean,
+): Pick<CalendarEntry, "href" | "kind" | "at"> | null {
+  if (campaign.campaign_type === "social_only") return null;
+  if (articlesLoaded && (campaign.article_status === "published" || campaign.article_scheduled_at)) return null;
+  const href = campaign.article_id ? `/articles/${campaign.article_id}` : `/campaigns/${campaign.id}`;
+  if (campaign.article_scheduled_at) {
+    const at = validDate(campaign.article_scheduled_at);
+    return at && campaign.status !== "rejected" ? { href, kind: "scheduled", at } : null;
+  }
+  if ((campaign.posts ?? []).length > 0) return null;
+  const published = validDate(campaign.published_at);
+  if (published) {
+    // Nobody sees a hidden article, whenever its Campaign was published.
+    if (campaign.article_status === "hidden") return null;
+    return { href: `/campaigns/${campaign.id}`, kind: "published", at: published };
+  }
+  const scheduled = NOT_GOING_OUT.has(campaign.status) ? null : validDate(campaign.scheduled_at);
+  return scheduled ? { href: `/campaigns/${campaign.id}`, kind: "scheduled", at: scheduled } : null;
+}
+
+/**
+ * Every Calendar entry: published posts at their `published_at`, scheduled
+ * posts at their `scheduled_at`, and each article once as a "Blog" entry. With
+ * a platform filter, only that platform's posts. `articles` are those scheduled
+ * or published in the range, null when they did not load. Sorted by time.
  */
 export function buildCalendarEntries(
   campaigns: CampaignListItem[],
   platform: string | null = null,
   now: Date = new Date(),
+  articles: ArticleListItem[] | null = null,
 ): CalendarEntry[] {
   const entries: CalendarEntry[] = [];
   for (const campaign of campaigns) {
     const title = calendarTitle(campaign);
     const held = campaignDisplayStatus(campaign, now).key === "needs_review";
-    const posts = campaign.posts ?? [];
-    for (const post of posts) {
+    for (const post of campaign.posts ?? []) {
       if (platform && post.platform !== platform) continue;
       const published = post.status === "published" ? validDate(post.published_at) : null;
-      const scheduled = post.status === "pending" ? validDate(post.scheduled_at) : null;
-      const at = published ?? scheduled;
+      // A failed post can have a new time while others still go out.
+      const scheduled = post.status === "published" ? null : validDate(post.scheduled_at);
+      // Nothing sends it again by itself, so only the time it was sent at counts.
+      const unknown = !published && hasUnknownResult(campaign, post.platform);
+      if (unknown && campaign.excluded_platforms?.includes(post.platform)) continue;
+      const sent = unknown ? (validDate(post.sent_at) ?? scheduled ?? validDate(campaign.scheduled_at)) : null;
+      const at = unknown ? (sent && sent <= now ? sent : null) : (published ?? scheduled);
       if (!at) continue;
       entries.push({
         id: `${campaign.id}-${post.platform}-${post.post_format}`,
-        campaign,
+        href: unknown ? postHref(campaign.id, post.platform) : `/campaigns/${campaign.id}`,
         title,
         platform: post.platform,
         label: `${platformName(post.platform)} ${formatLabel(post.post_format)}`,
-        kind: published ? "published" : "scheduled",
+        kind: published ? "published" : unknown ? "sent" : "scheduled",
         at,
-        held: held && !published,
+        held: held && !published && !unknown,
       });
     }
-    if (posts.length === 0 && !platform && campaign.campaign_type !== "social_only") {
-      const published = validDate(campaign.published_at);
-      const scheduled =
-        !published && !NOT_GOING_OUT.has(campaign.status) ? validDate(campaign.scheduled_at) : null;
-      const at = published ?? scheduled;
-      if (at) {
-        entries.push({
-          id: `${campaign.id}-blog`,
-          campaign,
-          title,
-          platform: null,
-          label: "Blog",
-          kind: published ? "published" : "scheduled",
-          at,
-          held: held && !published,
-        });
-      }
+    const blog = platform ? null : campaignBlogEntry(campaign, !!articles);
+    if (blog) {
+      entries.push({
+        ...blog,
+        id: `${campaign.id}-blog`,
+        title,
+        platform: null,
+        label: "Blog",
+        held: held && blog.kind === "scheduled",
+      });
     }
   }
-  return entries.sort((a, b) => a.at.getTime() - b.at.getTime());
+  if (!platform) {
+    for (const article of articles ?? []) {
+      const entry = articleEntry(article);
+      if (entry) entries.push(entry);
+    }
+  }
+  return entries
+    .map((entry) => (entry.kind === "scheduled" && entry.at <= now ? { ...entry, late: true } : entry))
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
 /** Entries grouped by their local day key. */
@@ -129,26 +188,43 @@ export function groupEntriesByDay(entries: CalendarEntry[]): Map<string, Calenda
   return map;
 }
 
-/** "Spring launch, Instagram Reel, published 9:02 AM" (plus ", needs review" when held). */
+/** "published 9:02 AM", "scheduled 6:00 PM", "was due 3:27 AM". */
+export function entryTimeText(entry: Pick<CalendarEntry, "kind" | "at" | "late">): string {
+  return `${entry.late ? "was due" : entry.kind} ${formatEntryTime(entry.at)}`;
+}
+
+/** "Spring launch, Instagram Reel, published 9:02 AM" (plus ", needs review" when held, ", may be live" when sent). */
 export function entryAccessibleName(entry: CalendarEntry): string {
   const title = entry.title.length > 80 ? `${entry.title.slice(0, 80).trimEnd()}...` : entry.title;
-  const base = `${title}, ${entry.label}, ${entry.kind} ${formatEntryTime(entry.at)}`;
+  const base = `${title}, ${entry.label}, ${entryTimeText(entry)}`;
+  if (entry.kind === "sent") return `${base}, may be live`;
   return entry.held ? `${base}, needs review` : base;
 }
 
-function postCount(count: number): string {
-  if (count === 0) return "no posts";
-  return count === 1 ? "1 post" : `${count} posts`;
+/** "2 posts", "1 article", "2 posts and 1 article", "nothing". */
+export function entryCount(entries: Pick<CalendarEntry, "platform">[]): string {
+  const articles = entries.filter((e) => e.platform === null).length;
+  const posts = entries.length - articles;
+  const words = [
+    posts > 0 && (posts === 1 ? "1 post" : `${posts} posts`),
+    articles > 0 && (articles === 1 ? "1 article" : `${articles} articles`),
+  ].filter(Boolean);
+  return words.join(" and ") || "nothing";
 }
 
-/** Desktop day cell: "June 17, 2026, 2 posts". */
-export function dayCellLabel(date: Date, count: number): string {
-  return `${CELL_DATE.format(date)}, ${postCount(count)}`;
+/** "June 17, 2026", the name of a desktop day cell. */
+export function dayCellDate(date: Date): string {
+  return CELL_DATE.format(date);
 }
 
-/** Mobile day strip: "Wednesday, June 17, 2026, 2 posts". */
-export function dayStripLabel(date: Date, count: number): string {
-  return `${STRIP_DATE.format(date)}, ${postCount(count)}`;
+/** Desktop day cell: "June 17, 2026, 2 posts and 1 article". */
+export function dayCellLabel(date: Date, entries: Pick<CalendarEntry, "platform">[]): string {
+  return `${dayCellDate(date)}, ${entryCount(entries)}`;
+}
+
+/** Mobile day strip: "Wednesday, June 17, 2026, 2 posts and 1 article". */
+export function dayStripLabel(date: Date, entries: Pick<CalendarEntry, "platform">[]): string {
+  return `${STRIP_DATE.format(date)}, ${entryCount(entries)}`;
 }
 
 /** The month to show from `?month=YYYY-MM`, else the current month. */

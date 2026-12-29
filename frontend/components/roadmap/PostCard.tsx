@@ -10,13 +10,16 @@ import { MediaThumb } from "@/components/ui/MediaThumb";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { roadmapsApi, APIError } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
+import { platformName, postHref, SOCIAL_PLATFORMS } from "@/lib/publishReadiness";
 import { campaignDisplayStatus, postDisplayStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { getAngleLabel } from "@/lib/angles";
 import { asUtcDate } from "@/lib/utcDate";
+import { videoThumbState } from "@/lib/videoAssets";
 import { postDescriptor } from "./planDates";
 import {
   activeFormat,
+  lanePlatform,
   notReadyReason,
   postHeader,
   takesVideo,
@@ -65,6 +68,14 @@ export function postImageAlt(campaign: RoadmapCampaignSummary): string {
   return stored || `Image for the ${getPlatformInfo(campaign).label} post`;
 }
 
+/** Where this post was sent with no answer, so it may be live; null when nowhere. A Blog post can be on any blog. */
+export function unknownPlatformOf(post: RoadmapPost): string | null {
+  if (post.status === "rejected") return null;
+  const unknown = post.unknown_result_platforms ?? [];
+  const lane = lanePlatform(post);
+  return unknown.find((p) => (lane === "blog" ? !SOCIAL_PLATFORMS.has(p) : p === lane)) ?? null;
+}
+
 /**
  * The post's badge key (kit 2.3, the Campaign mapping with `scheduled_for` as
  * the scheduled time). A post removed from the week plan reads "Not included":
@@ -73,8 +84,12 @@ export function postImageAlt(campaign: RoadmapCampaignSummary): string {
 export function postCardStatus(post: RoadmapPost, now: Date = new Date()): string {
   if (post.status === "rejected") return "not_included";
   const campaign = campaignDisplayStatus({ status: post.status, scheduled_at: post.scheduled_for }, now);
+  const unknownResult = !!unknownPlatformOf(post);
+  // It is out on one destination and not on another: neither Published nor Failed.
+  if (!unknownResult && campaign.key === "partly_published") return campaign.key;
   const video = takesVideo(activeFormat(post)) ? post.video : null;
   return postDisplayStatus({
+    unknownResult,
     status: post.status === "published" || post.status === "failed" ? post.status : "pending",
     included: true,
     // Only a video still being checked reads "Processing video"; a dead one is a reason line.
@@ -127,7 +142,10 @@ export function PostCard({
   const imageAlt = postImageAlt(campaign);
   // ", Tue 8 Dec 9:00 AM" or ": Three lessons from..." so names tell posts apart.
   const descriptor = postDescriptor(campaign, postText);
-  const reason = notReadyReason(post);
+  const unknownPlatform = unknownPlatformOf(post);
+  const status = postCardStatus(post);
+  // A post that may be live asks one thing: is it there?
+  const reason = unknownPlatform ? null : notReadyReason(post);
 
   // Instagram cannot publish a Post without an image. Flag Instagram cards
   // missing one so the user can add an image before the post is scheduled.
@@ -135,6 +153,7 @@ export function PostCard({
     campaign.platform_hint === "instagram" &&
     !videoFormat &&
     !campaign.image_url &&
+    !unknownPlatform &&
     !isRemoved &&
     !isPublished;
 
@@ -200,7 +219,11 @@ export function PostCard({
               {angleLabel}
             </span>
           )}
-          <StatusBadge domain="post" status={postCardStatus(post)} className="ml-auto" />
+          <StatusBadge
+            domain={status === "partly_published" ? "campaign" : "post"}
+            status={status}
+            className="ml-auto"
+          />
         </div>
 
         {/* Scheduled time */}
@@ -243,7 +266,7 @@ export function PostCard({
             index={1}
             total={1}
             size="md"
-            state={video.status === "ready" ? "ready" : "processing"}
+            state={videoThumbState(video.status)}
             durationSeconds={video.duration_seconds ?? null}
           />
         ) : videoFormat ? null : canEditImage ? (
@@ -363,14 +386,23 @@ export function PostCard({
                 Remove
               </Button>
             )}
-            <Link
-              href={`/campaigns/${campaign.id}`}
-              className="inline-flex items-center gap-1 font-body text-xs text-graphite hover:text-ink transition-colors underline underline-offset-2 min-h-[44px]"
-              aria-label={`Open full campaign page for ${platformLabel} post`}
-            >
-              <ExternalLink className="w-3 h-3" aria-hidden="true" />
-              Campaign
-            </Link>
+            {unknownPlatform ? (
+              <Link
+                href={postHref(campaign.id, unknownPlatform)}
+                className="inline-flex min-h-11 items-center font-body text-xs text-ink underline underline-offset-4 hover:no-underline"
+              >
+                Go to {platformName(unknownPlatform)} post<span className="sr-only">{descriptor}</span>
+              </Link>
+            ) : (
+              <Link
+                href={`/campaigns/${campaign.id}`}
+                className="inline-flex items-center gap-1 font-body text-xs text-graphite hover:text-ink transition-colors underline underline-offset-2 min-h-[44px]"
+                aria-label={`Open full campaign page for ${platformLabel} post`}
+              >
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                Campaign
+              </Link>
+            )}
           </div>
         )}
     </Card>

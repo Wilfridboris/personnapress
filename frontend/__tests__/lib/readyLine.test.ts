@@ -22,12 +22,25 @@ describe("readyLine (kit 6.3, s22)", () => {
     });
   });
 
+  it("says that a Reel goes out as a Trial Reel (Story 36-8b)", () => {
+    expect(readyLine(state({ post_format: "reel", media_refs: ["v1"], trial: "manual" }), ctx).text).toBe(
+      "Ready: Trial Reel with a 0:24 video.",
+    );
+  });
+
   it("joins the backend messages after Not ready", () => {
     const line = readyLine(
       state({ post_format: "reel", validation: { valid: false, messages: ["A Reel needs a video.", "Add a caption."] } }),
       ctx,
     );
     expect(line).toEqual({ tone: "not_ready", text: "Not ready: a Reel needs a video; add a caption." });
+  });
+
+  it("never says Ready for a post with a deleted video, in a Reel or a Carousel (Story 36-9)", () => {
+    const gone = { media: (id: string) => (id === "gone" ? { kind: "video" as const, ready: true, removed: true } : media[id]) };
+    const text = "Not ready: this video was deleted after it was posted. Upload it again or choose another.";
+    expect(readyLine(state({ post_format: "reel", media_refs: ["gone"] }), gone)).toEqual({ tone: "not_ready", text });
+    expect(readyLine(state({ post_format: "carousel", media_refs: ["i1", "gone"] }), gone).text).toBe(text);
   });
 
   it("waits while a chosen video processes, before any other verdict", () => {

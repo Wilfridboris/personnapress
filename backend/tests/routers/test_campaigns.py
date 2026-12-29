@@ -73,15 +73,18 @@ def _make_db(campaigns, total):
     names_result.all.return_value = []
 
     # 4th call: completed publish jobs (get_published_platforms_for_campaigns)
-    # 5th call: latest generation job status per campaign
+    # 5th call: what published_posts has for them
+    # 6th call: latest generation job status per campaign
     pub_jobs_result = MagicMock()
     pub_jobs_result.scalars.return_value.all.return_value = []
+    pub_posts_result = MagicMock()
+    pub_posts_result.all.return_value = []
     gen_jobs_result = MagicMock()
     gen_jobs_result.all.return_value = []
 
     # The list details (Story 34-25) are patched by ``_no_list_details``.
     db.execute = AsyncMock(
-        side_effect=[count_result, data_result, names_result, pub_jobs_result, gen_jobs_result]
+        side_effect=[count_result, data_result, names_result, pub_jobs_result, pub_posts_result, gen_jobs_result]
     )
     return db
 

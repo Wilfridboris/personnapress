@@ -711,7 +711,10 @@ async def test_github_connect_clears_the_mark():
             "app.routers.publishing.github_integration.get_installation_token": AsyncMock(
                 return_value={"token": "t", "expires_at": "2026-12-11T13:00:00Z"}
             ),
-            "app.routers.publishing._belongs_to_somebody_else": AsyncMock(return_value=False),
+            "app.routers.publishing.settings.GITHUB_APP_CLIENT_SECRET": "",
+            "app.routers.publishing._check_installation_without_sign_in": AsyncMock(),
+            "app.routers.publishing._own_github_credentials": AsyncMock(return_value=[]),
+            "app.routers.publishing.lock_github_credential": AsyncMock(return_value=None),
         },
     ) as r:
         await connect_github(client.id, GitHubConnectRequest(installation_id="123"), {"user_id": str(user_id)}, AsyncMock())

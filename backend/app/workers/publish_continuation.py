@@ -39,8 +39,14 @@ from app.db.repositories.campaign_posts import (
     set_publish_failure,
     set_publish_meta,
 )
-from app.db.repositories.campaigns import get_campaign, update_campaign_status
-from app.db.repositories.jobs import get_job, get_publish_job_for_campaign, update_job
+from app.db.repositories.campaigns import get_campaign
+from app.db.repositories.jobs import (
+    get_finished_publish_job,
+    get_job,
+    read_scheduled_platforms,
+    update_job,
+)
+from app.services import campaign_schedule
 from app.services import video_publish as vp
 from app.db.repositories.campaign_posts import (
     PUBLISH_CHECKPOINT_KEY as _CHECKPOINT_KEY,
@@ -48,6 +54,8 @@ from app.db.repositories.campaign_posts import (
 )
 from app.db.repositories.models import utcnow
 from app.services.publish_dispatch import PUBLISH_IN_PROGRESS_RESULT, PUBLISH_PROCESSING_RESULT
+from app.services.publish_results import request_began
+from app.workers.running_publishes import tracked
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +196,7 @@ async def _record_errors(db, legs, errors: int) -> None:
             logger.warning("could not record a continuation error count", exc_info=True)
 
 
+@tracked
 async def run_publish_continuation(job_id_str: str, campaign_id_str: str) -> None:
     """APScheduler entry point: continue the in-flight legs of one publish job."""
     try:
@@ -233,9 +242,9 @@ async def _fail_stranded_legs(db, job, campaign_id, legs, reason: str = None) ->
 
     Each leg is marked failed with a plain reason (so the retry surface offers
     it), its durable state is cleared, the job's results record the reason, and
-    the Campaign status is derived again from those results.
+    the Campaign is settled again from those results, unless a newer publish decided it.
     """
-    from app.services.publishing import derive_campaign_status
+    from app.workers.publish import finalize_publish_results
 
     reason = reason or CONTINUATION_STRANDED
     results = _results_of(job)
@@ -255,9 +264,12 @@ async def _fail_stranded_legs(db, job, campaign_id, legs, reason: str = None) ->
             continue
         results[platform] = reason
     if job is not None and legs:
-        await update_job(db, job.id, error_details=json.dumps(results))
-        await update_campaign_status(db, campaign_id, derive_campaign_status(results).value)
-        await db.commit()
+        if await campaign_schedule.is_superseded(db, job):
+            await campaign_schedule.close_job_only(
+                db, job, await campaign_schedule.lock_campaign(db, campaign_id), results)
+            await db.commit()
+        else:
+            await finalize_publish_results(db, job.id, campaign_id, results, final=True)
     logger.warning("publish continuation: failed %d stranded leg(s) campaign=%s", len(legs), campaign_id)
 
 
@@ -284,15 +296,14 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
         if campaign_status not in _PUBLISHABLE_CAMPAIGN_STATUSES:
             # FN-2 (C5): the campaign was deleted or moved back to an editable
             # or closed state. Dispatch nothing; close the job without
-            # touching the Campaign status the user set.
+            # touching the Campaign status the user set. Approving it settles it.
             logger.warning("run_publish_continuation: campaign=%s is %s, stopping job=%s",
                            campaign_id, campaign_status, job_id)
             await _clear_job_continuations(db, legs)
             results = _results_of(job)
             for leg in legs:
                 results[_value(leg.platform)] = CONTINUATION_CAMPAIGN_CHANGED
-            await update_job(db, job_id, status="failed", error_details=json.dumps(results))
-            await db.commit()
+            await finalize_publish_results(db, job_id, campaign_id, results, final=True)
             return
         results = _results_of(job)
         # FN-2: a leg whose format changed since its continuation was written
@@ -374,8 +385,8 @@ async def _recover_stranded_legs(db, now: float) -> int:
     processing; the leg's continuation then found the job closed, cleared
     itself and left the leg pending forever. Such a leg has recorded steps or
     an upload checkpoint, no continuation, no live claim, and has not moved for
-    ``STRANDED_IDLE_SECONDS``. It is failed with a plain reason only when the
-    campaign's latest publish job is closed and either reports the platform as
+    ``STRANDED_IDLE_SECONDS``. It is failed with a plain reason only when no
+    publish of the campaign is open and the last job about this platform either reports it as
     ``processing`` or closed as complete without results (the retry path).
     Never raises; returns the number of legs failed.
     """
@@ -391,18 +402,17 @@ async def _recover_stranded_legs(db, now: float) -> int:
     failed = 0
     for campaign_id, campaign_legs in by_campaign.items():
         try:
-            job = await get_publish_job_for_campaign(db, campaign_id)
-            if job is None or job.status in _OPEN_JOB_STATUSES or job.status == "scheduled":
+            if await campaign_schedule.open_publish(db, campaign_id) is not None:
                 continue
-            results = _results_of(job)
-            stranded = [
-                leg for leg in campaign_legs
-                if results.get(_value(leg.platform)) == PUBLISH_PROCESSING_RESULT
-                or (job.status == "complete" and not getattr(job, "error_details", None))
-            ]
-            if stranded:
-                await _fail_stranded_legs(db, job, campaign_id, stranded)
-                failed += len(stranded)
+            for leg in campaign_legs:
+                platform = _value(leg.platform)
+                job = await get_finished_publish_job(db, campaign_id, platform)
+                if job is not None and (
+                    _results_of(job).get(platform) == PUBLISH_PROCESSING_RESULT
+                    or (job.status == "complete" and not job.error_details)
+                ):
+                    await _fail_stranded_legs(db, job, campaign_id, [leg])
+                    failed += 1
         except Exception:
             logger.error("publish continuation recovery: could not settle campaign=%s", campaign_id, exc_info=True)
     return failed
@@ -433,6 +443,26 @@ def _owned(leg, now_epoch: float) -> bool:
     return _value(getattr(leg, "status", "")) == "pending" and bool(meta.get(_CONTINUATION_KEY))
 
 
+def _never_sent(legs, job_started_at) -> bool:
+    """The platform's post holds proof that this job was cut off before it sent anything (Story 36-6a).
+
+    Every publisher of a social post claims the post, and writes ``publish_attempt`` right before the
+    request that makes it public. A run that got further leaves that attempt, a recorded step, or a post
+    without the claim. So a claim of this run with none of them means that no such request was made.
+    A blog has no post row, and one the customer chose to post again may be live from before: no proof.
+    """
+    metas = [leg.meta if isinstance(getattr(leg, "meta", None), dict) else {} for leg in legs]
+    pending = [m for leg, m in zip(legs, metas) if _value(getattr(leg, "status", "")) == "pending"]
+    if job_started_at is None or len(pending) != 1 or any(request_began(m) or m.get("publish_progress") for m in metas):
+        return False
+    claim = pending[0].get("publish_claim")
+    try:
+        ends = float(claim["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return ends > job_started_at.replace(tzinfo=timezone.utc).timestamp()
+
+
 def interrupted_results(
     job_results: dict,
     legs,
@@ -454,6 +484,7 @@ def interrupted_results(
     - the run never started: ``interrupted`` (nothing was sent);
     - the engine recorded steps and no attempt is open: ``interrupted`` (a
       retry resumes after the recorded steps, nothing is sent twice);
+    - the post proves that nothing was sent (``_never_sent``): ``interrupted``;
     - anything else, including a recorded attempt or a publisher that keeps
       no step record: ``outcome_unknown``, so the user checks the account
       before choosing to post again. A plain retry is never offered without
@@ -491,7 +522,7 @@ def interrupted_results(
         metas = [leg.meta if isinstance(leg.meta, dict) else {} for leg in pending]
         if any(isinstance(m.get("publish_attempt"), dict) for m in metas):
             results[platform] = "outcome_unknown"
-        elif any(m.get("publish_progress") for m in metas):
+        elif any(m.get("publish_progress") for m in metas) or _never_sent(platform_legs, job_started_at):
             results[platform] = PUBLISH_INTERRUPTED_RESULT
         else:
             results[platform] = "outcome_unknown"
@@ -504,10 +535,11 @@ def _job_targets(job) -> list[str]:
     """The platforms the job was for, as recorded when it was created or started.
 
     Never guessed from the connections: a guess would offer a retry on a
-    platform the run never meant to touch (or had already reached).
+    platform the run never meant to touch (or had already reached). A run that
+    could not record them still names the platforms it was scheduled for.
     """
     targets = (job.result or {}).get("targets") if isinstance(job.result, dict) else None
-    return [str(p) for p in targets] if isinstance(targets, list) else []
+    return [str(p) for p in targets] if isinstance(targets, list) else read_scheduled_platforms(job) or []
 
 
 async def _close_interrupted_jobs(db, now: float, scheduler) -> int:
@@ -517,20 +549,20 @@ async def _close_interrupted_jobs(db, now: float, scheduler) -> int:
     jobs stay open for good, and the Campaign page cannot offer anything. A job
     is judged only after ``INTERRUPTED_GRACE_SECONDS`` without a run here, a
     scheduled or running continuation, or a leg someone still owns; the row is
-    then re-read under a lock and closed only if nothing changed meanwhile.
+    then re-read under a lock and closed only if nothing changed meanwhile. The
+    Campaign is locked first, as everywhere: two orders would end in a deadlock.
     """
     from sqlalchemy import func, or_, select
 
-    from app.db.repositories.campaigns import update_campaign_scheduled_at
-    from app.db.repositories.models import Job
-    from app.services.publishing import derive_campaign_status
+    from app.db.repositories.models import Campaign, Job
+    from app.services.post_formats import excluded_platforms
 
     closed = 0
     cutoff = datetime.fromtimestamp(now - INTERRUPTED_GRACE_SECONDS, tz=timezone.utc).replace(tzinfo=None)
     try:
-        candidates = (
+        rows = (
             await db.execute(
-                select(Job.id)
+                select(Job.id, Job.campaign_id)
                 .where(
                     Job.job_type.in_(["publish", "scheduled_publish"]),
                     or_(
@@ -541,15 +573,22 @@ async def _close_interrupted_jobs(db, now: float, scheduler) -> int:
                 .order_by(Job.created_at)
                 .limit(RECOVERY_BATCH_LIMIT)
             )
-        ).scalars().all()
+        ).all()
+        candidates = [(job_id, campaign_id) for job_id, campaign_id in rows]
     except Exception:
         logger.error("interrupted publish recovery: lookup failed", exc_info=True)
         return 0
-    for job_id in candidates:
+    for job_id, campaign_id in candidates:
         key = str(job_id)
         if vp.publish_job_running_here(key) or key in _RUNNING or scheduler.get_job(continuation_job_id(key)) is not None:
             continue
         try:
+            campaign = (
+                await db.execute(
+                    select(Campaign).where(Campaign.id == campaign_id).with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
             job = (
                 await db.execute(
                     select(Job).where(Job.id == job_id).with_for_update().execution_options(populate_existing=True)
@@ -565,31 +604,34 @@ async def _close_interrupted_jobs(db, now: float, scheduler) -> int:
                 continue
             legs = await list_campaign_posts_for_campaign(db, job.campaign_id)
             never_started = job.status == "pending"
+            removed = excluded_platforms(campaign)  # nothing was sent there
             results = interrupted_results(
-                _results_of(job), legs, _job_targets(job),
+                _results_of(job), legs, [p for p in _job_targets(job) if p not in removed],
                 job_started_at=job.started_at if not never_started else None,
                 never_started=never_started, now_epoch=now,
             )
             if results is None:
                 await db.rollback()
                 continue
-            campaign_status = derive_campaign_status(results)
-            job.status = "complete" if campaign_status.value == "published" else "failed"
-            job.error_details = json.dumps(results)
-            job.completed_at = utcnow()
-            db.add(job)
-            latest = await get_publish_job_for_campaign(db, job.campaign_id)
-            # Only the newest publish decides the Campaign; a run that never
-            # started changed nothing, so the Campaign keeps its status.
-            if (latest is None or latest.id == job.id) and not never_started and set(results) != {"general"}:
-                await update_campaign_status(db, job.campaign_id, campaign_status.value)
-                await update_campaign_scheduled_at(db, job.campaign_id, None)
+            # Only the newest publish decides the Campaign (the other runs of its schedule count
+            # together with it); a run that never started changed nothing, so the Campaign keeps its status.
+            ended = None
+            decides = campaign is not None and not never_started and set(results) != {"general"}
+            if decides and not await campaign_schedule.is_superseded(db, job):
+                ended = await campaign_schedule.close_run(db, job.id, job.campaign_id, results, final=True)
+            else:
+                await campaign_schedule.close_job_only(db, job, campaign, results)
+                job.completed_at = utcnow()
+                if never_started and job.attempt_count:
+                    job.attempt_count -= 1  # a retry that a stopping process refused was not an attempt
             await db.commit()
             closed += 1
             logger.warning(
                 "interrupted publish recovery: closed job=%s campaign=%s results=%s",
-                key, job.campaign_id, sorted(set(results.values())),
+                key, campaign_id, sorted(set(results.values())),
             )
+            if ended is not None and ended.blog_follows:
+                await campaign_schedule.write_blog(db, campaign_id, ended.job_id, ended.with_blog)
         except Exception:
             logger.error("interrupted publish recovery: could not close job=%s", key, exc_info=True)
             try:

@@ -37,6 +37,10 @@ type Item = {
   status: string;
   published_at: string;
   updated_at: string;
+  scheduled_at?: string | null;
+  origin?: string;
+  campaign_id?: string | null;
+  campaign_status?: CampaignStatus | null;
   featured_image_url: string | null;
   featured_image_alt: string | null;
   live_url: string | null;
@@ -86,6 +90,7 @@ vi.mock("@tanstack/react-query", () => ({
 }));
 
 import { BlogList } from "@/app/(app)/blog/blog-list";
+import type { CampaignStatus } from "@/lib/types";
 import { articleDateLine, articleListHref, articleLiveUrl, readArticleListParams } from "@/app/(app)/blog/articleList";
 
 beforeEach(() => {
@@ -199,6 +204,11 @@ describe("BlogList search", () => {
     expect(replace).toHaveBeenCalledWith("/articles?q=spring", { scroll: false });
   });
 
+  it("is 44px high on a phone", () => {
+    render(<BlogList />);
+    expect(screen.getByRole("searchbox")).toHaveClass("max-md:min-h-11");
+  });
+
   it("limits the search to 200 characters, as the server does", () => {
     render(<BlogList />);
     expect(screen.getByRole("searchbox", { name: "Search articles" })).toHaveAttribute("maxLength", "200");
@@ -294,12 +304,42 @@ describe("BlogList loading and error", () => {
   });
 });
 
+describe("BlogList scheduled articles", () => {
+  // Local clock parts, so the text is the same in every time zone.
+  const at = new Date(2099, 0, 5, 9, 0).toISOString();
+
+  it("shows the Scheduled badge and when the article goes out", () => {
+    mockItems = [{ ...ARTICLES[1], scheduled_at: at }];
+    const { container } = render(<BlogList />);
+    expect(container.querySelector("[data-family]")).toHaveTextContent(/^Scheduled$/);
+    const time = screen.getByText("Mon 5 Jan 2099, 9:00 AM");
+    expect(time.tagName).toBe("TIME");
+    expect(time.parentElement).toHaveTextContent("Goes out Mon 5 Jan 2099, 9:00 AM");
+  });
+
+  it.each([
+    ["pending_approval", "Its Campaign needs review"],
+    ["rejected", "Its Campaign was rejected"],
+  ] as const)("does not say it goes out while its Campaign is %s", (campaign_status, note) => {
+    mockItems = [{ ...ARTICLES[1], scheduled_at: at, origin: "campaign", campaign_id: "c1", campaign_status }];
+    render(<BlogList />);
+    expect(screen.queryByText(/Goes out/)).toBeNull();
+    expect(screen.getByText("Mon 5 Jan 2099, 9:00 AM").parentElement).toHaveTextContent(/^Scheduled for Mon 5 Jan/);
+    expect(screen.getByText(note, { exact: false })).toBeInTheDocument();
+  });
+
+  it("says Was due once the time has passed", () => {
+    const line = articleDateLine({ ...ARTICLES[1], status: "hidden", scheduled_at: at }, new Date(2099, 0, 5, 9, 1));
+    expect(line).toMatchObject({ label: "Was due", text: "Mon 5 Jan 2099, 9:00 AM" });
+  });
+});
+
 describe("BlogList header action", () => {
-  it("offers a primary New article that opens the notes page with Article and posts", () => {
+  it("offers a primary New article that asks how to write it", () => {
     render(<BlogList />);
     const header = screen.getByRole("heading", { level: 1 }).closest("header")!;
     const link = within(header).getByRole("link", { name: "New article" });
-    expect(link).toHaveAttribute("href", "/campaigns/new?type=blog_full");
+    expect(link).toHaveAttribute("href", "/articles/new");
     expect(link).toHaveClass("bg-ink");
     expect(link.querySelector("svg.lucide-plus")).not.toBeNull();
   });
@@ -333,11 +373,11 @@ describe("BlogList empty state", () => {
     const box = heading.closest("[data-empty-state]");
     expect(box).toHaveAttribute("data-empty-state", "page");
     expect(box).toHaveClass("border-dashed");
-    expect(screen.getByText("Articles come from Campaigns with a blog part.")).toBeInTheDocument();
+    expect(screen.getByText("Write one yourself, or have one written from your notes.")).toBeInTheDocument();
     const newArticle = screen.getAllByRole("link", { name: "New article" });
     expect(newArticle).toHaveLength(1);
     expect(box).toContainElement(newArticle[0]);
-    expect(newArticle[0]).toHaveAttribute("href", "/campaigns/new?type=blog_full");
+    expect(newArticle[0]).toHaveAttribute("href", "/articles/new");
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 });

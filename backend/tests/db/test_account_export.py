@@ -17,10 +17,12 @@ from sqlalchemy import delete, select
 from app.db.repositories.models import Client, Clip, Subscription, User
 from app.services.account_export import (
     ACCOUNT_KEYS,
+    ARTICLE_KEYS,
     AGENT_TOKEN_KEYS,
     CLIP_EXPORT_KEYS,
     CONNECTED_APP_KEYS,
     CLIP_KEYS,
+    METRIC_KEYS,
     OMITTED_FIELDS,
     export_account,
     latest_by_recording,
@@ -91,15 +93,21 @@ async def test_full_export_has_every_section_and_no_secret(db):
         "status": "ready", "url": "https://storage.example/docs/1.pdf", "page_count": 3,
         "media_item_id": "doc-item-1",
     }}
+    [metric] = post["metrics"]
+    assert set(metric) == set(METRIC_KEYS)
+    assert (metric["impressions"], metric["reach"], metric["avg_watch_ms"]) == (20, 15, 4200)
     urls = [m["url"] for m in campaign["media_items"]]
     # Ready and status-less items only; the pending video upload is left out.
     assert urls == ["https://storage.example/docs/1.pdf", "https://storage.example/pool/image.png"]
     assert all("meta" not in m for m in campaign["media_items"])
     [published] = campaign["published_posts"]
     assert published["platform"] == "x"
-    assert published["metrics"][0]["impressions"] == 10
+    # A reading of the old release, not joined to its post yet, is not lost.
+    assert [m["impressions"] for m in published["metrics"]] == [10]
 
     [article] = client["articles"]
+    assert set(article) == {*ARTICLE_KEYS, "revisions"}
+    assert {"scheduled_at", "unscheduled_reason", "first_published_at", "origin"} <= set(article)
     assert article["html"] == "<p>Article body</p>"
     assert [r["html"] for r in article["revisions"]] == ["<p>Revision body</p>"]
 
@@ -138,8 +146,8 @@ def _sections(parsed: dict) -> dict[str, list[dict]]:
         for campaign in client["campaigns"]:
             out["posts"] += campaign["posts"]
             out["media_items"] += campaign["media_items"]
-            for published in campaign["published_posts"]:
-                out["metrics"] += published["metrics"]
+            for post in campaign["posts"] + campaign["published_posts"]:
+                out["metrics"] += post["metrics"]
     return out
 
 

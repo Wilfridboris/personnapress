@@ -23,8 +23,10 @@ from app.core.dependencies import get_current_user
 from app.db.connection import get_session
 from app.db.repositories.clients import get_client
 from app.db.repositories.models import Campaign, CampaignStatus, Roadmap, RoadmapStatus, utcnow
+from app.db.repositories.articles import waiting_articles_by_campaign
 from app.db.repositories.jobs import get_campaign_ids_with_live_publish_job
 from app.db.repositories.platform_connections import get_connections_for_client
+from app.services.confirm_live import unknown_result_platforms_by_campaign
 from app.services.roadmap import (
     ZoneName,
     _campaign_platform,
@@ -170,6 +172,8 @@ class CampaignSummary(BaseModel):
     video: Optional[PostVideo] = None
     fit: Optional[PostVideoFit] = None
     video_formats: list[str] = Field(default_factory=lambda: ["feed"])
+    # Story 36-8a: with ``status`` failed, a post on these platforms may be live all the same.
+    unknown_result_platforms: list[str] = Field(default_factory=list)
 
 
 class RoadmapStatusResponse(BaseModel):
@@ -246,11 +250,11 @@ class _Plan:
         ]
 
 
-def _is_waiting(campaign: Campaign, live_job_ids: set) -> bool:
+def _is_waiting(campaign: Campaign, going_out_ids: set) -> bool:
     return (
         _status_value(campaign.status) in _SCHEDULABLE_STATUSES
         and campaign.scheduled_at is None
-        and campaign.id not in live_job_ids
+        and campaign.id not in going_out_ids
     )
 
 
@@ -282,13 +286,16 @@ async def _plan(
     plan = _Plan(
         week_start=effective_week_start(roadmap.week_start_date, now, tz) if roadmap.week_start_date else None
     )
-    live_job_ids = await get_campaign_ids_with_live_publish_job(db, [c.id for c in campaigns])
+    # A live publish job, or a Blog scheduled on its own.
+    ids = [c.id for c in campaigns]
+    going_out_ids = await get_campaign_ids_with_live_publish_job(db, ids)
+    going_out_ids = going_out_ids | set(await waiting_articles_by_campaign(db, ids))
     connected = {
         _status_value(conn.platform)
         for conn in await get_connections_for_client(db, roadmap.client_id)
     }
     for c in campaigns:
-        if not _is_waiting(c, live_job_ids):
+        if not _is_waiting(c, going_out_ids):
             continue
         if c.id in excluded_ids:
             plan.excluded.append(c)
@@ -449,13 +456,16 @@ async def get_roadmap_status(
         plan = await _plan(db, roadmap, campaigns, utcnow())
         week_start = plan.week_start
     waiting = {c.id for c in plan.eligible} if plan else set()
+    scheduled_blogs = await waiting_articles_by_campaign(db, [c.id for c in campaigns if c.scheduled_at is None])
 
     def _scheduled_for(c: Campaign) -> Optional[datetime]:
         if c.id in waiting:
             return plan.schedule.get(c.id)
-        return c.scheduled_at
+        blog = scheduled_blogs.get(c.id)
+        return blog.scheduled_at if blog else c.scheduled_at
 
     video_states = await load_post_video_states(db, campaigns)
+    unknown = await unknown_result_platforms_by_campaign(db, [c.id for c in campaigns])
 
     def _video_state(c: Campaign) -> PostVideoState:
         state = video_states.get(c.id)
@@ -487,6 +497,7 @@ async def get_roadmap_status(
             video=video_state.video,
             fit=video_state.fit,
             video_formats=video_state.video_formats,
+            unknown_result_platforms=unknown.get(c.id, []),
         ))
 
     return RoadmapStatusResponse(
@@ -508,10 +519,7 @@ async def approve_roadmap(
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
 ) -> RoadmapApproveResponse:
-    from app.db.repositories.jobs import create_job, set_scheduled_platforms
-    from app.scheduler.scheduler import scheduler
-    from app.workers.publish import run_publish
-    from apscheduler.triggers.date import DateTrigger
+    from app.services.campaign_schedule import Run, add_run, register, schedule_id_for, set_next_time
 
     try:
         user_id = uuid.UUID(current_user["user_id"])
@@ -568,8 +576,7 @@ async def approve_roadmap(
     video_reasons = approval_video_reasons(await load_post_video_states(db, plan.eligible))
     unscheduled: list[UnscheduledPost] = []
 
-    pending_jobs: list[tuple[str, str, object, list[str]]] = []
-    scheduled_count = 0
+    runs = []
     for campaign in plan.eligible:
         reason = video_reasons.get(campaign.id)
         if reason:
@@ -590,37 +597,17 @@ async def approve_roadmap(
             # stays approved without a job, for scheduling by hand.
             db.add(campaign)
             continue
-        campaign.scheduled_at = scheduled_at
         db.add(campaign)
-        await db.flush()
-
-        job = await create_job(
-            db,
-            job_type="scheduled_publish",
-            status="scheduled",
-            campaign_id=campaign.id,
-        )
-        job.scheduled_at = scheduled_at
-        set_scheduled_platforms(job, targets)
-        await db.flush()
-
-        pending_jobs.append((str(job.id), str(campaign.id), scheduled_at, targets))
-        scheduled_count += 1
+        runs.append(await add_run(db, campaign, Run(scheduled_at, targets), await schedule_id_for(db, campaign)))
+        await set_next_time(db, campaign)
 
     await db.commit()
 
-    for job_id, campaign_id_str, run_date, targets in pending_jobs:
-        scheduler.add_job(
-            run_publish,
-            trigger=DateTrigger(run_date=run_date, timezone=timezone.utc),
-            args=[job_id, campaign_id_str, targets],
-            id=job_id,
-            replace_existing=True,
-            misfire_grace_time=3600,
-        )
+    for run in runs:
+        register(run)
 
     return RoadmapApproveResponse(
-        scheduled_count=scheduled_count,
+        scheduled_count=len(runs),
         excluded_count=len(plan.excluded),
         unscheduled_count=len([c for c in plan.unscheduled if c.id not in video_reasons]),
         unscheduled=unscheduled,

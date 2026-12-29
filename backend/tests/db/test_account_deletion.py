@@ -164,7 +164,7 @@ async def test_account_delete_removes_every_row_and_anonymizes_the_user(db):
         user = (await session.execute(select(User).where(User.id == uid))).scalar_one()
         assert user.email.startswith("deleted_") and user.email.endswith("@anonymized.invalid")
         assert user.hashed_password is None and user.google_sub is None and user.stripe_customer_id is None
-        assert user.github_installation_id is None
+        assert user.github_installation_id is None and user.github_installation_proven_at is None
         assert ids["email"] not in user.email
 
 

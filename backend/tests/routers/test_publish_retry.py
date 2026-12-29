@@ -5,6 +5,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.waiting_runs import waiting
+
+
+@pytest.fixture(autouse=True)
+def _wordpress_is_connected():
+    connected = [MagicMock(platform="wordpress")]
+    with patch("app.routers.publishing.get_connections_for_client", AsyncMock(return_value=connected)):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +26,10 @@ def _trial_gate_open():
         patch("app.routers.publishing.check_trial_not_expired", AsyncMock(return_value=None)),
         # Epic 29 retro FN-1: the route checks the legs for a publish in flight.
         patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        # No older publish job: the results are those of the job a test gives.
+        patch("app.routers.publishing.get_last_publish_results", AsyncMock(return_value={})),
+        patch("app.routers.publishing.get_finished_publish_job", AsyncMock(return_value=None)),
+        waiting(),
     ):
         yield
 
@@ -280,16 +292,17 @@ async def test_retry_already_published_platform():
     assert exc_info.value.detail["error"]["code"] == "PLATFORM_ALREADY_PUBLISHED"
 
 
-async def _retry(body, clear):
+async def _retry(body, clear, result="outcome_unknown", legs=()):
     from app.routers.publishing import retry_platform_publish
 
     user_id = uuid.uuid4()
     campaign = _make_campaign()
     client = _make_client(user_id=user_id, client_id=campaign.client_id)
-    job = _make_job(campaign_id=campaign.id, error_details=json.dumps({"x": "outcome_unknown"}))
+    job = _make_job(campaign_id=campaign.id, error_details=json.dumps({"x": result}))
     db = AsyncMock()
     db.add = MagicMock()
     with (
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=list(legs))),
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=job)),
@@ -319,8 +332,35 @@ async def test_plain_retry_keeps_the_attempt_marker():
     from app.routers.publishing import RetryRequest
 
     clear = AsyncMock()
-    await _retry(RetryRequest(platform="x"), clear)
+    await _retry(RetryRequest(platform="x"), clear, result="x returned 500: down")
     clear.assert_not_awaited()
+
+
+async def test_plain_retry_of_an_unknown_result_is_refused():
+    from fastapi import HTTPException
+    from app.routers.publishing import RetryRequest
+
+    clear = AsyncMock()
+    with pytest.raises(HTTPException) as refused:
+        await _retry(RetryRequest(platform="x"), clear)
+    assert refused.value.status_code == 409 and refused.value.detail["error"]["code"] == "OUTCOME_UNKNOWN"
+    clear.assert_not_awaited()
+
+
+@pytest.mark.parametrize("meta,says", [
+    ({"publish_continuation": {"job_id": "j"}}, "A video is still being processed."),
+    ({"publish_claim": {"token": "t", "expires_at": 4102444800}}, "A post of this Campaign is still being sent."),
+])
+async def test_a_retry_says_what_it_has_to_wait_for(meta, says):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from app.routers.publishing import RetryRequest
+
+    leg = SimpleNamespace(platform="x", status="pending", post_format="feed", meta=meta)
+    with pytest.raises(HTTPException) as refused:
+        await _retry(RetryRequest(platform="x"), AsyncMock(), result="x returned 500: down", legs=[leg])
+    assert refused.value.detail["error"]["message"].startswith(says)
 
 
 @pytest.mark.parametrize("job_status", ["pending", "in_progress"])
@@ -408,7 +448,7 @@ async def test_cancel_refused_once_the_scheduled_publish_started():
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=started)),
+        patch("app.services.campaign_schedule.open_publish", AsyncMock(return_value=started)),
         patch("app.routers.publishing._locked_job", AsyncMock(return_value=started)),
     ):
         with pytest.raises(HTTPException) as exc_info:

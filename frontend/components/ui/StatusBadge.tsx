@@ -8,8 +8,10 @@ export interface StatusBadgeProps {
   /** Display key from lib/status.ts, e.g. "needs_review". */
   status: string;
   size?: "sm" | "md";
-  /** Rendered after the label, e.g. "Thu 18 Jun, 9:00 AM" for Scheduled. */
+  /** Rendered after the label, e.g. "Thu 18 Jun 2026, 9:00 AM" for Scheduled. */
   detail?: string;
+  /** Lets the label break onto a second line and leaves the icon out, for a place narrower than the badge (a Calendar day). */
+  wrap?: boolean;
   className?: string;
 }
 
@@ -32,7 +34,7 @@ const SIZE_CLASSES = {
  * One status badge (UX kit 4.2). The label always carries the meaning; colour
  * and icon only reinforce it. A plain span, never a live region.
  */
-export function StatusBadge({ domain, status, size = "sm", detail, className }: StatusBadgeProps) {
+export function StatusBadge({ domain, status, size = "sm", detail, wrap = false, className }: StatusBadgeProps) {
   const entry = statusEntry(domain, status);
   if (!entry) return null;
 
@@ -44,22 +46,23 @@ export function StatusBadge({ domain, status, size = "sm", detail, className }: 
     <span
       data-family={family}
       className={clsx(
-        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap",
-        "border px-2 rounded-[2px]",
+        "inline-flex items-center gap-1 border rounded-[2px]",
+        wrap ? "max-w-full px-1 py-0.5" : clsx("shrink-0 whitespace-nowrap px-2", SIZE_CLASSES[size]),
         "font-body text-label",
-        SIZE_CLASSES[size],
         FAMILY_CLASSES[family],
         className,
       )}
     >
-      {Icon && (
+      {Icon && !wrap && (
         <Icon
           className={clsx("size-3 shrink-0", family === "moving" && "motion-safe:animate-spin")}
           aria-hidden="true"
         />
       )}
-      <span className={clsx(struck && "line-through")}>{entry.label}</span>
-      {detail && <span>, {detail}</span>}
+      <span>
+        <span className={clsx(struck && "line-through")}>{entry.label}</span>
+        {detail && `, ${detail}`}
+      </span>
     </span>
   );
 }

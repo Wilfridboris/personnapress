@@ -24,9 +24,11 @@ vi.mock("@/lib/api", () => ({
 }));
 
 const mockAddToast = vi.fn();
+const mockSettleToasts = vi.fn();
 
 vi.mock("@/lib/stores/useUIStore", () => ({
-  useUIStore: (selector: (s: { addToast: typeof mockAddToast }) => unknown) => selector({ addToast: mockAddToast }),
+  useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
+    selector({ addToast: mockAddToast, settleToasts: mockSettleToasts }),
 }));
 
 function alert(overrides: Partial<React.ComponentProps<typeof PostFailureAlert>> = {}) {
@@ -50,21 +52,29 @@ describe("PostFailureAlert (s23)", () => {
     expect(screen.getByText("LinkedIn refused the post. Reconnect LinkedIn, then retry.")).toBeInTheDocument();
     expect(screen.getByText("Attempt 1 of 3")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry LinkedIn" }));
-    expect(onRetry).toHaveBeenCalledWith(false);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "The time of this post had passed when the Campaign was approved, so it was not sent. Retry to post it now.",
+    "This post could not go out at its time and is now more than 24 hours late, so it was not sent. Retry to post it now.",
+    "LinkedIn was not connected any more, so this post was not sent. Connect LinkedIn, then retry.",
+  ])("counts no attempt for a post that was never sent: %s", (message) => {
+    alert({ message, attemptCount: 0 });
+    expect(screen.getByRole("button", { name: "Retry LinkedIn" })).toBeInTheDocument();
+    expect(screen.queryByText(/Attempt/)).not.toBeInTheDocument();
+  });
+
+  it("still says why a post that was never sent cannot be retried", () => {
+    alert({ message: "LinkedIn was not connected any more, so this post was not sent. Connect LinkedIn, then retry.", attemptCount: 3 });
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByText("No retries are left for this publish.")).toBeInTheDocument();
   });
 
   it("offers no retry at 3 attempts and says so", () => {
     alert({ attemptCount: 3 });
     expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
     expect(screen.getByText("Attempt 3 of 3. No retries are left for this publish.")).toBeInTheDocument();
-  });
-
-  it("offers Post again anyway after an unknown outcome", () => {
-    const onRetry = alert({ outcomeUnknown: true });
-    fireEvent.click(
-      screen.getByRole("button", { name: "I checked LinkedIn and the post is not there. Post again anyway." }),
-    );
-    expect(onRetry).toHaveBeenCalledWith(true);
   });
 
   it("waits while another publish runs", () => {
@@ -104,6 +114,8 @@ describe("usePublishRetry (s23, was the Retry panel)", () => {
     expect(result.current.retrying.linkedin).toBe(true);
     await waitFor(() => expect(mockRetryPublish).toHaveBeenCalledWith("c-1", "linkedin"));
     await waitFor(() => expect(onActive).toHaveBeenCalledTimes(1));
+    // "Post it now, or choose a new time" is answered.
+    expect(mockSettleToasts).toHaveBeenCalledWith(["c-1:linkedin"]);
     await act(async () => {
       await done;
     });
@@ -122,6 +134,36 @@ describe("usePublishRetry (s23, was the Retry panel)", () => {
     expect(mockRetryPublish).toHaveBeenCalledWith("c-1", "x", { postAgainAnyway: true });
   }, 8000);
 
+  it("says so when Post again anyway gets no answer a second time", async () => {
+    mockRetryPublish.mockResolvedValueOnce({ job_id: "job-9" });
+    mockJobGet.mockResolvedValue({
+      status: "failed",
+      error_details: JSON.stringify({ linkedin: "outcome_unknown", x: "success" }),
+    });
+    const onSettled = vi.fn();
+    const { result } = renderHook(() => usePublishRetry({ campaignId: "c-1", onSettled }));
+    await act(async () => {
+      await result.current.retry("linkedin", true);
+    });
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledWith(
+      "PersonPress tried again and still got no answer from LinkedIn. The post may be live. Check LinkedIn before you answer.",
+      "error",
+      { about: ["c-1:linkedin"] },
+    );
+  }, 8000);
+
+  it("says nothing about another platform without an answer", async () => {
+    mockRetryPublish.mockResolvedValueOnce({ job_id: "job-9" });
+    mockJobGet.mockResolvedValue({ status: "failed", error_details: JSON.stringify({ linkedin: "success", x: "outcome_unknown" }) });
+    const { result } = renderHook(() => usePublishRetry({ campaignId: "c-1" }));
+    await act(async () => {
+      await result.current.retry("linkedin", true);
+    });
+    expect(mockAddToast).not.toHaveBeenCalled();
+  }, 8000);
+
   it("shows the server's message when the retry is refused", async () => {
     const { APIError } = await import("@/lib/api");
     mockRetryPublish.mockRejectedValueOnce(
@@ -132,8 +174,9 @@ describe("usePublishRetry (s23, was the Retry panel)", () => {
     await act(async () => {
       await result.current.retry("linkedin");
     });
-    expect(mockAddToast).toHaveBeenCalledWith("Maximum retries reached.", "error");
+    expect(mockAddToast).toHaveBeenCalledWith("Maximum retries reached.", "error", { about: ["c-1:linkedin"] });
     expect(onSettled).not.toHaveBeenCalled();
+    expect(mockSettleToasts).not.toHaveBeenCalled();
     expect(result.current.retrying.linkedin).toBe(false);
   });
 
@@ -153,7 +196,7 @@ describe("usePublishRetry (s23, was the Retry panel)", () => {
         await done;
       });
       expect(mockJobGet).toHaveBeenCalledTimes(MAX_RETRY_POLLS);
-      expect(mockAddToast).toHaveBeenCalledWith(RETRY_UNCONFIRMED, "error");
+      expect(mockAddToast).toHaveBeenCalledWith(RETRY_UNCONFIRMED, "error", { about: ["c-1:linkedin"] });
       expect(RETRY_UNCONFIRMED).toBe("We could not confirm the retry. Refresh to see the result.");
       expect(onSettled).toHaveBeenCalledTimes(1);
       expect(result.current.retrying.linkedin).toBe(false);

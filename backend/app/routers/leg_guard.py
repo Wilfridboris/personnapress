@@ -15,6 +15,7 @@ from typing import Iterable, Optional
 
 from fastapi import HTTPException
 
+from app.services.video_cover import cover_ref
 from app.services.video_publish import leg_publish_in_flight
 
 MEDIA_PUBLISH_IN_PROGRESS_CODE = "MEDIA_PUBLISH_IN_PROGRESS"
@@ -23,7 +24,8 @@ MEDIA_IN_USE_BY_PUBLISH_MESSAGE = (
     "A post using this file is being published. Wait for the result before removing it."
 )
 OUTCOME_UNKNOWN_MESSAGE = (
-    "This post may already be live. Check the platform, then use Post again anyway before changing its format."
+    "This post may already be live. Check the platform first. If the post is there, choose It is live. "
+    "If it is not, choose Post again anyway. You can change the post once its result is known."
 )
 
 
@@ -38,11 +40,21 @@ def _raise(message: str) -> None:
     )
 
 
+VIDEO_STILL_PROCESSING_MESSAGE = "A video is still being processed. Try again when it finishes."
+POST_STILL_SENDING_MESSAGE = "A post of this Campaign is still being sent. Refresh in a few minutes to see the result."
+
+
+def still_publishing_message(legs) -> str:
+    """Why a retry has to wait: only a video continues later, every other post is being sent right now."""
+    continues = any(isinstance(leg.meta, dict) and leg.meta.get("publish_continuation") for leg in legs or [])
+    return VIDEO_STILL_PROCESSING_MESSAGE if continues else POST_STILL_SENDING_MESSAGE
+
+
 def refuse_if_leg_in_flight(legs, *, include_attempt: bool = False, message: Optional[str] = None) -> None:
     """409 ``MEDIA_PUBLISH_IN_PROGRESS`` when any given leg has a publish in flight.
 
     ``legs`` is one leg or an iterable of legs (None entries are ignored).
-    ``include_attempt`` also refuses on an attempt marker (format switch).
+    ``include_attempt`` also refuses on an attempt marker (format switch, media choice).
     """
     if legs is None:
         return
@@ -57,11 +69,12 @@ def refuse_if_leg_in_flight(legs, *, include_attempt: bool = False, message: Opt
 
 
 def legs_using_media(legs: Iterable, media_id) -> list:
-    """The legs whose ``media_refs`` hold ``media_id``."""
+    """The legs whose ``media_refs`` hold ``media_id``, or whose video has it as its cover (Story 36-8a)."""
     wanted = str(media_id)
     return [
         leg for leg in legs or []
         if wanted in {str(ref) for ref in (leg.media_refs if isinstance(getattr(leg, "media_refs", None), list) else [])}
+        or cover_ref(getattr(leg, "content", None)) == wanted
     ]
 
 

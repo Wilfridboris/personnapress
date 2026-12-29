@@ -220,11 +220,16 @@ export interface VideoFormatFit {
 /** A user-provided video attached to a Campaign (Story 29.2). */
 export interface VideoAsset {
   id: string;
-  status: "pending" | "ready";
-  url: string;
+  /** "removed": deleted from storage after it was posted (Story 36-9). It has no `url` then. */
+  status: "pending" | "ready" | "removed";
+  url: string | null;
   filename: string | null;
   created_at: string;
   expires_at: string | null;
+  /** When the file was deleted; only on a removed video. */
+  removed_at?: string | null;
+  /** When a ready video will be deleted; only while no post needs it any more. */
+  deletes_at?: string | null;
   metadata: VideoAssetMetadata | null;
   fits: VideoFormatFit[];
 }
@@ -314,6 +319,12 @@ export interface PostValidation {
   warnings?: string[];
 }
 
+/**
+ * Who shares an Instagram Trial Reel with everyone (Story 36-8): the customer
+ * in the Instagram app (`manual`), or Instagram when it does well (`auto`).
+ */
+export type TrialReelChoice = "manual" | "auto";
+
 export interface CampaignPostFormatState {
   platform: string;
   post_format: PostFormat;
@@ -366,6 +377,16 @@ export interface CampaignPostFormatState {
    * re-review alert when it changes.
    */
   campaign_status?: CampaignStatus | null;
+  /** The Campaign image that is this video's cover (Story 36-8); null without one. */
+  cover_media_id?: string | null;
+  /** The moment of the video the cover was taken from; null for an image of the customer's own. */
+  cover_offset_ms?: number | null;
+  /** Instagram Reel only: shared as a Trial Reel; null for a normal Reel. */
+  trial?: TrialReelChoice | null;
+  /** True when this platform and format take a cover. */
+  takes_cover?: boolean;
+  /** True when the post went out without the cover that was chosen for it. */
+  cover_left_out?: boolean;
 }
 
 /** A platform's poll rules, from the backend `POLL_LIMITS` (s20). */
@@ -476,15 +497,17 @@ export interface RoadmapCampaignSummary {
   fit?: RoadmapPostVideoFit | null;
   /** The formats this lane may switch to, "feed" first. */
   video_formats?: string[];
+  /** As on `Campaign`: sent with no answer, so the post may be live. */
+  unknown_result_platforms?: string[];
 }
 
 export type RoadmapPostPlatform = "linkedin" | "x" | "facebook_page" | "instagram" | "blog";
 
 export interface RoadmapPostVideo {
   id: string;
-  url: string;
+  url: string | null;
   thumbnail_url?: string | null;
-  /** "pending" while the upload is checked, "ready" once verified. */
+  /** "pending" while the upload is checked, "ready" once verified, "removed" once deleted. */
   status: string;
   duration_seconds?: number | null;
   width?: number | null;
@@ -630,6 +653,13 @@ export interface PublishJobInfo {
   status: string;
 }
 
+/** One time at which posts of a Campaign go out (naive UTC). */
+export interface ScheduleRun {
+  scheduled_at: string;
+  /** `[]` means all connected platforms; null means the list is not known. */
+  platforms: string[] | null;
+}
+
 export interface Campaign {
   id: string;
   client_id: string;
@@ -662,13 +692,47 @@ export interface Campaign {
   publish_job?: PublishJobInfo | null;
   /** Plain reason the last publish failed as a whole, not one platform (s23, detail response only). */
   publish_failure_reason?: string | null;
+  /**
+   * Platforms whose post was sent with no answer, on any publish of this
+   * Campaign: a person says "It is live" or posts it again. On the detail and
+   * the Content list ([] while a publish runs, absent from an older server).
+   */
+  unknown_result_platforms?: string[];
   article_id?: string | null;
   article_slug?: string | null;
+  article_status?: ArticleStatus | null;
+  /**
+   * When the Blog article goes out (naive UTC), only while it waits.
+   * `scheduled_at` is the time of the social posts.
+   */
+  article_scheduled_at?: string | null;
+  /** Why the Blog lost its time without going out (detail response only). */
+  article_unscheduled_reason?: UnscheduledReason | null;
   /**
    * Platforms a pending scheduled publish will post to (detail response only).
    * `[]` means all connected platforms; null means not scheduled or not known.
    */
   scheduled_platforms?: string[] | null;
+  /**
+   * Every time posts still go out, the next first (detail response only).
+   * `scheduled_at` is the first of them. The Blog has its own time.
+   */
+  schedule_runs?: ScheduleRun[];
+  /**
+   * True when the Blog has no time of its own and goes live with the first
+   * post, false when it stays out. Null or absent: not known, never guess it.
+   */
+  with_blog?: boolean | null;
+  /**
+   * The platforms whose post is being sent right now, or waits for an automatic
+   * retry; [] when nothing is sent. Absent from an older server.
+   */
+  publishing_platforms?: string[];
+  /**
+   * Platforms whose post failed, also while others still wait for their time.
+   * None that is out, was removed or may be live. On the detail and the Content list.
+   */
+  failed_platforms?: string[];
   /** Connected social platforms removed from this Campaign (s20); publishing skips them. */
   excluded_platforms?: string[];
 }
@@ -870,13 +934,22 @@ export interface DashboardStats {
   total_clients: number;
 }
 
-/** GET /clients/{client_id}/dashboard: one Campaign going out on a schedule. */
+/**
+ * GET /clients/{client_id}/dashboard: what goes out at one time. A Campaign's
+ * posts, its Blog, both at once, or an article written directly in Blog. A
+ * Campaign whose posts and Blog go out at different times has two rows.
+ */
 export interface DashboardScheduledItem {
-  campaign: Campaign;
+  /** Null for an article written directly in Blog. */
+  campaign: Campaign | null;
+  /** Set when the Blog goes out; `platforms` then has "headless". */
+  article: { id: string; title: string } | null;
   /** Naive UTC; parse with asUtcDate. */
   scheduled_at: string;
   /** The platforms it goes out to; "all connected" is already resolved. */
   platforms: string[];
+  /** The Campaign's social posts go out too; their platforms can be unknown. */
+  has_social_posts?: boolean;
 }
 
 /** The Campaign fields that name it (see CampaignTitleSource). */
@@ -935,6 +1008,8 @@ export interface PlatformConnectionStatus {
   platform: "wordpress" | "webflow" | "x" | "linkedin" | "github_pages" | "instagram" | "facebook_page" | "threads";
   connected: boolean;
   account_identifier?: string;
+  /** The GitHub account PersonPress is installed on, once a sign-in named it. */
+  github_account?: string | null;
   connected_via?: "wordpress-com";
   github_detection?: GitHubDetectionResult | null;
   direct_commit_default?: boolean;
@@ -987,8 +1062,9 @@ export interface ConnectionCreatePayload {
 export type CampaignSource = "clip" | "plan" | "media" | "notes";
 
 /**
- * One post on a Content list row (s25). `status` is the stored post status;
- * `scheduled_at` is the Campaign's time when this post is in the scheduled run;
+ * One post on a Content list row (s25). `status` is the stored post status, "failed" also
+ * for a platform in the Campaign's `unknown_result_platforms`;
+ * `scheduled_at` is this post's own time while it waits, a failed one's new time too;
  * `permalink` and `published_at` are set once it is published (naive UTC, parse with asUtcDate).
  */
 export interface CampaignListPost {
@@ -998,6 +1074,8 @@ export interface CampaignListPost {
   permalink: string | null;
   published_at: string | null;
   scheduled_at: string | null;
+  /** When a post that may be live was sent (its platform never answered). Not a publish time. */
+  sent_at?: string | null;
 }
 
 /** The row thumbnail: an image with its URL, or a video tile (no poster, with its duration). */
@@ -1141,18 +1219,33 @@ export interface Subscription {
 
 export type ArticleStatus = "published" | "hidden";
 
+/** Where an article comes from: a Campaign, the Blog area, or a write token. */
+export type ArticleOrigin = "campaign" | "app" | "api";
+
+/** Why a scheduled article lost its time without going out. */
+export type UnscheduledReason = "by_hand" | "time_passed" | "campaign_rejected" | "blog_removed" | "empty";
+
 export interface ArticleListItem {
   id: string;
   slug: string;
   title: string;
   status: ArticleStatus;
+  /** Only a real date once `first_published_at` is set. */
   published_at: string;
   updated_at: string;
+  /** Naive UTC; set only while a hidden article waits to go out. */
+  scheduled_at: string | null;
+  first_published_at: string | null;
+  origin: ArticleOrigin;
+  campaign_id: string | null;
   /** s28 thumbnail; null when the article has no featured image. */
   featured_image_url: string | null;
   featured_image_alt: string | null;
   /** The WordPress, WordPress.com or Webflow URL recorded for the article's Campaign, else null. */
   live_url: string | null;
+  unscheduled_reason?: UnscheduledReason | null;
+  /** The status of its Campaign; null without one. */
+  campaign_status?: CampaignStatus | null;
 }
 
 export interface ArticleListResponse {
@@ -1176,10 +1269,24 @@ export interface Article {
   category: string | null;
   status: ArticleStatus;
   reading_time_minutes: number;
+  /** Only a real date once `first_published_at` is set. */
   published_at: string;
+  /** Naive UTC; set only while a hidden article waits to go out. */
+  scheduled_at: string | null;
+  /** Null until the first publication. */
+  first_published_at: string | null;
+  origin: ArticleOrigin;
+  unscheduled_reason?: UnscheduledReason | null;
+  /** The status of its Campaign, read together with the article; null without one. */
+  campaign_status?: CampaignStatus | null;
+  /** Changes with the text only, not with the status or the time. Sent back as `base_text_version`. */
+  text_version?: TextVersion | null;
   created_at: string;
   updated_at: string;
 }
+
+/** Opaque: only compared by the server. */
+export type TextVersion = string;
 
 export interface RevisionListItem {
   revision_number: number;

@@ -153,7 +153,7 @@ Threads has its own tester management, independent of app Facebook Roles. Under 
 | Scope | What it grants | PersonnaPress usage |
 |-------|---------------|---------------------|
 | `pages_show_list` | List of Pages the user administers | Display Page selector at connection time |
-| `pages_read_engagement` | Page content, followers data, profile picture, metadata, and insights | Read Page name and ID only; no engagement analytics accessed |
+| `pages_read_engagement` | Page content, followers data, profile picture, metadata, and insights | Read the Page name and ID, and for the posts PersonPress published: the number of comments, shares and Reel likes, and, together with `read_insights`, their insights (6c-i-a). No comment texts, no follower data |
 | `pages_manage_posts` | Create, edit, and delete Page posts | Publish campaign text/image to `/{page_id}/feed` |
 | `instagram_basic` | Instagram profile info and the user's posted media/text | Read account ID and username only |
 | `instagram_content_publish` | Publish media to Instagram as feed posts | Publish campaign images via the media container flow |
@@ -179,11 +179,28 @@ These are **additional** permissions required only for the Post Analytics featur
 | `instagram_manage_insights` | Facebook Login for Business | Read insights for the connected Instagram business/creator account | Read Instagram **media** metrics via `GET /{ig_media_id}/insights` |
 | `threads_manage_insights` | Threads (dedicated use case) | Read insights for the connected Threads account | Read Threads **media** metrics via `GET /{media_id}/insights` |
 
+**Which permission each number needs** (Story 36-5b, Meta documentation read on 2026-12-28). The exact names are in `backend/app/integrations/metric_table.py`.
+
+| Post | Call | Numbers | Permission |
+|------|------|---------|------------|
+| Instagram post, Carousel | `GET /{ig_media_id}/insights` | Views, reach, likes, comments, saves, shares | `instagram_manage_insights` (with `instagram_basic` and `pages_read_engagement`) |
+| Instagram Reel | the same | The same, and the average watch time | the same |
+| Instagram Story | the same, only in its first 24 hours | Views, reach, replies, shares, total interactions. Meta refuses the call while one of the values is below 5, and then only views and reach are asked for | the same |
+| Facebook post | `GET /{post_id}/insights` | Views, reach, reactions | `read_insights` and `pages_read_engagement` |
+| Facebook post | `GET /{post_id}?fields=comments.limit(0).summary(true),shares` (`limit(0)`: only the count, never the comments) | Comments, shares | `pages_read_engagement` |
+| Facebook Story | `GET /{post_id}/insights`, only in its first 24 hours | Views and reach, if Meta gives them | `read_insights` and `pages_read_engagement` |
+| Facebook Reel | `GET /{video_id}/video_insights` | Plays, average watch time, likes, comments and shares together | `read_insights` and `pages_manage_engagement` |
+| Facebook Reel, when the call above is refused or gives nothing | `GET /{video_id}?fields=likes.limit(0).summary(true),comments.limit(0).summary(true)` | Likes, comments | `pages_read_engagement` |
+| Threads, every format | `GET /{media_id}/insights` | Views, likes, replies, reposts, quotes, shares | `threads_manage_insights` (with `threads_basic`) |
+
+**`pages_manage_engagement` is not requested** (decision of 2026-12-28). Meta's reference lists it for `video_insights`, while its video guide names only `pages_read_engagement`, so the call is made and may be refused. What is lost then: the plays, the average watch time and the shares of a Facebook Reel. Its likes and comments still arrive, with the reason `reel_stats_unsupported` beside them. Reconnecting the Page does not help, so the product does not ask for it. A refusal is remembered for a day for each connected Page, so the call is not repeated in every sweep, and is reported to Sentry once a day.
+
 **Platform caveats to expect in analytics data:**
 
 - **Facebook Page post insights require the Page to have 100+ likes.** Below that threshold Meta returns no insights, so the dashboard degrades that post to an "analytics not available" state (it never shows fabricated zeros).
 - **Instagram removed the `impressions` metric in Graph API v21 (Jan 2025).** The collector maps `views` (fallback `reach`) into the normalized impressions column instead.
-- **Many Facebook Page Insights metrics were deprecated June 15 2026.** Pin the collector to the still-supported metric set at build time.
+- **Many Facebook Page Insights metrics were deprecated June 15 2026.** The collector asks only for names that are still documented. When Meta refuses one, it asks again without it, leaves it out for a day, and Sentry gets one report a day with the name.
+- **Meta answers 0 replies for every Story made in Europe or Japan.** The collector stores no number instead of 0.
 
 ### 6c-ii. Publishing Rate Limits
 
@@ -349,7 +366,7 @@ Paste these into the "How will you use this permission?" field. **Never copy-pas
 
 **`pages_read_engagement`**
 
-> We use `pages_read_engagement` to read the name and ID of Facebook Pages connected by the authenticated user. This data is displayed in the PersonnaPress Connections panel so the user can confirm which Page is linked. While this permission grants broader access (including follower data, insights, and profile content), PersonnaPress only reads the Page name and ID — we do not access or store post engagement, comments, reactions, follower data, or audience analytics.
+> We use `pages_read_engagement` to read the name and ID of the Facebook Pages connected by the authenticated user, and to show the user how the posts they published with our product perform. The Page name appears in the Connections panel, so the user can confirm which Page is linked. For the posts our product published to that Page, we read the number of comments and shares, for Reels also the number of likes, and, together with `read_insights`, the post insights (views, reach and reactions as totals). The user sees these numbers in the Analytics tab. We do not read or store the text of comments, who commented or reacted, follower data, or posts that were not published with our product.
 
 ---
 

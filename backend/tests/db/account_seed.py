@@ -151,7 +151,7 @@ async def _seed(session, seeded: list, email: str | None = None) -> dict:
         hashed_password=PLANTED["hashed_password"], verified=True,
         google_sub=f"{PLANTED['google_sub']}-{uuid.uuid4().hex}",
         stripe_customer_id=PLANTED["stripe_customer_id"],
-        github_installation_id=PLANTED["github_installation_id"],
+        github_installation_id=PLANTED["github_installation_id"], github_installation_proven_at=now,
     )
     session.add(user)
     await session.flush()
@@ -208,7 +208,7 @@ async def _seed(session, seeded: list, email: str | None = None) -> dict:
         user_job,
         GenerationLog(user_id=user.id, campaign_id=campaign.id, gemini_tokens=1),
         DeliveryToken(client_id=client.id, name="Site", token_prefix="pp_abc", token_hash=PLANTED["token_hash"]),
-        CampaignPost(campaign_id=campaign.id, client_id=client.id, platform="linkedin",
+        document_post := CampaignPost(campaign_id=campaign.id, client_id=client.id, platform="linkedin",
                      post_format="document", content={"text": "Campaign post text"}, status="pending",
                      meta={"publish_progress": {"step": PLANTED["publish_progress"]},
                            "publish_attempt": {"id": PLANTED["publish_progress"]},
@@ -242,6 +242,8 @@ async def _seed(session, seeded: list, email: str | None = None) -> dict:
                         source="initial"),
         PostMetric(published_post_id=published.id, client_id=client.id, platform="x", captured_at=now,
                    impressions=10, raw={"payload": PLANTED["metric_raw"]}),
+        PostMetric(campaign_post_id=document_post.id, client_id=client.id, platform="linkedin", captured_at=now,
+                   impressions=20, reach=15, avg_watch_ms=4200, raw={"payload": PLANTED["metric_raw"]}),
         SourceTranscript(
             recording_id=recording.id, client_id=client.id, provider="test", model="test",
             duration_seconds=60.0, word_count=2,

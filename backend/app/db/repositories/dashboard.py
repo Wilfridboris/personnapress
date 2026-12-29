@@ -26,7 +26,7 @@ DASHBOARD_SECTION_LIMIT = 5
 # A generation job in these states means the Campaign is still being written.
 WRITING_JOB_STATUSES = ("pending", "in_progress")
 
-# Scheduled Campaigns in these states will not go out.
+# Scheduled Campaigns in these states will not go out. One in review still can, once it is approved.
 NOT_GOING_OUT_STATUSES = (
     CampaignStatus.published.value,
     CampaignStatus.failed.value,
@@ -70,16 +70,49 @@ def needs_review_statement(client_id: uuid.UUID):
 
 
 def going_out_next_statement(client_id: uuid.UUID, now: datetime):
-    """Campaigns scheduled after ``now`` (naive UTC), soonest first."""
+    """The runs of social posts scheduled after ``now`` (naive UTC), soonest first (Story 36-6a).
+
+    Each as its Campaign, its job and its time. A Campaign with several times
+    has a row for each. The job is None for a time that has none (an old row).
+    One that waits for review is held, so it is not listed.
+    """
+    at = func.coalesce(Job.scheduled_at, Campaign.scheduled_at)
     return (
-        select(Campaign)
+        select(Campaign, Job, at)
+        .outerjoin(
+            Job,
+            and_(Job.campaign_id == Campaign.id, Job.job_type == "scheduled_publish", Job.status == "scheduled"),
+        )
         .where(
             Campaign.client_id == client_id,
             Campaign.scheduled_at.is_not(None),
-            Campaign.scheduled_at > now,
-            Campaign.status.not_in(NOT_GOING_OUT_STATUSES),
+            at > now,
+            Campaign.status == CampaignStatus.approved.value,
         )
-        .order_by(Campaign.scheduled_at.asc(), Campaign.id.asc())
+        .order_by(at.asc(), Campaign.id.asc(), Job.id.asc())
+        .limit(DASHBOARD_SECTION_LIMIT)
+    )
+
+
+def articles_going_out_next_statement(client_id: uuid.UUID, now: datetime):
+    """Articles scheduled after ``now`` with their Campaign (None for one written in Blog), soonest first.
+
+    An article still goes out after the social posts of its Campaign did or
+    failed; only a rejected Campaign stops it, and one in review holds it.
+    """
+    return (
+        select(Article, Campaign)
+        .outerjoin(Campaign, Campaign.id == Article.campaign_id)
+        .where(
+            Article.client_id == client_id,
+            Article.status == ArticleStatus.hidden,
+            Article.scheduled_at > now,
+            or_(
+                Campaign.id.is_(None),
+                Campaign.status.not_in((CampaignStatus.rejected.value, CampaignStatus.pending_approval.value)),
+            ),
+        )
+        .order_by(Article.scheduled_at.asc(), Article.id.asc())
         .limit(DASHBOARD_SECTION_LIMIT)
     )
 
@@ -113,9 +146,18 @@ async def list_needs_review(db: AsyncSession, client_id: uuid.UUID) -> list[Camp
     return list(result.scalars().all())
 
 
-async def list_going_out_next(db: AsyncSession, client_id: uuid.UUID, now: datetime) -> list[Campaign]:
+async def list_going_out_next(
+    db: AsyncSession, client_id: uuid.UUID, now: datetime
+) -> list[tuple[Campaign, Optional[Job], datetime]]:
     result = await db.execute(going_out_next_statement(client_id, now))
-    return list(result.scalars().all())
+    return [(row[0], row[1], row[2]) for row in result.all()]
+
+
+async def list_articles_going_out_next(
+    db: AsyncSession, client_id: uuid.UUID, now: datetime
+) -> list[tuple[Article, Optional[Campaign]]]:
+    result = await db.execute(articles_going_out_next_statement(client_id, now))
+    return [(row[0], row[1]) for row in result.all()]
 
 
 async def list_recent_results(db: AsyncSession, client_id: uuid.UUID) -> list[tuple[CampaignPost, Campaign]]:
@@ -123,56 +165,11 @@ async def list_recent_results(db: AsyncSession, client_id: uuid.UUID) -> list[tu
     return [(row[0], row[1]) for row in result.all()]
 
 
-# Scheduled platforms, read in bulk for the Going out next rows.
-
-def scheduled_jobs_statement(campaign_ids: list[uuid.UUID]):
-    """The pending scheduled publish jobs of these Campaigns.
-
-    Same filters as ``jobs.get_scheduled_job``, for many Campaigns at once.
-    Oldest first, so the newest job wins when a Campaign has more than one.
-    """
-    return (
-        select(Job)
-        .where(
-            Job.campaign_id.in_(campaign_ids),
-            Job.job_type == "scheduled_publish",
-            Job.status == "scheduled",
-        )
-        .order_by(Job.created_at.asc(), Job.id.asc())
-    )
-
-
-def hidden_article_campaigns_statement(campaign_ids: list[uuid.UUID]):
-    """The Campaigns among these with a hidden Article (a scheduled Blog post)."""
-    return select(Article.campaign_id).where(
-        Article.campaign_id.in_(campaign_ids),
-        Article.status == ArticleStatus.hidden,
-    )
-
-
-async def scheduled_jobs_by_campaign(
-    db: AsyncSession, campaign_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, Job]:
-    if not campaign_ids:
-        return {}
-    result = await db.execute(scheduled_jobs_statement(campaign_ids))
-    return {job.campaign_id: job for job in result.scalars().all()}
-
-
-async def campaign_ids_with_hidden_article(
-    db: AsyncSession, campaign_ids: list[uuid.UUID]
-) -> set[uuid.UUID]:
-    if not campaign_ids:
-        return set()
-    result = await db.execute(hidden_article_campaigns_statement(campaign_ids))
-    return set(result.scalars().all())
-
-
 def stored_job_platforms(job: Job) -> Optional[list[str]]:
     """The platform list of one scheduled publish job ([] means all connected).
 
     Read from the job's ``result``; a job scheduled before the list was stored
-    falls back to the APScheduler args, as ``_scheduled_platforms`` does. Any
+    falls back to the APScheduler args. Any
     failure reads as None.
     """
     stored = read_scheduled_platforms(job)

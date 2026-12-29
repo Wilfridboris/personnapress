@@ -156,12 +156,12 @@ describe("disconnecting", () => {
     );
     // Which of two rows with one name this is.
     expect(draft).toHaveTextContent("Sends you back to chatgpt.com. Connected 12 Dec 2026.");
-    expect(draft).not.toHaveTextContent(/cannot be undone|Posts already scheduled/);
+    expect(draft).not.toHaveTextContent(/cannot be undone|already scheduled/);
     await user.click(within(draft).getByRole("button", { name: "Cancel" }));
     expect(api.disconnect).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Disconnect App a" })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Disconnect App b" }));
-    expect(await screen.findByRole("dialog")).toHaveTextContent("Posts already scheduled will still go out.");
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Posts and articles already scheduled will still go out.");
   });
 
   it("asks for the list again, which can hold an app connected meanwhile", async () => {

@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.sentry import agent_scope, error_place
 from app.db.connection import get_session_context
+from app.db.repositories.articles import waiting_articles_by_campaign
 from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.media_items import lock_campaign_media
 from app.db.repositories.models import Campaign, Job, MediaItem, utcnow
@@ -157,13 +158,13 @@ class Target:
     scheduled: bool = False
 
     @classmethod
-    def of_campaign(cls, user_id: uuid.UUID, campaign: Campaign) -> "Target":
+    async def of_campaign(cls, db: AsyncSession, user_id: uuid.UUID, campaign: Campaign) -> "Target":
         return cls(
             user_id=user_id, client_id=campaign.client_id, campaign_id=campaign.id,
-            status=_status(campaign), scheduled=campaign.scheduled_at is not None,
+            status=_status(campaign), scheduled=await _is_scheduled(db, campaign),
         )
 
-    def problem(self, campaign: Campaign) -> Optional[str]:
+    async def problem(self, db: AsyncSession, campaign: Campaign) -> Optional[str]:
         """Why the file may not be added now: what the person decided meanwhile stays as they saw it.
 
         A Campaign that waits for review takes it, however it came there.
@@ -173,13 +174,18 @@ class Target:
         status, happened = _status(campaign), None
         if status not in (self.status, "pending_approval"):
             happened = "was approved" if status == "approved" else "changed"
-        elif campaign.scheduled_at is not None and not self.scheduled:
+        elif not self.scheduled and await _is_scheduled(db, campaign):
             happened = "was scheduled"
         return happened and f"The Campaign {happened} while the file was being imported, so nothing was added to it."
 
 
 def _status(campaign: Campaign) -> str:
     return getattr(campaign.status, "value", campaign.status)
+
+
+async def _is_scheduled(db: AsyncSession, campaign: Campaign) -> bool:
+    """Whether its social posts or its Blog wait for a time."""
+    return campaign.scheduled_at is not None or bool(await waiting_articles_by_campaign(db, [campaign.id]))
 
 
 # ── Steps with the database ──────────────────────────────────────────────────
@@ -498,7 +504,7 @@ async def _campaign(db: AsyncSession, target: Target, *, keep_lock: bool = False
     campaign = await get_campaign(db, target.campaign_id)
     if campaign is None:
         raise ImportFailed(CAMPAIGN_DELETED)
-    problem = target.problem(campaign)
+    problem = await target.problem(db, campaign)
     if problem:
         raise ImportFailed(problem)
     await refuse_if_plan_post_locked(db, campaign)

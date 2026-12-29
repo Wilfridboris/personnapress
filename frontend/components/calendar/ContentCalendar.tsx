@@ -3,8 +3,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { BookOpen, ChevronLeft, ChevronRight, CircleCheck, Clock } from "lucide-react";
-import { useCalendarCampaigns, useReviewCampaigns } from "@/hooks/useCalendarCampaigns";
+import { BookOpen, ChevronLeft, ChevronRight, CircleCheck, Clock, Eye } from "lucide-react";
+import { useCalendarArticles, useCalendarCampaigns, useReviewCampaigns } from "@/hooks/useCalendarCampaigns";
 import { usePlatformConnections } from "@/hooks/usePlatformConnections";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useClientStore } from "@/lib/stores/useClientStore";
@@ -18,9 +18,11 @@ import { ReviewList } from "@/components/calendar/ReviewList";
 import {
   CALENDAR_PLATFORMS,
   buildCalendarEntries,
+  dayCellDate,
   dayCellLabel,
   dayStripLabel,
   entryAccessibleName,
+  entryTimeText,
   formatEntryTime,
   groupEntriesByDay,
   monthParam,
@@ -79,7 +81,7 @@ function EntryMark({ entry, className }: { entry: CalendarEntry; className?: str
 }
 
 function KindMark({ entry, className }: { entry: CalendarEntry; className?: string }) {
-  const Icon = entry.kind === "published" ? CircleCheck : Clock;
+  const Icon = entry.kind === "published" ? CircleCheck : entry.kind === "sent" ? Eye : Clock;
   return (
     <Icon
       className={cn("shrink-0", entry.kind === "published" && !entry.held ? "text-success" : "text-graphite", className)}
@@ -92,11 +94,12 @@ function KindMark({ entry, className }: { entry: CalendarEntry; className?: stri
  * One post in a desktop day cell: a small proof slip with the title, the
  * platform and format, and the time. Published slips carry a success edge,
  * scheduled ones an ink edge; a held one (Needs review with a time) is faint.
+ * One that was sent with no answer says "May be live" and opens its question.
  */
 function CalendarEntryLink({ entry }: { entry: CalendarEntry }) {
   return (
     <Link
-      href={`/campaigns/${entry.campaign.id}`}
+      href={entry.href}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       aria-label={entryAccessibleName(entry)}
@@ -117,11 +120,14 @@ function CalendarEntryLink({ entry }: { entry: CalendarEntry }) {
         <EntryMark entry={entry} className="size-3" />
         <span className="truncate">{entry.label}</span>
       </span>
+      {/* On its own line: a day is too narrow for both. */}
+      {entry.late && <span className="mt-0.5 block text-graphite">Was due</span>}
       <span className="mt-0.5 flex items-center gap-1 tabular-nums text-graphite">
         <KindMark entry={entry} className="size-3" />
         {formatEntryTime(entry.at)}
       </span>
-      {entry.held && <StatusBadge domain="campaign" status="needs_review" className="mt-1" />}
+      {entry.held && <StatusBadge domain="campaign" status="needs_review" wrap className="mt-1" />}
+      {entry.kind === "sent" && <StatusBadge domain="post" status="may_be_live" wrap className="mt-1" />}
     </Link>
   );
 }
@@ -131,7 +137,7 @@ function MobileDayEntry({ entry }: { entry: CalendarEntry }) {
   return (
     <li>
       <Link
-        href={`/campaigns/${entry.campaign.id}`}
+        href={entry.href}
         draggable={false}
         aria-label={entryAccessibleName(entry)}
         className={cn(
@@ -144,10 +150,11 @@ function MobileDayEntry({ entry }: { entry: CalendarEntry }) {
           <span className="truncate text-sm font-medium">{entry.title}</span>
           <span className="flex items-center gap-1 text-xs text-graphite">
             <KindMark entry={entry} className="size-3" />
-            {entry.label}, {entry.kind} {formatEntryTime(entry.at)}
+            {entry.label}, {entryTimeText(entry)}
           </span>
         </span>
         {entry.held && <StatusBadge domain="campaign" status="needs_review" className="shrink-0" />}
+        {entry.kind === "sent" && <StatusBadge domain="post" status="may_be_live" className="shrink-0" />}
       </Link>
     </li>
   );
@@ -170,10 +177,14 @@ export function ContentCalendar() {
 
   const {
     data: monthData,
-    isLoading,
+    isLoading: campaignsLoading,
     isError,
     refetch,
   } = useCalendarCampaigns(activeClientId, viewYear, viewMonth);
+  const articles = useCalendarArticles(activeClientId, viewYear, viewMonth);
+  // One wait for both, so entries do not move under the reader. Articles that
+  // fail are asked for again behind the Calendar, not in front of it.
+  const isLoading = campaignsLoading || (articles.isLoading && articles.failureCount === 0 && !isError);
   const review = useReviewCampaigns(activeClientId);
   const { data: connections } = usePlatformConnections(activeClientId);
 
@@ -211,13 +222,14 @@ export function ContentCalendar() {
   // Entries outside the viewed month (a Campaign with posts in two months) are dropped.
   const inMonth = (e: CalendarEntry) => toDateKey(e.at).startsWith(monthPrefix);
   const campaigns = monthData?.items ?? [];
-  const entries = buildCalendarEntries(campaigns, platform, now).filter(inMonth);
+  const calendarArticles = articles.data?.items ?? null;
+  const entries = buildCalendarEntries(campaigns, platform, now, calendarArticles).filter(inMonth);
   const entriesByDay = groupEntriesByDay(entries);
   const hasEntries = entries.length > 0;
   // Empty only because of the platform filter: say so and offer to clear it.
   const emptyByFilter =
-    !hasEntries && !!platform && buildCalendarEntries(campaigns, null, now).some(inMonth);
-  const truncated = !!monthData?.truncated || !!review.data?.truncated;
+    !hasEntries && !!platform && buildCalendarEntries(campaigns, null, now, calendarArticles).some(inMonth);
+  const truncated = !!monthData?.truncated || !!articles.data?.truncated || !!review.data?.truncated;
 
   // Desktop day cells show MAX_PER_CELL entries; "{n} more" expands that day in place.
   const [expandedDays, setExpandedDays] = useState<ReadonlySet<string>>(() => new Set());
@@ -278,7 +290,7 @@ export function ContentCalendar() {
     "inline-flex items-center justify-center border border-border p-2 text-ink hover:border-ink motion-safe:transition-colors max-md:min-h-11 max-md:min-w-11";
 
   return (
-    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start lg:gap-8">
+    <div className="xl:grid xl:grid-cols-[minmax(0,1fr)_18rem] xl:items-start xl:gap-8">
       <div className="min-w-0">
         {/* Month and navigation */}
         <div className="mb-4 flex items-center justify-between gap-4">
@@ -306,7 +318,22 @@ export function ContentCalendar() {
 
         {truncated && (
           <InlineAlert tone="info" className="mb-4">
-            Some posts could not be shown. Narrow the month or filter.
+            Some posts or articles could not be shown. Narrow the month or filter.
+          </InlineAlert>
+        )}
+
+        {!isLoading && !isError && articles.isError && (
+          <InlineAlert
+            tone="danger"
+            className="mb-4"
+            action={{
+              children: "Try again",
+              loading: articles.isFetching,
+              loadingLabel: "Trying again",
+              onClick: () => void articles.refetch(),
+            }}
+          >
+            Your articles did not load, so some may be missing here.
           </InlineAlert>
         )}
 
@@ -329,7 +356,8 @@ export function ContentCalendar() {
               {grid.map((date) => {
                 if (!date) return null;
                 const key = toDateKey(date);
-                const count = entriesByDay.get(key)?.length ?? 0;
+                const dayEntries = entriesByDay.get(key) ?? [];
+                const count = dayEntries.length;
                 const isSelected = key === selectedKey;
                 const isToday = key === todayKey;
                 return (
@@ -340,7 +368,7 @@ export function ContentCalendar() {
                     onClick={() => setSelection({ viewKey, key })}
                     aria-pressed={isSelected}
                     aria-controls={dayPanelId}
-                    aria-label={dayStripLabel(date, count)}
+                    aria-label={dayStripLabel(date, dayEntries)}
                     className={cn(
                       "shrink-0 min-w-[56px] min-h-[64px] snap-start flex flex-col items-center justify-center gap-0.5 px-1 py-2",
                       "border-b border-r border-border font-body motion-safe:transition-colors",
@@ -420,12 +448,11 @@ export function ContentCalendar() {
                   const expanded = expandedDays.has(key);
                   const hiddenCount = dayEntries.length - MAX_PER_CELL;
                   const shown = expanded || hiddenCount <= 0 ? dayEntries : dayEntries.slice(0, MAX_PER_CELL);
-                  const dateText = dayCellLabel(date, dayEntries.length).replace(/, (no posts|\d+ posts?)$/, "");
                   return (
                     <div
                       key={key}
                       role="gridcell"
-                      aria-label={dayCellLabel(date, dayEntries.length)}
+                      aria-label={dayCellLabel(date, dayEntries)}
                       className={cn(
                         "flex min-h-[88px] min-w-0 flex-col gap-1 border-b border-r border-border p-1.5",
                         isToday ? "bg-highlighter/30" : "bg-white"
@@ -449,8 +476,8 @@ export function ContentCalendar() {
                           aria-expanded={expanded}
                           aria-label={
                             expanded
-                              ? `Show fewer posts on ${dateText}`
-                              : `${hiddenCount} more ${hiddenCount === 1 ? "post" : "posts"} on ${dateText}`
+                              ? `Show fewer on ${dayCellDate(date)}`
+                              : `${hiddenCount} more on ${dayCellDate(date)}`
                           }
                           className="self-start px-1 py-0.5 font-body text-xs font-medium text-ink underline underline-offset-2 hover:text-graphite"
                         >
@@ -478,7 +505,7 @@ export function ContentCalendar() {
           </p>
         )}
 
-        {/* Empty month: only when loaded and no post falls in this month */}
+        {/* Empty month: only when loaded and nothing falls in this month */}
         {!isLoading && !isError && emptyByFilter && platform && (
           <EmptyState
             className="mt-6"
@@ -491,14 +518,14 @@ export function ContentCalendar() {
           <EmptyState
             className="mt-6"
             headingLevel={3}
-            title="Nothing scheduled this month."
-            body="Approve and schedule a Campaign to see it here."
+            title="Nothing went out or is scheduled this month."
+            body="Posts and articles appear here on the day they go out."
             action={{ href: "/campaigns", children: "Go to Content" }}
           />
         )}
       </div>
 
-      <div className="mt-10 lg:mt-0">
+      <div className="mt-10 xl:mt-0">
         <ReviewList
           campaigns={review.data?.items}
           isLoading={review.isLoading}

@@ -314,7 +314,7 @@ describe("CampaignList rows", () => {
     ]);
     render(<CampaignList />, { wrapper });
     const time = row().querySelector("time")!;
-    expect(time.parentElement).toHaveTextContent(/^Published \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (AM|PM)$/);
+    expect(time.parentElement).toHaveTextContent(/^Published \w{3} \d{1,2} \w{3} \d{4}, \d{1,2}:\d{2} (AM|PM)$/);
     expect(time).toHaveAttribute("dateTime", "2026-06-16T09:02:00.000Z");
   });
 
@@ -322,9 +322,41 @@ describe("CampaignList rows", () => {
     const at = new Date(Date.now() + 2 * 86_400_000).toISOString();
     mockList([makeCampaign({ status: "approved", scheduled_at: at, posts: [post({ scheduled_at: at })] })]);
     render(<CampaignList />, { wrapper });
-    expect(row().querySelector("time")!.parentElement).toHaveTextContent(/^Scheduled \w{3} \d{1,2} \w{3}, /);
+    expect(row().querySelector("time")!.parentElement).toHaveTextContent(/^Scheduled \w{3} \d{1,2} \w{3} \d{4}, /);
     expect(within(row()).getByText("Instagram Reel, Scheduled")).toBeInTheDocument();
     expect(within(row()).getByText("Scheduled", { selector: "[data-family] *, [data-family]" })).toBeInTheDocument();
+  });
+
+  it("says what goes out next and leads to a failed post while the others wait", () => {
+    const at = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    mockList([
+      makeCampaign({
+        status: "approved",
+        scheduled_at: at,
+        published_at: "2026-06-16T09:02:00",
+        failed_platforms: ["linkedin"],
+        posts: [
+          post({ platform: "x", post_format: "feed", status: "published", published_at: "2026-06-16T09:02:00" }),
+          post({ platform: "linkedin", post_format: "feed", status: "failed" }),
+          post({ scheduled_at: at }),
+        ],
+      }),
+    ]);
+    render(<CampaignList />, { wrapper });
+    const r = within(row());
+    expect(row()).toHaveTextContent(/Goes out next: Instagram Reel, \w{3} \d{1,2} \w{3} \d{4}, /);
+    expect(r.getByText("X Post, Published")).toBeInTheDocument();
+    expect(r.getByText("LinkedIn Post, Failed")).toBeInTheDocument();
+    expect(r.getByText("Instagram Reel, Scheduled")).toBeInTheDocument();
+    expect(r.getByRole("link", { name: /^See what happened/ })).toHaveAttribute("href", "/campaigns/camp-1");
+  });
+
+  it("shows an approved Campaign whose Blog time has passed as late, not as Approved", () => {
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    mockList([makeCampaign({ status: "approved", article_scheduled_at: at, posts: [post()] })]);
+    render(<CampaignList />, { wrapper });
+    expect(row().querySelector("time")!.parentElement).toHaveTextContent(/^Blog was due \w{3} \d{1,2} \w{3} \d{4}, /);
+    expect(row().querySelector("[data-family]")).toHaveTextContent(/^Scheduled$/);
   });
 
   it("falls back to the created date", () => {
@@ -353,12 +385,62 @@ describe("CampaignList rows", () => {
     expect(within(row()).queryByRole("link", { name: /View live on X/ })).toBeNull();
   });
 
-  it("keeps Retry for failed Campaigns, raised", () => {
+  it("leads a failed Campaign to what happened, raised, with no promise of a retry", () => {
     mockList([makeCampaign({ id: "camp-fail", status: "failed" })]);
     render(<CampaignList />, { wrapper });
-    const retry = within(row("camp-fail")).getByRole("link", { name: /^Retry/ });
+    const retry = within(row("camp-fail")).getByRole("link", { name: /^See what happened/ });
     expect(retry).toHaveAttribute("href", "/campaigns/camp-fail");
     expect(retry.closest(".z-10")).toBeTruthy();
+  });
+
+  it("leads each post that may be live to its question, and never says Failed", () => {
+    mockList([
+      makeCampaign({
+        status: "failed",
+        posts: [post({ platform: "linkedin", post_format: "video", status: "failed" }), post({ status: "failed" })],
+        unknown_result_platforms: ["instagram", "linkedin"],
+      }),
+    ]);
+    render(<CampaignList />, { wrapper });
+    const r = within(row());
+    expect(row()).not.toHaveTextContent("Failed");
+    expect(r.getByText("May be live")).toBeInTheDocument();
+    expect(r.getByText("LinkedIn Video, May be live")).toHaveClass("bg-highlighter", "border-ink");
+    const link = r.getByRole("link", { name: /^Go to LinkedIn post/ });
+    expect(link).toHaveAttribute("href", "/campaigns/camp-1#post-linkedin");
+    expect(link).toHaveClass("relative", "z-10");
+    expect(r.getByRole("link", { name: /^Go to Instagram post/ })).toHaveAttribute("href", "/campaigns/camp-1#post-instagram");
+    expect(r.queryByRole("link", { name: /^See what happened/ })).toBeNull();
+  });
+
+  it("keeps the way to a real failure, and to a blog or removed post without a chip", () => {
+    const linkedin = post({ platform: "linkedin", post_format: "video", status: "failed" });
+    mockList([
+      makeCampaign({
+        id: "mixed",
+        status: "partially_published",
+        posts: [linkedin, post({ platform: "threads", post_format: "feed", status: "failed" })],
+        unknown_result_platforms: ["linkedin"],
+      }),
+      makeCampaign({ id: "blog", status: "partially_published", posts: [], unknown_result_platforms: ["wordpress"] }),
+      makeCampaign({
+        id: "removed",
+        status: "failed",
+        posts: [linkedin],
+        excluded_platforms: ["linkedin"],
+        unknown_result_platforms: ["linkedin"],
+      }),
+    ]);
+    render(<CampaignList />, { wrapper });
+    const what = (id: string) => within(row(id)).queryByRole("link", { name: /^See what happened/ });
+    expect(what("mixed")).toBeInTheDocument();
+    expect(within(row("mixed")).getByRole("link", { name: /^Go to LinkedIn post/ })).toBeInTheDocument();
+    expect(within(row("mixed")).getByText("Threads Post, Failed")).toBeInTheDocument();
+    expect(what("blog")).toHaveAttribute("href", "/campaigns/blog");
+    expect(what("removed")).toBeInTheDocument();
+    expect(within(row("removed")).getByText("May be live")).toBeInTheDocument();
+    expect(row("removed").querySelector("[data-post-chip]")).toBeNull();
+    expect(within(row("removed")).queryByRole("link", { name: /^Go to/ })).toBeNull();
   });
 
   it("keeps Revoice on approved and published Campaigns, raised", () => {

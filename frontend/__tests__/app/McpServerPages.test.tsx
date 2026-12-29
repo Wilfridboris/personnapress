@@ -300,7 +300,8 @@ describe("switched on", () => {
     const { data } = await load(true);
     const answer = data.MCP_FAQ.find((q) => q.question.includes("change or delete my work"))!.answer;
     expect(answer).toMatch(/earlier versions of an article's text only/);
-    expect(answer).toMatch(/ten minutes/);
+    expect(answer).toMatch(/each change an agent makes to that text is a version of its own/);
+    expect(answer).toMatch(/No agent can delete a Client, an article or your account/);
     expect(answer).toMatch(/brand voice or Campaign text that was replaced cannot be brought back/);
     expect(answer).toMatch(/cancel a schedule.*its address.*hide the article/);
   });
@@ -349,6 +350,17 @@ describe("switched on", () => {
       const full = names.some((name) => level.get(name) === "full");
       expect(within(row).getByText(full ? "Needs Full access" : "Draft only")).toBeInTheDocument();
     }
+  });
+
+  it("says that an agent can schedule an article and give each platform its own time", async () => {
+    const { data, tools } = await load(true);
+    const article = data.REQUESTS.find((r) => r.tools.includes("schedule_article"))!;
+    expect(article.result).toMatch(/stays hidden.*goes live on your site at that time, with no further check/);
+    expect(data.REQUESTS.find((r) => r.tools.includes("schedule_campaign"))!.result).toContain("at its own time");
+    const level = Object.fromEntries(tools.map((tool) => [tool.name, tool.level]));
+    expect([level.create_article, level.publish_article, level.schedule_article, level.cancel_article_schedule]).toEqual([
+      "draft", "full", "full", "full",
+    ]);
   });
 
   it("lists every tool of the data file in the guide, with its level", async () => {

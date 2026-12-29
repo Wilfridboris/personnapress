@@ -72,3 +72,13 @@ export function destinationLabel(
 export function postSectionId(platform: string): string {
   return platform === "facebook_page" ? "post-facebook" : `post-${platform}`;
 }
+
+/** Names one post of one Campaign for a toast's `about`, so newer news about the post replaces it. */
+export function postToastKey(campaignId: string, platform: string): string {
+  return `${campaignId}:${platform}`;
+}
+
+/** The Campaign page, at the platform's own post when it has one there (not a blog destination). */
+export function postHref(campaignId: string, platform: string): string {
+  return `/campaigns/${campaignId}${SOCIAL_PLATFORMS.has(platform) ? `#${postSectionId(platform)}` : ""}`;
+}

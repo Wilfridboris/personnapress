@@ -68,10 +68,43 @@ def _rows_result(rows):
     return result
 
 
-def _details_db(*results):
-    db = AsyncMock()
-    db.execute = AsyncMock(side_effect=[_rows_result(r) for r in results])
+def _details_db(posts, rows=(), articles=()):
+    """Answers each detail query with its own rows. ``rows``: media, publish results, waiting runs or copy jobs."""
+    def kind(row):
+        if hasattr(row, "media_type"):
+            return "media"
+        if getattr(row, "status", None) == "scheduled":
+            return "runs"
+        if not hasattr(row, "error_details"):
+            return "copy jobs"
+        row.__dict__.setdefault("created_at", row.completed_at)
+        row.__dict__.setdefault("result", None)
+        return "results"
+
+    async def execute(statement):
+        name = _query_name(statement)
+        db.queries.append(name)
+        found = {"posts": posts, "articles": articles}.get(name)
+        return _rows_result(list(found) if found is not None else [row for row in rows if kind(row) == name])
+
+    db = AsyncMock(queries=[])
+    db.execute = AsyncMock(side_effect=execute)
     return db
+
+
+def _query_name(statement) -> str:
+    sql = _sql(statement)
+    for part, name in (
+        ("FROM campaign_posts", "posts"), ("FROM articles", "articles"), ("FROM media_items", "media"),
+        ("'clip_copy_generation'", "copy jobs"), ("jobs.status = 'scheduled'", "runs"), ("FROM jobs", "results"),
+    ):
+        if part in sql:
+            return name
+    raise AssertionError(sql)
+
+
+def _query(db, name) -> str:
+    return next(_sql(c.args[0]) for c in db.execute.await_args_list if _query_name(c.args[0]) == name)
 
 
 # ── Title (mirrors frontend/lib/campaignTitle.ts) ────────────────────────────
@@ -139,9 +172,16 @@ def test_every_status_key_but_writing_leaves_out_campaigns_being_written():
 def test_approved_and_scheduled_split_on_a_future_time():
     approved = _where_sql(status="approved")
     assert "campaigns.status = 'approved'" in approved
-    assert "campaigns.scheduled_at IS NULL OR campaigns.scheduled_at <= '2026-06-20 12:00:00'" in approved
+    # Any run with its time ahead; a Campaign without a run goes by its own time.
+    run_ahead = "coalesce(jobs.scheduled_at, campaigns.scheduled_at) > '2026-06-20 12:00:00'"
+    own_ahead = "campaigns.status != 'approved' OR campaigns.scheduled_at > '2026-06-20 12:00:00'"
+    assert "campaigns.status = 'approved' AND NOT ((EXISTS (SELECT * " in approved
+    assert run_ahead in approved and own_ahead in approved
+    assert "NOT (campaigns.status != 'rejected' AND (EXISTS (SELECT * " in approved
     scheduled = _where_sql(status="scheduled")
-    assert "campaigns.scheduled_at > '2026-06-20 12:00:00'" in scheduled
+    assert "campaigns.status = 'approved' AND ((EXISTS (SELECT * " in scheduled
+    assert run_ahead in scheduled and own_ahead in scheduled
+    assert "articles.campaign_id = campaigns.id AND articles.scheduled_at IS NOT NULL)" in scheduled
 
 
 def test_status_list_ors_display_keys_and_accepts_stored_statuses():
@@ -177,7 +217,7 @@ def test_platform_filter_reads_shown_posts_results_and_the_scheduled_run():
     assert "(jobs.result -> 'scheduled_platforms') ? 'facebook_page'" in sql
     assert "(jobs.result -> 'scheduled_platforms') = '[]'::jsonb" in sql
     assert "CAST(platform_connections.platform AS TEXT) = 'facebook_page'" in sql
-    assert "NOT (campaigns.status = 'approved' AND campaigns.scheduled_at <= '2026-06-20 12:00:00')" in sql
+    assert "campaigns.status != 'approved' OR coalesce(jobs.scheduled_at, campaigns.scheduled_at) > '2026-06-20 12:00:00'" in sql
 
 
 def test_post_format_filter_checks_the_active_shown_post_and_legacy_feed():
@@ -185,10 +225,12 @@ def test_post_format_filter_checks_the_active_shown_post_and_legacy_feed():
     assert "campaign_posts.post_format IN ('reel', 'carousel')" in sql
     assert "campaign_posts.status IN ('published', 'failed')" in sql
     assert "FROM campaign_posts AS campaign_posts_1" in sql
-    assert "keyvalue()" not in sql
+    assert "->> 'x'" not in sql
     feed = _where_sql(post_format="feed")
-    # A Campaign without post rows counts as feed by its social publish results.
-    assert "$.keyvalue() ? ((@.key == \"x\"" in feed and '@.value != "skipped"' in feed
+    # A platform without a post row counts as feed by its publish results.
+    for platform in campaign_list.SOCIAL_PLATFORMS:
+        assert f"campaign_posts.platform = '{platform}'" in feed and f"->> '{platform}'" in feed
+    assert "IS DISTINCT FROM 'skipped'" in feed
 
 
 def test_search_matches_blog_text_notes_clip_title_and_post_string_values_literally():
@@ -226,7 +268,11 @@ def test_range_keeps_published_posts_scheduled_campaigns_and_blog_only_publishes
     assert "campaigns.scheduled_at >= '2026-06-01 00:00:00'" in sql
     assert "campaigns.status NOT IN ('published', 'failed', 'rejected')" in sql
     # A past time on an Approved Campaign is not a time it will go out.
-    assert "NOT (campaigns.status = 'approved' AND campaigns.scheduled_at <= '2026-06-20 12:00:00')" in sql
+    assert "campaigns.status != 'approved' OR campaigns.scheduled_at > '2026-06-20 12:00:00'" in sql
+    # Each run of a schedule counts by its own time.
+    assert "coalesce(jobs.scheduled_at, campaigns.scheduled_at) >= '2026-06-01 00:00:00'" in sql
+    # Or the time of its Blog.
+    assert "articles.scheduled_at >= '2026-06-01 00:00:00' AND articles.scheduled_at < '2026-07-01 00:00:00'" in sql
     assert "jobs.completed_at >= '2026-06-01 00:00:00'" in sql
     assert '@ == "success"' in sql and "LIKE" not in sql
 
@@ -316,11 +362,10 @@ async def test_published_at_is_the_first_post_publish_time_not_updated_at():
     campaign = _campaign(status="published", updated_at=FRIDAY, image_url="https://cdn/a.png")
     x = _post(campaign, "x", "published", published_at=TUESDAY, permalink="https://x.com/1")
     li = _post(campaign, "linkedin", "published", published_at=TUESDAY + timedelta(minutes=3))
-    # Queries: posts, publish results (no media query: it has a featured image).
     db = _details_db([x, li], [])
     details = await campaign_list.load_list_details(db, [campaign], now=NOW)
     assert details[campaign.id].published_at == TUESDAY
-    assert db.execute.await_count == 2
+    assert db.queries == ["posts", "articles", "results"]  # no media: it has a featured image
 
 
 async def test_blog_only_campaign_falls_back_to_the_publish_job_time():
@@ -382,7 +427,6 @@ async def test_unpublished_row_lists_included_posts_with_the_scheduled_time_of_t
     rows = [_post(campaign, "x"), _post(campaign, "linkedin"), _post(campaign, "threads")]
     job = Job(id=uuid.uuid4(), campaign_id=campaign.id, job_type="scheduled_publish", status="scheduled",
               result={"scheduled_platforms": ["x"]}, created_at=datetime(2026, 6, 10))
-    # Queries: posts, scheduled jobs.
     db = _details_db(rows, [job])
     posts = (await campaign_list.load_list_details(db, [campaign], now=NOW))[campaign.id].posts
     assert [(p["platform"], p["scheduled_at"]) for p in posts] == [("linkedin", None), ("x", at)]
@@ -414,20 +458,41 @@ async def test_thumbnail_prefers_featured_image_then_first_image_then_video():
     with_video = _campaign()
     bare = _campaign()
     media_rows = [
-        SimpleNamespace(campaign_id=with_image.id, url="https://cdn/v.mp4", alt=None, media_type="video", meta={}),
-        SimpleNamespace(campaign_id=with_image.id, url="https://cdn/i.png", alt="Second", media_type="image", meta={}),
-        SimpleNamespace(campaign_id=with_video.id, url="https://cdn/v2.mp4", alt="Clip", media_type="video",
+        SimpleNamespace(id=uuid.uuid4(), campaign_id=with_image.id, url="https://cdn/v.mp4", alt=None, media_type="video", meta={}),
+        SimpleNamespace(id=uuid.uuid4(), campaign_id=with_image.id, url="https://cdn/i.png", alt="Second", media_type="image", meta={}),
+        SimpleNamespace(id=uuid.uuid4(), campaign_id=with_video.id, url="https://cdn/v2.mp4", alt="Clip", media_type="video",
                         meta={"duration_seconds": 24.4}),
     ]
-    # Queries: posts, media for the three without a featured image.
     db = _details_db([], media_rows)
     details = await campaign_list.load_list_details(db, [featured, with_image, with_video, bare], now=NOW)
     assert details[featured.id].thumbnail == {"kind": "image", "url": "https://cdn/f.png", "alt": "Featured", "duration_seconds": None}
     assert details[with_image.id].thumbnail == {"kind": "image", "url": "https://cdn/i.png", "alt": "Second", "duration_seconds": None}
     assert details[with_video.id].thumbnail == {"kind": "video", "url": None, "alt": "Clip", "duration_seconds": 24.4}
     assert details[bare.id].thumbnail is None
-    media_sql = _sql(db.execute.await_args_list[1].args[0])
+    media_sql = _query(db, "media")
     assert "ORDER BY media_items.campaign_id, media_items.position ASC" in media_sql
+
+
+async def test_a_cover_of_a_video_is_not_the_thumbnail():
+    # Story 36-8a: the cover in use and a replaced one (its name is all that is left of it).
+    with_photo, only_video = _campaign(), _campaign()
+
+    def row(campaign, name, media_type="image", alt=None):
+        return SimpleNamespace(
+            id=uuid.uuid4(), campaign_id=campaign.id, url=f"https://cdn/{name}", alt=alt, media_type=media_type, meta={},
+        )
+
+    cover = row(with_photo, "cover.jpg", alt="A loaf")
+    replaced = row(only_video, "old.jpg", alt="Frame at 0:04.2 of v.mp4")
+    reel = _post(with_photo, "instagram", post_format="reel")
+    reel.content = {"cover_media_id": str(cover.id)}
+    media_rows = [
+        cover, row(with_photo, "photo.png", alt="Photo"),
+        replaced, row(only_video, "v.mp4", "video", alt="Clip"),
+    ]
+    details = await campaign_list.load_list_details(_details_db([reel], media_rows), [with_photo, only_video], now=NOW)
+    assert details[with_photo.id].thumbnail["url"] == "https://cdn/photo.png"
+    assert details[only_video.id].thumbnail["kind"] == "video"
 
 
 async def test_clip_campaign_reports_an_open_copy_job():
@@ -436,7 +501,7 @@ async def test_clip_campaign_reports_an_open_copy_job():
     db = _details_db([], [copy_row])
     details = await campaign_list.load_list_details(db, [campaign], now=NOW)
     assert details[campaign.id].copy_job_status == "pending"
-    copy_sql = _sql(db.execute.await_args_list[1].args[0])
+    copy_sql = _query(db, "copy jobs")
     assert "jobs.job_type = 'clip_copy_generation'" in copy_sql
 
 
@@ -447,7 +512,22 @@ async def test_media_campaign_reports_an_open_copy_job_as_writing():
     db = _details_db([], [copy_row])
     details = await campaign_list.load_list_details(db, [campaign], now=NOW)
     assert details[campaign.id].copy_job_status == "in_progress"
-    assert "jobs.job_type = 'clip_copy_generation'" in _sql(db.execute.await_args_list[1].args[0])
+    assert "jobs.job_type = 'clip_copy_generation'" in _query(db, "copy jobs")
+
+
+@pytest.mark.parametrize("status", ["approved", "pending_approval", "published", "failed", "rejected"])
+@pytest.mark.parametrize("article_status,at", [
+    ("hidden", FRIDAY),  # the time has passed, the article has not gone out yet
+    ("hidden", datetime(2026, 7, 1)),
+    ("hidden", None),
+    ("published", None),
+])
+async def test_rows_carry_the_blog_and_its_time_as_long_as_it_has_one(status, article_status, at):
+    campaign = _campaign(status=status, image_url="https://cdn/a.png")
+    article = SimpleNamespace(campaign_id=campaign.id, id=uuid.uuid4(), status=article_status, scheduled_at=at)
+    db = _details_db([], [], articles=[article])
+    details = (await campaign_list.load_list_details(db, [campaign], now=NOW))[campaign.id]
+    assert (details.article_id, details.article_status, details.article_scheduled_at) == (article.id, article_status, at)
 
 
 async def test_details_read_nothing_for_an_empty_page():
@@ -502,17 +582,19 @@ async def test_blog_list_rows_carry_the_thumbnail_and_live_url():
     article = SimpleNamespace(
         id=uuid.uuid4(), slug="spring", title="Spring", status="published", campaign_id=campaign_id,
         published_at=TUESDAY, updated_at=FRIDAY, featured_image_url="https://cdn/f.png", featured_image_alt="Tree",
+        scheduled_at=None, first_published_at=TUESDAY, origin="campaign",
     )
     hidden = SimpleNamespace(
         id=uuid.uuid4(), slug="later", title="Later", status="hidden", campaign_id=None,
         published_at=TUESDAY, updated_at=FRIDAY, featured_image_url=None, featured_image_alt=None,
+        scheduled_at=FRIDAY, first_published_at=None, origin="app",
     )
     lister = AsyncMock(return_value=([article, hidden], 2))
     with patch("app.routers.articles.get_client", AsyncMock(return_value=client)), patch(
         "app.routers.articles.list_articles", lister
     ), patch(
         "app.routers.articles.live_urls_for_campaigns", AsyncMock(return_value={campaign_id: "https://blog.example.com/spring"})
-    ):
+    ), patch("app.routers.articles.campaign_statuses", AsyncMock(return_value={campaign_id: "published"})) as statuses:
         result = await list_articles_endpoint(
             client_id=client.id, q="spr", current_user={"user_id": str(user_id)}, db=AsyncMock()
         )
@@ -521,6 +603,9 @@ async def test_blog_list_rows_carry_the_thumbnail_and_live_url():
     assert first["featured_image_url"] == "https://cdn/f.png" and first["featured_image_alt"] == "Tree"
     assert first["live_url"] == "https://blog.example.com/spring"
     assert second["live_url"] is None and second["status"] == "hidden"
+    assert (first["campaign_status"], second["campaign_status"]) == ("published", None)
+    statuses.assert_awaited_once()  # one query for the page
+    assert statuses.await_args.args[1] == [campaign_id]
 
 
 # ── Blog link recording ──────────────────────────────────────────────────────
@@ -660,11 +745,27 @@ async def test_legacy_campaign_gets_feed_posts_from_its_publish_results():
     assert details.published_at == TUESDAY
 
 
+async def test_a_platform_without_a_row_is_listed_next_to_those_with_one():
+    """X keeps no row of a plain Post, and a failed plain Post of any platform has none either."""
+    campaign = _campaign(status="partially_published", image_url="https://cdn/a.png", excluded_platforms=["facebook_page"])
+    job = SimpleNamespace(
+        campaign_id=campaign.id, status="failed", completed_at=TUESDAY,
+        error_details=json.dumps({"linkedin": "success", "x": "success", "threads": "threads returned 400: no",
+                                  "instagram": "skipped", "facebook_page": "outcome_unknown"}),
+    )
+    db = _details_db([_post(campaign, "linkedin", "published", published_at=FRIDAY)], [job])
+    details = (await campaign_list.load_list_details(db, [campaign], now=NOW))[campaign.id]
+    assert [(p["platform"], p["status"]) for p in details.posts] == [
+        ("linkedin", "published"), ("threads", "failed"), ("x", "published"),
+    ]
+    assert details.published_at == TUESDAY
+
+
 async def test_results_query_reads_jobs_in_finish_order():
     campaign = _campaign(status="published", image_url="https://cdn/a.png")
     db = _details_db([], [])
     await campaign_list.load_list_details(db, [campaign], now=NOW)
-    sql = _sql(db.execute.await_args_list[1].args[0])
+    sql = _query(db, "results")
     assert "ORDER BY jobs.completed_at ASC NULLS LAST, jobs.created_at ASC, jobs.id ASC" in sql
 
 
@@ -677,12 +778,13 @@ async def test_blog_list_hides_the_live_url_of_a_hidden_article():
     hidden = SimpleNamespace(
         id=uuid.uuid4(), slug="later", title="Later", status="hidden", campaign_id=campaign_id,
         published_at=TUESDAY, updated_at=FRIDAY, featured_image_url=None, featured_image_alt=None,
+        scheduled_at=FRIDAY, first_published_at=None, origin="app",
     )
     with patch("app.routers.articles.get_client", AsyncMock(return_value=client)), patch(
         "app.routers.articles.list_articles", AsyncMock(return_value=([hidden], 1))
     ), patch(
         "app.routers.articles.live_urls_for_campaigns", AsyncMock(return_value={campaign_id: "https://blog.example.com/x"})
-    ):
+    ), patch("app.routers.articles.campaign_statuses", AsyncMock(return_value={})):
         result = await list_articles_endpoint(client_id=client.id, current_user={"user_id": str(user_id)}, db=AsyncMock())
     assert result["items"][0]["live_url"] is None
 

@@ -15,10 +15,9 @@ from app.services.clipping.clip_export import sweep_clip_exports
 from app.services.image_uploads import sweep_image_uploads
 from app.services.media_import import fail_interrupted_imports
 from app.services.media_staging import sweep_media_staging
-from app.services.video_assets import (
-    sweep_expired_video_uploads,
-    sweep_orphan_video_objects,
-)
+from app.services.video_assets import sweep_expired_video_uploads
+from app.services.video_leftovers import sweep_orphan_video_objects
+from app.services.video_retention import sweep_posted_videos
 
 logger = logging.getLogger(__name__)
 BATCH_LIMIT = 50
@@ -48,7 +47,7 @@ async def oauth_cleanup() -> None:
 
 
 async def video_upload_cleanup() -> None:
-    """Hourly APScheduler job (Story 29.2): sweep unconfirmed video and image uploads, clip exports and staged media."""
+    """Hourly APScheduler job (Story 29.2): sweep unconfirmed video and image uploads, posted videos, clip exports and staged media."""
     # Image uploads agents started (Story 35-3) and never confirmed. First, because they need no database:
     # no trouble of another sweep can keep unchecked files in our storage.
     try:
@@ -65,13 +64,19 @@ async def video_upload_cleanup() -> None:
                 logger.info("Swept %d expired video uploads", removed)
             # Epic 29 retro FN-5: objects a cancelled upload's token landed
             # after its tombstone was swept, or with no row at all.
-            orphans = await sweep_orphan_video_objects(db)
-            if orphans:
-                logger.info("Swept %d orphan video objects", orphans)
+            # It logs what it found.
+            await sweep_orphan_video_objects(db)
         except Exception as exc:
             await db.rollback()
             sentry_sdk.capture_exception(exc)
             logger.error("Video upload sweep failed: %s", type(exc).__name__)
+        # Videos posted everywhere 7 days ago (Story 36-9). Before the clip exports: it leaves some for that sweep.
+        try:
+            await sweep_posted_videos(db)
+        except Exception as exc:
+            await db.rollback()
+            sentry_sdk.capture_exception(exc)
+            logger.error("Posted video sweep failed: %s", type(exc).__name__)
         # Clip exports (Story 31.9): never left exporting; retry failed object deletes.
         try:
             failed, cleaned = await sweep_clip_exports(db)

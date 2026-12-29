@@ -321,7 +321,7 @@ describe("Campaign page a11y", { timeout: A11Y_TIMEOUT }, () => {
     api.posts = [leg("x", { status: "published", locked: true, permalink: "https://x.com/acme/status/1" })];
     const { container } = await renderPage(makeCampaign({ status: "published" }));
     await screen.findAllByRole("region", { name: "X" });
-    expect(screen.getByText("This campaign has been published.")).toBeInTheDocument();
+    expect(screen.getByText("This Campaign has been published.")).toBeInTheDocument();
     await expectNoSeriousViolations(container);
   });
 

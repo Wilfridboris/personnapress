@@ -21,15 +21,26 @@ def _make_article(**kwargs):
     return a
 
 
+def _latest_revision_is(article, number):
+    """The article's latest revision holds the stored text, as it does after every save."""
+    from app.db.repositories.models import ArticleRevision
+
+    fields = ("title", "html", "excerpt", "meta_description", "tags", "category", "author")
+    revision = ArticleRevision(
+        article_id=article.id, revision_number=number, source="edit", **{f: getattr(article, f) for f in fields}
+    )
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = revision
+    return AsyncMock(return_value=result)
+
+
 async def test_update_article_content_creates_revision_on_change():
     from app.db.repositories.articles import update_article_content
 
     article = _make_article(title="Old Title")
     session = AsyncMock()
 
-    max_rev_result = MagicMock()
-    max_rev_result.scalar_one_or_none.return_value = 1
-    session.execute = AsyncMock(return_value=max_rev_result)
+    session.execute = _latest_revision_is(article, 1)
 
     added = []
     session.add = lambda obj: added.append(obj)
@@ -71,9 +82,7 @@ async def test_revision_numbers_increment():
     article = _make_article()
     session = AsyncMock()
 
-    max_rev_result = MagicMock()
-    max_rev_result.scalar_one_or_none.return_value = 3
-    session.execute = AsyncMock(return_value=max_rev_result)
+    session.execute = _latest_revision_is(article, 3)
 
     added = []
     session.add = lambda obj: added.append(obj)
@@ -93,9 +102,7 @@ async def test_update_article_content_recomputes_reading_time_on_html_change():
     article = _make_article(html="<p>short</p>", reading_time_minutes=1)
     session = AsyncMock()
 
-    max_rev_result = MagicMock()
-    max_rev_result.scalar_one_or_none.return_value = 1
-    session.execute = AsyncMock(return_value=max_rev_result)
+    session.execute = _latest_revision_is(article, 1)
     session.add = lambda obj: None
     session.flush = AsyncMock()
     session.refresh = AsyncMock()
@@ -113,9 +120,7 @@ async def test_update_article_content_keeps_reading_time_when_html_unchanged():
     article = _make_article(title="Old", html="<p>body</p>", reading_time_minutes=7)
     session = AsyncMock()
 
-    max_rev_result = MagicMock()
-    max_rev_result.scalar_one_or_none.return_value = 1
-    session.execute = AsyncMock(return_value=max_rev_result)
+    session.execute = _latest_revision_is(article, 1)
     session.add = lambda obj: None
     session.flush = AsyncMock()
     session.refresh = AsyncMock()
@@ -152,9 +157,7 @@ async def test_update_article_content_clears_an_optional_field_to_none():
 
     article = _make_article(excerpt="Old excerpt", category="Tech")
     session = AsyncMock()
-    max_rev_result = MagicMock()
-    max_rev_result.scalar_one_or_none.return_value = 1
-    session.execute = AsyncMock(return_value=max_rev_result)
+    session.execute = _latest_revision_is(article, 1)
     added = []
     session.add = lambda obj: added.append(obj)
     session.flush = AsyncMock()

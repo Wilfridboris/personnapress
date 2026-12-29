@@ -1,11 +1,11 @@
 "use client";
 
-import { CircleAlert, Play, RotateCcw } from "lucide-react";
+import { CircleAlert, Play, RotateCcw, VideoOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatClock } from "@/lib/videoAssets";
 
 export type MediaThumbSize = "xs" | "sm" | "md" | "lg";
-export type MediaThumbState = "uploading" | "processing" | "ready" | "failed" | "expired";
+export type MediaThumbState = "uploading" | "processing" | "ready" | "failed" | "expired" | "removed";
 export type MediaThumbKind = "image" | "video";
 
 export interface MediaThumbProps {
@@ -61,7 +61,8 @@ export function mediaThumbAlt({
 /**
  * One square media thumbnail (kit 4.14): hard 1px ink border, no radius,
  * dashed while something is moving (uploading, processing), danger border
- * when it failed.
+ * when it failed. A video deleted after it was posted is settled: a solid
+ * border around a quiet tile that says "Deleted".
  */
 export function MediaThumb({
   kind,
@@ -97,7 +98,9 @@ export function MediaThumb({
           ? "Upload failed"
           : state === "expired"
             ? "Expired"
-            : null;
+            : state === "removed"
+              ? "Deleted"
+              : null;
 
   return (
     <div
@@ -124,7 +127,13 @@ export function MediaThumb({
           aria-hidden={name ? undefined : true}
           className="flex size-full items-center justify-center bg-paper text-ink"
         >
-          {kind === "video" && state !== "failed" && (
+          {state === "removed" && (
+            <VideoOff
+              className={cn("shrink-0 text-graphite", roomy ? "mb-6 size-6" : "size-4")}
+              aria-hidden="true"
+            />
+          )}
+          {kind === "video" && state !== "failed" && state !== "removed" && (
             <Play className={cn("shrink-0", roomy ? "size-6" : "size-3.5")} aria-hidden="true" />
           )}
           {state === "failed" && (
@@ -144,7 +153,7 @@ export function MediaThumb({
         </span>
       )}
 
-      {kind === "video" && durationSeconds !== null && durationSeconds > 0 && state !== "failed" && (
+      {kind === "video" && durationSeconds !== null && durationSeconds > 0 && state !== "failed" && state !== "removed" && (
         <span
           className={cn(
             "absolute bottom-0 right-0 bg-ink font-medium text-white",
@@ -162,6 +171,8 @@ export function MediaThumb({
               ? "absolute inset-x-0 top-1/2 -translate-y-1/2 bg-paper/90 py-0.5 text-center text-xs text-ink"
               : "sr-only",
             state === "failed" && "text-danger",
+            // Under the crossed-out camera, not over it.
+            state === "removed" && roomy && "translate-y-1 bg-transparent",
             // The Retry button carries the failure on roomy thumbs.
             state === "failed" && onRetry && roomy && "sr-only",
           )}

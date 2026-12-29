@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import { Sparkles, Upload } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { usePlanBlockedReason } from "@/hooks/useSubscription";
@@ -19,6 +20,8 @@ interface MediaTrayHeaderProps {
   /** Generations this Campaign has left of its own cap. */
   campaignLeft: number;
   campaignTotal: number;
+  /** How long videos are kept, in ink and read with "Add media". */
+  videoNotice?: string | null;
   /** The video rules line, shown when the client has a video format. */
   videoGuidance?: string | null;
 }
@@ -54,8 +57,10 @@ export function MediaTrayHeader({
   monthlyTotal,
   campaignLeft,
   campaignTotal,
+  videoNotice,
   videoGuidance,
 }: MediaTrayHeaderProps) {
+  const noticeId = useId();
   const left = generationsLine(monthlyLeft, monthlyTotal, campaignLeft, campaignTotal);
   // A trial that ended, a payment due or a canceled plan cannot generate (s37).
   const planBlocked = usePlanBlockedReason();
@@ -70,7 +75,7 @@ export function MediaTrayHeader({
       </div>
       {!readOnly && (
         <div className="flex flex-wrap items-start gap-3">
-          <Button variant="secondary" size="sm" iconStart={Upload} onClick={onAdd}>
+          <Button variant="secondary" size="sm" iconStart={Upload} onClick={onAdd} aria-describedby={videoNotice ? noticeId : undefined}>
             Add media
           </Button>
           <div className="flex items-start gap-2">
@@ -90,6 +95,7 @@ export function MediaTrayHeader({
         </div>
       )}
     </div>
+    {videoNotice && <p id={noticeId} className="mt-2 text-sm text-ink text-pretty">{videoNotice}</p>}
     {videoGuidance && <p className="mt-2 text-xs text-graphite">{videoGuidance}</p>}
     </>
   );

@@ -406,10 +406,20 @@ async def test_a_download_that_takes_too_long_is_stopped(bench, monkeypatch):
 _CHANGES = {
     "approved": ({"status": "approved"}, "was approved while"),
     "scheduled": ({"scheduled_at": utcnow() + timedelta(days=2)}, "was scheduled while"),
+    "blog scheduled": ("blog", "was scheduled while"),
     "published": ({"status": "published"}, "can no longer be changed"),
     "deleted": (None, "was deleted while"),
     "failed": ({"status": "failed"}, "changed while"),
 }
+
+
+async def _make(bench, campaign_id, change) -> None:
+    if change is None:
+        await bench.erase(campaign_id)
+    elif change == "blog":
+        await bench.schedule_blog(campaign_id)
+    else:
+        await bench.change(campaign_id, **change)
 
 
 @pytest.mark.parametrize("when", ["downloading", "stored"])
@@ -422,7 +432,7 @@ async def test_nothing_is_added_to_a_campaign_that_changed(bench, when, kind, ch
 
     async def happens(*_):
         changed.append(when)
-        await (bench.change(campaign_id, **fields) if fields else bench.erase(campaign_id))
+        await _make(bench, campaign_id, fields)
 
     head, body = reply(video() if kind == "video" else PNG)
     if when == "stored":
@@ -441,7 +451,7 @@ async def test_nothing_is_added_to_a_campaign_that_changed(bench, when, kind, ch
     assert when == "downloading" or bench.store.deleted
 
 
-@pytest.mark.parametrize("change", ["approved", "scheduled", "published"])
+@pytest.mark.parametrize("change", ["approved", "scheduled", "blog scheduled", "published"])
 async def test_a_change_while_the_stored_video_is_checked(bench, monkeypatch, change):
     """The last look at the Campaign is under its lock, after the check."""
     campaign_id = await bench.campaign()
@@ -450,7 +460,7 @@ async def test_a_change_while_the_stored_video_is_checked(bench, monkeypatch, ch
 
     async def read_range(*args):
         if not reads:
-            await bench.change(campaign_id, **fields)
+            await _make(bench, campaign_id, fields)
         reads.append(args)
         return await real(*args)
 

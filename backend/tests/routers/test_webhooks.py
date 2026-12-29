@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import uuid
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -57,7 +58,9 @@ async def test_github_webhook_rejects_bad_signature():
 # ── Merged PR triggers campaign published transition ─────────────────────────
 
 @pytest.mark.asyncio
-async def test_github_webhook_merged_pr_publishes_campaign():
+@pytest.mark.parametrize("waits", [False, True])
+async def test_github_webhook_merged_pr_publishes_campaign(waits):
+    """With posts that still wait for their time the last one settles it (Story 36-6a)."""
     from app.routers.webhooks import github_webhook
 
     secret = "test-webhook-secret"
@@ -69,6 +72,7 @@ async def test_github_webhook_merged_pr_publishes_campaign():
     campaign = MagicMock()
     campaign.id = uuid.uuid4()
     campaign.status = "approved"
+    campaign.scheduled_at = datetime(2027, 1, 4, 9) if waits else None
     campaign.github_pr_url = pr_url
 
     scalar_result = MagicMock()
@@ -85,6 +89,9 @@ async def test_github_webhook_merged_pr_publishes_campaign():
         result = await github_webhook(request=req, db=db)
 
     assert result == {"received": True}
+    if waits:
+        mock_update.assert_not_called()
+        return
     mock_update.assert_called_once_with(db, campaign.id, "published")
     db.commit.assert_called_once()
 
@@ -113,3 +120,25 @@ async def test_github_webhook_unknown_pr_url_ignored():
 
     assert result == {"received": True}
     db.commit.assert_not_called()
+
+
+# ── Uninstalling the app clears the number and its proof ─────────────────────
+
+@pytest.mark.asyncio
+async def test_github_uninstall_clears_the_number_and_its_proof():
+    from app.routers.webhooks import github_webhook
+
+    secret = "test-webhook-secret"
+    payload = json.dumps({"action": "deleted", "installation": {"id": 4711}}).encode("utf-8")
+    req = _make_request(payload, _sign_payload(payload, secret), event_type="installation")
+    db = AsyncMock()
+
+    with patch("app.routers.webhooks.settings") as mock_settings:
+        mock_settings.GITHUB_APP_WEBHOOK_SECRET = secret
+        assert await github_webhook(request=req, db=db) == {"received": True}
+
+    params = db.execute.await_args.args[0].compile().params
+    assert params["github_installation_id"] is None
+    assert params["github_installation_proven_at"] is None
+    assert "4711" in params.values()
+    db.commit.assert_awaited_once()

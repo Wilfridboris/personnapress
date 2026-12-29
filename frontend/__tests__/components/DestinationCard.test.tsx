@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { DestinationCard } from "@/components/campaigns/DestinationCard";
+import { DestinationCardHeader } from "@/components/campaigns/DestinationCardHeader";
 import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
 import { campaignsApi, campaignVideosApi, publishingApi } from "@/lib/api";
 import type { CampaignPostFormatState } from "@/lib/types";
@@ -26,7 +27,8 @@ vi.mock("next/navigation", () => ({
 
 const mockAddToast = vi.fn();
 vi.mock("@/lib/stores/useUIStore", () => ({
-  useUIStore: (selector: (s: { addToast: typeof mockAddToast }) => unknown) => selector({ addToast: mockAddToast }),
+  useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
+    selector({ addToast: mockAddToast, settleToasts: vi.fn() }),
 }));
 vi.mock("@/components/campaigns/VideoFormatPreview", () => ({ VideoFormatPreview: () => <div /> }));
 vi.mock("@/components/campaigns/MediaFormatPreview", () => ({ MediaFormatPreview: () => <div /> }));
@@ -139,16 +141,18 @@ describe("DestinationCard (s20)", () => {
     expect(card).toHaveClass("border-danger");
   });
 
-  it("drops the alert of a platform not in the Campaign", () => {
+  it("shows the alert of a removed platform above Not in this Campaign", () => {
     render(
       <DestinationCard
         {...base}
         status={{ key: "not_included" }}
         formatState={instagram({ included: false })}
-        alert={<p>Instagram refused the video.</p>}
+        alert={<p>Is this post live on Instagram?</p>}
       />,
     );
-    expect(screen.queryByText("Instagram refused the video.")).toBeNull();
+    const alert = screen.getByText("Is this post live on Instagram?");
+    const line = screen.getByText("Not in this Campaign.");
+    expect(alert.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("offers Remove from Campaign in the card menu", () => {
@@ -262,7 +266,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     vi.mocked(campaignsApi.setPostInclusion).mockRejectedValue(new (APIError as unknown as new (m: string) => Error)("This Campaign is being published."));
     renderEditors();
     fireEvent.click(await screen.findByRole("button", { name: "Add Instagram" }));
-    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("This Campaign is being published.", "error"));
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("This Campaign is being published.", "error", expect.anything()));
   });
 
   it("removes the platform and collapses the card", async () => {
@@ -328,7 +332,7 @@ describe("SocialPostEditors destination cards (s20)", () => {
     renderEditors();
     fireEvent.click(await screen.findByRole("button", { name: "Options for the Instagram post" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Remove from Campaign/ }));
-    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith(message, "error"));
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith(message, "error", expect.anything()));
   });
 
   it("asks before a format switch drops the card's unsaved edits", async () => {
@@ -411,5 +415,25 @@ describe("SocialPostEditors destination cards (s20)", () => {
     fireEvent.click(within(card).getByRole("radio", { name: "Reel" }));
     await waitFor(() => expect(campaignsApi.setPostFormat).toHaveBeenCalledWith(CAMPAIGN_ID, "instagram", "reel"));
     expect(screen.queryByText(/drop the unsaved/)).toBeNull();
+  });
+});
+
+describe("the card header on a phone (Story 36-8b)", () => {
+  it("puts a long status under the name, and keeps the menu beside both", () => {
+    render(
+      <DestinationCardHeader
+        platform="instagram"
+        name="Instagram"
+        headingId="h"
+        status={{ key: "scheduled", detail: "Wed 30 Dec 2026, 9:00 AM" }}
+        onRemove={vi.fn()}
+      />,
+    );
+    const block = screen.getByRole("heading", { name: "Instagram" }).parentElement?.parentElement as HTMLElement;
+    expect(block).toHaveClass("flex-col", "sm:flex-row");
+    const badge = block.querySelector("[data-family]") as HTMLElement;
+    expect(badge).toHaveTextContent("Wed 30 Dec 2026, 9:00 AM");
+    expect(badge).toHaveClass("max-sm:whitespace-normal", "max-sm:max-w-full");
+    expect(block).not.toContainElement(screen.getByRole("button", { name: "Options for the Instagram post" }));
   });
 });

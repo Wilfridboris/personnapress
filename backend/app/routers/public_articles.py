@@ -39,12 +39,19 @@ from app.db.repositories.delivery_tokens import (
 )
 from app.db.repositories.models import (
     Article,
+    ArticleOrigin,
     ArticleRevision,
     ArticleStatus,
     utcnow,
 )
 from app.integrations.github import slug_from_title
-from app.services.articles import _reading_time, _unique_slug
+from app.services.articles import (
+    _reading_time,
+    _unique_slug,
+    keep_as_edited,
+    lock_article,
+    refuse_to_empty_scheduled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -320,7 +327,7 @@ def _authored_list_item(article: Article) -> dict:
         "id": str(article.id),
         "status": article.status.value if hasattr(article.status, "value") else str(article.status),
         "edit_url": f"{app_url}/articles/{article.id}",
-        "api_authored": article.campaign_id is None,
+        "api_authored": article.origin == ArticleOrigin.api.value,
     }
 
 
@@ -680,6 +687,8 @@ async def ingest_article(
         base = slug_from_title(payload.slug) or slug_from_title(payload.title)
         existing = await get_article_by_slug(db, client_id, base)
         if existing is not None:
+            # Its scheduled time may be coming right now.
+            await lock_article(db, existing)
             if existing.status == ArticleStatus.published or existing.status == "published":
                 raise HTTPException(
                     status_code=409,
@@ -689,13 +698,26 @@ async def ingest_article(
                     ),
                     headers={"Cache-Control": "no-store"},
                 )
+            if existing.origin == ArticleOrigin.app.value:
+                raise HTTPException(
+                    status_code=409,
+                    detail=_error_detail(
+                        "SLUG_CONFLICT_APP_ARTICLE",
+                        "An article written in PersonPress has this slug and cannot be overwritten via the API.",
+                    ),
+                    headers={"Cache-Control": "no-store"},
+                )
+            refuse_to_empty_scheduled(existing, html)
             # Hidden article with this slug -> update content (versions only if changed).
             article = await update_article_content(db, existing, content_fields, source="edit")
+            image_before = (article.featured_image_url, article.featured_image_alt)
             if payload.featured_image_url is not None:
                 article.featured_image_url = payload.featured_image_url
             if payload.featured_image_alt is not None:
                 article.featured_image_alt = payload.featured_image_alt
             db.add(article)
+            if article.campaign_id is not None and image_before != (article.featured_image_url, article.featured_image_alt):
+                await keep_as_edited(db, article)
             await db.commit()
             await db.refresh(article)
             return _ingest_response(article, updated=True, status_code=200)
@@ -722,6 +744,7 @@ async def ingest_article(
         status=ArticleStatus.hidden,
         reading_time_minutes=_reading_time(html),
         published_at=utcnow(),
+        origin=ArticleOrigin.api.value,
     )
     revision = ArticleRevision(
         article_id=article.id,
@@ -861,6 +884,11 @@ async def get_authored_article(
 # immediately, status unchanged, slug immutable). DELETE is a soft unpublish
 # (status -> hidden), never a hard row delete. No generation/voice/fidelity code
 # is ever invoked; content passes only through the render/sanitize pipeline.
+#
+# They work on every article of the token's Client, one from a Campaign or
+# written in PersonPress too: a write token belongs to the Client's owner, and
+# naming the id is on purpose. Only the slug match of the POST path, which can
+# hit such an article by accident, refuses it (SLUG_CONFLICT_APP_ARTICLE).
 # ---------------------------------------------------------------------------
 
 @public_app.put("/v1/authored/articles/{article_id}")
@@ -904,6 +932,7 @@ async def update_authored_article(
             content=_ARTICLE_NOT_FOUND,
             headers={"Cache-Control": _CACHE_PRIVATE},
         )
+    await lock_article(db, article)
 
     # 4) Content pipeline — render (markdown) then sanitize, or sanitize (html).
     #    No generation/voice; no house dash rule.
@@ -912,6 +941,7 @@ async def update_authored_article(
         html = _sanitize_html(rendered)
     else:
         html = _sanitize_html(payload.content)
+    refuse_to_empty_scheduled(article, html)
 
     # 5) Full replace. Every content field is passed (omitted -> None) so
     #    update_article_content clears absent fields. It auto-revisions only on a
@@ -941,6 +971,8 @@ async def update_authored_article(
     if image_changed:
         article.updated_at = utcnow()
     db.add(article)
+    if image_changed and article.campaign_id is not None:
+        await keep_as_edited(db, article)
     await db.commit()
     await db.refresh(article)
     return _ingest_response(article, updated=True, status_code=200)
@@ -958,7 +990,8 @@ async def unpublish_authored_article(
 
     Reversible — the row, its content, and its revision history are preserved and
     it becomes recoverable via the app or a later PUT. Never a hard row delete.
-    Idempotent: an already-hidden target is a 200 no-op with no status write.
+    Idempotent: an already-hidden target is a 200 no-op with no status write,
+    except that a scheduled one loses its time.
     """
     # Tenant check — identical 404 for missing or other-tenant.
     article = await get_article(db, article_id)
@@ -969,8 +1002,10 @@ async def unpublish_authored_article(
             headers={"Cache-Control": _CACHE_PRIVATE},
         )
 
+    # The sweep may be publishing it right now: wait, and then take it down.
+    await lock_article(db, article)
     status_value = article.status.value if hasattr(article.status, "value") else article.status
-    if status_value == ArticleStatus.published.value:
+    if status_value == ArticleStatus.published.value or article.scheduled_at is not None:
         # set_article_status flips status without creating a revision.
         article = await set_article_status(db, article, ArticleStatus.hidden)
         await db.commit()

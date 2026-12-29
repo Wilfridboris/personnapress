@@ -6,12 +6,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.db.repositories.models import Article
+from tests.waiting_runs import waiting
+
 @pytest.fixture(autouse=True)
 def _no_open_publish():
     """No other publish of the campaign is open (the routes refuse a second one)."""
     from unittest.mock import AsyncMock, patch
 
-    with patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=None)):
+    with (
+        patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=None)),
+        patch("app.routers.publishing.get_last_publish_results", AsyncMock(return_value={})),
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        patch("app.routers.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
+        waiting(),
+    ):
         yield
 
 
@@ -44,7 +53,7 @@ def _make_job(job_id=None, campaign_id=None):
     j.id = job_id or uuid.uuid4()
     j.campaign_id = campaign_id
     j.scheduled_at = None
-    j.status = "scheduled"  # what get_scheduled_job returns
+    j.status = "scheduled"  # it waits for its time
     return j
 
 
@@ -75,9 +84,8 @@ async def test_schedule_publish_success():
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
-        patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        patch("app.services.campaign_schedule.create_job", AsyncMock(return_value=job)),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         result = await schedule_campaign_publish(
             campaign_id=campaign.id,
@@ -112,9 +120,8 @@ async def test_scheduled_run_time_is_utc_whatever_the_machine_time_zone(monkeypa
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
-        patch("app.routers.publishing.create_job", AsyncMock(return_value=_make_job(campaign_id=campaign.id))),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        patch("app.services.campaign_schedule.create_job", AsyncMock(return_value=_make_job(campaign_id=campaign.id))),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         await schedule_campaign_publish(
             campaign_id=campaign.id, body=ScheduleRequest(scheduled_at=scheduled_at),
@@ -203,8 +210,8 @@ async def test_schedule_publish_format_validation_failed_422():
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=violations)),
-        patch("app.routers.publishing.create_job", create_job_mock),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        patch("app.services.campaign_schedule.create_job", create_job_mock),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         with pytest.raises(HTTPException) as exc_info:
             await schedule_campaign_publish(
@@ -225,6 +232,16 @@ async def test_schedule_publish_format_validation_failed_422():
     db.commit.assert_not_called()
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_blog():
+    """No Campaign here has a scheduled Blog, unless a test says so (tests/db/test_article_schedule_postgres.py)."""
+    with (
+        patch("app.routers.publishing.lock_waiting_article", AsyncMock(return_value=None)),
+        patch("app.services.campaign_review.lock_waiting_article", AsyncMock(return_value=None)),
+    ):
+        yield
+
+
 # ── Cancel endpoint ──────────────────────────────────────────────────────────
 
 async def test_cancel_schedule_success():
@@ -242,9 +259,8 @@ async def test_cancel_schedule_success():
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        waiting(job),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         result = await cancel_scheduled_publish(
             campaign_id=campaign.id,
@@ -276,9 +292,8 @@ async def test_schedule_with_platform_filter():
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
-        patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        patch("app.services.campaign_schedule.create_job", AsyncMock(return_value=job)),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         await schedule_campaign_publish(
             campaign_id=campaign.id,
@@ -306,7 +321,7 @@ async def test_cancel_schedule_not_found():
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=None)),
+        waiting(None),
     ):
         with pytest.raises(HTTPException) as exc_info:
             await cancel_scheduled_publish(
@@ -316,6 +331,36 @@ async def test_cancel_schedule_not_found():
             )
 
     assert exc_info.value.status_code == 404
+
+
+def _waiting_article(at):
+    return Article(client_id=uuid.uuid4(), slug="a", title="T", html="<p>x</p>", status="hidden", scheduled_at=at)
+
+
+@pytest.mark.parametrize("social", [True, False])
+async def test_cancel_drops_the_blog_too(social):
+    from app.routers.publishing import cancel_scheduled_publish
+
+    user_id = uuid.uuid4()
+    campaign = _make_campaign()
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id) if social else None
+    article = _waiting_article(datetime(2030, 1, 1))
+    db = AsyncMock()
+    db.add = MagicMock()
+
+    with (
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        waiting(job),
+        patch("app.services.campaign_review.lock_waiting_article", AsyncMock(return_value=article)),
+        patch("app.scheduler.scheduler.scheduler", MagicMock()),
+    ):
+        await cancel_scheduled_publish(campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db)
+
+    assert article.scheduled_at is None and article.status == "hidden"
+    assert db.delete.await_count == int(social)
+    db.commit.assert_awaited_once()
 
 
 # ── Reschedule endpoint ──────────────────────────────────────────────────────
@@ -338,9 +383,8 @@ async def test_reschedule_moves_job_and_updates_scheduled_at():
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        waiting(job),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         result = await reschedule_campaign_publish(
             campaign_id=campaign.id,
@@ -351,7 +395,7 @@ async def test_reschedule_moves_job_and_updates_scheduled_at():
 
     assert "job_id" in result
     assert "scheduled_at" in result
-    mock_scheduler.reschedule_job.assert_called_once()
+    mock_scheduler.add_job.assert_called_once()
     db.commit.assert_called_once()
     # job row's scheduled_at updated
     assert job.scheduled_at is not None
@@ -369,6 +413,7 @@ async def test_reschedule_past_time_rejected():
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        waiting(_make_job(campaign_id=campaign.id)),
     ):
         with pytest.raises(HTTPException) as exc_info:
             await reschedule_campaign_publish(
@@ -408,7 +453,7 @@ async def test_reschedule_non_scheduled_campaign_rejected():
 
 
 async def test_reschedule_no_duplicate_job_row():
-    """reschedule_job is called instead of add_job, so no second job row is created."""
+    """The waiting job itself moves: no second job row, and its one trigger is replaced."""
     from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
 
     user_id = uuid.uuid4()
@@ -423,9 +468,8 @@ async def test_reschedule_no_duplicate_job_row():
     with (
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        waiting(job),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         await reschedule_campaign_publish(
             campaign_id=campaign.id,
@@ -434,9 +478,57 @@ async def test_reschedule_no_duplicate_job_row():
             db=db,
         )
 
-    # reschedule_job used (not add_job), so no extra job row
-    mock_scheduler.reschedule_job.assert_called_once()
-    mock_scheduler.add_job.assert_not_called()
+    assert {call.args[0] for call in db.add.call_args_list} == {job, campaign}
+    mock_scheduler.add_job.assert_called_once()
+    trigger = mock_scheduler.add_job.call_args.kwargs
+    assert trigger["id"] == str(job.id) and trigger["replace_existing"] is True
+
+
+@pytest.mark.parametrize("status,social,moved", [
+    ("approved", True, True),
+    ("approved", False, True),
+    ("published", False, True),  # the social posts went out first
+    ("pending_approval", False, False),
+])
+async def test_reschedule_moves_the_blog_too(status, social, moved):
+    from app.routers.publishing import reschedule_campaign_publish, ScheduleRequest
+
+    user_id = uuid.uuid4()
+    old_at, new_at = datetime(2030, 1, 1), datetime(2030, 2, 1, tzinfo=timezone.utc)
+    campaign = _make_campaign(scheduled_at=old_at if social else None)
+    campaign.status = status
+    client = _make_client(user_id=user_id, client_id=campaign.client_id)
+    job = _make_job(campaign_id=campaign.id)
+    article = _waiting_article(old_at)
+    db = AsyncMock()
+    db.add = MagicMock()
+    mock_scheduler = MagicMock()
+    mock_scheduler.get_job.return_value = None
+
+    async def move():
+        return await reschedule_campaign_publish(
+            campaign_id=campaign.id, body=ScheduleRequest(scheduled_at=new_at),
+            current_user={"user_id": str(user_id)}, db=db,
+        )
+
+    with (
+        patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
+        patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
+        patch("app.routers.publishing.check_trial_not_expired", AsyncMock()),
+        waiting(job if social else None),
+        patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
+        patch("app.routers.publishing.lock_waiting_article", AsyncMock(return_value=article)),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
+    ):
+        if moved:
+            result = await move()
+            assert result["job_id"] == (str(job.id) if social else None)
+        else:
+            with pytest.raises(HTTPException) as exc_info:
+                await move()
+            assert exc_info.value.detail["error"]["code"] == "NOT_SCHEDULED"
+    assert article.scheduled_at == (datetime(2030, 2, 1) if moved else old_at)
+    assert mock_scheduler.add_job.call_count == int(social)
 
 
 # ── Stored platform list (spec-fix-campaign-publish-readiness) ────────────────
@@ -447,10 +539,9 @@ def _schedule_patches(campaign, client, job, mock_scheduler):
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=client)),
         patch("app.routers.publishing.validate_campaign_for_publish", AsyncMock(return_value=[])),
-        patch("app.routers.publishing.create_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock(return_value=campaign)),
-        patch("app.routers.publishing.scheduler", mock_scheduler),
+        patch("app.services.campaign_schedule.create_job", AsyncMock(return_value=job)),
+        waiting(job),
+        patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     )
 
 
@@ -484,7 +575,7 @@ async def test_schedule_stores_the_platform_list_on_the_job(platforms, expected)
             db=AsyncMock(),
         ),
     )
-    assert job.result == {"other": 1, "scheduled_platforms": expected}
+    assert job.result == {"other": 1, "scheduled_platforms": expected, "schedule_id": job.result["schedule_id"]}
 
 
 async def test_reschedule_keeps_the_stored_platform_list():
@@ -508,7 +599,7 @@ async def test_reschedule_keeps_the_stored_platform_list():
         ),
     )
     assert job.result == {"scheduled_platforms": ["instagram"]}
-    assert mock_scheduler.modify_job.call_args.kwargs["args"][2] == ["instagram"]
+    assert mock_scheduler.add_job.call_args.kwargs["args"][2] == ["instagram"]
 
 
 async def test_reschedule_of_an_older_job_stores_the_apscheduler_list():
@@ -598,7 +689,7 @@ async def _get_detail(campaign, scheduled_job, aps_job=None, aps_error=False):
         patch("app.routers.campaigns.get_client", AsyncMock(return_value=client)),
         patch("app.routers.campaigns.get_publish_job_for_campaign", AsyncMock(return_value=None)),
         patch("app.routers.campaigns.get_published_platforms_for_campaigns", AsyncMock(return_value={})),
-        patch("app.routers.campaigns.get_scheduled_job", AsyncMock(return_value=scheduled_job)),
+        waiting(scheduled_job),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         return await get_campaign_by_id(
@@ -684,7 +775,7 @@ async def test_reschedule_of_an_older_job_without_apscheduler_args_stores_nothin
     )
     # Unknown list: nothing guessed is stored, the run still goes to all connected.
     assert job.result is None
-    assert mock_scheduler.modify_job.call_args.kwargs["args"][2] == []
+    assert mock_scheduler.add_job.call_args.kwargs["args"][2] == []
 
 
 async def test_reschedule_reregisters_a_lost_job_with_the_stored_list():
@@ -697,7 +788,7 @@ async def test_reschedule_reregisters_a_lost_job_with_the_stored_list():
     job = _make_job(campaign_id=campaign.id)
     job.result = {"scheduled_platforms": ["instagram"]}
     mock_scheduler = MagicMock()
-    mock_scheduler.reschedule_job.side_effect = JobLookupError(str(job.id))
+    mock_scheduler.remove_job.side_effect = JobLookupError(str(job.id))
     await _run_with(
         _schedule_patches(campaign, client, job, mock_scheduler),
         lambda: reschedule_campaign_publish(
@@ -749,7 +840,9 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set())),
         # Batch 13: the post legs and videos are read in their own query (a feed post here).
         patch("app.routers.roadmaps.load_post_video_states", AsyncMock(return_value={})),
-        patch("app.db.repositories.jobs.create_job", AsyncMock(return_value=job)),
+        patch("app.routers.roadmaps.waiting_articles_by_campaign", AsyncMock(return_value={})),
+        waiting(made=[job]),
+        patch("app.services.campaign_schedule.create_job", AsyncMock(return_value=job)),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         response = await approve_roadmap(
@@ -760,6 +853,6 @@ async def test_approve_roadmap_stores_the_platform_list_on_each_scheduled_job():
         )
     assert response.scheduled_count == 1
     # Never [] (every connected account): the LinkedIn post goes to LinkedIn only.
-    assert job.result == {"scheduled_platforms": ["linkedin"]}
+    assert job.result["scheduled_platforms"] == ["linkedin"]
     assert mock_scheduler.add_job.call_args.kwargs["args"][2] == ["linkedin"]
     assert mock_scheduler.add_job.call_args.kwargs["misfire_grace_time"] == 3600

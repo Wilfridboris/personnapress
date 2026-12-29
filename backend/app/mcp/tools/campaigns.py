@@ -1,5 +1,5 @@
 """Campaigns: write, read, edit, reject and restore."""
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
@@ -14,6 +14,9 @@ from app.mcp.guards import (
     campaign_turn,
     publishing_job_id,
     refuse_while_publishing,
+    say_goes_live,
+    say_time,
+    utc_time,
     writing_step,
 )
 from app.mcp.registry import tool
@@ -31,8 +34,9 @@ from app.mcp.tools._types import (
 _TEXT_KEYS = ("blog_html", "x_post", "linkedin_post", "facebook_post", "instagram_caption", "threads_post")
 _CAMPAIGN_KEYS = (
     "id", "client_id", "status", "campaign_type", "brain_dump", *_TEXT_KEYS, "image_url", "image_alt",
-    "scheduled_at", "scheduled_platforms", "published_platforms", "publish_failure_reason", "rejection_reason",
-    "article_id", "github_pr_url", "roadmap_id", "origin", "voice_score", "created_at", "updated_at",
+    "scheduled_at", "schedule_runs", "scheduled_platforms", "with_blog", "publishing_platforms", "published_platforms",
+    "failed_platforms", "unknown_result_platforms", "publish_failure_reason", "rejection_reason",
+    "article_id", "article_status", "article_scheduled_at", "github_pr_url", "roadmap_id", "origin", "voice_score", "created_at", "updated_at",
 )
 
 
@@ -56,6 +60,8 @@ def post_view(post: dict[str, Any]) -> dict[str, Any]:
         view["video_rules"] = post["video_limits"].get("summary")
     if post.get("document"):
         view["document"] = pick(post["document"], ("status", "url", "page_count", "error", "stale_message"))
+    if post.get("cover_left_out"):
+        view["note"] = "Posted without your cover."
     return view
 
 
@@ -78,6 +84,48 @@ def _once_rejected(campaign: dict[str, Any]) -> str:
     return _AFTER_REJECTION.get(origin, "Call regenerate_campaign to write it again from the same notes.")
 
 
+def _blog_step(campaign: dict[str, Any]) -> str:
+    """How the blog of an approved Campaign gets its own way out, while it is not live and has no time."""
+    if not campaign.get("blog_html") or campaign.get("article_status") == "published":
+        return ""
+    if campaign.get("article_id"):
+        return " schedule_article gives the blog a time of its own, with article_id."
+    return (
+        " The blog has no Article yet, so it cannot have a time of its own. The first publish makes the Article (see "
+        "with_blog in schedule_campaign), and publish_blog puts only the blog live now."
+    )
+
+
+def _times_in_review(campaign: dict[str, Any]) -> str:
+    """What still waits for a time while the Campaign waits for review, and which of those times came meanwhile.
+
+    Approving drops a time that has passed (``campaign_review.resume_schedule``).
+    """
+    times = [
+        (run["scheduled_at"], ", ".join(run.get("platforms") or ["every platform"]))
+        for run in campaign.get("schedule_runs") or []
+    ]
+    if not times and campaign.get("scheduled_at"):
+        times.append((campaign["scheduled_at"], "the posts"))
+    blog_at = campaign.get("article_scheduled_at")
+    if blog_at and campaign.get("blog_html"):
+        times.append((blog_at, "the blog"))
+    now = datetime.now(timezone.utc)
+    passed = "; ".join(f"{what} at {say_time(at)}" for at, what in times if utc_time(at) <= now)
+    coming = "; ".join(f"{what} at {say_time(at)}" for at, what in times if utc_time(at) > now)
+    said = "It was edited after it was scheduled, so it waits."
+    if passed:
+        said += (
+            f" The time of this has passed: {passed}. approve_campaign does not send that any more: afterwards it needs a new "
+            "time, or to be sent now."
+        )
+    if coming:
+        said += f" This goes out only if approve_campaign is called before its time: {coming}."
+    if blog_at and not campaign.get("blog_html"):
+        said += " The blog was taken out of this Campaign. After approve_campaign its Article has a time only if it was edited in Blog."
+    return said
+
+
 def _next_for(campaign: dict[str, Any], posts: list[dict[str, Any]], writing: Optional[str]) -> str:
     status = campaign.get("status")
     publishing = publishing_job_id(campaign)
@@ -95,13 +143,23 @@ def _next_for(campaign: dict[str, Any], posts: list[dict[str, Any]], writing: Op
             return "It has no text: the writing failed or stopped. Write it with update_campaign_text, or leave it out with reject_campaign."
         return "It has no text: the writing failed or stopped. Call reject_campaign, then regenerate_campaign to write it again."
     if status == "pending_approval":
-        if campaign.get("scheduled_at"):
-            return "It was edited after it was scheduled. It goes out at that time only if approve_campaign is called first."
+        if campaign.get("scheduled_at") or campaign.get("article_scheduled_at"):
+            return f"{_times_in_review(campaign)} Show the text to the person first."
         return "Show the text to the person. When they are happy, approve_campaign, then publish_campaign or schedule_campaign."
     if status == "approved":
-        return "It is scheduled." if campaign.get("scheduled_at") else "Call publish_campaign or schedule_campaign."
+        if campaign.get("scheduled_at"):
+            return "It is scheduled."
+        if campaign.get("article_scheduled_at"):
+            return (
+                f"Its blog has a time of its own: it {say_goes_live(campaign['article_scheduled_at'])}. schedule_article moves it. "
+                "publish_campaign or schedule_campaign sends its social posts, if it has any."
+            )
+        return f"Call publish_campaign or schedule_campaign.{_blog_step(campaign)}"
     if status in ("failed", "partially_published"):
-        return "Read publish_error on each post, fix the cause, then call retry_publish for that platform."
+        return (
+            "Read publish_error on each post, fix the cause, then call retry_publish for that platform. schedule_campaign "
+            "can give the posts that are not out a time instead."
+        )
     if status == "rejected":
         return _once_rejected(campaign)
     return "It is published. Call get_analytics later to see results."
@@ -184,7 +242,9 @@ async def list_campaigns(
     items = []
     for c in data["items"]:
         item = pick(c, ("id", "title", "client_id", "client_name", "status", "campaign_type", "source", "scheduled_at",
-                        "published_at", "roadmap_id", "created_at"))
+                        "article_scheduled_at", "published_at", "roadmap_id", "created_at"))
+        if c.get("unknown_result_platforms"):
+            item["unknown_result_platforms"] = c["unknown_result_platforms"]
         if c.get("generation_job_status") in ("pending", "in_progress"):
             item["writing"] = True
         item["posts"] = [pick(p, ("platform", "post_format", "status", "permalink")) for p in c.get("posts") or []]
@@ -249,6 +309,8 @@ async def update_campaign_text(
     changed = sorted(k for k in sent if (data.get(stored.get(k, k)) or "") != (before.get(stored.get(k, k)) or ""))
     cleared = [k for k in changed if not data.get(stored.get(k, k))]
     view = {**pick(data, ("id", "status", "scheduled_at")), "changed": changed}
+    if before.get("article_scheduled_at"):
+        view["article_scheduled_at"] = before["article_scheduled_at"]
     if not changed and data["status"] == before["status"]:
         return with_next(view, "Nothing changed: the Campaign already had this text.")
     if cleared:

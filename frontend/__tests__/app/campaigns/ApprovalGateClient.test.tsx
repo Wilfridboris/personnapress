@@ -1,13 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, act, within, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, fireEvent, act, within, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
 import { SocialPostEditors } from "@/components/campaigns/SocialPostEditors";
 import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
 import { ApprovalPanel } from "@/app/(app)/campaigns/[id]/approval-panel";
 import { MediaTray } from "@/components/campaigns/MediaTray";
 import { BlogEditor } from "@/components/campaigns/BlogEditor";
-import { campaignsApi, jobsApi } from "@/lib/api";
+import { APIError, campaignsApi, jobsApi } from "@/lib/api";
+import { useSaveTracker } from "@/lib/saveTracker";
 import type { Campaign } from "@/lib/types";
 
 function wrapper({ children }: { children: React.ReactNode }) {
@@ -15,8 +17,9 @@ function wrapper({ children }: { children: React.ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
+const mockRefresh = vi.fn();
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), refresh: mockRefresh }),
 }));
 
 vi.mock("next/link", () => ({
@@ -26,10 +29,11 @@ vi.mock("next/link", () => ({
 }));
 
 const mockAddToast = vi.fn();
+const mockUpgrade = vi.fn();
 
 vi.mock("@/lib/stores/useUIStore", () => ({
-  useUIStore: (selector: (s: { addToast: typeof mockAddToast }) => unknown) =>
-    selector({ addToast: mockAddToast }),
+  useUIStore: (selector: (s: Record<string, unknown>) => unknown) =>
+    selector({ addToast: mockAddToast, settleToasts: vi.fn(), showUpgradePrompt: mockUpgrade }),
 }));
 
 vi.mock("@/lib/stores/useClientStore", () => ({
@@ -43,11 +47,21 @@ vi.mock("@/lib/api", () => ({
     getPostFormats: vi.fn().mockResolvedValue({ posts: [] }),
     cancelSchedule: vi.fn(),
     reschedule: vi.fn(),
+    // A look at the server that fails leaves what the page knows.
+    get: vi.fn().mockRejectedValue(new Error("offline")),
   },
   imagesApi: { upload: vi.fn() },
   publishingApi: { listConnections: vi.fn().mockResolvedValue({ items: [] }) },
   jobsApi: { get: vi.fn().mockResolvedValue({ id: "copy-1", status: "complete" }) },
-  APIError: class APIError extends Error {},
+  APIError: class APIError extends Error {
+    constructor(
+      message: string,
+      readonly code = "ERROR",
+      readonly status = 0,
+    ) {
+      super(message);
+    }
+  },
 }));
 
 vi.mock("next/image", () => ({
@@ -233,7 +247,7 @@ describe("Re-review after an edit (s24, D5)", () => {
     const alert = screen.getByText(/^You changed the LinkedIn post/).closest("[role=status]");
     expect(alert).not.toBeNull();
     expect(alert).toHaveTextContent(
-      /^You changed the LinkedIn post, so this Campaign needs review again\. It stays scheduled for \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (AM|PM), but will not go out until you approve it\.$/,
+      /^You changed the LinkedIn post, so this Campaign needs review again\. It stays scheduled for \w{3} \d{1,2} \w{3} \d{4}, \d{1,2}:\d{2} (AM|PM), but will not go out until you approve it\.$/,
     );
     expect(screen.getByRole("banner").querySelector("[data-family]")).toHaveTextContent("Needs review");
   });
@@ -243,6 +257,14 @@ describe("Re-review after an edit (s24, D5)", () => {
     act(() => editorsProps().onPostSaved("facebook_page", "pending_approval"));
     expect(
       screen.getByText("You changed the Facebook post, so this Campaign needs review again."),
+    ).toBeInTheDocument();
+  });
+
+  it("counts the posts when one save changed several covers (Story 36-8b)", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    act(() => editorsProps().onPostSaved("instagram", "pending_approval", 3));
+    expect(
+      screen.getByText("You changed the covers of 3 posts, so this Campaign needs review again."),
     ).toBeInTheDocument();
   });
 
@@ -353,10 +375,9 @@ describe("Campaign page header (s17, Kit 4.5)", () => {
     render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
     fireEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "Change time" }));
     fireEvent.click(screen.getByText("Tomorrow 9 AM"));
-    const confirm = screen.getAllByRole("button", { name: "Change time" }).at(-1)!;
-    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole("button", { name: "Save time" }));
     // The wait names its own action, not "Scheduling".
-    expect(screen.getByText("Changing time")).toBeInTheDocument();
+    expect(screen.getByText("Saving time")).toBeInTheDocument();
     await waitFor(() => expect(campaignsApi.reschedule).toHaveBeenCalledWith("campaign-123", expect.any(String)));
   });
 
@@ -368,6 +389,238 @@ describe("Campaign page header (s17, Kit 4.5)", () => {
     const header = screen.getByRole("banner");
     expect(within(header).getByRole("button", { name: "Unschedule" })).toBeInTheDocument();
     expect(within(header).queryByRole("button", { name: "Change time" })).not.toBeInTheDocument();
+  });
+
+  describe("with a Blog that has its own time", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const inDays = (days: number) => new Date(Date.now() + days * DAY).toISOString();
+    const show = (overrides: Partial<Campaign>) => {
+      render(<ApprovalGateClient campaign={makeCampaign({ article_id: "a1", article_status: "hidden", ...overrides })} />, {
+        wrapper,
+      });
+      const header = screen.getByRole("banner");
+      return {
+        header,
+        badge: () => header.querySelector("[data-family]"),
+        button: (name: string) => within(header).getByRole("button", { name }),
+      };
+    };
+
+    beforeEach(() => {
+      vi.mocked(campaignsApi.cancelSchedule).mockReset();
+      vi.mocked(campaignsApi.reschedule).mockReset();
+      mockAddToast.mockClear();
+      mockUpgrade.mockClear();
+    });
+
+    it("names the Blog when only the Blog is scheduled, and keeps the posts out of Scheduled", async () => {
+      vi.mocked(campaignsApi.cancelSchedule).mockResolvedValueOnce({ campaign_id: "campaign-123", status: "approved" });
+      const { badge, button } = show({ status: "approved", article_scheduled_at: inDays(2) });
+      expect(badge()).toHaveTextContent(/^Scheduled, /);
+      expect(editorsProps().campaignStatus.key).toBe("approved");
+      expect(screen.getByText("Scheduled in the Blog. Content edits go here.")).toBeInTheDocument();
+      // Its time is changed in the publish bar, where the posts can get one too (36-6b).
+      expect(button("Change Blog time")).toHaveAttribute("aria-controls", "campaign-change-times");
+      fireEvent.click(button("Unschedule Blog"));
+      await waitFor(() => expect(badge()).toHaveTextContent(/^Approved$/));
+      expect(screen.getByText("Hidden in the Blog. Content edits go here.")).toBeInTheDocument();
+    });
+
+    it("moves both when the times are the same, and says Unschedule cancels both", () => {
+      const at = inDays(2);
+      const { button } = show({ status: "approved", scheduled_at: at, article_scheduled_at: at });
+      fireEvent.click(button("Change time"));
+      expect(screen.getByText("The posts and the Blog both move to the time you choose.")).toBeInTheDocument();
+      expect(button("Unschedule posts and Blog")).toBeInTheDocument();
+    });
+
+    it("moves only the posts when the times differ, and links to the article for the Blog's", () => {
+      const { button } = show({
+        status: "approved",
+        scheduled_at: new Date(2099, 0, 5, 9, 0).toISOString(),
+        article_scheduled_at: new Date(2099, 0, 7, 9, 0).toISOString(),
+      });
+      fireEvent.click(button("Change times"));
+      expect(
+        screen.getByText(/Only the posts move\. The Blog keeps its time, Wed 7 Jan 2099, 9:00 AM\./),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Change it in the article" })).toHaveAttribute("href", "/articles/a1");
+      expect(button("Unschedule posts and Blog")).toBeInTheDocument();
+    });
+
+    it("fills Change time from a naive server time, and sends the exact time chosen", async () => {
+      const naive = (d: Date) => d.toISOString().replace(".000Z", "");
+      vi.mocked(campaignsApi.reschedule).mockResolvedValueOnce({ job_id: null, scheduled_at: "2099-01-06T09:00:00" });
+      const { button } = show({
+        status: "published",
+        // The posts' old time is not the one that moves.
+        scheduled_at: naive(new Date(2099, 0, 1, 8, 0)),
+        article_scheduled_at: naive(new Date(2099, 0, 5, 9, 0)),
+      });
+      fireEvent.click(button("Change Blog time"));
+      fireEvent.click(screen.getByRole("button", { name: "Custom" }));
+      const input = screen.getByLabelText("Schedule date and time");
+      expect(input).toHaveValue("2099-01-05T09:00");
+      fireEvent.change(input, { target: { value: "2099-01-06T10:30" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save time" }));
+      await waitFor(() =>
+        expect(campaignsApi.reschedule).toHaveBeenCalledWith("campaign-123", new Date(2099, 0, 6, 10, 30).toISOString()),
+      );
+    });
+
+    it("says what is out and what waits once the posts are published", () => {
+      const { badge, button } = show({ status: "published", article_scheduled_at: new Date(2099, 0, 5, 9, 0).toISOString() });
+      expect(badge()).toHaveTextContent(/^Published$/);
+      expect(
+        screen.getByText("The posts are published. The Blog is scheduled for Mon 5 Jan 2099, 9:00 AM."),
+      ).toBeInTheDocument();
+      expect(button("Change Blog time")).toBeInTheDocument();
+      expect(button("Unschedule Blog")).toBeInTheDocument();
+    });
+
+    it("still counts a passed Blog time as waiting, and offers Unschedule", () => {
+      const { badge, button } = show({ status: "approved", article_scheduled_at: inDays(-1) });
+      expect(badge()).toHaveTextContent(/^Scheduled$/);
+      expect(button("Unschedule Blog")).toBeInTheDocument();
+      fireEvent.click(button("Change Blog time"));
+      // A passed time is not offered again.
+      expect(screen.queryByText(/Will publish:/)).toBeNull();
+    });
+
+    it("does not promise a held Campaign goes out when its time has passed", () => {
+      show({ status: "pending_approval", article_scheduled_at: inDays(-1) });
+      expect(screen.getByText(/The Blog's time, .+, has passed\. Approving now does not publish it/)).toBeInTheDocument();
+      expect(screen.queryByText(/stays scheduled/)).toBeNull();
+    });
+
+    it("holds a Campaign with only the Blog scheduled, with its time and only Unschedule", () => {
+      const { header, button } = show({ status: "pending_approval", article_scheduled_at: inDays(2) });
+      expect(screen.getByText(/The Blog stays scheduled for .+ will not go out until you approve/)).toBeInTheDocument();
+      expect(button("Unschedule Blog")).toBeInTheDocument();
+      expect(within(header).queryByRole("button", { name: /Change/ })).toBeNull();
+    });
+
+    it("says why the Blog lost its time, and nothing when it was unscheduled by hand", () => {
+      show({ status: "approved", article_unscheduled_reason: "time_passed" });
+      expect(screen.getByText(/its time passed before you approved/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open the article" })).toHaveAttribute("href", "/articles/a1");
+      cleanup();
+      show({ status: "approved", article_unscheduled_reason: "by_hand" });
+      expect(screen.queryByText(/its time passed/)).toBeNull();
+    });
+
+    it.each([
+      ["NOT_SCHEDULED", 400],
+      ["NOT_FOUND", 404],
+      ["ALREADY_PUBLISHED", 409],
+    ])("shows what is true now after a refusal: %s", async (code, status) => {
+      vi.mocked(campaignsApi.cancelSchedule).mockRejectedValueOnce(new APIError("Nothing is scheduled.", code, status));
+      mockRefresh.mockClear();
+      const { button } = show({ status: "approved", article_scheduled_at: inDays(2) });
+      fireEvent.click(button("Unschedule Blog"));
+      await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Nothing is scheduled.", "error"));
+      expect(mockRefresh).toHaveBeenCalled();
+    });
+
+    it("says what happened when everything went out before Unschedule was pressed", async () => {
+      vi.mocked(campaignsApi.cancelSchedule).mockRejectedValueOnce(
+        new APIError("Nothing is scheduled for this Campaign.", "NOT_FOUND", 404),
+      );
+      vi.mocked(campaignsApi.get).mockResolvedValueOnce(makeCampaign({ status: "published", article_status: "published" }));
+      mockRefresh.mockClear();
+      const at = inDays(1);
+      const { button } = show({ status: "approved", scheduled_at: at, article_scheduled_at: at });
+      fireEvent.click(button("Unschedule posts and Blog"));
+      await waitFor(() =>
+        expect(mockAddToast).toHaveBeenCalledWith("Too late to unschedule. This Campaign is already published.", "info"),
+      );
+      expect(mockAddToast).toHaveBeenCalledTimes(1);
+      expect(mockRefresh).toHaveBeenCalled();
+    });
+
+    it("holds the Blog back at once after Unschedule Blog, and not after both were unscheduled", async () => {
+      const reason = () => vi.mocked(ApprovalPanel).mock.lastCall![0].campaign.article_unscheduled_reason ?? null;
+      vi.mocked(campaignsApi.cancelSchedule).mockResolvedValue({ campaign_id: "campaign-123", status: "approved" });
+      const alone = show({ status: "approved", article_scheduled_at: inDays(2) });
+      fireEvent.click(alone.button("Unschedule Blog"));
+      await waitFor(() => expect(reason()).toBe("by_hand"));
+      cleanup();
+      const at = inDays(2);
+      const both = show({ status: "approved", scheduled_at: at, article_scheduled_at: at });
+      fireEvent.click(both.button("Unschedule posts and Blog"));
+      await waitFor(() => expect(both.badge()).toHaveTextContent(/^Approved$/));
+      expect(reason()).toBeNull();
+    });
+
+    it("says that a post being sent cannot be stopped", async () => {
+      vi.mocked(campaignsApi.cancelSchedule).mockResolvedValueOnce({
+        campaign_id: "campaign-123",
+        status: "approved",
+        publishing: true,
+      });
+      const at = inDays(2);
+      const { button } = show({ status: "approved", scheduled_at: at, article_scheduled_at: at });
+      fireEvent.click(button("Unschedule posts and Blog"));
+      await waitFor(() =>
+        expect(mockAddToast).toHaveBeenCalledWith(
+          "A post is being sent now and cannot be stopped. Everything else is unscheduled.",
+          "info",
+        ),
+      );
+      expect(vi.mocked(ApprovalPanel).mock.lastCall![0].campaign.article_unscheduled_reason).toBe("by_hand");
+    });
+
+    it("opens the upgrade prompt when the plan refuses", async () => {
+      vi.mocked(campaignsApi.reschedule).mockRejectedValueOnce(new APIError("Payment due.", "PAYMENT_DUE", 403));
+      const at = inDays(2);
+      const { button } = show({ status: "approved", scheduled_at: at });
+      fireEvent.click(button("Change time"));
+      fireEvent.click(screen.getByText("Tomorrow 9 AM"));
+      fireEvent.click(screen.getByRole("button", { name: "Save time" }));
+      await waitFor(() => expect(mockUpgrade).toHaveBeenCalledWith("Payment due."));
+      expect(mockAddToast).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a page that stays open while the Campaign goes out", () => {
+    const comeBack = () =>
+      act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    const waiting = () =>
+      makeCampaign({ status: "approved", scheduled_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() });
+    afterEach(() => {
+      focusManager.setFocused(undefined);
+      vi.mocked(SocialPostEditors).mockImplementation(() => null);
+    });
+
+    it("reads the Campaign on coming back, and shows what is true now", async () => {
+      vi.mocked(campaignsApi.get).mockResolvedValueOnce(makeCampaign({ status: "published" }));
+      render(<ApprovalGateClient campaign={waiting()} />, { wrapper });
+      mockRefresh.mockClear();
+      await comeBack();
+      expect(campaignsApi.get).toHaveBeenCalledWith("campaign-123");
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps text that was not saved, says so, and leaves the choice to the person", async () => {
+      vi.mocked(SocialPostEditors).mockImplementation(function Unsaved() {
+        const tracker = useSaveTracker();
+        useEffect(() => tracker.fail("post-text-x", async () => false), [tracker]);
+        return null;
+      });
+      vi.mocked(campaignsApi.get).mockResolvedValueOnce(makeCampaign({ status: "published" }));
+      render(<ApprovalGateClient campaign={waiting()} />, { wrapper });
+      mockRefresh.mockClear();
+      await comeBack();
+      expect(screen.getByText("This Campaign changed while you were writing.")).toBeInTheDocument();
+      expect(screen.getByText(/^It is now Published\. Some of your text is not saved\./)).toBeInTheDocument();
+      expect(mockRefresh).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Show the new state" }));
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("offers no schedule actions without a schedule", () => {
@@ -833,6 +1086,131 @@ describe("Campaign page status (one status set)", () => {
     ).toBeInTheDocument();
   });
 
+  it("asks to check instead of saying Failed when the only open results are unknown", () => {
+    const campaign = makeCampaign({
+      status: "failed",
+      publish_job: {
+        id: "job-1",
+        attempt_count: 1,
+        status: "failed",
+        error_details: JSON.stringify({ linkedin: "outcome_unknown", x: "success" }),
+      },
+      unknown_result_platforms: ["linkedin"],
+    });
+    render(<ApprovalGateClient campaign={campaign} />, { wrapper });
+    expect(
+      screen.getByText(
+        "PersonPress does not know if the LinkedIn post is live. Check it, then choose It is live or Post again anyway.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Publishing failed/)).toBeNull();
+    expect(headerBadge()).toHaveTextContent("May be live");
+  });
+
+  it("opens at the post named in the address once its card shows, on its heading", async () => {
+    window.history.replaceState(null, "", "/campaigns/campaign-123#post-linkedin");
+    vi.mocked(SocialPostEditors).mockImplementation(((props: { onVisibleSectionsChange?: (s: string[]) => void }) => (
+      <>
+        <button onClick={() => props.onVisibleSectionsChange?.(["x", "linkedin"])}>cards</button>
+        <section id="post-linkedin">
+          <h3 tabIndex={-1}>LinkedIn</h3>
+          <button>It is live</button>
+        </section>
+      </>
+    )) as never);
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
+      expect(scroll).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("cards"));
+      await waitFor(() => expect(screen.getByText("LinkedIn", { selector: "section h3" })).toHaveFocus());
+      expect(scroll).toHaveBeenCalledTimes(1);
+      // Once: a later change of the cards does not take the person back.
+      screen.getByText("cards").focus();
+      fireEvent.click(screen.getByText("cards"));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+      window.history.replaceState(null, "", "/");
+      vi.mocked(SocialPostEditors).mockImplementation((() => null) as never);
+    }
+  });
+
+  it("names every unknown post next to a real failure, on a published Campaign too", () => {
+    const publish_job = {
+      id: "job-1",
+      attempt_count: 1,
+      status: "failed",
+      error_details: JSON.stringify({ linkedin: "outcome_unknown", threads: "Threads returned 500" }),
+    };
+    const unknown_result_platforms = ["linkedin", "x"];
+    const both =
+      "PersonPress does not know if these posts are live: LinkedIn, X. " +
+      "Check each one, then choose It is live or Post again anyway.";
+    const { unmount } = render(
+      <ApprovalGateClient campaign={makeCampaign({ status: "failed", publish_job, unknown_result_platforms })} />,
+      { wrapper },
+    );
+    expect(screen.getByText(both)).toBeInTheDocument();
+    expect(screen.getByText(/^Publishing failed\./)).toBeInTheDocument();
+    unmount();
+    render(
+      <ApprovalGateClient campaign={makeCampaign({ status: "published", publish_job, unknown_result_platforms })} />,
+      { wrapper },
+    );
+    expect(screen.getByText(both)).toBeInTheDocument();
+  });
+
+  it("names only It is live when none of them can be posted again", () => {
+    render(
+      <ApprovalGateClient
+        campaign={makeCampaign({
+          status: "failed",
+          publish_job: { id: "job-1", attempt_count: 3, status: "failed", error_details: '{"x":"outcome_unknown"}' },
+          unknown_result_platforms: ["x"],
+        })}
+      />,
+      { wrapper },
+    );
+    expect(
+      screen.getByText("PersonPress does not know if the X post is live. Check it. If it is there, choose It is live."),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the other WordPress is connected", [{ platform: "wordpress", connected: true }], true],
+    ["no WordPress is connected", [{ platform: "wordpress", connected: false }], false],
+  ])("promises Post again anyway only with an account to post to: %s", async (_, items, offered) => {
+    const { publishingApi } = await import("@/lib/api");
+    vi.mocked(publishingApi.listConnections).mockResolvedValue({ items } as never);
+    try {
+      render(
+        <ApprovalGateClient
+          campaign={makeCampaign({
+            status: "partially_published",
+            publish_job: { id: "job-1", attempt_count: 1, status: "failed", error_details: '{"wordpress-com":"outcome_unknown","x":"success"}' },
+            unknown_result_platforms: ["wordpress-com"],
+          })}
+        />,
+        { wrapper },
+      );
+      await waitFor(() => expect(publishingApi.listConnections).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(
+        screen.getByText(
+          `PersonPress does not know if the WordPress.com post is live. ${
+            offered ? "Check it, then choose It is live or Post again anyway." : "Check it. If it is there, choose It is live."
+          }`,
+        ),
+      ).toBeInTheDocument();
+    } finally {
+      vi.mocked(publishingApi.listConnections).mockResolvedValue({ items: [] } as never);
+    }
+  });
+
   it("says only Publishing failed when the publish job details do not parse", () => {
     const campaign = makeCampaign({
       status: "failed",
@@ -956,7 +1334,7 @@ describe("Campaign page status (one status set)", () => {
     const at = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
     render(<ApprovalGateClient campaign={makeCampaign({ status: "approved", scheduled_at: at })} />, { wrapper });
 
-    expect(headerBadge()).toHaveTextContent(/^Scheduled, \w{3} \d{1,2} \w{3}, \d{1,2}:\d{2} (AM|PM)$/);
+    expect(headerBadge()).toHaveTextContent(/^Scheduled, \w{3} \d{1,2} \w{3} \d{4}, \d{1,2}:\d{2} (AM|PM)$/);
     expect(headerBadge()).toHaveClass("h-[26px]");
   });
 

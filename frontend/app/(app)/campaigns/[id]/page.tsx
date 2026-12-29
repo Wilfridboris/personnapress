@@ -98,7 +98,7 @@ export default async function CampaignDetailPage({ params, searchParams }: Props
             <>
               {isPublished && (
                 <div className="border border-success/30 bg-success/5 p-4 mb-8 font-mono text-sm text-success">
-                  This campaign has been published.
+                  This Campaign has been published.
                 </div>
               )}
               <CampaignOriginNote campaign={campaign} />

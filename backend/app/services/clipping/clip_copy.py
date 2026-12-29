@@ -33,10 +33,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign
+from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign, not_being_published
 from app.db.repositories.jobs import create_job
 from app.db.repositories.models import Campaign, CampaignPost, CampaignPostStatus, Client, Job, MediaItem, PostFormat
 from app.integrations import supabase_storage
@@ -47,12 +48,13 @@ from app.integrations.generation_prompts import (
     build_media_source_text,
     scrub_dashes,
 )
-from app.schemas.content_schemas import validate_content
+from app.schemas.content_schemas import COVER_AND_TRIAL_KEYS, validate_content
 from app.services.campaign_review import return_to_review
 from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE, ORIGIN_CLIP
 from app.services.platform_limits import HARD_LIMITS, media_text_supported, over_limit
 from app.services.post_formats import is_media_selection_format, is_single_video_format
-from app.services.video_publish import publish_activity
+from app.services.video_cover import cover_only_ids
+from app.services.video_publish import publish_activity, wall_now
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +241,24 @@ async def write_texts(db: AsyncSession, campaign_id: uuid.UUID, texts: dict[str,
     return written
 
 
+def _caption_beside_choices(leg_id: uuid.UUID, fmt: str, seed: dict, caption: str):
+    """Write a video leg's caption when its content is the empty seed plus a cover or a trial."""
+    text_only = CampaignPost.content
+    for key in COVER_AND_TRIAL_KEYS:
+        text_only = text_only.op("-", return_type=JSONB)(sa.bindparam(None, key, type_=sa.Text))
+    return (
+        sa.update(CampaignPost)
+        .where(
+            CampaignPost.id == leg_id, CampaignPost.post_format == fmt, text_only == seed,
+            *not_being_published(wall_now()),
+        )
+        .values(
+            content=CampaignPost.content.op("||", return_type=JSONB)(sa.type_coerce({"caption": caption}, JSONB)),
+            updated_at=_utcnow(),
+        )
+    )
+
+
 async def write_leg_captions(db: AsyncSession, campaign_id: uuid.UUID, texts: dict[str, str]) -> list[str]:
     """Fill each unpublished media leg's caption while it still holds its exact empty seed.
 
@@ -274,9 +294,15 @@ async def write_leg_captions(db: AsyncSession, campaign_id: uuid.UUID, texts: di
                 # A dict compared with the JSONB column binds as JSONB once
                 # (json.dumps plus a JSONB cast would encode it twice).
                 CampaignPost.content == seed,
+                *not_being_published(wall_now()),
             )
             .values(content=content, updated_at=_utcnow())
         )
+        if not result.rowcount and is_single_video_format(platform, fmt):
+            # Story 36-8a: a cover or a trial chosen before the text arrived is
+            # not text. The caption is still written and the choice is kept,
+            # as the row holds it now.
+            result = await db.execute(_caption_beside_choices(leg.id, fmt, seed, content["caption"]))
         if result.rowcount:
             written.append(platform)
     return written
@@ -313,7 +339,8 @@ async def media_source(db: AsyncSession, campaign: Campaign) -> MediaSource:
     is over ``MEDIA_IMAGE_MAX_BYTES`` or would pass ``MEDIA_IMAGES_TOTAL_MAX_BYTES``
     is left out, never failing the job. Every image keeps its number among the
     Campaign's images, so its alt text (as the user has it now) names the
-    right image.
+    right image. An image that only serves as a video's cover is not one of
+    the Campaign's images here (Story 36-8a).
     """
     result = await db.execute(
         sa.select(MediaItem)
@@ -322,6 +349,10 @@ async def media_source(db: AsyncSession, campaign: Campaign) -> MediaSource:
     )
     items = list(result.scalars().all())
     image_items = [i for i in items if i.media_type == "image"]
+    if image_items:
+        posts = await list_campaign_posts_for_campaign(db, campaign.id)
+        covers = cover_only_ids(image_items, posts, campaign.image_url)
+        image_items = [i for i in image_items if str(i.id) not in covers]
     videos = sum(1 for i in items if i.media_type == "video")
     images: list[dict] = []
     shown: list[int] = []

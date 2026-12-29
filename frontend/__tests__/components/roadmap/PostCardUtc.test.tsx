@@ -413,3 +413,41 @@ describe("PostCard format, badge and video (s40)", () => {
     expect(screen.queryByTestId("post-card-not-ready")).not.toBeInTheDocument();
   });
 });
+
+describe("PostCard with an unknown result", () => {
+  const card = (extra: Partial<RoadmapCampaignSummary>) =>
+    render(
+      <PostCard
+        campaign={{ ...campaign(), platform_hint: "linkedin", linkedin_post: "Hello", x_post: null, ...extra }}
+        scheduledFor={null}
+        onEdit={vi.fn()}
+        onUpdate={vi.fn()}
+      />,
+    );
+
+  it("reads May be live and leads to the post's question", () => {
+    card({ status: "failed", unknown_result_platforms: ["linkedin"], post_format: "video", video: null });
+    expect(screen.getByText("May be live")).toBeInTheDocument();
+    expect(screen.queryByText("Failed")).toBeNull();
+    expect(screen.queryByTestId("post-card-not-ready")).toBeNull();
+    expect(screen.getByRole("link", { name: /^Go to LinkedIn post/ })).toHaveAttribute(
+      "href",
+      `/campaigns/${campaign().id}#post-linkedin`,
+    );
+  });
+
+  it("does so for a blog, whichever it went to", () => {
+    card({ platform_hint: "blog_full", platform: "blog", status: "partially_published", unknown_result_platforms: ["wordpress"] });
+    expect(screen.getByText("May be live")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^Go to WordPress post/ })).toHaveAttribute("href", `/campaigns/${campaign().id}`);
+  });
+
+  it("reads Failed without the field, and Partly published where that is what happened", () => {
+    const { unmount } = card({ status: "failed" });
+    expect(screen.getByText("Failed")).toBeInTheDocument();
+    unmount();
+    card({ status: "partially_published", unknown_result_platforms: ["threads"] });
+    expect(screen.getByText("Partly published")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open full campaign page/ })).toBeInTheDocument();
+  });
+});

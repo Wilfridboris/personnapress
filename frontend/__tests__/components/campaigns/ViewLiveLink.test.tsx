@@ -1,0 +1,28 @@
+import { describe, it, expect } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { PublishedLine } from "@/components/campaigns/ReadyLine";
+
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+const line = (storyPostedAt?: string) =>
+  render(<PublishedLine at="Thu 18 Jun, 9:02 AM" permalink="https://example.com/p/1" platformName="Instagram" storyPostedAt={storyPostedAt} />);
+
+describe("View live on a Story (Story 36-9)", () => {
+  it("is there for its 24 hours and gone after them", () => {
+    const fresh = line(hoursAgo(23));
+    expect(screen.getByRole("link", { name: /View live/ })).toBeInTheDocument();
+    fresh.unmount();
+    line(hoursAgo(25));
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("Published Thu 18 Jun, 9:02 AM.")).toBeInTheDocument();
+  });
+
+  it("never breaks over two lines", () => {
+    line();
+    expect(screen.getByRole("link", { name: /View live/ })).toHaveClass("whitespace-nowrap");
+  });
+
+  it("stays on every other post", () => {
+    line();
+    expect(screen.getByRole("link", { name: /View live/ })).toBeInTheDocument();
+  });
+});

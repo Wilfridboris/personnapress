@@ -116,7 +116,7 @@ afterEach(() => {
 });
 
 describe("CreateDialog", () => {
-  it("lists four card links with descriptions, the client line and the usage line", () => {
+  it("lists five card links with descriptions, the client line and the usage line", () => {
     const dialog = openDialog();
     expect(within(dialog).getByText("For Acme")).toBeInTheDocument();
     expect(dialog).toHaveAccessibleDescription("For Acme");
@@ -124,12 +124,14 @@ describe("CreateDialog", () => {
     const links = within(dialog).getAllByRole("link");
     expect(links.map((l) => l.textContent)).toEqual([
       "Write from my notes",
+      "Write an article",
       "Post my media",
       "Make clips from a recording",
       "Plan my week",
     ]);
     expect(links.map((l) => l.getAttribute("href"))).toEqual([
       "/campaigns/new",
+      "/articles/new",
       "/campaigns/new/media",
       "/clients/c1/clips?open=1",
       "/roadmap/new",
@@ -137,9 +139,10 @@ describe("CreateDialog", () => {
     expect(describedText(links[0])).toBe(
       "Paste notes or talk them through. PersonPress writes the article and posts in Acme's voice."
     );
-    expect(describedText(links[1])).toBe("Start from a video or images. Pick where it goes, then review the text.");
-    expect(describedText(links[2])).toBe("Open a long video, find the best moments and post them as clips.");
-    expect(describedText(links[3])).toBe(
+    expect(describedText(links[1])).toBe("Write it yourself in Blog, then publish it now or schedule it.");
+    expect(describedText(links[2])).toBe("Start from a video or images. Pick where it goes, then review the text.");
+    expect(describedText(links[3])).toBe("Open a long video, find the best moments and post them as clips.");
+    expect(describedText(links[4])).toBe(
       "A week of posts from one brief, scheduled across your platforms. 0 of 1 week plans used this month."
     );
     for (const link of links) expect(link).not.toHaveAttribute("aria-disabled");
@@ -208,7 +211,7 @@ describe("CreateDialog", () => {
     expect(within(dialog).getByRole("link", { name: "See plans" })).toHaveAttribute("href", "/account#choose-plan");
 
     const cards = within(dialog).getAllByRole("link").filter((l) => l.textContent !== "See plans");
-    expect(cards).toHaveLength(4);
+    expect(cards).toHaveLength(5);
     for (const card of cards) {
       expect(card).toHaveAttribute("aria-disabled", "true");
       expect(card).not.toHaveAttribute("href");
@@ -360,11 +363,11 @@ describe("CreateDialog", () => {
 });
 
 describe("CreateChoices inline", () => {
-  it("renders the four choices without a dialog", () => {
+  it("renders the five choices without a dialog", () => {
     render(<CreateChoices />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getAllByRole("link")).toHaveLength(4);
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("link")).toHaveLength(5);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
   it("a disabled card does nothing on Enter", () => {

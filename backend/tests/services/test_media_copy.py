@@ -94,11 +94,13 @@ class MediaDB(FakeDB):
     def __init__(self, job, campaign, client, items):
         super().__init__(job, campaign, client)
         self.items = items
+        self.posts = []
 
     async def execute(self, stmt):
-        if isinstance(stmt, Select) and stmt.column_descriptions[0]["entity"] is MediaItem:
+        rows = {MediaItem: self.items, CampaignPost: self.posts}
+        if isinstance(stmt, Select) and stmt.column_descriptions[0]["entity"] in rows:
             result = MagicMock()
-            result.scalars.return_value.all.return_value = list(self.items)
+            result.scalars.return_value.all.return_value = list(rows[stmt.column_descriptions[0]["entity"]])
             return result
         return await super().execute(stmt)
 
@@ -180,6 +182,26 @@ async def test_alt_text_names_the_right_image_when_the_first_download_fails():
     assert [i["data"] for i in generate.await_args.kwargs["images"]] == [b"two", b"three"]
     assert "in this order: Image 2, Image 3." in source
     assert "Image 1 alt text: First mug" in source and "Image 2 alt text: Second mug" in source
+
+
+async def test_the_model_is_not_told_about_covers_of_a_video():
+    # Story 36-8a: neither the cover in use nor a replaced one is an image of the Campaign.
+    cover = _image(0, alt="A loaf")
+    items = [cover, _image(1, alt="Our mug"), _image(2, alt="Frame at 0:04.2 of v.mp4"), _image(3, alt="Our cup")]
+    job, campaign, client = _media_fixtures(items)
+    db = MediaDB(job, campaign, client, items)
+    db.posts = [CampaignPost(
+        campaign_id=campaign.id, client_id=campaign.client_id, platform="instagram", post_format="reel",
+        media_refs=["a-video"], content={"cover_media_id": str(cover.id)},
+    )]
+    download = AsyncMock(side_effect=[b"one", b"two"])
+    with patch.object(clip_copy.supabase_storage, "download_file", download):
+        source = await clip_copy.media_source(db, campaign)
+    assert [call.args[1] for call in download.await_args_list] == ["c/1_p.jpg", "c/3_p.jpg"]
+    for text in (source.text, source.text_without_images):
+        assert "Attached media: 2 images." in text
+        assert "Image 1 alt text: Our mug" in text and "Image 2 alt text: Our cup" in text
+        assert "Frame at" not in text and "loaf" not in text
 
 
 async def test_images_over_the_size_limits_are_left_out():

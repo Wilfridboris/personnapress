@@ -145,67 +145,44 @@ describe("GET /api/auth/threads/callback ordering", () => {
 });
 
 describe("GET /api/auth/github/callback with the state lost", () => {
+  // Every other way back from GitHub is in githubSignIn.test.ts.
   const load = () => import("@/app/api/auth/github/callback/route") as Promise<Route>;
-  const github = (data: unknown) => cookieFor("github_oauth_state", data);
+  const STATE = "ab".repeat(32);
+  const COOKIE = `github_oauth_state_${STATE.slice(0, 16)}`;
+  const back = `/api/auth/github/callback?installation_id=42&state=${STATE}`;
 
   it("goes to the notice when the cookie is missing", async () => {
     const { GET } = await load();
-    const res = await GET(request("/api/auth/github/callback?installation_id=42&state=right"));
+    const res = await GET(request(back));
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe(NOTICE);
   });
 
-  it("goes to the notice when the cookie is malformed", async () => {
+  it.each([
+    ["is malformed", `${COOKIE}=not-json`],
+    ["has no valid client", cookieFor(COOKIE, { state: STATE, clientId: "nope" })],
+    ["holds another state", cookieFor(COOKIE, { state: `${STATE.slice(0, 16)}${"0".repeat(48)}`, clientId: CLIENT_ID })],
+    ["holds no state", cookieFor(COOKIE, { clientId: CLIENT_ID })],
+  ])("goes to the notice when the cookie %s", async (_name, cookie) => {
     const { GET } = await load();
-    const res = await GET(request("/api/auth/github/callback?installation_id=42&state=right", "github_oauth_state=not-json"));
+    const res = await GET(request(back, cookie));
     expect(res.headers.get("location")).toBe(NOTICE);
-    expectCookieCleared(res, "github_oauth_state");
+    expectCookieCleared(res, COOKIE);
   });
 
-  it("goes to the notice when the cookie has no valid client", async () => {
+  it.each([`&state=${"cd".repeat(32)}`, "&state=undefined", ""])("goes to the notice with the state '%s'", async (state) => {
     const { GET } = await load();
-    const res = await GET(request("/api/auth/github/callback?installation_id=42&state=right", github({ state: "right", clientId: "nope" })));
-    expect(res.headers.get("location")).toBe(NOTICE);
-    expectCookieCleared(res, "github_oauth_state");
-  });
-
-  it("goes to the notice when the state does not match", async () => {
-    const { GET } = await load();
-    const res = await GET(request("/api/auth/github/callback?installation_id=42&state=wrong", github({ state: "right", clientId: CLIENT_ID })));
-    expect(res.headers.get("location")).toBe(NOTICE);
-    expectCookieCleared(res, "github_oauth_state");
-  });
-
-  it("goes to the notice when neither the cookie nor the query has a state", async () => {
-    const { GET } = await load();
-    const res = await GET(request("/api/auth/github/callback?installation_id=42", github({ clientId: CLIENT_ID })));
+    const cookie = cookieFor(COOKIE, { state: STATE, clientId: CLIENT_ID });
+    const res = await GET(request(`/api/auth/github/callback?installation_id=42${state}`, cookie));
     expect(res.headers.get("location")).toBe(NOTICE);
   });
 
   it("sends a missing installation to the client's connections once the state is valid", async () => {
     const { GET } = await load();
-    const res = await GET(request("/api/auth/github/callback?state=right", github({ state: "right", clientId: CLIENT_ID })));
-    expect(res.headers.get("location")).toContain(`/clients/${CLIENT_ID}/connections?error=`);
-  });
-
-  it("treats an install waiting for an organization owner as requested", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const { GET } = await load();
     const res = await GET(
-      request("/api/auth/github/callback?setup_action=request&state=right", github({ state: "right", clientId: CLIENT_ID })),
+      request(`/api/auth/github/callback?state=${STATE}`, cookieFor(COOKIE, { state: STATE, clientId: CLIENT_ID })),
     );
-    expect(res.headers.get("location")).toBe(`http://localhost:3000/clients/${CLIENT_ID}/connections?success=github-requested`);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expectCookieCleared(res, "github_oauth_state");
-  });
-
-  it("accepts the update flow without a state and connects", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
-    const { GET } = await load();
-    const res = await GET(
-      request("/api/auth/github/callback?installation_id=42&setup_action=update", github({ state: "right", clientId: CLIENT_ID })),
-    );
-    expect(res.headers.get("location")).toBe(`http://localhost:3000/clients/${CLIENT_ID}/connections?success=github`);
+    expect(res.headers.get("location")).toContain(`/clients/${CLIENT_ID}/connections?github=failed`);
+    expectCookieCleared(res, COOKIE);
   });
 });

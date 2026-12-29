@@ -598,16 +598,16 @@ development_status:
 
   # Epic 36: Scheduling, analytics for every format, safer publishing (planning-artifacts/epics-scheduling-analytics.md)
   epic-36: in-progress
-  36-1-direct-articles-with-their-own-schedule: in-progress
+  36-1-direct-articles-with-their-own-schedule: review
   36-2-linkedin-version-in-one-place: review
-  36-3-account-and-github-ownership: in-progress
-  36-4-safe-restarts: backlog
-  36-4b-monthly-usage-resets: in-progress
-  36-5-analytics-for-every-format: backlog
-  36-6-separate-time-per-platform: backlog
-  36-7-article-scheduling-for-ai-agents: backlog
-  36-8-trial-reels-and-video-covers: backlog
-  36-9-delete-posted-videos-after-seven-days: backlog
+  36-3-account-and-github-ownership: review
+  36-4-safe-restarts: review
+  36-4b-monthly-usage-resets: review
+  36-5-analytics-for-every-format: review
+  36-6-separate-time-per-platform: review
+  36-7-article-scheduling-for-ai-agents: review
+  36-8-trial-reels-and-video-covers: review
+  36-9-delete-posted-videos-after-seven-days: review
 action_items:
   - id: "epic-27-retro-item-1-f7-close-the-live-double-post-window-add"
     epic: 27

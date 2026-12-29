@@ -7,19 +7,28 @@ import type { CampaignListItem } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   campaignsApi: { listPaginated: vi.fn() },
+  articlesApi: { list: vi.fn() },
 }));
 
-const { campaignsApi } = await import("@/lib/api");
-const { fetchAllCampaigns, useCalendarCampaigns, useReviewCampaigns, MAX_PAGES } = await import(
-  "@/hooks/useCalendarCampaigns"
-);
+const { articlesApi, campaignsApi } = await import("@/lib/api");
+const {
+  fetchAllCampaigns,
+  fetchCalendarArticles,
+  useCalendarArticles,
+  useCalendarCampaigns,
+  useReviewCampaigns,
+  MAX_PAGES,
+} = await import("@/hooks/useCalendarCampaigns");
 
 function items(n: number, offset = 0): CampaignListItem[] {
   return Array.from({ length: n }, (_, i) => ({ id: `c${offset + i}` }) as CampaignListItem);
 }
 
-function wrapper() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function newClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+function wrapper(qc = newClient()) {
   return function QueryWrapper({ children }: { children: ReactNode }) {
     return createElement(QueryClientProvider, { client: qc }, children);
   };
@@ -27,6 +36,21 @@ function wrapper() {
 
 beforeEach(() => {
   vi.mocked(campaignsApi.listPaginated).mockReset();
+  vi.mocked(articlesApi.list).mockReset();
+});
+
+describe("fetchCalendarArticles", () => {
+  it("asks for the range and pages through until every article is loaded", async () => {
+    const page = (n: number, offset: number) => Array.from({ length: n }, (_, i) => ({ id: `a${offset + i}` }));
+    vi.mocked(articlesApi.list)
+      .mockResolvedValueOnce({ items: page(100, 0), total: 120 } as never)
+      .mockResolvedValueOnce({ items: page(20, 100), total: 120 } as never);
+    const range = { from: "a", to: "b" };
+    const result = await fetchCalendarArticles("c", range);
+    expect(result).toMatchObject({ truncated: false });
+    expect(result.items).toHaveLength(120);
+    expect(articlesApi.list).toHaveBeenNthCalledWith(2, "c", undefined, 2, 100, undefined, range);
+  });
 });
 
 describe("fetchAllCampaigns", () => {
@@ -121,14 +145,55 @@ describe("useCalendarCampaigns", () => {
   });
 });
 
+describe("useCalendarArticles", () => {
+  const articles = (n: number, offset = 0) => Array.from({ length: n }, (_, i) => ({ id: `a${offset + i}` }));
+
+  it("asks for the month's range and keeps the answer under the articles key", async () => {
+    vi.mocked(articlesApi.list).mockResolvedValue({ items: articles(2), total: 2 } as never);
+    const qc = newClient();
+    const { result, rerender } = renderHook(
+      ({ month }: { month: number }) => useCalendarArticles("client-1", 2026, month),
+      { wrapper: wrapper(qc), initialProps: { month: 5 } },
+    );
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.data).toBeUndefined();
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(articlesApi.list).toHaveBeenLastCalledWith("client-1", undefined, 1, 100, undefined, monthRange(2026, 5));
+    expect(result.current.data).toMatchObject({ truncated: false });
+    // Any refresh of ["articles"] reaches it.
+    expect(qc.getQueryData(["articles", "client-1", "calendar", "2026-06"])).toBeDefined();
+
+    rerender({ month: 6 });
+    await waitFor(() =>
+      expect(articlesApi.list).toHaveBeenLastCalledWith("client-1", undefined, 1, 100, undefined, monthRange(2026, 6)),
+    );
+  });
+
+  it("says when the page limit left articles out", async () => {
+    let page = 0;
+    vi.mocked(articlesApi.list).mockImplementation(
+      async () => ({ items: articles(100, page++ * 100), total: (MAX_PAGES + 1) * 100 }) as never,
+    );
+    const { result } = renderHook(() => useCalendarArticles("client-1", 2026, 5), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.truncated).toBe(true);
+    expect(articlesApi.list).toHaveBeenCalledTimes(MAX_PAGES);
+  });
+
+  it("does not fetch without a Client", () => {
+    renderHook(() => useCalendarArticles(null, 2026, 5), { wrapper: wrapper() });
+    expect(articlesApi.list).not.toHaveBeenCalled();
+  });
+});
+
 describe("useReviewCampaigns", () => {
-  it("asks for Needs review and Partly published Campaigns of the Client", async () => {
+  it("asks for every Campaign of the Client that waits for the person, Failed ones too", async () => {
     vi.mocked(campaignsApi.listPaginated).mockResolvedValue({ items: items(1), total: 1 });
     const { result } = renderHook(() => useReviewCampaigns("client-1"), { wrapper: wrapper() });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(campaignsApi.listPaginated).toHaveBeenCalledWith({
       client_id: "client-1",
-      status: "needs_review,partially_published",
+      status: "needs_review,partially_published,failed,may_be_live",
       page: 1,
       per_page: 100,
     });

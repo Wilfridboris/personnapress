@@ -647,10 +647,19 @@ async def test_missing_or_non_image_pool_item_fails_with_plain_reason():
 async def test_unexpected_error_reports_plain_reason_without_internals():
     leg, pool, _ = _three_image_leg()
     mocks = _x_mocks()
-    mocks["create_tweet_with_media_ids"] = AsyncMock(side_effect=RuntimeError("pool exhausted at 0x1f"))
+    mocks["upload_media"] = AsyncMock(side_effect=RuntimeError("pool exhausted at 0x1f"))
     result, repo = await _run(leg, pool, mocks)
     assert result == "X Multi-image publishing failed unexpectedly. Try publishing again."
     assert repo.failures[-1]["reason"] == result
+
+
+async def test_an_unexpected_error_while_posting_is_an_unknown_result():
+    leg, pool, _ = _three_image_leg()
+    mocks = _x_mocks()
+    mocks["create_tweet_with_media_ids"] = AsyncMock(side_effect=RuntimeError("pool exhausted at 0x1f"))
+    result, repo = await _run(leg, pool, mocks)
+    assert result == "outcome_unknown"
+    assert "may already be live" in repo.failures[-1]["reason"] and "0x1f" not in repo.failures[-1]["reason"]
 
 
 # ---------------------------------------------------------------------------

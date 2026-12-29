@@ -6,7 +6,8 @@ Those routes call ``refuse_if_plan_post_locked`` first:
 
 - while the plan is Needs review (``ready``) every post may change;
 - once the plan is approved, only a post that was left unscheduled (still
-  waiting: Needs review or Approved, no time, no live publish job) may change,
+  waiting: Needs review or Approved, no time for its posts or its Blog, no
+  live publish job) may change,
   so it can be fixed and scheduled later; a scheduled post is fixed;
 - while the plan is still being written (or failed) nothing changes.
 
@@ -23,6 +24,7 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.db.repositories.articles import waiting_articles_by_campaign
 from app.db.repositories.jobs import get_campaign_ids_with_live_publish_job
 from app.db.repositories.models import CampaignStatus, Roadmap, RoadmapStatus
 from app.services.post_formats import format_display_name, platform_display_name
@@ -109,6 +111,7 @@ async def refuse_if_plan_post_locked(db: AsyncSession, campaign) -> None:
         campaign_status in _WAITING_STATUSES
         and getattr(campaign, "scheduled_at", None) is None
         and campaign.id not in await get_campaign_ids_with_live_publish_job(db, [campaign.id])
+        and not await waiting_articles_by_campaign(db, [campaign.id])
     )
     if not waiting:
         _refuse(status, campaign_status)

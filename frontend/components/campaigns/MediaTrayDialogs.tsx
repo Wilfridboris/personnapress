@@ -6,7 +6,9 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Field } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
-import { joinNames, type ItemUse, type TrayItem } from "@/lib/mediaTray";
+import { joinNames, legName, type ItemUse, type TrayItem } from "@/lib/mediaTray";
+import { platformName } from "@/lib/publishReadiness";
+import { publicAlt } from "@/lib/videoCover";
 
 const ALT_MAX = 500;
 
@@ -26,7 +28,8 @@ export function AltTextDialog({ item, onClose, onSave, isSaving, error }: AltTex
   // Load the item's current alt text each time the dialog opens for an item.
   if ((item?.key ?? null) !== openedFor) {
     setOpenedFor(item?.key ?? null);
-    setDraft(item?.alt ?? "");
+    // The working name of a cover is not a description: ask for one instead.
+    setDraft(publicAlt(item?.alt));
   }
   const tooLong = draft.length > ALT_MAX;
 
@@ -72,20 +75,33 @@ interface RemoveDialogProps {
 
 /**
  * "Remove this image?" A used item names the posts it leaves without media,
- * in the danger tone; an unused one asks plainly.
+ * and the videos it is the cover of, in the danger tone; an unused one asks
+ * plainly.
  */
 export function RemoveMediaDialog({ item, uses, onClose, onConfirm, isRemoving, error }: RemoveDialogProps) {
   const noun = item?.kind === "video" ? "video" : "image";
   const used = uses.length > 0;
+  const inPosts = uses.filter((u) => !u.cover);
+  const covers = uses.filter((u) => u.cover);
+  const consequences = [
+    ...(inPosts.length > 0
+      ? [`It is used by ${joinNames(inPosts.map((u) => u.name))}. Those posts will need new media.`]
+      : []),
+    ...(covers.length > 0
+      ? [
+          `It is the cover of your ${joinNames(covers.map((u) => legName(u.platform, u.postFormat)))}. ${
+            covers.length === 1 ? `${platformName(covers[0].platform)} will pick the` : "Each platform will pick its own"
+          } cover instead.`,
+        ]
+      : []),
+  ];
   return (
     <ConfirmDialog
       isOpen={item !== null}
       onClose={onClose}
       onConfirm={onConfirm}
       title={`Remove this ${noun}?`}
-      consequences={
-        used ? [`It is used by ${joinNames(uses.map((u) => u.name))}. Those posts will need new media.`] : undefined
-      }
+      consequences={used ? consequences : undefined}
       confirmLabel={`Remove ${noun}`}
       tone={used ? "danger" : "default"}
       isLoading={isRemoving}

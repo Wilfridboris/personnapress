@@ -13,6 +13,10 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+}));
+
 vi.mock("@/lib/stores/useUIStore", () => ({
   useUIStore: (selector: (s: { addToast: () => void }) => unknown) =>
     selector({ addToast: vi.fn() }),
@@ -26,6 +30,8 @@ vi.mock("@/lib/api", () => ({
     getRevision: vi.fn(),
     restoreRevision: vi.fn(),
   },
+  campaignsApi: { get: vi.fn() },
+  subscriptionsApi: { getMe: vi.fn().mockResolvedValue({ status: "active" }) },
   imagesApi: { upload: vi.fn() },
   APIError: class APIError extends Error {
     code: string;
@@ -61,6 +67,9 @@ function makeArticle(overrides: Partial<Article> = {}): Article {
     status: "published",
     reading_time_minutes: 1,
     published_at: "2026-12-01T00:00:00Z",
+    scheduled_at: null,
+    first_published_at: "2026-12-01T00:00:00Z",
+    origin: "app",
     created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
     ...overrides,
@@ -68,7 +77,7 @@ function makeArticle(overrides: Partial<Article> = {}): Article {
 }
 
 function renderEditor() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 1 } } });
   return render(
     <QueryClientProvider client={qc}>
       <ArticleEditor articleId="article-1" />
@@ -147,19 +156,23 @@ describe("ArticleEditor page header and tab title", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("link", { name: "Back to Blog" })).toHaveAttribute("href", "/articles");
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    // Asking again does not bring it back: it is said at once.
+    expect(articlesApi.get).toHaveBeenCalledTimes(1);
   });
 
   it("offers Try again when the article did not load, and loads it again", async () => {
     vi.mocked(articlesApi.get)
-      .mockRejectedValueOnce(new APIError("Request failed", "NETWORK_ERROR", 0))
-      .mockResolvedValue(makeArticle({ title: "Pricing notes" }) as never);
+      .mockRejectedValue(new APIError("Request failed", "NETWORK_ERROR", 0));
     renderEditor();
     expect(await screen.findByRole("alert")).toHaveTextContent("This article did not load.");
+    // Another failure than a 404 is tried again first.
+    expect(articlesApi.get).toHaveBeenCalledTimes(4);
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
 
+    vi.mocked(articlesApi.get).mockResolvedValue(makeArticle({ title: "Pricing notes" }) as never);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Pricing notes" })).toBeInTheDocument();
-    expect(articlesApi.get).toHaveBeenCalledTimes(2);
+    expect(articlesApi.get).toHaveBeenCalledTimes(5);
   });
 });
 

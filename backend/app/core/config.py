@@ -88,6 +88,17 @@ class Settings(BaseSettings):
     # conservative default in video_constraints; the largest complete
     # platform limit bounds it either way.
     VIDEO_UPLOAD_MAX_BYTES: Optional[int] = None
+    # Story 36-9: a video is deleted from our storage this many days after the
+    # cleanup first finds that no post needs it any more (never fewer than 7,
+    # which is what customers are told). A lower number does not change dates
+    # that customers see already. Off: videos are only counted in the log,
+    # nothing is deleted, also no leftover file.
+    VIDEO_RETENTION_ENABLED: bool = True
+    VIDEO_RETENTION_DAYS: int = 7
+    # The day of the release (UTC), such as 2027-01-31, or a time with its zone.
+    # The days count from the end of this day at the earliest. Empty, or not
+    # readable: nothing is deleted.
+    VIDEO_RETENTION_STARTS_AT: str = ""
     # Story 35-3: the folder for the temporary files of media imports, two
     # videos at most at a time. It must be on a real disk with a few GB free,
     # never on a memory file system. Empty uses /var/tmp where there is one.
@@ -98,6 +109,14 @@ class Settings(BaseSettings):
     GITHUB_APP_CLIENT_ID: str = ""
     GITHUB_APP_PRIVATE_KEY: str = ""
     GITHUB_APP_WEBHOOK_SECRET: str = ""
+    # Optional (story 36-3). Set: connecting GitHub goes through GitHub's sign-in, which
+    # proves which installations the person can use. Empty: the older, weaker checks.
+    GITHUB_APP_CLIENT_SECRET: str = ""
+
+    @field_validator("GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET")
+    @classmethod
+    def _github_app_value(cls, value: str) -> str:
+        return (value or "").strip()
 
     # Meta Business App (Instagram, Facebook Page, Threads publishing)
     META_APP_ID: str = ""

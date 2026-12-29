@@ -1,13 +1,14 @@
 "use client";
 
-import { ImageUp, Pencil, RefreshCw, RotateCcw, Star, Trash2, X } from "lucide-react";
+import { Download, ImageUp, Pencil, RefreshCw, RotateCcw, Star, Trash2, X } from "lucide-react";
 import { Menu, type MenuItem } from "@/components/ui/Menu";
 import { MediaThumb } from "@/components/ui/MediaThumb";
 import { expiryLine, itemName, usedInLine, type ItemUse, type TrayItem } from "@/lib/mediaTray";
 
-export type TrayAction = "feature" | "alt" | "replace" | "remove" | "retry" | "cancel";
+export type TrayAction = "feature" | "alt" | "download" | "replace" | "remove" | "retry" | "cancel";
 
 export const FEATURED_REMOVE_REASON = "Make another image featured first.";
+export const PUBLISHED_REMOVE_REASON = "It is part of a published post.";
 
 export interface TrayMenuOptions {
   /** No add, replace, remove or make featured (a Campaign whose posts cannot change now). */
@@ -19,16 +20,19 @@ export interface TrayMenuOptions {
    * loaded, so the swap and the Remove warning cannot be right yet.
    */
   postsBlocked?: string;
+  /** A published post holds the item, so the server would refuse to remove it. */
+  heldByPublished?: boolean;
 }
 
 /**
- * The actions an item offers (Story 34-19). Read-only keeps only alt text,
- * for images no published post uses, while alt text can change.
+ * The actions an item offers (Story 34-19). Read-only keeps Download for a
+ * video, and alt text for images no published post uses, while alt text can
+ * change.
  */
 export function trayMenuItems(
   item: TrayItem,
   uses: ItemUse[],
-  { readOnly, altEditable, postsBlocked }: TrayMenuOptions,
+  { readOnly, altEditable, postsBlocked, heldByPublished }: TrayMenuOptions,
   onAction: (action: TrayAction) => void,
 ): MenuItem[] {
   const entry = (action: TrayAction, label: string, icon: MenuItem["icon"], extra: Partial<MenuItem> = {}): MenuItem => ({
@@ -45,6 +49,10 @@ export function trayMenuItems(
     if (item.state === "failed") return [entry("retry", "Retry", RotateCcw), removeEntry];
     return item.kind === "video" && item.state === "uploading" ? [entry("cancel", "Cancel upload", X)] : [];
   }
+  // The file is gone. A post that is not out yet and still holds it needs another one.
+  if (item.state === "removed") {
+    return !readOnly && uses.some((u) => !u.published) ? [blocked(entry("replace", "Replace", RefreshCw))] : [];
+  }
   if (item.state === "expired") return readOnly ? [] : [blocked(removeEntry)];
   if (item.unconfirmed) return readOnly ? [] : [entry("retry", "Retry", RotateCcw), blocked(removeEntry)];
 
@@ -53,9 +61,11 @@ export function trayMenuItems(
     if (!item.featured && !readOnly) out.push(entry("feature", "Make featured image", Star));
     if (altEditable && !uses.some((u) => u.published)) out.push(entry("alt", "Edit alt text", Pencil));
   }
+  if (item.kind === "video" && item.url) out.push(entry("download", "Download", Download));
   if (!readOnly) {
     out.push(blocked(entry("replace", "Replace", item.kind === "image" ? ImageUp : RefreshCw)));
-    out.push(item.featured ? { ...removeEntry, disabledReason: FEATURED_REMOVE_REASON } : blocked(removeEntry));
+    const reason = item.featured ? FEATURED_REMOVE_REASON : heldByPublished ? PUBLISHED_REMOVE_REASON : null;
+    out.push(reason ? { ...removeEntry, disabledReason: reason } : blocked(removeEntry));
   }
   return out;
 }
@@ -75,6 +85,8 @@ interface MediaTrayItemProps {
 /** One tray item: the thumb, its "Used in" line, its state line and its menu. */
 export function MediaTrayItem({ item, index, total, kindIndex, uses, menu, onAction }: MediaTrayItemProps) {
   const act = (action: TrayAction) => onAction(item, action);
+  // A deleted video is named under its tile, and only there.
+  const removed = item.state === "removed";
   const items = trayMenuItems(item, uses, menu, act);
   const failed = item.state === "failed" || item.state === "expired";
   const canRetry = item.state === "failed" && (item.local || (item.unconfirmed && !menu.readOnly));
@@ -84,10 +96,10 @@ export function MediaTrayItem({ item, index, total, kindIndex, uses, menu, onAct
       <MediaThumb
         kind={item.kind}
         src={item.url}
-        alt={item.kind === "video" || item.local ? item.filename : item.alt}
+        alt={removed ? null : item.kind === "video" || item.local ? item.filename : item.alt}
         index={index}
         total={total}
-        labelled={!!item.local}
+        labelled={!!item.local || removed}
         size="md"
         state={item.state}
         progress={item.progress}
@@ -96,8 +108,11 @@ export function MediaTrayItem({ item, index, total, kindIndex, uses, menu, onAct
         statusText={item.unconfirmed ? "Upload not finished" : undefined}
         onRetry={canRetry ? () => act("retry") : undefined}
       />
-      {item.local && <p className="truncate text-xs text-ink">{item.filename}</p>}
+      {(item.local || removed) && <p className="truncate text-xs text-ink">{item.filename?.trim() || `Video ${kindIndex}`}</p>}
       {!item.local && <p className="text-xs text-graphite">{usedInLine(uses)}</p>}
+      {item.deletedLine && (
+        <p className="text-xs text-graphite">{item.deletedLine.replace(/(\d+) (\w+) (\d{4})/, "$1\u00a0$2\u00a0$3")}</p>
+      )}
       {failed && item.error && <p className="text-xs text-danger">{item.error}</p>}
       {item.local?.error && item.local.error !== item.error && (
         <p className="text-xs text-graphite">{item.local.error}</p>
@@ -105,7 +120,7 @@ export function MediaTrayItem({ item, index, total, kindIndex, uses, menu, onAct
       {item.expiresInDays !== null && <p className="text-xs text-graphite">{expiryLine(item.expiresInDays)}</p>}
       {items.length > 0 && (
         <Menu
-          label={`Options for ${item.kind} ${kindIndex}, ${itemName(item)}`}
+          label={removed ? `Options for deleted video ${kindIndex}` : `Options for ${item.kind} ${kindIndex}, ${itemName(item)}`}
           items={items}
           align="start"
           className="-ml-2.5"

@@ -137,6 +137,17 @@ def utc_time(value: Optional[str]) -> Optional[datetime]:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def say_time(value: str) -> str:
+    """One of our times in a sentence, such as 2027-01-15 08:00 UTC."""
+    return f"{utc_time(value):%Y-%m-%d %H:%M} UTC"
+
+
+def say_goes_live(value: str) -> str:
+    """When something that waits goes live. Up to a few minutes after its time it can still wait."""
+    late = utc_time(value) <= datetime.now(timezone.utc)
+    return f"was due at {say_time(value)} and goes live within minutes" if late else f"goes live at {say_time(value)}"
+
+
 async def _listed_as_writing(api: ApiCaller, campaign: dict[str, Any]) -> bool:
     page, seen = 1, 0
     while True:
@@ -176,7 +187,7 @@ def still_writing(next_step: str, *, what: str = "Campaign", detail: Optional[di
 
 
 def _refuse_draft_edit(campaign: dict[str, Any]) -> None:
-    if campaign.get("scheduled_at"):
+    if campaign.get("scheduled_at") or campaign.get("article_scheduled_at"):
         reason = "This Campaign is scheduled, and a Draft only access token cannot change scheduled work."
     elif campaign.get("status") != "pending_approval":
         reason = "A Draft only access token can change only a Campaign that needs review."

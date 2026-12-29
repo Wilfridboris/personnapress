@@ -67,7 +67,13 @@ from app.schemas.campaign import (
     MediaItemResponse,
     SetMediaSelectionRequest,
 )
-from app.schemas.content_schemas import CarouselContent, ReelContent, parse_content, validate_content
+from app.schemas.content_schemas import (
+    COVER_AND_TRIAL_KEYS,
+    CarouselContent,
+    ReelContent,
+    parse_content,
+    validate_content,
+)
 from app.services.post_formats import (
     available_formats,
     is_platform_included,
@@ -75,14 +81,18 @@ from app.services.post_formats import (
     is_single_video_format,
     media_post_subject,
     selection_media_types,
+    takes_cover,
+    takes_trial,
 )
+from app.services.video_cover import CoverFileError, cover_only_ids, cover_ref, load_cover
+from app.services.video_removed import MEDIA_VIDEO_REMOVED, VIDEO_REMOVED_MESSAGE, is_removed
 from app.services.pre_publish_validation import (
     leg_video_title,
     media_count_violation,
     selected_item_is_video,
     video_selection_violations,
 )
-from app.routers.leg_guard import refuse_if_leg_in_flight, refuse_if_media_in_flight
+from app.routers.leg_guard import legs_using_media, refuse_if_leg_in_flight, refuse_if_media_in_flight
 from app.routers.plan_post_guard import plan_id, plan_post_decision, refuse_if_plan_post_locked
 
 logger = logging.getLogger(__name__)
@@ -99,6 +109,16 @@ _MEDIA_NOT_SUPPORTED = {
 SCHEDULED_CHANGE_MESSAGE = (
     "This change does not fit the scheduled post. Unschedule first or choose another video."
 )
+# Story 36-8a: covers and Trial Reels.
+COVER_NOT_SUPPORTED_MESSAGE = (
+    "This post does not take a cover. A cover works on an Instagram Reel, an X Video and a LinkedIn Video."
+)
+TRIAL_NOT_SUPPORTED_MESSAGE = "Only an Instagram Reel can be shared as a Trial Reel."
+COVER_NOT_IN_CAMPAIGN_MESSAGE = "The cover must be one of this campaign's images."
+COVER_NEEDS_VIDEO_MESSAGE = "Choose a video before its cover."
+COVER_OFFSET_MESSAGE = "The cover frame is outside the video. Choose another moment."
+COVER_IMAGE_REQUIRED_MESSAGE = "Choose an image as the cover. Only an Instagram Reel can use a frame of the video."
+COVER_NOT_CHECKED_MESSAGE = "This post changed while its cover was being checked. Try again."
 _PLATFORM_NOT_CONNECTED = {
     "error": {"code": "PLATFORM_NOT_CONNECTED", "message": "That platform is not connected for this campaign.", "detail": {}}
 }
@@ -149,9 +169,14 @@ async def list_campaign_media_items(
     db: AsyncSession = Depends(get_session),
 ) -> MediaItemListResponse:
     """Return the Campaign media pool in advisory display order."""
-    await _get_owned_campaign(campaign_id, current_user, db)
+    campaign = await _get_owned_campaign(campaign_id, current_user, db)
     items = await list_media_items_for_campaign(db, campaign_id)
-    return MediaItemListResponse(items=[MediaItemResponse.model_validate(i) for i in items])
+    images = [i for i in items if i.media_type == "image"]
+    posts = await list_campaign_posts_for_campaign(db, campaign_id) if images else []
+    covers = cover_only_ids(images, posts, campaign.image_url)
+    return MediaItemListResponse(items=[
+        MediaItemResponse.model_validate(i).model_copy(update={"cover_only": str(i.id) in covers}) for i in items
+    ])
 
 
 @router.post(
@@ -335,11 +360,8 @@ async def delete_campaign_media_item(
     # published right now still needs this image.
     legs = await list_campaign_posts_for_campaign(db, campaign.id, for_update=True)
     refuse_if_media_in_flight(legs, media_item_id)
-    item_ref = str(media_item_id)
-    used_by_a_post = any(
-        any(str(ref) == item_ref for ref in (post.media_refs if isinstance(post.media_refs, list) else []))
-        for post in legs
-    )
+    # A video's cover image counts as used (Story 36-8a).
+    used_by_a_post = bool(legs_using_media(legs, media_item_id))
 
     try:
         await strip_media_ref_from_posts(db, campaign.id, media_item_id)
@@ -364,6 +386,119 @@ async def delete_campaign_media_item(
 # ── Ordered selection ────────────────────────────────────────────────────────
 
 
+def _cover_error(code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=422, detail=_error(code, message))
+
+
+def _active_leg(posts: list, platform: str):
+    """A platform's active leg and its format value (None, None without one)."""
+    leg = pick_active_campaign_post([p for p in posts if p.platform == platform])
+    if leg is None:
+        return None, None
+    return leg, leg.post_format.value if hasattr(leg.post_format, "value") else leg.post_format
+
+
+async def _get_cover_item(db: AsyncSession, campaign_id: uuid.UUID, cover_id: str):
+    """The pool image a cover names, else 422 ``COVER_NOT_IN_CAMPAIGN``."""
+    refused = _cover_error("COVER_NOT_IN_CAMPAIGN", COVER_NOT_IN_CAMPAIGN_MESSAGE)
+    try:
+        wanted = uuid.UUID(cover_id)
+    except ValueError:
+        raise refused
+    item = await get_media_item(db, campaign_id, wanted)
+    if item is None or (item.media_type or "image") != "image":
+        raise refused
+    return item
+
+
+async def _check_new_cover_file(
+    db: AsyncSession, campaign_id: uuid.UUID, platform: str, body: SetMediaSelectionRequest
+) -> Optional[str]:
+    """Read the file of a cover this post does not have yet: a JPEG up to 5 MB, else 422.
+
+    Runs before the campaign locks, so a slow read holds up no other writer.
+    What a lock decides (the format, the pool) is checked again under it, on the
+    posts as they are then. Returns the id of the image it read, so a cover
+    nobody checked is never stored.
+    """
+    if not body.cover_media_id:
+        return None
+    leg, active = _active_leg(await list_campaign_posts_for_campaign(db, campaign_id), platform)
+    if leg is None or not takes_cover(platform, active):
+        return None
+    item = await _get_cover_item(db, campaign_id, body.cover_media_id)
+    if cover_ref(leg.content) == str(item.id):
+        return None
+    try:
+        await load_cover(item.url)
+    except CoverFileError as exc:
+        raise _cover_error(exc.code, exc.message)
+    return str(item.id)
+
+
+async def _cover_and_trial(
+    db: AsyncSession,
+    campaign_id: uuid.UUID,
+    platform: str,
+    active: str,
+    body: SetMediaSelectionRequest,
+    *,
+    existing,
+    old_refs: list[str],
+    video,
+    checked_cover: Optional[str],
+) -> dict:
+    """The cover and trial keys to store: sent values, else the ones the post has.
+
+    Null clears a key. Another video clears the cover unless this request
+    chooses one for it. The frame belongs to its image: another image, or null,
+    clears it unless the request sends a frame too. Nothing is stored where the
+    platform takes none, and only an Instagram Reel takes a frame alone.
+    """
+    chosen = {
+        key: getattr(existing, key) if isinstance(existing, ReelContent) else None for key in COVER_AND_TRIAL_KEYS
+    }
+    stored_cover = chosen["cover_media_id"]
+    if chosen["cover_media_id"] is None and platform != "instagram":
+        chosen["cover_offset_ms"] = None
+    if video is None or old_refs != [str(video.id)]:
+        chosen["cover_media_id"] = chosen["cover_offset_ms"] = None
+    earlier_cover = chosen["cover_media_id"]
+    for key in COVER_AND_TRIAL_KEYS:
+        if key in body.model_fields_set:
+            value = getattr(body, key)
+            chosen[key] = None if value == "" else value
+    if not takes_trial(platform, active):
+        chosen["trial"] = None
+    if not takes_cover(platform, active):
+        chosen["cover_media_id"] = chosen["cover_offset_ms"] = None
+    sent_cover = {"cover_media_id", "cover_offset_ms"} & body.model_fields_set
+    if chosen["cover_media_id"] is None and chosen["cover_offset_ms"] is None:
+        return chosen
+    if "cover_media_id" in sent_cover:
+        if chosen["cover_media_id"] is not None and video is not None:
+            cover_id = str((await _get_cover_item(db, campaign_id, chosen["cover_media_id"])).id)
+            if cover_id not in (checked_cover, stored_cover):
+                raise HTTPException(status_code=409, detail=_error("COVER_NOT_CHECKED", COVER_NOT_CHECKED_MESSAGE))
+            chosen["cover_media_id"] = cover_id
+        if chosen["cover_media_id"] is None or chosen["cover_media_id"] != earlier_cover:
+            if "cover_offset_ms" not in sent_cover:
+                chosen["cover_offset_ms"] = None
+    if chosen["cover_media_id"] is None and chosen["cover_offset_ms"] is None:
+        return chosen
+    if video is None:
+        raise _cover_error("COVER_NEEDS_VIDEO", COVER_NEEDS_VIDEO_MESSAGE)
+    if chosen["cover_media_id"] is None and platform != "instagram":
+        raise _cover_error("COVER_IMAGE_REQUIRED", COVER_IMAGE_REQUIRED_MESSAGE)
+    offset = chosen["cover_offset_ms"]
+    if "cover_offset_ms" in sent_cover and offset is not None:
+        duration = video.meta.get("duration_seconds") if isinstance(video.meta, dict) else None
+        known = isinstance(duration, (int, float)) and not isinstance(duration, bool)
+        if offset < 0 or (known and offset >= duration * 1000):
+            raise _cover_error("COVER_OFFSET_OUT_OF_RANGE", COVER_OFFSET_MESSAGE)
+    return chosen
+
+
 @router.put(
     "/{campaign_id}/post-formats/{platform}/media",
     response_model=CampaignPostFormatState,
@@ -379,7 +514,8 @@ async def set_post_media_selection(
 
     ``items`` is the full ordered selection; each item's optional ``caption``
     becomes the aligned ``content.slides`` entry. ``caption`` replaces the
-    post caption when present and keeps it when omitted.
+    post caption when present and keeps it when omitted. A video post may
+    also hold a cover and, on an Instagram Reel, a trial (Story 36-8a).
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
@@ -393,6 +529,7 @@ async def set_post_media_selection(
     connections = await get_connections_for_client(db, campaign.client_id)
     if platform not in {c.platform for c in connections}:
         raise HTTPException(status_code=404, detail=_PLATFORM_NOT_CONNECTED)
+    checked_cover = await _check_new_cover_file(db, campaign.id, platform, body)
 
     # Serialize with pool deletes and other selections for this campaign.
     await lock_campaign_media(db, campaign.id)
@@ -420,8 +557,13 @@ async def set_post_media_selection(
         )
     # Story 29.4 and Epic 29 retro FN-3: the video, caption and Feed choice
     # are part of the platform container being processed; an edit now would
-    # start a second container. Wait for the result first.
-    refuse_if_leg_in_flight(leg)
+    # start a second container. Wait for the result first. An unknown result
+    # counts too (Story 36-9): which video went out must stay known.
+    refuse_if_leg_in_flight(leg, include_attempt=True)
+    if not takes_cover(platform, active) and (body.cover_media_id or body.cover_offset_ms is not None):
+        raise _cover_error("COVER_NOT_SUPPORTED", COVER_NOT_SUPPORTED_MESSAGE)
+    if body.trial is not None and not takes_trial(platform, active):
+        raise _cover_error("TRIAL_NOT_SUPPORTED", TRIAL_NOT_SUPPORTED_MESSAGE)
 
     not_in_pool = HTTPException(
         status_code=422,
@@ -474,6 +616,8 @@ async def set_post_media_selection(
         item = found_by_id[media_id]
         meta = getattr(item, "meta", None)
         meta = meta if isinstance(meta, dict) else {}
+        if getattr(item, "media_type", None) == "video" and is_removed(item):
+            raise HTTPException(status_code=422, detail=_error(MEDIA_VIDEO_REMOVED, VIDEO_REMOVED_MESSAGE))
         if getattr(item, "media_type", None) == "video" and meta.get("status") != "ready":
             # A pending upload cannot be published; choose it once it is checked.
             raise HTTPException(
@@ -514,6 +658,7 @@ async def set_post_media_selection(
         caption = body.caption
     else:
         caption = existing.caption if isinstance(existing, CarouselContent) else ""
+    old_refs = [str(ref) for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])]
 
     if single_video:
         # A Reel (Story 29.4) has a caption and the share_to_feed choice, and
@@ -527,8 +672,13 @@ async def set_post_media_selection(
             # Only an Instagram Reel has a Feed choice; a Facebook Reel (Story
             # 29.6) sends none, so the stored value stays the unused default.
             share_to_feed = True
+        choices = await _cover_and_trial(
+            db, campaign.id, platform, active, body,
+            existing=existing, old_refs=old_refs, video=found_by_id[ids[0]] if ids else None,
+            checked_cover=checked_cover,
+        )
         content = validate_content(
-            PostFormat(active), {"caption": caption, "share_to_feed": share_to_feed}
+            PostFormat(active), {"caption": caption, "share_to_feed": share_to_feed, **choices}
         )
     else:
         content = validate_content(
@@ -543,7 +693,6 @@ async def set_post_media_selection(
                 ],
             },
         )
-    old_refs = [str(ref) for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])]
     try:
         # The stored content in the same validated shape, so defaults the
         # schema fills in never read as a change.

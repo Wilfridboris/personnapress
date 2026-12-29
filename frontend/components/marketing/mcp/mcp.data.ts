@@ -127,9 +127,14 @@ export const REQUESTS: readonly AgentRequest[] = [
     tools: ["get_analytics"],
   },
   {
-    ask: "Approve that Campaign and schedule it for Tuesday at 9.",
-    result: "It goes out on your real accounts at that time, with no further check.",
+    ask: "Approve that Campaign. Post on LinkedIn on Tuesday at 9 and on Instagram at 18:00.",
+    result: "Each post goes out on your real account at its own time, with no further check.",
     tools: ["approve_campaign", "schedule_campaign"],
+  },
+  {
+    ask: "Write an article for Acme about winter tires and put it live on Friday at 9.",
+    result: `The agent writes the article itself and saves it in Blog in ${BRAND_NAME}, where it stays hidden. It goes live on your site at that time, with no further check.`,
+    tools: ["get_client", "create_article", "schedule_article"],
   },
 ];
 
@@ -209,7 +214,7 @@ export const MCP_FAQ: readonly McpFaqItem[] = [
   },
   {
     question: "Can an agent change or delete my work?",
-    answer: `It can change some of it. With ${DRAFT_LABEL} it can edit or reject a Campaign that needs review and is not scheduled, delete images and video from it for good, and replace a brand voice. With ${FULL_LABEL} it can also change what is approved, cancel a schedule, change a live article or its address, and hide the article. ${BRAND_NAME} keeps earlier versions of an article's text only, and edits made within ten minutes of each other count as one. A brand voice or Campaign text that was replaced cannot be brought back. No agent can delete a Client or your account.`,
+    answer: `It can change some of it. With ${DRAFT_LABEL} it can edit or reject a Campaign that needs review and is not scheduled, delete images and video from it for good, and replace a brand voice. With ${FULL_LABEL} it can also change what is approved, cancel a schedule, change a live article or its address, and hide the article. ${BRAND_NAME} keeps earlier versions of an article's text only, and each change an agent makes to that text is a version of its own. A brand voice or Campaign text that was replaced cannot be brought back. No agent can delete a Client, an article or your account.`,
   },
   {
     question: "What does the AI app see?",
@@ -223,7 +228,7 @@ export const MCP_FAQ: readonly McpFaqItem[] = [
 
 // The setup guide (`/mcp-server/docs`).
 /** The day the guide's content last changed. Set it by hand with every change to the guide, its data or the app steps. */
-export const GUIDE_MODIFIED = "2026-12-25";
+export const GUIDE_MODIFIED = "2026-12-29";
 
 export const GUIDE_H1 = `Set Up the ${BRAND_NAME} MCP Server in ${CLAUDE}, ${CHATGPT} and ${EDITOR}`;
 export const GUIDE_TITLE = `MCP Server Setup: Connect ${CLAUDE} and ${CHATGPT} | ${BRAND_NAME}`;

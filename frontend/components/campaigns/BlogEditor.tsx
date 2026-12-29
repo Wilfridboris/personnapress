@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useId, useImperativeHandle, useState, useEffect, useRef, useCallback } from "react";
-import { useEditor, EditorContent, useEditorState } from "@tiptap/react";
+import { useEditor, EditorContent, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
 import type { Config } from "dompurify";
@@ -16,7 +16,29 @@ import type { Campaign } from "@/lib/types";
 
 export interface BlogEditorHandle {
   getCurrentHtml: () => string;
+  /** Shows another version of the article. Not an edit: nothing is saved, and Undo does not bring the old one back. */
+  setHtml: (html: string) => void;
   isDirty: boolean;
+}
+
+/**
+ * The editor while it can be used. TipTap ends an editor whose first render
+ * React did not keep, and one whose page was left; any use of it then throws.
+ */
+function usable(editor: Editor | null): Editor | null {
+  return editor && !editor.isDestroyed ? editor : null;
+}
+
+/** Nothing to read or see: no words and no image (the server's rule for what can be published). */
+function isBodyEmpty(editor: Editor): boolean {
+  if (editor.isEmpty) return true;
+  if (editor.getText().trim() !== "") return false;
+  let hasImage = false;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "image") hasImage = true;
+    return !hasImage;
+  });
+  return !hasImage;
 }
 
 interface BlogEditorProps {
@@ -35,6 +57,8 @@ interface BlogEditorProps {
   /** Told after an autosave to the Campaign, with the Campaign the server returned. */
   onSaved?: (campaign: Campaign) => void;
 }
+
+const PLACEHOLDER = "Write your article here.";
 
 // Allowed tags/attrs mirror the backend _ALLOWED_TAGS / _ALLOWED_ATTRS in html_sanitize.py.
 // Keep these two lists in sync whenever the backend allowlist changes.
@@ -143,6 +167,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
           role: "textbox",
           "aria-multiline": "true",
           "aria-label": "Edit article content",
+          "aria-placeholder": PLACEHOLDER,
           class: cn(
             "prose prose-sm max-w-none",
             "prose-headings:font-display prose-headings:text-ink prose-headings:font-bold",
@@ -180,38 +205,63 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
         },
       },
       onUpdate: ({ editor: updated }) => {
-        setEmpty(updated.isEmpty);
+        const isEmpty = isBodyEmpty(updated);
+        setEmpty(isEmpty);
         setRevision((r) => r + 1);
-        onContentChangeRef.current?.(updated.isEmpty);
+        onContentChangeRef.current?.(isEmpty);
       },
     });
 
+    // A text to show that came while there was no usable editor: the next one takes it.
+    const waitingHtml = useRef<string | null>(null);
+    const showHtml = (target: Editor, html: string) => {
+      waitingHtml.current = null;
+      target.chain().setMeta("addToHistory", false).setContent(html, { emitUpdate: false }).run();
+    };
+    useEffect(() => {
+      const target = usable(editor);
+      if (target && waitingHtml.current !== null) showHtml(target, waitingHtml.current);
+    }, [editor]);
+
     useImperativeHandle(ref, () => ({
-      getCurrentHtml: () => editor?.getHTML() ?? "",
+      getCurrentHtml: () => waitingHtml.current ?? usable(editor)?.getHTML() ?? "",
+      setHtml: (html) => {
+        const target = usable(editor);
+        if (target) showHtml(target, html);
+        else waitingHtml.current = html;
+      },
       isDirty,
     }));
 
     const editorState = useEditorState({
       editor,
-      selector: (ctx) => ({
-        isBold:       ctx.editor?.isActive("bold") ?? false,
-        isItalic:     ctx.editor?.isActive("italic") ?? false,
-        isLink:       ctx.editor?.isActive("link") ?? false,
-        isH2:         ctx.editor?.isActive("heading", { level: 2 }) ?? false,
-        isH3:         ctx.editor?.isActive("heading", { level: 3 }) ?? false,
-        isBlockquote: ctx.editor?.isActive("blockquote") ?? false,
-        isImage:      ctx.editor?.isActive("image") ?? false,
-        canUndo:      ctx.editor?.can().undo() ?? false,
-      }),
+      selector: (ctx) => {
+        const live = usable(ctx.editor);
+        return {
+          isBold:       live?.isActive("bold") ?? false,
+          isItalic:     live?.isActive("italic") ?? false,
+          isLink:       live?.isActive("link") ?? false,
+          isH2:         live?.isActive("heading", { level: 2 }) ?? false,
+          isH3:         live?.isActive("heading", { level: 3 }) ?? false,
+          isBlockquote: live?.isActive("blockquote") ?? false,
+          isImage:      live?.isActive("image") ?? false,
+          canUndo:      live?.can().undo() ?? false,
+          isBlank:      live?.isEmpty ?? false,
+        };
+      },
     });
+
+    /** Starts a formatting command where the cursor is; undefined when there is no usable editor. */
+    const command = () => usable(editor)?.chain().focus();
 
     // ── Image dialog helpers ───────────────────────────────────────────────────
 
     const openImageDialog = useCallback((mode: ImageDialogMode, file: File | null = null) => {
       let currentAlt = "";
-      if (mode === "edit-alt" && editor) {
+      const live = usable(editor);
+      if (mode === "edit-alt" && live) {
         // getAttributes is safe at any cursor position; nodeAt(selection.from) can return null at node boundaries.
-        currentAlt = (editor.getAttributes("image").alt as string | undefined) ?? "";
+        currentAlt = (live.getAttributes("image").alt as string | undefined) ?? "";
       }
       setDialog({
         open: true,
@@ -228,11 +278,11 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
     }, []);
 
     const handleImageConfirm = useCallback(async () => {
-      if (!editor) return;
+      if (!usable(editor)) return;
 
       if (dialog.mode === "edit-alt") {
         // Just update alt attribute on the selected node
-        editor.chain().focus().updateAttributes("image", { alt: dialog.altText }).run();
+        usable(editor)?.chain().focus().updateAttributes("image", { alt: dialog.altText }).run();
         closeDialog();
         return;
       }
@@ -244,15 +294,15 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
         const { url } = await imagesApi.upload(clientId, dialog.file);
         if (dialog.mode === "replace") {
           // Update the currently selected image node
-          editor.chain().focus().updateAttributes("image", { src: url, alt: dialog.altText }).run();
+          usable(editor)?.chain().focus().updateAttributes("image", { src: url, alt: dialog.altText }).run();
         } else {
           // Insert new image (with optional figure+figcaption)
           if (dialog.caption.trim()) {
-            editor.chain().focus().insertContent(
+            usable(editor)?.chain().focus().insertContent(
               `<figure><img src="${url}" alt="${dialog.altText.replace(/"/g, "&quot;")}"><figcaption>${dialog.caption.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</figcaption></figure>`
             ).run();
           } else {
-            editor.chain().focus().setImage({ src: url, alt: dialog.altText }).run();
+            usable(editor)?.chain().focus().setImage({ src: url, alt: dialog.altText }).run();
           }
         }
         closeDialog();
@@ -284,8 +334,9 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
     // ── Link dialog helpers ───────────────────────────────────────────────────
 
     const openLinkDialog = useCallback(() => {
-      if (!editor) return;
-      const attrs = editor.getAttributes("link");
+      const live = usable(editor);
+      if (!live) return;
+      const attrs = live.getAttributes("link");
       const currentRel = (attrs.rel as string | undefined) ?? "";
       setLinkDialog({
         open: true,
@@ -299,8 +350,9 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
     }, []);
 
     const handleLinkConfirm = useCallback(() => {
-      if (!editor || !isValidLinkUrl(linkDialog.url)) return;
-      editor.chain().focus().extendMarkRange("link").setLink({
+      const live = usable(editor);
+      if (!live || !isValidLinkUrl(linkDialog.url)) return;
+      live.chain().focus().extendMarkRange("link").setLink({
         href: linkDialog.url.trim(),
         rel: linkDialog.nofollow ? "nofollow noopener noreferrer" : "noopener noreferrer",
         target: linkDialog.nofollow ? "_blank" : undefined,
@@ -313,8 +365,9 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
     /** Saves the html to the Campaign; an empty article is never sent. */
     async function saveToCampaign(): Promise<boolean> {
       // Not reached while empty (autosave waits for text); nothing to send.
-      if (!editor || editor.isEmpty) return true;
-      const html = editor.getHTML();
+      const live = usable(editor);
+      if (!live || live.isEmpty) return true;
+      const html = live.getHTML();
       const sent = revision;
       let sanitized = html;
       try {
@@ -362,15 +415,16 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             // this bar into --editor-toolbar-height for its scroll padding. The
             // toolbar's own buttons are moved out of that band by the same amount,
             // so focusing one never scrolls the box (WCAG 2.4.11).
+            // On phones each button is 44 px and the bar wraps, so none is out of view.
             data-editor-toolbar=""
-            className="flex items-center gap-1 px-4 py-2 border-b border-border max-md:overflow-x-auto max-md:[&>*]:shrink-0 max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-paper max-md:[&_*]:scroll-mt-[calc(var(--editor-toolbar-height,0px)*-1)] max-md:[&_*]:scroll-mb-[var(--editor-toolbar-height,0px)]"
+            className="flex items-center gap-1 px-4 py-2 border-b border-border max-md:flex-wrap max-md:gap-0 max-md:p-1 max-md:[&_button]:inline-flex max-md:[&_button]:size-11 max-md:[&_button]:items-center max-md:[&_button]:justify-center max-md:sticky max-md:top-0 max-md:z-10 max-md:bg-paper max-md:[&_*]:scroll-mt-[calc(var(--editor-toolbar-height,0px)*-1)] max-md:[&_*]:scroll-mb-[var(--editor-toolbar-height,0px)]"
             role="toolbar"
             aria-label="Text formatting"
           >
             <button
               type="button"
               aria-label="Toggle bold"
-              onClick={() => editor.chain().focus().toggleBold().run()}
+              onClick={() => command()?.toggleBold().run()}
               className={cn(
                 "p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink",
                 editorState?.isBold && "bg-highlighter",
@@ -381,7 +435,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             <button
               type="button"
               aria-label="Toggle italic"
-              onClick={() => editor.chain().focus().toggleItalic().run()}
+              onClick={() => command()?.toggleItalic().run()}
               className={cn(
                 "p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink",
                 editorState?.isItalic && "bg-highlighter",
@@ -403,7 +457,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             <button
               type="button"
               aria-label="Toggle heading 2"
-              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+              onClick={() => command()?.toggleHeading({ level: 2 }).run()}
               className={cn(
                 "p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink",
                 editorState?.isH2 && "bg-highlighter",
@@ -415,7 +469,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
               type="button"
               aria-label="Toggle heading 3"
               onClick={() =>
-                editor.chain().focus().toggleHeading({ level: 3 }).run()
+                command()?.toggleHeading({ level: 3 }).run()
               }
               className={cn(
                 "p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink",
@@ -427,7 +481,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             <button
               type="button"
               aria-label="Toggle blockquote"
-              onClick={() => editor.chain().focus().toggleBlockquote().run()}
+              onClick={() => command()?.toggleBlockquote().run()}
               className={cn(
                 "p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink",
                 editorState?.isBlockquote && "bg-highlighter",
@@ -438,7 +492,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             <button
               type="button"
               aria-label="Undo"
-              onClick={() => editor.chain().focus().undo().run()}
+              onClick={() => command()?.undo().run()}
               disabled={!editorState?.canUndo}
               className="p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink disabled:opacity-40"
             >
@@ -446,7 +500,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
             </button>
 
             {/* Image toolbar section */}
-            <div className="ml-1 pl-1 border-l border-border flex items-center gap-1">
+            <div className="ml-1 pl-1 border-l border-border flex items-center gap-1 max-md:ml-0 max-md:gap-0 max-md:border-l-0 max-md:pl-0">
               <button
                 type="button"
                 aria-label="Insert image"
@@ -481,7 +535,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
                   <button
                     type="button"
                     aria-label="Remove image"
-                    onClick={() => editor.chain().focus().deleteSelection().run()}
+                    onClick={() => command()?.deleteSelection().run()}
                     className="p-1.5 text-sm font-mono hover:bg-border transition-colors focus-visible:ring-2 focus-visible:ring-ink"
                   >
                     <Trash2 size={16} aria-hidden="true" />
@@ -493,7 +547,13 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
         )}
 
         {/* Leaving the article saves it at once (kit 4.13), not after the 800 ms wait. */}
-        <div onBlur={savesHere ? () => void flushArticle() : undefined}>
+        <div className="relative" onBlur={savesHere ? () => void flushArticle() : undefined}>
+          {!readOnly && editorState?.isBlank && (
+            // On the first line of the text (the editor's own padding).
+            <p aria-hidden="true" className="pointer-events-none absolute left-6 top-6 text-sm text-graphite max-md:text-base">
+              {PLACEHOLDER}
+            </p>
+          )}
           <EditorContent editor={editor} />
         </div>
         {showEmptyMessage && <FieldError id={emptyMessageId} className="px-6">Add article text to save it.</FieldError>}
@@ -649,7 +709,7 @@ const BlogEditor = forwardRef<BlogEditorHandle, BlogEditorProps>(
                 <button
                   type="button"
                   onClick={() => {
-                    editor!.chain().focus().unsetLink().run();
+                    command()?.unsetLink().run();
                     closeLinkDialog();
                   }}
                   className="px-3 py-2 text-sm font-medium text-[#555555] hover:text-[#111111] transition-colors focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 min-h-[44px]"

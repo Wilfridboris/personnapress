@@ -8,6 +8,7 @@ import type { ClipQuality } from "@/lib/clipping/outputSpec";
 import type { TranscriptSegment, TranscriptWord } from "@/lib/clipping/transcriptionApi";
 import { clipExportApi, type ClipExportApi, type ClipExportFit } from "@/lib/clipping/export/exportApi";
 import { exportDisplayStatus } from "@/lib/status";
+import { downloadName, publicDownloadUrl } from "@/lib/videoDownload";
 import { Button } from "@/components/ui/Button";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import {
@@ -59,24 +60,10 @@ type RunState =
   | { kind: "done"; slow: boolean }
   | { kind: "error"; message: string };
 
+/** After the Campaign video made from the export was posted and deleted (Story 36-9). */
+export const EXPORT_DELETED = "This export was deleted after its video was posted. You can export the clip again.";
+
 /** Status text shown at most every 10 percent or on a phase change. */
-/** A safe download file name from the clip title. */
-export function downloadName(title: string | null | undefined): string {
-  const base = (title ?? "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return `${base || "clip"}.mp4`;
-}
-
-/** Supabase serves a public object as an attachment with this query parameter. */
-export function publicDownloadUrl(url: string, name: string): string {
-  try {
-    const u = new URL(url);
-    u.searchParams.set("download", name);
-    return u.toString();
-  } catch {
-    return url;
-  }
-}
-
 export function statusLine(phase: ExportPhase, percent: number): string {
   return `${PHASE_LABELS[phase]} ${Math.floor(percent / 10) * 10}%`;
 }
@@ -306,6 +293,10 @@ export function ClipExportPanel({
           ))}
         </select>
       </div>
+
+      {!clip.export_state && record.removed_at && !running ? (
+        <p className="text-sm text-ink text-pretty">{EXPORT_DELETED}</p>
+      ) : null}
 
       {choice.note && <p className="text-sm text-ink/80 text-pretty">{choice.note}</p>}
 

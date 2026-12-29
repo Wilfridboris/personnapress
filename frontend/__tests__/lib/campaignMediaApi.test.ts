@@ -54,3 +54,23 @@ describe("campaignMediaApi.upload", () => {
     await expect(campaignMediaApi.upload("camp-1", file)).resolves.toEqual(item);
   });
 });
+
+describe("campaignMediaApi.setSelection (Story 36-8b)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the cover and the trial only when they are given, null included", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const items = [{ media_item_id: "v1" }];
+    const sent = () => JSON.parse((fetchMock.mock.lastCall as [string, RequestInit])[1].body as string);
+
+    await campaignMediaApi.setSelection("camp-1", "instagram", { items, cover_media_id: "i1", cover_offset_ms: 0 });
+    expect(sent()).toEqual({ items, cover_media_id: "i1", cover_offset_ms: 0 });
+    await campaignMediaApi.setSelection("camp-1", "instagram", { items, cover_media_id: null, trial: null });
+    expect(sent()).toEqual({ items, cover_media_id: null, trial: null });
+    await campaignMediaApi.setSelection("camp-1", "instagram", { items });
+    expect(sent()).toEqual({ items });
+  });
+});

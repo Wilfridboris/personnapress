@@ -82,6 +82,10 @@ export function connectionAccountLine(connection: PlatformConnectionStatus): str
     case "webflow":
       where = id ? `collection ${id}` : undefined;
       break;
+    case "github_pages":
+      // The repository, or the account while none is chosen.
+      where = id || connection.github_account?.trim();
+      break;
     default:
       where = id;
   }

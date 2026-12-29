@@ -57,12 +57,15 @@ export interface FormatLockInput {
   publishing: boolean;
   /** A video chosen for the post is still uploading or processing. */
   videoProcessing: boolean;
+  /** Nobody knows whether the post went out: another format would drop the media it may have sent (Story 36-9). */
+  resultUnknown?: boolean;
 }
 
 /** Why the format cannot change now, or undefined when it can. */
-export function formatLockReason({ published, publishing, videoProcessing }: FormatLockInput): string | undefined {
+export function formatLockReason({ published, publishing, videoProcessing, resultUnknown }: FormatLockInput): string | undefined {
   if (published) return "Format cannot change after publishing.";
   if (publishing) return "Format is locked while the post is publishing.";
+  if (resultUnknown) return "This post may already be live. Its format can change once you have answered above.";
   if (videoProcessing) return "Format is locked while the video is processing.";
   return undefined;
 }

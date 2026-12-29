@@ -7,6 +7,7 @@ import type { CampaignPostFormatState, MediaItem } from "@/lib/types";
 
 vi.mock("@/hooks/useCampaignMedia", () => ({ useCampaignMediaItems: vi.fn() }));
 vi.mock("@/hooks/useCampaignVideos", () => ({ useCampaignVideos: vi.fn() }));
+vi.mock("@/hooks/useCampaignPostFormats", () => ({ useCampaignPostFormats: vi.fn(() => ({ data: undefined })) }));
 
 function item(id: string, alt: string | null = null): MediaItem {
   return { id, url: `https://cdn.example/${id}.jpg`, alt, media_type: "image", position: 0, created_at: "" };
@@ -278,5 +279,31 @@ describe("MediaFormatPreview, Threads Carousel (Story 29.10)", () => {
     expect(viewer.querySelectorAll("video")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Previous item" }));
     expect(viewer.querySelectorAll("video")).toHaveLength(0);
+  });
+
+  it("says when a posted video goes, and in its place that it was deleted (Story 36-9)", () => {
+    const posted = state({
+      platform: "threads",
+      status: "published",
+      permalink: "https://www.threads.net/1",
+      media_refs: ["v1", "a"],
+      content: { caption: "Threads text", slides: [{ caption: null }, { caption: null }] },
+    });
+    const list = (extra: object) =>
+      vi.mocked(useCampaignVideos).mockReturnValue({
+        data: { items: [{ id: "v1", status: "ready", url: "https://store.example/v1.mp4", filename: "launch.mp4",
+          created_at: "", expires_at: null, fits: [], metadata: null, ...extra }] },
+      } as never);
+    list({ deletes_at: "2027-01-04T17:00:00Z" });
+    const { container, unmount } = renderPreview("threads", "Threads", posted);
+    expect(container.querySelector('[data-video-deletes="v1"]')).toHaveTextContent(
+      "We delete our copy of this video on 4 Jan 2027. Your post on Threads is not affected.",
+    );
+    unmount();
+    list({ status: "removed", url: null, removed_at: "2027-01-04T17:00:00Z" });
+    const after = renderPreview("threads", "Threads", posted).container;
+    expect(after.querySelector("video")).toBeNull();
+    expect(after.querySelector('[data-video-removed="v1"]')).toHaveTextContent("Video deleted on 4 Jan 2027.");
+    expect(screen.getByRole("link", { name: /Threads Carousel/ })).toHaveAttribute("href", "https://www.threads.net/1");
   });
 });

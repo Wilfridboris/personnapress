@@ -186,8 +186,14 @@ async def test_claim_is_written_where_every_predicate_reads_it():
 
 
 async def test_attempt_is_written_where_it_is_cleared():
-    sql, _ = await _sql(repo.set_publish_attempt, **LEG, step="tweet_1")
-    assert _path(sql) == "publish_attempt"
+    # An attempt without media takes the note of an earlier one off first (Story 36-9).
+    sql, params = await _sql(repo.set_publish_attempt, **LEG, step="tweet_1")
+    base = r"coalesce\(campaign_posts\.meta, '\{\}'::jsonb\) - %\((\w+)\)s(?:::\w+)?"
+    match = re.search(rf"jsonb_set\(\(?{base}\)?, '\{{publish_attempt\}}', CAST\(", sql)
+    assert match and params[match[1]] == repo.SENT_MEDIA_KEY, sql
+    # With media it writes what it sends in the same statement.
+    sql, _ = await _sql(repo.set_publish_attempt, **LEG, step="tweet_1", media_refs=["m1"])
+    assert re.search(rf"jsonb_set\(\(?{base}\)?, '\{{sent_media\}}', CAST\(.*'\{{publish_attempt\}}', CAST\(", sql), sql
     clear, params = await _sql(repo.clear_publish_attempt, **LEG)
     assert "-> 'publish_attempt' IS NOT NULL" in clear and "publish_attempt" in params.values()
 

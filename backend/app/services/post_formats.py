@@ -79,6 +79,29 @@ MIXED_MEDIA_PAIRS: frozenset[tuple[str, str]] = frozenset(
 )
 
 
+# Story 36-8a: pairs whose video takes a cover image. Facebook needs a Meta
+# permission the app does not ask for; Threads and Stories have no cover.
+COVER_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        (Platform.instagram.value, PostFormat.reel.value),
+        (Platform.x.value, PostFormat.video.value),
+        (Platform.linkedin.value, PostFormat.video.value),
+    }
+)
+# Trial Reels exist on Instagram only.
+TRIAL_PAIRS: frozenset[tuple[str, str]] = frozenset({(Platform.instagram.value, PostFormat.reel.value)})
+
+
+def takes_cover(platform: str, post_format) -> bool:
+    """True when the leg's video can go out with a cover image (Story 36-8a)."""
+    return (platform, _format_value(post_format)) in COVER_PAIRS
+
+
+def takes_trial(platform: str, post_format) -> bool:
+    """True when the leg can go out as a Trial Reel (Story 36-8a)."""
+    return (platform, _format_value(post_format)) in TRIAL_PAIRS
+
+
 def is_mixed_media_format(platform: str, post_format) -> bool:
     """True when the leg's ordered selection may mix images and videos (Threads Carousel, 29.10)."""
     return (platform, _format_value(post_format)) in MIXED_MEDIA_PAIRS
@@ -110,6 +133,14 @@ PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
 }
 
 
+# The blog and site destinations, by the name their results are stored under.
+BLOG_DISPLAY_NAMES: dict[str, str] = {
+    "wordpress": "WordPress",
+    "wordpress-com": "WordPress.com",
+    "webflow": "Webflow",
+    "github_pages": "GitHub Pages",
+}
+
 # Display names for user-facing messages (no hardcoded lists in the frontend;
 # these back the backend's rejection copy only).
 PLATFORM_DISPLAY_NAMES: dict[str, str] = {
@@ -118,6 +149,7 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     Platform.instagram.value: "Instagram",
     Platform.facebook_page.value: "Facebook",
     Platform.threads.value: "Threads",
+    **BLOG_DISPLAY_NAMES,
 }
 
 FORMAT_DISPLAY_NAMES: dict[str, str] = {
@@ -281,6 +313,27 @@ def excluded_platforms(campaign) -> frozenset[str]:
     if not isinstance(value, (list, tuple, set, frozenset)):
         return frozenset()
     return frozenset(str(item) for item in value if isinstance(item, str))
+
+
+#: One destination with two names: a publish goes to one of them, and the page calls both WordPress.
+_WORDPRESS_NAMES = ("wordpress", "wordpress-com")
+
+
+def same_destination(platform: str) -> tuple[str, ...]:
+    """The names under which a result of this destination can be stored, ``platform`` first."""
+    if platform not in _WORDPRESS_NAMES:
+        return (platform,)
+    return (platform, *(name for name in _WORDPRESS_NAMES if name != platform))
+
+
+def as_connected(platforms, connected) -> list[str]:
+    """The requested platforms by the names their connections have, each once.
+
+    The page calls a WordPress.com site ``wordpress``, like a site of its own, and the client may have
+    switched from one to the other since: the one that is connected is meant.
+    """
+    return list(dict.fromkeys(
+        next((name for name in same_destination(p) if name in connected), p) for p in platforms))
 
 
 def is_platform_included(campaign, platform: str) -> bool:

@@ -1002,7 +1002,8 @@ async def create_campaign_from_clip(
     written in the background from what is said in the clip. The answer says which platforms get the video, which get
     text only and which are left out, each with the reason. The Campaign waits for review like any other and counts
     toward the plan's Campaign limit. The person must have exported the clip in the app first. A clip can be in one
-    Campaign only, and rejecting that Campaign is final: it cannot be written again."""
+    Campaign only, and rejecting that Campaign is final: it cannot be written again. Videos are deleted 7 days after
+    they are posted."""
     ids = {"client_id": client_id, "recording_id": recording_id, "clip_id": clip_id}
     with _guided(ids, unanswered="Call list_clips first. If the clip has a campaign_id, the Campaign was made."):
         async with _clip_turn(api, clip_id):

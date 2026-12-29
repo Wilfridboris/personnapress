@@ -2,16 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { campaignsApi, jobsApi, APIError } from "@/lib/api";
+import { OUTCOME_UNKNOWN, parseJobResults } from "@/lib/publishJob";
+import { platformName, postToastKey } from "@/lib/publishReadiness";
 import { useUIStore } from "@/lib/stores/useUIStore";
 
 /** The backend refuses a retry once the publish job has run this many times. */
 export const MAX_PUBLISH_ATTEMPTS = 3;
-
-/**
- * Engine result token (backend publish_dispatch): the post was sent but no
- * answer came, so it may already be live. Its retry must say "post again anyway".
- */
-export const OUTCOME_UNKNOWN = "outcome_unknown";
 
 const POLL_MS = 2000;
 /** Every fifth poll (10 s) the caller refreshes the post states (Story 29.11). */
@@ -53,6 +49,7 @@ export interface PublishRetry {
  */
 export function usePublishRetry({ campaignId, onActive, onSettled }: PublishRetryOptions): PublishRetry {
   const addToast = useUIStore((s) => s.addToast);
+  const settleToasts = useUIStore((s) => s.settleToasts);
   const [retrying, setRetrying] = useState<Record<string, boolean>>({});
   // Polls still running, stopped when the page goes away.
   const timers = useRef(new Set<ReturnType<typeof setInterval>>());
@@ -70,13 +67,15 @@ export function usePublishRetry({ campaignId, onActive, onSettled }: PublishRetr
 
   const retry = useCallback(
     async (platform: string, postAgainAnyway = false) => {
+      const about = [postToastKey(campaignId, platform)];
       setRetrying((prev) => ({ ...prev, [platform]: true }));
       try {
         const { job_id } = postAgainAnyway
           ? await campaignsApi.retryPublish(campaignId, platform, { postAgainAnyway: true })
           : await campaignsApi.retryPublish(campaignId, platform);
+        settleToasts(about);
         callbacks.current.onActive?.();
-        await new Promise<void>((resolve, reject) => {
+        const results = await new Promise<Record<string, string>>((resolve, reject) => {
           let ticks = 0;
           const timer = setInterval(async () => {
             try {
@@ -84,7 +83,7 @@ export function usePublishRetry({ campaignId, onActive, onSettled }: PublishRetr
               if (job.status === "complete" || job.status === "failed") {
                 clearInterval(timer);
                 timers.current.delete(timer);
-                resolve();
+                resolve(parseJobResults(job.error_details));
               } else if (++ticks >= MAX_RETRY_POLLS) {
                 clearInterval(timer);
                 timers.current.delete(timer);
@@ -101,19 +100,29 @@ export function usePublishRetry({ campaignId, onActive, onSettled }: PublishRetr
           timers.current.add(timer);
         });
         callbacks.current.onSettled?.();
+        // The card asks the same question as before: without a word it looks as if nothing was sent.
+        if (results[platform] === OUTCOME_UNKNOWN) {
+          const name = platformName(platform);
+          addToast(
+            `PersonPress tried again ${postAgainAnyway ? "and still" : "but"} got no answer from ${name}. ` +
+              `The post may be live. Check ${name} before you answer.`,
+            "error",
+            { about },
+          );
+        }
       } catch (err) {
         if (err instanceof RetryUnconfirmedError) {
           // The job may still finish: refresh what the page shows, then ask for a refresh.
           callbacks.current.onSettled?.();
-          addToast(RETRY_UNCONFIRMED, "error");
+          addToast(RETRY_UNCONFIRMED, "error", { about });
         } else {
-          addToast(err instanceof APIError ? err.message : "Retry failed.", "error");
+          addToast(err instanceof APIError ? err.message : "Retry failed.", "error", { about });
         }
       } finally {
         setRetrying((prev) => ({ ...prev, [platform]: false }));
       }
     },
-    [campaignId, addToast],
+    [campaignId, addToast, settleToasts],
   );
 
   return { retrying, retry };

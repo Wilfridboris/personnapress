@@ -35,12 +35,15 @@ export function ReadyLine({ line, className }: { line: ReadyLineValue; className
 export function PublishedLine({
   at,
   permalink,
+  storyPostedAt,
   platformName,
   className,
 }: {
   /** "Thu 18 Jun, 9:02 AM"; the sentence reads "Published." without it. */
   at?: string;
   permalink?: string | null;
+  /** When a Story went out: its link goes after 24 hours. */
+  storyPostedAt?: string | null;
   platformName?: string;
   className?: string;
 }) {
@@ -48,7 +51,7 @@ export function PublishedLine({
     <p data-ready-line="published" className={cn("flex flex-wrap items-start gap-x-1.5 text-ink", className)}>
       <CircleCheck aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-success" />
       <span>{at ? `Published ${at}.` : "Published."}</span>
-      <ViewLiveLink href={permalink} platformName={platformName} />
+      <ViewLiveLink href={permalink} storyPostedAt={storyPostedAt} platformName={platformName} />
     </p>
   );
 }

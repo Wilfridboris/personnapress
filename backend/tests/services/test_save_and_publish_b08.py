@@ -31,6 +31,7 @@ from app.db.repositories.models import (
     utcnow,
 )
 from app.services.platform_limits import HARD_LIMITS
+from tests.waiting_runs import ending, waiting
 
 CAMPAIGNS = "app.routers.campaigns"
 DEST = "app.routers.campaign_destinations"
@@ -291,10 +292,22 @@ def test_publish_error_maps_the_job_result_to_plain_copy():
     assert _state(None, fixed, {"x": "x returned 401: token expired"}).publish_error == (
         "X refused the post. Reconnect X, then retry."
     )
-    assert _state(None, fixed, {"x": "Unexpected error: boom"}).publish_error == (
-        "X did not accept the post. Retry X to try again."
-    )
-    assert "may already be live" in _state(None, fixed, {"x": "outcome_unknown"}).publish_error
+    unexpected = "Publishing to X stopped because of an unexpected error. Retry X to try again."
+    assert _state(None, fixed, {"x": "Unexpected error: boom"}).publish_error == unexpected
+    for raw, plain in {
+        "X returned 403": "X did not allow this post. Check that your X account can post, or reconnect X, then retry.",
+        "Web flow returned 0: no id": "X did not accept the post. Retry X to try again.",
+        "X returned 403: Tweet with duplicate content":
+            "X already has a post with this text. Change the text, then retry X.",
+    }.items():
+        assert _state(None, fixed, {"x": raw}).publish_error == plain
+    # A post that stores its own reason shows no raw text either.
+    leg = _leg(fixed.id, "x", PostFormat.poll, status=CampaignPostStatus.failed)
+    leg.meta = {"publish_failure": {"reason": "Unexpected error: OperationalError"}}
+    assert _state(leg, fixed, {}).publish_error == unexpected
+    leg.meta = {"publish_failure": {"reason": "The poll needs a question."}}
+    assert _state(leg, fixed, {}).publish_error == "The poll needs a question."
+    assert "does not know if this post went out" in _state(None, fixed, {"x": "outcome_unknown"}).publish_error
     # Not failed: success, nothing to send, still running.
     for result in ("success", "skipped", "retrying", "processing", "already_publishing", None):
         assert _state(None, fixed, {"x": result} if result else {}).publish_error is None
@@ -430,7 +443,7 @@ class _DestPatched(ExitStack):
             patch(f"{DEST}.list_campaign_posts_for_campaign", AsyncMock(return_value=list(legs))),
             patch(f"{DEST}.get_active_format_generation_job", AsyncMock(return_value=None)),
             patch(f"{DEST}.get_publish_job_for_campaign", AsyncMock(return_value=None)),
-            patch(f"{DEST}.get_scheduled_job", AsyncMock(return_value=None)),
+            waiting(),
             patch(f"{DEST}.post_format_file_messages", AsyncMock(return_value=[])),
             patch(f"{DEST}.post_format_file_warnings", AsyncMock(return_value=[])),
             patch(f"{DEST}.selected_item_is_video", AsyncMock(return_value=False)),
@@ -623,34 +636,16 @@ def _scheduled_job(campaign_id, when):
     return job
 
 
-def _worker_db(job_row):
-    db = AsyncMock()
-    db.add = MagicMock()
-    first = MagicMock()
-    first.scalar_one_or_none.return_value = job_row
-    others = MagicMock()
-    others.scalars.return_value.all.return_value = []
-    db.execute = AsyncMock(side_effect=[first, others])
-    return db
-
-
 async def _run_scheduled(campaign, job):
-    from contextlib import asynccontextmanager
-
     from app.workers import publish as worker
-
-    db = _worker_db(job)
-
-    @asynccontextmanager
-    async def _session():
-        yield db
 
     dispatch = AsyncMock(return_value={"linkedin": "success"})
     with (
-        patch.object(worker, "get_session_context", _session),
+        ending(campaign, job, waits=[job]) as db,
+        patch.object(worker, "get_session_context", MagicMock(return_value=db)),
         patch.object(worker, "get_campaign", AsyncMock(return_value=campaign)),
         patch.object(worker, "dispatch_publish", dispatch),
-        patch.object(worker, "update_job", AsyncMock()) as update_job,
+        patch.object(worker, "update_job", AsyncMock(return_value=job)) as update_job,
         patch.object(worker, "_remember_targets", AsyncMock()),
         patch.object(worker, "finalize_publish_results", AsyncMock()) as finalize,
     ):
@@ -699,23 +694,21 @@ async def test_publish_now_of_an_approved_campaign_starts():
     campaign = _campaign(status="approved")
     job = Job(job_type="publish", status="pending", campaign_id=campaign.id)
     job.id = uuid.uuid4()
-    with patch.object(worker, "get_campaign", AsyncMock(return_value=campaign)):
-        assert await worker._start_allowed(_worker_db(job), job.id, campaign.id) is True
+    with ending(campaign, job) as db:
+        assert await worker._reason_not_to_start(db, job.id, campaign.id) is None
     assert job.status == "pending"
 
 
-@pytest.mark.parametrize("read", ["pending_approval", "rejected", None, "error"])
+@pytest.mark.parametrize("read", ["pending_approval", "rejected", None])
 async def test_publish_now_after_an_edit_sends_nothing(read):
     """The Campaign changed between the click and the run: the job fails with a plain reason."""
     from app.workers import publish as worker
 
-    campaign = _campaign(status=read) if read not in (None, "error") else None
+    campaign = _campaign(status=read) if read is not None else None
     job = Job(job_type="publish", status="pending", campaign_id=uuid.uuid4())
     job.id = uuid.uuid4()
-    get = AsyncMock(side_effect=RuntimeError("db")) if read == "error" else AsyncMock(return_value=campaign)
-    db = _worker_db(job)
-    with patch.object(worker, "get_campaign", get):
-        assert await worker._start_allowed(db, job.id, job.campaign_id) is False
+    with ending(campaign, job) as db:
+        assert await worker._reason_not_to_start(db, job.id, job.campaign_id) == "refused"
     assert job.status == "failed"
     assert json.loads(job.error_details) == {
         "general": "This Campaign changed after approval. Approve it again, then publish."
@@ -750,39 +743,36 @@ async def test_other_statuses_run_as_before(status):
 
     campaign = _campaign(status=status)
     job = _scheduled_job(campaign.id, utcnow())
-    with patch.object(worker, "get_campaign", AsyncMock(return_value=campaign)):
-        assert await worker._hold_for_review(_db(), job, campaign.id) is False
+    assert await worker._hold_for_review(_db(), job, campaign) is None
 
 
-@pytest.mark.parametrize("failure", ["read_error", "missing_row"])
-async def test_hold_fails_closed(failure):
+async def test_hold_fails_closed():
+    """No Campaign to look at. One that cannot be read or locked: ``tests/db/test_safe_restarts.py``."""
     from app.workers import publish as worker
 
     job = _scheduled_job(uuid.uuid4(), utcnow())
-    get = AsyncMock(side_effect=RuntimeError("db")) if failure == "read_error" else AsyncMock(return_value=None)
     db = _db()
-    with patch.object(worker, "get_campaign", get):
-        assert await worker._hold_for_review(db, job, job.campaign_id) is True
+    assert await worker._hold_for_review(db, job, None) == "held"
     assert job.status == "scheduled"
     db.delete.assert_not_awaited()
     db.rollback.assert_awaited()
 
 
 async def test_catchup_sweep_never_publishes_a_held_campaign():
-    """The sweep only claims approved Campaigns, and a run it starts still holds."""
+    """The sweep only sends approved Campaigns, and a run it starts still holds."""
     from contextlib import asynccontextmanager
 
     from sqlalchemy.dialects import postgresql
 
-    from app.db.repositories.campaigns import get_due_scheduled_campaigns
+    from app.db.repositories.jobs import get_due_runs
     from app.workers import publish as worker
     from app.workers.publish_catchup import scheduled_publish_catchup
 
     session = AsyncMock()
     result = MagicMock()
-    result.scalars.return_value.all.return_value = []
+    result.all.return_value = []
     session.execute = AsyncMock(return_value=result)
-    await get_due_scheduled_campaigns(session, utcnow(), 20)
+    await get_due_runs(session, utcnow(), 20)
     compiled = session.execute.await_args.args[0].compile(dialect=postgresql.dialect())
     assert "approved" in compiled.params.values()
     assert any(
@@ -805,22 +795,17 @@ async def test_catchup_sweep_never_publishes_a_held_campaign():
     async def _factory():
         yield sweep_session
 
-    run_db = _worker_db(job)
-
-    @asynccontextmanager
-    async def _run_session():
-        yield run_db
-
     dispatch = AsyncMock(return_value={"x": "success"})
     scheduler = MagicMock()
     scheduler.get_job.return_value = None
     with (
+        ending(edited, job, waits=[job]) as run_db,
         patch("app.workers.publish_catchup.async_session_factory", _factory),
-        patch("app.workers.publish_catchup.get_due_scheduled_campaigns", AsyncMock(return_value=[claimed])),
-        patch("app.workers.publish_catchup.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.workers.publish_catchup.get_article_by_campaign_id", AsyncMock(return_value=None)),
+        patch("app.workers.publish_catchup.get_due_runs", AsyncMock(return_value=[(job.id, claimed.id)])),
+        patch("app.workers.publish_catchup.get_campaign", AsyncMock(return_value=claimed)),
+        patch("app.workers.publish_catchup.get_job", AsyncMock(return_value=job)),
         patch("app.scheduler.scheduler.scheduler", scheduler),
-        patch.object(worker, "get_session_context", _run_session),
+        patch.object(worker, "get_session_context", MagicMock(return_value=run_db)),
         patch.object(worker, "get_campaign", AsyncMock(return_value=edited)),
         patch.object(worker, "dispatch_publish", dispatch),
         patch.object(worker, "update_job", AsyncMock()),
@@ -829,11 +814,20 @@ async def test_catchup_sweep_never_publishes_a_held_campaign():
         await scheduled_publish_catchup()
     dispatch.assert_not_awaited()
     assert job.status == "scheduled"
-    # The time the sweep cleared is put back from the job.
+    # A time that an older sweep cleared is put back from the job.
     assert edited.scheduled_at == when
 
 
 # ── approve and reject with a held schedule ──────────────────────────────────
+
+
+def _hidden_article(**fields):
+    from app.db.repositories.models import Article, ArticleStatus
+
+    return Article(
+        id=uuid.uuid4(), client_id=uuid.uuid4(), slug="a", title="T", html="<p>x</p>",
+        status=ArticleStatus.hidden, **fields,
+    )
 
 
 def _lock_db(job):
@@ -845,18 +839,16 @@ def _lock_db(job):
     return db
 
 
-async def _approve(campaign, job, running=None):
+async def _approve(campaign, job, article=None):
     from app.routers.campaigns import approve_campaign
 
     user_id = uuid.uuid4()
     db = _lock_db(job)
-    scheduler = MagicMock()
     with (
+        waiting(job) as scheduler,
         patch(f"{CAMPAIGNS}.get_campaign", AsyncMock(return_value=campaign)),
         patch(f"{CAMPAIGNS}.get_client", AsyncMock(return_value=_owner(user_id))),
-        patch("app.services.campaign_review.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.services.campaign_review.get_publish_job_for_campaign", AsyncMock(return_value=running)),
-        patch("app.scheduler.scheduler.scheduler", scheduler),
+        patch("app.services.campaign_review.lock_hidden_article", AsyncMock(return_value=article)),
     ):
         resp = await approve_campaign(campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=db)
     return resp, db, scheduler
@@ -895,69 +887,59 @@ async def test_approve_just_after_the_time_clears_it():
     scheduler.remove_job.assert_called_once_with(str(job.id))
 
 
-async def test_late_approve_of_a_headless_blog_schedule_clears_it():
-    """No job row: the time belongs to a headless Blog schedule (trigger ``headless_{id}``)."""
-    when = utcnow() - timedelta(minutes=5)
-    campaign = _campaign(status="pending_approval", scheduled_at=when)
-    _resp, db, scheduler = await _approve(campaign, None)
+async def test_late_approve_clears_the_blogs_time():
+    article = _hidden_article(scheduled_at=utcnow() - timedelta(seconds=1))
+    campaign = _campaign(status="pending_approval")
+    _resp, db, scheduler = await _approve(campaign, None, article=article)
     assert campaign.status == "approved"
-    assert campaign.scheduled_at is None
+    assert article.scheduled_at is None and article.status == "hidden"
     db.delete.assert_not_awaited()
-    scheduler.remove_job.assert_called_once_with(f"headless_{campaign.id}")
-
-
-async def test_late_approve_leaves_a_running_publish_alone():
-    when = utcnow() - timedelta(minutes=5)
-    campaign = _campaign(status="pending_approval", scheduled_at=when)
-    running = SimpleNamespace(status="in_progress")
-    _resp, _db_, scheduler = await _approve(campaign, None, running=running)
-    assert campaign.scheduled_at == when
     scheduler.remove_job.assert_not_called()
 
 
-async def test_drop_schedule_fails_closed_when_the_lock_fails():
+async def test_approve_before_the_blogs_time_gives_it_the_approved_text():
+    when = utcnow() + timedelta(hours=2)
+    article = _hidden_article(scheduled_at=when)
+    campaign = _campaign(status="pending_approval")
+    copy = AsyncMock(return_value=True)
+    with patch("app.services.articles.copy_campaign_text", copy):
+        await _approve(campaign, None, article=article)
+    assert article.scheduled_at == when
+    assert copy.await_args.args[1:] == (article, campaign)
+
+
+async def test_late_approve_leaves_a_running_publish_alone():
+    """A run that has started waits no more: it is not among the runs, and the time belongs to those."""
+    campaign = _campaign(status="pending_approval", scheduled_at=utcnow() - timedelta(minutes=5))
+    _resp, db, scheduler = await _approve(campaign, None)
+    assert campaign.status == "approved" and campaign.scheduled_at is None
+    db.delete.assert_not_awaited()
+    scheduler.remove_job.assert_not_called()
+
+
+async def test_drop_schedule_fails_closed_when_the_runs_cannot_be_read():
     from app.services.campaign_review import drop_schedule
 
     when = utcnow() + timedelta(hours=1)
     campaign = _campaign(status="pending_approval", scheduled_at=when)
-    job = _scheduled_job(campaign.id, when)
     db = _db()
     db.execute = AsyncMock(side_effect=RuntimeError("lock timeout"))
-    with (
-        patch("app.services.campaign_review.get_scheduled_job", AsyncMock(return_value=job)),
-        pytest.raises(RuntimeError),
-    ):
+    with pytest.raises(RuntimeError):
         await drop_schedule(db, campaign)
     db.delete.assert_not_awaited()
     assert campaign.scheduled_at == when
 
 
-async def test_drop_schedule_leaves_a_job_that_started():
-    from app.services.campaign_review import drop_schedule
-
-    when = utcnow()
-    campaign = _campaign(status="pending_approval", scheduled_at=when)
-    job = _scheduled_job(campaign.id, when)
-    started = _scheduled_job(campaign.id, when)
-    started.id = job.id
-    started.status = "in_progress"
-    with patch("app.services.campaign_review.get_scheduled_job", AsyncMock(return_value=job)):
-        assert await drop_schedule(_lock_db(started), campaign) is None
-    assert campaign.scheduled_at == when
-
-
-async def _reject(campaign, job):
+async def _reject(campaign, job, article=None):
     from app.routers.campaigns import RejectRequest, reject_campaign
 
     user_id = uuid.uuid4()
     db = _lock_db(job)
-    scheduler = MagicMock()
     with (
+        waiting(job) as scheduler,
         patch(f"{CAMPAIGNS}.get_campaign", AsyncMock(return_value=campaign)),
         patch(f"{CAMPAIGNS}.get_client", AsyncMock(return_value=_owner(user_id))),
-        patch("app.services.campaign_review.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.services.campaign_review.get_publish_job_for_campaign", AsyncMock(return_value=None)),
-        patch("app.scheduler.scheduler.scheduler", scheduler),
+        patch("app.services.campaign_review.lock_waiting_article", AsyncMock(return_value=article)),
     ):
         resp = await reject_campaign(
             campaign_id=campaign.id, body=RejectRequest(reason="No"),
@@ -977,13 +959,13 @@ async def test_reject_cancels_a_held_schedule():
     scheduler.remove_job.assert_called_once_with(str(job.id))
 
 
-async def test_reject_cancels_a_headless_blog_schedule():
-    when = utcnow() + timedelta(hours=2)
-    campaign = _campaign(status="pending_approval", scheduled_at=when)
-    resp, _db_, scheduler = await _reject(campaign, None)
+async def test_reject_cancels_the_blogs_schedule():
+    article = _hidden_article(scheduled_at=utcnow() + timedelta(hours=2))
+    campaign = _campaign(status="pending_approval")
+    resp, _db_, scheduler = await _reject(campaign, None, article=article)
     assert resp.status == "rejected"
-    assert campaign.scheduled_at is None
-    scheduler.remove_job.assert_called_once_with(f"headless_{campaign.id}")
+    assert article.scheduled_at is None and article.status == "hidden"
+    scheduler.remove_job.assert_not_called()
 
 
 async def test_unschedule_keeps_a_held_campaign_in_review():
@@ -994,17 +976,16 @@ async def test_unschedule_keeps_a_held_campaign_in_review():
     campaign = _campaign(status="pending_approval", scheduled_at=when)
     job = _scheduled_job(campaign.id, when)
     with (
+        waiting(job),
         patch("app.routers.publishing.get_campaign", AsyncMock(return_value=campaign)),
         patch("app.routers.publishing.get_client", AsyncMock(return_value=_owner(user_id))),
-        patch("app.routers.publishing.get_scheduled_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing._locked_job", AsyncMock(return_value=job)),
-        patch("app.routers.publishing.update_campaign_scheduled_at", AsyncMock()),
-        patch("app.routers.publishing.scheduler", MagicMock()),
+        patch("app.routers.publishing.drop_blog_schedule", AsyncMock(return_value=False)),
+        patch("app.routers.publishing.get_published_platforms_for_campaign", AsyncMock(return_value=set())),
     ):
         resp = await cancel_scheduled_publish(
             campaign_id=campaign.id, current_user={"user_id": str(user_id)}, db=_db(),
         )
-    assert resp["status"] == "pending_approval"
+    assert resp["status"] == "pending_approval" and campaign.scheduled_at is None
 
 
 # ── article autosave revisions ───────────────────────────────────────────────
@@ -1036,11 +1017,12 @@ def _revision(article, source="edit", age=timedelta(minutes=2), number=3):
     )
 
 
-async def test_a_save_within_ten_minutes_updates_the_latest_edit_revision():
-    from app.db.repositories.articles import update_article_content
+async def test_a_save_within_ten_minutes_updates_the_latest_edit_revision(monkeypatch):
+    from app.db.repositories.articles import _open_revisions, update_article_content
 
     article = _article()
     latest = _revision(article)
+    monkeypatch.setitem(_open_revisions, article.id, latest.id)
     db = _revision_db(latest)
     await update_article_content(
         db, article, {"html": "<p>New</p>"}, source="edit", merge_window=timedelta(minutes=10)
@@ -1051,16 +1033,19 @@ async def test_a_save_within_ten_minutes_updates_the_latest_edit_revision():
     assert not any(isinstance(obj, ArticleRevision) and obj is not latest for obj in added)
 
 
-@pytest.mark.parametrize("latest_kwargs", [
-    {"age": timedelta(minutes=11)},
-    {"source": "initial"},
-    {"source": "restore"},
+@pytest.mark.parametrize("latest_kwargs,by_the_editor", [
+    ({"age": timedelta(minutes=11)}, True),
+    ({}, False),
+    ({"source": "initial"}, False),
+    ({"source": "restore"}, False),
 ])
-async def test_an_older_or_other_revision_gets_a_new_revision(latest_kwargs):
-    from app.db.repositories.articles import update_article_content
+async def test_an_older_or_other_revision_gets_a_new_revision(monkeypatch, latest_kwargs, by_the_editor):
+    from app.db.repositories.articles import _open_revisions, update_article_content
 
     article = _article()
     latest = _revision(article, **latest_kwargs)
+    if by_the_editor:
+        monkeypatch.setitem(_open_revisions, article.id, latest.id)
     db = _revision_db(latest)
     await update_article_content(
         db, article, {"html": "<p>New</p>"}, source="edit", merge_window=timedelta(minutes=10)
@@ -1070,7 +1055,8 @@ async def test_an_older_or_other_revision_gets_a_new_revision(latest_kwargs):
     assert len(new) == 1 and new[0].revision_number == 4 and new[0].html == "<p>New</p>"
 
 
-async def test_article_patch_merges_within_ten_minutes():
+@pytest.mark.parametrize("based", [True, False])
+async def test_article_patch_merges_within_ten_minutes_when_it_says_what_it_changed(based):
     from app.routers import articles as routes
 
     assert routes.REVISION_MERGE_WINDOW == timedelta(minutes=10)
@@ -1083,10 +1069,11 @@ async def test_article_patch_merges_within_ten_minutes():
         from app.schemas.article import ArticlePatch
 
         await routes.patch_article_endpoint(
-            article_id=article.id, body=ArticlePatch(title="New title"),
+            article_id=article.id,
+            body=ArticlePatch(title="New title", base_text_version=routes.text_version(article) if based else None),
             current_user={"user_id": str(uuid.uuid4())}, db=_db(),
         )
-    assert update.await_args.kwargs["merge_window"] == timedelta(minutes=10)
+    assert update.await_args.kwargs["merge_window"] == (timedelta(minutes=10) if based else None)
 
 
 # ── Campaign PATCH on Failed and Partly published Campaigns ──────────────────
@@ -1253,11 +1240,12 @@ def test_a_changed_post_shows_no_stale_publish_error():
     )
 
 
-async def test_revision_with_no_created_at_is_not_merged():
-    from app.db.repositories.articles import update_article_content
+async def test_revision_with_no_created_at_is_not_merged(monkeypatch):
+    from app.db.repositories.articles import _open_revisions, update_article_content
 
     article = _article()
     latest = _revision(article)
+    monkeypatch.setitem(_open_revisions, article.id, latest.id)
     latest.created_at = None
     db = _revision_db(latest)
     await update_article_content(
@@ -1266,74 +1254,6 @@ async def test_revision_with_no_created_at_is_not_merged():
     assert latest.html == "<p>Old</p>"
     new = [c.args[0] for c in db.add.call_args_list if isinstance(c.args[0], ArticleRevision)]
     assert len(new) == 1 and new[0].revision_number == 4
-
-
-async def _run_headless(campaign, article):
-    from contextlib import asynccontextmanager
-
-    from app.workers import publish as worker
-
-    db = _db()
-
-    @asynccontextmanager
-    async def _session():
-        yield db
-
-    get = campaign if callable(campaign) else AsyncMock(return_value=campaign)
-    with (
-        patch.object(worker, "get_session_context", _session),
-        patch.object(worker, "get_campaign", get),
-        patch.object(worker, "get_article_by_campaign_id", AsyncMock(return_value=article)),
-    ):
-        await worker.run_publish_headless(str(uuid.uuid4()))
-    return db
-
-
-def _hidden_article():
-    from app.db.repositories.models import Article, ArticleStatus
-
-    return Article(id=uuid.uuid4(), client_id=uuid.uuid4(), slug="a", title="T", html="<p>x</p>", status=ArticleStatus.hidden)
-
-
-async def test_headless_blog_is_held_while_the_campaign_needs_review():
-    from app.db.repositories.models import ArticleStatus
-
-    when = utcnow()
-    campaign = _campaign(status="pending_approval", scheduled_at=when)
-    article = _hidden_article()
-    await _run_headless(campaign, article)
-    assert article.status == ArticleStatus.hidden
-    assert campaign.scheduled_at == when
-
-
-@pytest.mark.parametrize("failure", ["read_error", "missing_row"])
-async def test_headless_blog_hold_fails_closed(failure):
-    from app.db.repositories.models import ArticleStatus
-
-    article = _hidden_article()
-    get = AsyncMock(side_effect=RuntimeError("db")) if failure == "read_error" else AsyncMock(return_value=None)
-    await _run_headless(get, article)
-    assert article.status == ArticleStatus.hidden
-
-
-async def test_headless_blog_of_a_rejected_campaign_is_cancelled():
-    from app.db.repositories.models import ArticleStatus
-
-    campaign = _campaign(status="rejected", scheduled_at=utcnow())
-    article = _hidden_article()
-    db = await _run_headless(campaign, article)
-    assert article.status == ArticleStatus.hidden
-    assert campaign.scheduled_at is None
-    db.commit.assert_awaited()
-
-
-async def test_headless_blog_of_an_approved_campaign_publishes():
-    from app.db.repositories.models import ArticleStatus
-
-    campaign = _campaign(status="approved", scheduled_at=utcnow())
-    article = _hidden_article()
-    await _run_headless(campaign, article)
-    assert article.status == ArticleStatus.published
 
 
 async def _patch_image(campaign, **fields):
@@ -1475,7 +1395,7 @@ def _video_db(campaign, fresh_status=None):
 
     async def refresh(obj, attribute_names=None, with_for_update=None):
         if obj is campaign:
-            assert attribute_names == ["status"] and with_for_update
+            assert attribute_names == ["status", "scheduled_at"] and with_for_update
             db.locks.append("campaign")
             campaign.status = fresh_status or campaign.status
 
@@ -1742,7 +1662,7 @@ async def test_cancelling_a_pending_video_upload_keeps_approval():
 
 
 def test_the_status_is_read_again_under_a_row_lock():
-    """``lock_status`` on a real session: only the status is read, under a row lock; a deleted Campaign is a 404."""
+    """``lock_status`` on a real session: only the status and the social time are read, under a row lock; a deleted Campaign is a 404."""
     import asyncio
 
     import sqlalchemy as sa
@@ -1760,20 +1680,21 @@ def test_the_status_is_read_again_under_a_row_lock():
         __tablename__ = "rows"
         id: orm.Mapped[int] = orm.mapped_column(primary_key=True)
         status: orm.Mapped[str]
+        scheduled_at: orm.Mapped[str]
         title: orm.Mapped[str]
 
     engine = sa.create_engine("sqlite://")
     Base.metadata.create_all(engine)
     seen = []
     with orm.Session(engine, expire_on_commit=False) as session:
-        row = Row(id=1, status="pending_approval", title="kept")
+        row = Row(id=1, status="pending_approval", scheduled_at="Monday", title="kept")
         session.add(row)
         session.commit()
-        session.execute(sa.text("UPDATE rows SET status = 'approved', title = 'changed'"))
+        session.execute(sa.text("UPDATE rows SET status = 'approved', scheduled_at = 'Friday', title = 'changed'"))
         sa.event.listen(session, "do_orm_execute", lambda state: seen.append(state.statement))
         async_session = SimpleNamespace(refresh=AsyncMock(side_effect=session.refresh))
         asyncio.run(lock_status(async_session, row))
-        assert (row.status, row.title) == ("approved", "kept")
+        assert (row.status, row.scheduled_at, row.title) == ("approved", "Friday", "kept")
         session.execute(sa.text("DELETE FROM rows"))
         with pytest.raises(HTTPException) as exc:
             asyncio.run(lock_status(async_session, row))

@@ -37,13 +37,22 @@ export function DestinationCardHeader({
   return (
     <div className="flex items-center gap-3 px-4 py-3 min-h-14">
       <PlatformIcon platform={platform} className="size-4 shrink-0" color="mono" />
-      <div className="min-w-0 flex-1">
-        <h3 id={headingId} className="font-body text-base font-semibold leading-tight text-ink">
-          {name}
-        </h3>
-        {account ? <p className="truncate text-sm text-graphite">{account}</p> : null}
+      {/* On a phone the badge goes under the name, so a long one never pushes the name away. */}
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <div className="min-w-0 max-w-full">
+          {/* Focusable from code: the place to go on when an answered alert leaves the card. */}
+          <h3 id={headingId} tabIndex={-1} className="font-body text-base font-semibold leading-tight text-ink">
+            {name}
+          </h3>
+          {account ? <p className="truncate text-sm text-graphite">{account}</p> : null}
+        </div>
+        <StatusBadge
+          domain="post"
+          status={status.key}
+          detail={status.detail}
+          className="max-sm:h-auto max-sm:min-h-[22px] max-sm:max-w-full max-sm:whitespace-normal max-sm:py-0.5"
+        />
       </div>
-      <StatusBadge domain="post" status={status.key} detail={status.detail} />
       {onRemove ? (
         <Menu
           label={`Options for the ${name} post`}

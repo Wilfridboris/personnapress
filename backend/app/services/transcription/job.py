@@ -185,6 +185,24 @@ def _fail_job(job: Optional[Job], code: str) -> None:
         job.result = {**(job.result or {}), "failure_code": code}
 
 
+async def fail_run(db: AsyncSession, recording: Optional[SourceRecording], job: Optional[Job], code: str) -> None:
+    """End one run (caller locks the recording, then the job, and commits). An older run never changes the recording."""
+    if job is not None and recording is not None and await _owns_recording(db, recording.id, job.id):
+        await fail_transcription(db, recording, job, code)
+    else:
+        _fail_job(job, code)  # superseded or deleted: leave the recording to its owner
+
+
+async def lock_recording_of(db: AsyncSession, job_id: uuid.UUID) -> Optional[SourceRecording]:
+    """The recording a run is for, under its row lock."""
+    job = await _load_job(db, job_id)
+    try:
+        recording_id = uuid.UUID(str((job.result or {}).get("recording_id"))) if job is not None else None
+    except ValueError:
+        return None
+    return await _load_recording(db, recording_id, for_update=True) if recording_id else None
+
+
 async def reap_if_stale(db: AsyncSession, recording: SourceRecording) -> bool:
     """Fail a ``transcribing`` recording whose run died (caller commits). True if reaped."""
     if not is_stale(recording):
@@ -621,10 +639,7 @@ async def _finish_failed(db: AsyncSession, job_id: uuid.UUID, recording_id: uuid
         await db.rollback()
         recording = await _load_recording(db, recording_id, for_update=True)
         job = await _load_job(db, job_id)
-        if recording is not None and await _owns_recording(db, recording_id, job_id):
-            await fail_transcription(db, recording, job, code)
-        else:
-            _fail_job(job, code)  # superseded or deleted: leave the recording to its owner
+        await fail_run(db, recording, job, code)
         await db.commit()
     except Exception as exc:  # noqa: BLE001
         await db.rollback()

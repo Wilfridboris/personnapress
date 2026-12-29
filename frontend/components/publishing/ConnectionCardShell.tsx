@@ -30,6 +30,8 @@ export interface ConnectionCardShellProps {
   /** Opens the Disconnect dialog; omit when not connected. */
   onDisconnect?: () => void;
   disconnectRef?: RefObject<HTMLButtonElement | null>;
+  /** The card's heading, to bring the card into view and to give it the focus. */
+  titleRef?: RefObject<HTMLHeadingElement | null>;
   children?: ReactNode;
 }
 
@@ -43,6 +45,7 @@ export function ConnectionCardShell({
   primaryAction,
   onDisconnect,
   disconnectRef,
+  titleRef,
   children,
 }: ConnectionCardShellProps) {
   const titleId = useId();
@@ -66,7 +69,12 @@ export function ConnectionCardShell({
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               {/* h2: the cards sit directly under the page H1 (or the Client page tabs). */}
-              <h2 id={titleId} className="text-base font-semibold leading-snug text-ink break-words">
+              <h2
+                id={titleId}
+                ref={titleRef}
+                tabIndex={titleRef ? -1 : undefined}
+                className="min-w-0 text-base font-semibold leading-snug text-ink [overflow-wrap:anywhere] focus-visible:outline-none!"
+              >
                 {title}
               </h2>
               <StatusBadge domain="connection" status={status} />

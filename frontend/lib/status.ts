@@ -15,7 +15,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { isPublishJobOpen } from "@/lib/publishJob";
+import { isBeingSent } from "@/lib/publishJob";
 import { asUtcDate } from "@/lib/utcDate";
 
 export type StatusDomain =
@@ -53,12 +53,15 @@ const published: StatusEntry = { label: "Published", family: "done", icon: Circl
 const needsReview: StatusEntry = { label: "Needs review", family: "act", icon: Eye };
 const approved: StatusEntry = { label: "Approved", family: "waiting", icon: Check };
 const scheduled: StatusEntry = { label: "Scheduled", family: "waiting", icon: Clock };
+// Sent, but the platform never answered: the person looks and says.
+const mayBeLive: StatusEntry = { label: "May be live", family: "act", icon: Eye };
 
 export const STATUS_CONFIG: Record<StatusDomain, Record<string, StatusEntry>> = {
   // Kit 2.2
   campaign: {
     writing,
     publishing,
+    may_be_live: mayBeLive,
     failed,
     partly_published: { label: "Partly published", family: "partly", icon: TriangleAlert },
     published,
@@ -77,6 +80,7 @@ export const STATUS_CONFIG: Record<StatusDomain, Record<string, StatusEntry>> = 
     approved,
     scheduled,
     published,
+    may_be_live: mayBeLive,
     failed,
     rejected: { label: "Rejected", family: "closed", icon: CircleSlash },
   },
@@ -111,6 +115,7 @@ export const STATUS_CONFIG: Record<StatusDomain, Record<string, StatusEntry>> = 
   // Kit 2.6
   article: {
     published,
+    scheduled,
     hidden: { label: "Hidden", family: "waiting", icon: EyeOff },
   },
   // Kit 2.7
@@ -160,25 +165,64 @@ function parseServerDate(iso: string | null | undefined): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-const SCHEDULED_DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
-const SCHEDULED_TIME = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+// Own names: Intl writes "Sept" or "Sep" depending on the browser.
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function pick(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
-  return parts.find((p) => p.type === type)?.value ?? "";
+/** "Thu 18 Jun 2026, 9:00 AM" in local time: the one way this app writes a time (kit 2.2). */
+export function formatDateTime(date: Date): string {
+  const hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return (
+    `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}, ` +
+    `${hours % 12 || 12}:${minutes} ${hours < 12 ? "AM" : "PM"}`
+  );
 }
 
 /**
- * "Thu 18 Jun, 9:00 AM" in local time; undefined for a missing or invalid
- * date. The server sends naive UTC, so the value is read with `asUtcDate`.
- * Also used for when a post was published ("Published Thu 18 Jun, 9:02 AM.").
+ * `formatDateTime` for a server time (naive UTC, read with `asUtcDate`);
+ * undefined for a missing or invalid one. Also used for when a post was
+ * published ("Published Thu 18 Jun 2026, 9:02 AM.").
  */
 export function formatScheduledDetail(iso: string | null | undefined): string | undefined {
   const date = parseServerDate(iso);
-  if (!date) return undefined;
-  // Built from parts so ICU punctuation and spacing differences never leak in.
-  const day = SCHEDULED_DAY.formatToParts(date);
-  const time = SCHEDULED_TIME.formatToParts(date);
-  return `${pick(day, "weekday")} ${pick(day, "day")} ${pick(day, "month")}, ${pick(time, "hour")}:${pick(time, "minute")} ${pick(time, "dayPeriod")}`;
+  return date && formatDateTime(date);
+}
+
+const ZONE = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" });
+
+/** The reader's time zone on that day, for example "EST" or "GMT+1". */
+export function timeZoneLabel(iso: string | null | undefined): string | undefined {
+  const date = parseServerDate(iso);
+  return date && ZONE.formatToParts(date).find((p) => p.type === "timeZoneName")?.value;
+}
+
+/** The parts of the world whose zone names end in a city ("America/Toronto"). */
+const CITY_ZONE = /^(?:Africa|America|Asia|Atlantic|Australia|Europe|Indian|Pacific)\/(?:.*\/)?([^/]+)$/;
+
+/**
+ * "Times are in Toronto time." The zone by its city, never an abbreviation or
+ * an offset: those are different before and after the clocks change.
+ */
+export function timeZoneText(zone: string = Intl.DateTimeFormat().resolvedOptions().timeZone): string {
+  const city = CITY_ZONE.exec(zone)?.[1].replaceAll("_", " ");
+  return `Times are in ${city ? `${city} time` : zone}`;
+}
+
+/** Kit 2.6. A scheduled article is a hidden one with a time. */
+export function articleDisplayStatus(article: { status: string; scheduled_at?: string | null }): DisplayStatus {
+  return { key: article.status === "hidden" && article.scheduled_at ? "scheduled" : article.status };
+}
+
+/** The earlier of the given server times that is still ahead of `now`, or null. */
+export function nextServerTime(times: (string | null | undefined)[], now: Date = new Date()): string | null {
+  let next: { iso: string; at: number } | null = null;
+  for (const iso of times) {
+    const at = parseServerDate(iso)?.getTime();
+    if (!iso || at === undefined || at <= now.getTime()) continue;
+    if (!next || at < next.at) next = { iso, at };
+  }
+  return next?.iso ?? null;
 }
 
 /** Own-key lookup, so "constructor" or "toString" never resolve to inherited values. */
@@ -190,14 +234,19 @@ export interface CampaignStatusInput {
   status: string;
   generation_job_status?: string | null;
   publish_job?: { status: string; error_details: string | null } | null;
+  /** The posts that are being sent right now. */
+  publishing_platforms?: string[];
+  /** When the social posts go out. */
   scheduled_at?: string | null;
+  /** When the Blog article goes out. */
+  article_scheduled_at?: string | null;
 }
 
 /** Kit 2.2, first match wins. */
 export function campaignDisplayStatus(campaign: CampaignStatusInput, now: Date = new Date()): DisplayStatus {
   const gen = campaign.generation_job_status;
   if (gen === "pending" || gen === "in_progress") return { key: "writing" };
-  if (isPublishJobOpen(campaign.publish_job)) return { key: "publishing" };
+  if (isBeingSent(campaign)) return { key: "publishing" };
   switch (campaign.status) {
     case "failed":
       return { key: "failed" };
@@ -208,12 +257,13 @@ export function campaignDisplayStatus(campaign: CampaignStatusInput, now: Date =
     case "rejected":
       return { key: "rejected" };
     case "approved": {
-      const at = parseServerDate(campaign.scheduled_at);
       const jobScheduled = campaign.publish_job?.status === "scheduled";
-      const atInFuture = !!at && at.getTime() > now.getTime();
-      if (jobScheduled || atInFuture) {
+      // The posts and the Blog each have a time: the badge shows what goes out first.
+      // The Blog's time is cleared when it goes out, so a passed one still waits.
+      const next = nextServerTime([campaign.scheduled_at, campaign.article_scheduled_at], now);
+      if (jobScheduled || next || campaign.article_scheduled_at) {
         // A past scheduled_at is not the time the scheduled job will run: no detail.
-        const detail = atInFuture ? formatScheduledDetail(campaign.scheduled_at) : undefined;
+        const detail = formatScheduledDetail(next);
         return detail ? { key: "scheduled", detail } : { key: "scheduled" };
       }
       return { key: "approved" };
@@ -225,9 +275,57 @@ export function campaignDisplayStatus(campaign: CampaignStatusInput, now: Date =
   }
 }
 
+/** Publish results that are not a failure: the post is out, or there was nothing to post. */
+const NOT_FAILED_RESULTS = new Set(["success", "success_text_only", "already_published", "skipped"]);
+/** Keys of a publish job's results that are not platforms. */
+const JOB_LEVEL_RESULT_KEYS = new Set(["general", "error"]);
+
+export interface CampaignBadgeInput extends CampaignStatusInput {
+  unknown_result_platforms?: string[];
+  excluded_platforms?: string[];
+  published_platforms?: string[];
+  /** Platforms whose post failed, as the server counts them. */
+  failed_platforms?: string[];
+  /** Why the last publish failed as a whole (detail only). */
+  publish_failure_reason?: string | null;
+  /** The posts of a Content list row. */
+  posts?: { platform: string; status: string }[];
+}
+
+/** True when nothing is known to have failed: every post that is not out only waits for the person's answer. */
+export function onlyUnknownResults(campaign: CampaignBadgeInput): boolean {
+  const unknown = campaign.unknown_result_platforms ?? [];
+  if (unknown.length === 0 || campaign.publish_failure_reason?.trim()) return false;
+  if (campaign.failed_platforms && campaign.failed_platforms.length > 0) return false;
+  const answered = new Set([...unknown, ...(campaign.excluded_platforms ?? []), ...(campaign.published_platforms ?? [])]);
+  if ((campaign.posts ?? []).some((p) => p.status !== "published" && !answered.has(p.platform))) return false;
+  try {
+    const results = JSON.parse(campaign.publish_job?.error_details ?? "{}") as Record<string, string>;
+    return Object.entries(results).every(
+      ([key, value]) => JOB_LEVEL_RESULT_KEYS.has(key) || NOT_FAILED_RESULTS.has(value) || answered.has(key),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the Campaign's own badge says. As `campaignDisplayStatus`, but a Campaign
+ * that failed only because no platform answered reads "May be live". Only for
+ * badges: what the page allows still follows `campaignDisplayStatus`.
+ */
+export function campaignBadgeStatus(campaign: CampaignBadgeInput, now: Date = new Date()): DisplayStatus {
+  const status = campaignDisplayStatus(campaign, now);
+  return status.key === "failed" && onlyUnknownResults(campaign) ? { key: "may_be_live" } : status;
+}
+
 export interface PostStatusInput {
   /** `campaign_posts.status`: pending, published or failed. */
   status?: string | null;
+  /** The Campaign knows the post is out (`published_platforms`), whatever its own row says. */
+  live?: boolean;
+  /** Nobody knows whether the post is out (`unknown_result_platforms`). */
+  unknownResult?: boolean;
   /** False when the platform is connected but has no post or is not selected. */
   included: boolean;
   /** False while the post's selected video is not ready. */
@@ -243,7 +341,8 @@ export interface PostStatusInput {
 /** Kit 2.3. A pending post otherwise inherits the Campaign key. */
 export function postDisplayStatus(post: PostStatusInput): DisplayStatus {
   if (!post.included) return { key: "not_included" };
-  if (post.status === "published") return { key: "published" };
+  if (post.unknownResult) return { key: "may_be_live" };
+  if (post.live || post.status === "published") return { key: "published" };
   if (post.status === "failed") return { key: "failed" };
   const campaign = post.campaign;
   if (campaign?.key === "writing" || post.draftWriting) return { key: "writing" };

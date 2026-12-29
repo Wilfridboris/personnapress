@@ -17,7 +17,8 @@ from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import BooleanClauseList, Grouping
 
 from app.db.repositories import dashboard as repo
-from app.db.repositories.models import Campaign, CampaignPost, Job, utcnow
+from app.db.repositories.jobs import waiting_runs_by_campaign
+from app.db.repositories.models import Article, Campaign, CampaignPost, Job, utcnow
 
 ROUTER = "app.routers.clients"
 
@@ -86,16 +87,17 @@ class _Patched:
     """Patches the dashboard queries the route calls; each test sets what it needs."""
 
     def __init__(self, client, *, count=1, review_total=0, review=None, scheduled=None, posts=None,
-                 jobs=None, hidden_articles=None, connections=None):
+                 jobs=None, articles=None, connections=None):
+        # Each run of a schedule is a row with its own time (Story 36-6a).
+        runs = [(c, (jobs or {}).get(c.id), c.scheduled_at) for c in scheduled or []]
         self.patches = [
             patch(f"{ROUTER}.get_client", AsyncMock(return_value=client)),
             patch(f"{ROUTER}.get_campaign_count", AsyncMock(return_value=count)),
             patch(f"{ROUTER}.count_needs_review", AsyncMock(return_value=review_total)),
             patch(f"{ROUTER}.list_needs_review", AsyncMock(return_value=review or [])),
-            patch(f"{ROUTER}.list_going_out_next", AsyncMock(return_value=scheduled or [])),
+            patch(f"{ROUTER}.list_going_out_next", AsyncMock(return_value=runs)),
             patch(f"{ROUTER}.list_recent_results", AsyncMock(return_value=posts or [])),
-            patch(f"{ROUTER}.scheduled_jobs_by_campaign", AsyncMock(return_value=jobs or {})),
-            patch(f"{ROUTER}.campaign_ids_with_hidden_article", AsyncMock(return_value=hidden_articles or set())),
+            patch(f"{ROUTER}.list_articles_going_out_next", AsyncMock(return_value=articles or [])),
             patch(f"{ROUTER}.get_connections_for_client", AsyncMock(return_value=connections or [])),
         ]
         self.mocks = {}
@@ -238,9 +240,11 @@ def test_going_out_next_query_is_future_only_soonest_first():
     now = datetime(2026, 12, 8, 12, 0)
     sql = _sql(repo.going_out_next_statement(client_id, now))
     assert f"campaigns.client_id = '{client_id}'" in sql
-    assert "campaigns.scheduled_at > '2026-12-08 12:00:00'" in sql
-    assert "NOT IN ('published', 'failed', 'rejected')" in sql
-    assert "ORDER BY campaigns.scheduled_at ASC" in sql
+    # By the time of each run; an old row without one counts by its Campaign.
+    assert "coalesce(jobs.scheduled_at, campaigns.scheduled_at) > '2026-12-08 12:00:00'" in sql
+    # One that waits for review is held.
+    assert "campaigns.status = 'approved'" in sql
+    assert "ORDER BY coalesce(jobs.scheduled_at, campaigns.scheduled_at) ASC" in sql
     assert sql.rstrip().endswith("LIMIT 5")
 
 
@@ -283,15 +287,12 @@ async def test_going_out_next_resolves_platforms():
     assert result.going_out_next[2].platforms == ["linkedin", "wordpress", "x"]
     # An older job with no stored list and no APScheduler args: date only.
     assert result.going_out_next[3].platforms == []
-    # No job and no hidden Article: nothing known.
+    # No job: nothing known.
     assert result.going_out_next[4].platforms == []
     assert result.going_out_next[0].scheduled_at == datetime(2026, 12, 18, 9, 0)
-    # One bulk job query and one connection load for every scheduled Campaign.
-    mocks["scheduled_jobs_by_campaign"].assert_awaited_once()
-    assert mocks["scheduled_jobs_by_campaign"].await_args.args[1] == ids
+    # The jobs come with the Campaigns, and the connections load once for all of them.
+    mocks["list_going_out_next"].assert_awaited_once()
     mocks["get_connections_for_client"].assert_awaited_once()
-    # Only the Campaign without a job is checked for a Blog schedule.
-    assert mocks["campaign_ids_with_hidden_article"].await_args.args[1] == [no_job.id]
 
 
 async def test_a_stored_list_is_filtered_by_todays_connections():
@@ -352,26 +353,92 @@ async def test_a_stored_list_skips_apscheduler():
     get_job.assert_not_called()
 
 
+def _article(client_id, day, campaign=None):
+    return Article(
+        client_id=client_id, campaign_id=campaign and campaign.id, title=f"Article {day}", slug=f"article-{day}",
+        html="<p>Text</p>", status="hidden", scheduled_at=datetime(2026, 12, day, 9, 0),
+    )
+
+
 async def test_a_blog_only_schedule_goes_to_the_blog():
     user_id, client_id = uuid.uuid4(), uuid.uuid4()
-    blog = _scheduled(client_id, 18)
+    blog = _campaign(client_id, status="approved")
+    article = _article(client_id, 18, blog)
+    with _Patched(_client(user_id, client_id), articles=[(article, blog)], connections=_connections("linkedin")):
+        result = await _call(client_id, user_id)
+    [row] = result.going_out_next
+    assert (row.campaign.id, row.article.id, row.scheduled_at) == (blog.id, article.id, article.scheduled_at)
+    assert row.platforms == ["headless"]
+
+
+async def test_blog_and_social_share_a_row_only_at_the_same_time():
+    user_id, client_id = uuid.uuid4(), uuid.uuid4()
+    together, apart = _scheduled(client_id, 19), _scheduled(client_id, 18)
+    direct = _article(client_id, 20)
+    articles = [(_article(client_id, 19, together), together), (direct, None), (_article(client_id, 21, apart), apart)]
     with _Patched(
         _client(user_id, client_id),
-        scheduled=[blog],
-        hidden_articles={blog.id},
-        connections=_connections("linkedin"),
+        scheduled=[apart, together],
+        jobs={c.id: _job(c, ["x"]) for c in (apart, together)},
+        articles=articles,
+        connections=_connections("x"),
     ):
         result = await _call(client_id, user_id)
-    assert result.going_out_next[0].platforms == ["headless"]
+    rows = [(r.scheduled_at.day, r.campaign and r.campaign.id, r.article and r.article.title, r.platforms)
+            for r in result.going_out_next]
+    assert rows == [
+        (18, apart.id, None, ["x"]),
+        (19, together.id, "Article 19", ["x", "headless"]),
+        (20, None, "Article 20", ["headless"]),
+        (21, apart.id, "Article 21", ["headless"]),
+    ]
+
+
+async def test_going_out_next_keeps_the_five_soonest_of_both():
+    user_id, client_id = uuid.uuid4(), uuid.uuid4()
+    social = [_scheduled(client_id, d) for d in (10, 12, 14, 16, 18)]
+    articles = [(_article(client_id, d), None) for d in (11, 13, 15)]
+    with _Patched(_client(user_id, client_id), scheduled=social, articles=articles):
+        result = await _call(client_id, user_id)
+    assert [r.scheduled_at.day for r in result.going_out_next] == [10, 11, 12, 13, 14]
+
+
+async def test_an_article_of_a_client_without_campaigns_is_going_out_next():
+    user_id, client_id = uuid.uuid4(), uuid.uuid4()
+    article = _article(client_id, 18)
+    with _Patched(_client(user_id, client_id), count=0, articles=[(article, None)]):
+        result = await _call(client_id, user_id)
+    assert result.has_campaigns is False
+    [row] = result.going_out_next
+    assert (row.campaign, row.article.id, row.platforms) == (None, article.id, ["headless"])
 
 
 async def test_no_scheduled_campaigns_skip_the_platform_queries():
     user_id, client_id = uuid.uuid4(), uuid.uuid4()
     with _Patched(_client(user_id, client_id)) as mocks:
         await _call(client_id, user_id)
-    mocks["scheduled_jobs_by_campaign"].assert_not_awaited()
-    mocks["campaign_ids_with_hidden_article"].assert_not_awaited()
     mocks["get_connections_for_client"].assert_not_awaited()
+
+
+async def test_the_runs_of_a_campaign_are_rows_of_their_own_built_once():
+    from app.routers.campaigns import build_campaign_responses
+
+    user_id, client_id = uuid.uuid4(), uuid.uuid4()
+    campaign = _scheduled(client_id, 18)
+    evening = datetime(2026, 12, 18, 18, 0)
+    runs = [(campaign, _job(campaign, ["linkedin"]), campaign.scheduled_at), (campaign, _job(campaign, ["x"]), evening)]
+    article = _article(client_id, 18, campaign)
+    with (
+        _Patched(_client(user_id, client_id), articles=[(article, campaign)], connections=_connections("x", "linkedin")),
+        patch(f"{ROUTER}.list_going_out_next", AsyncMock(return_value=runs)),
+        patch(f"{ROUTER}.build_campaign_responses", wraps=build_campaign_responses) as build,
+    ):
+        result = await _call(client_id, user_id)
+    assert [(r.campaign.id, r.scheduled_at, r.platforms, r.article is not None) for r in result.going_out_next] == [
+        (campaign.id, campaign.scheduled_at, ["linkedin", "headless"], True),
+        (campaign.id, evening, ["x"], False),
+    ]
+    assert [c.id for c in build.await_args.args[1]] == [campaign.id]
 
 
 async def test_scheduled_jobs_load_in_one_query():
@@ -382,10 +449,10 @@ async def test_scheduled_jobs_load_in_one_query():
     result.scalars.return_value.all.return_value = jobs
     db.execute = AsyncMock(return_value=result)
 
-    by_campaign = await repo.scheduled_jobs_by_campaign(db, [c.id for c in campaigns])
+    by_campaign = await waiting_runs_by_campaign(db, [c.id for c in campaigns])
 
     db.execute.assert_awaited_once()
-    assert by_campaign == {c.id: j for c, j in zip(campaigns, jobs)}
+    assert by_campaign == {c.id: [j] for c, j in zip(campaigns, jobs)}
     sql = _sql(db.execute.await_args.args[0])
     for campaign in campaigns:
         assert str(campaign.id) in sql
@@ -396,16 +463,20 @@ async def test_scheduled_jobs_load_in_one_query():
 
 async def test_bulk_queries_skip_an_empty_id_list():
     db = AsyncMock()
-    assert await repo.scheduled_jobs_by_campaign(db, []) == {}
-    assert await repo.campaign_ids_with_hidden_article(db, []) == set()
+    assert await waiting_runs_by_campaign(db, []) == {}
     db.execute.assert_not_awaited()
 
 
-def test_hidden_article_query_reads_hidden_articles_of_the_given_campaigns():
-    campaign_id = uuid.uuid4()
-    sql = _sql(repo.hidden_article_campaigns_statement([campaign_id]))
-    assert f"articles.campaign_id IN ('{campaign_id}')" in sql
+def test_articles_going_out_next_query():
+    client_id = uuid.uuid4()
+    sql = _sql(repo.articles_going_out_next_statement(client_id, datetime(2026, 12, 8, 12, 0)))
+    assert f"articles.client_id = '{client_id}'" in sql
     assert "articles.status = 'hidden'" in sql
+    assert "articles.scheduled_at > '2026-12-08 12:00:00'" in sql
+    # An article written in Blog has no Campaign; a rejected Campaign's Blog will not go out, one in review is held.
+    assert "campaigns.id IS NULL OR (campaigns.status NOT IN ('rejected', 'pending_approval'))" in sql
+    assert "ORDER BY articles.scheduled_at ASC" in sql
+    assert sql.rstrip().endswith("LIMIT 5")
 
 
 async def test_a_campaign_in_both_sections_is_built_once():

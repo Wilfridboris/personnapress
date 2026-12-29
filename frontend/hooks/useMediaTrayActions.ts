@@ -6,8 +6,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { APIError, campaignMediaApi, campaignsApi, campaignVideosApi } from "@/lib/api";
 import { campaignMediaKey, useDeleteCampaignMedia } from "@/hooks/useCampaignMedia";
 import { invalidateCampaignVideoState, useDeleteCampaignVideo } from "@/hooks/useCampaignVideos";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, readPostFormats } from "@/hooks/useCampaignPostFormats";
 import type { TrayItem } from "@/lib/mediaTray";
+import { COVER_REMOVED, lostCover, publicAlt } from "@/lib/videoCover";
 import type { CampaignStatus } from "@/lib/types";
 
 const messageOf = (err: unknown, fallback: string) => (err instanceof APIError ? err.message : fallback);
@@ -46,6 +47,9 @@ export function useMediaTrayActions({
   const deleteImage = useDeleteCampaignMedia(campaignId);
   const deleteVideo = useDeleteCampaignVideo(campaignId);
   const [actionError, setActionError] = useState<string | null>(null);
+  /** What an action did to the posts besides what was asked, until it is dismissed. */
+  const [notice, setNotice] = useState<string | null>(null);
+  const readPosts = () => readPostFormats(queryClient, campaignId).then(({ posts }) => posts, () => []);
 
   const refreshPool = () => queryClient.invalidateQueries({ queryKey: campaignMediaKey(campaignId) });
   /** The featured image changed: readiness, the Campaign and its lists read it. */
@@ -85,11 +89,11 @@ export function useMediaTrayActions({
 
   const makeFeatured = useMutation({
     mutationFn: (item: TrayItem) =>
-      campaignsApi.patchImage(campaignId, { image_url: item.url ?? "", image_alt: item.alt ?? "" }),
+      campaignsApi.patchImage(campaignId, { image_url: item.url ?? "", image_alt: publicAlt(item.alt) }),
     onMutate: () => setActionError(null),
     onSuccess: (result) => {
       if (result.image_url) onFeaturedChange(result.image_url, result.image_alt);
-      announce("Featured image changed.");
+      announce(result.image_alt?.trim() ? "Featured image changed." : "Featured image changed. Add alt text for it.");
       onCampaignChanged?.(null);
     },
     onError: (err) => {
@@ -150,17 +154,23 @@ export function useMediaTrayActions({
 
   /** Retry on a video upload the server holds but never checked. */
   const check = useMutation({
-    mutationFn: (item: TrayItem) => {
+    mutationFn: async (item: TrayItem) => {
       // Never send an empty id: only a listed video can be checked.
-      if (!item.id) return Promise.reject(new Error("We could not check the uploaded video. Try again in a moment."));
-      return campaignVideosApi.confirm(campaignId, item.id);
+      if (!item.id) throw new Error("We could not check the uploaded video. Try again in a moment.");
+      // The upload may replace a video, and a cover belongs to its own video.
+      const before = await readPosts();
+      await campaignVideosApi.confirm(campaignId, item.id);
+      const after = await readPosts();
+      return before.some((leg) => lostCover(leg, after.find((post) => post.platform === leg.platform)));
     },
     onMutate: (item) => {
       setActionError(null);
+      setNotice(null);
       announce(`Checking ${item.filename ?? "the video"}.`);
     },
-    onSuccess: (_data, item) => {
-      announce(`${item.filename ?? "The video"} uploaded.`);
+    onSuccess: (coverLost, item) => {
+      if (coverLost) setNotice(COVER_REMOVED);
+      announce(`${item.filename ?? "The video"} uploaded.${coverLost ? ` ${COVER_REMOVED}` : ""}`);
       // The upload may have replaced a video the posts use.
       onCampaignChanged?.(null);
     },
@@ -175,5 +185,14 @@ export function useMediaTrayActions({
     onSettled: () => invalidateCampaignVideoState(queryClient, campaignId),
   });
 
-  return { generate, makeFeatured, saveAlt, remove, check, actionError };
+  return {
+    generate,
+    makeFeatured,
+    saveAlt,
+    remove,
+    check,
+    actionError,
+    notice,
+    clearNotice: () => setNotice(null),
+  };
 }

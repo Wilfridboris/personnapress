@@ -9,12 +9,12 @@ AC #11 coverage (24.2):
 AC #13 coverage (24.4):
   5. Component field mapping (likes/comments/shares) for FB / IG / Threads
   6. FB second-call fault isolation (object call fails -> primary snapshot preserved, components NULL)
-  7. Backfill from representative raw payload; missing component stays NULL; unavailability stays NULL
+  7. (gone with Story 36-5b: the migration that filled old rows has its own copy of that code)
   8. Reason-string alignment: backend emits "page_under_100_likes" (AC #11 from story 24.4)
 
 AC #10 coverage (24.5 — Meta API drift fix):
   9.  Threads fetch uses THREADS_GRAPH_BASE (graph.threads.com), not graph.facebook.com
-  10. _threads_metrics_dict reads values[0].value (list form), not item.get("value")
+  10. _values reads values[0].value (list form), not item.get("value")
   11. FB metric set contains no deprecated metric (post_impressions/post_engaged_users/post_reactions_by_type_total)
   12. FB snapshot maps post_reactions_*_total -> likes; impressions=None (no confirmed views metric)
   13. FB row with NULL impressions + real engagements: unavailable_reason is None (not an unavailable row)
@@ -38,6 +38,24 @@ def _published_post(platform: str, platform_post_id: str = "post_123") -> MagicM
     pp.platform = platform
     pp.platform_post_id = platform_post_id
     return pp
+
+
+def _map_feed(post, raw: dict, platform: str):
+    from app.integrations.meta_metrics import MetricSnapshot, _values
+    from app.integrations.metric_table import metrics_for
+
+    return MetricSnapshot(
+        campaign_post_id=post.id, client_id=post.client_id, platform=platform, captured_at=_NOW, raw=raw,
+        **metrics_for(platform, "feed").read(_values(raw)),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_process():
+    """What one test's platform refused is not known in the next."""
+    from app.integrations import metric_table
+
+    metric_table.forget_all()
 
 
 def _httpx_response(status_code: int, body: dict) -> httpx.Response:
@@ -101,9 +119,9 @@ async def test_threads_fetch_uses_threads_graph_base():
 
 # ── Story 24.5 AC#10.10 — Threads values[0].value parse ─────────────────────
 
-async def test_threads_metrics_dict_reads_values_list_form():
-    """_threads_metrics_dict reads values[0].value (list form), not item.get('value') (Story 24.5 AC#2)."""
-    from app.integrations.meta_metrics import _threads_metrics_dict
+async def test_threads_values_reads_values_list_form():
+    """_values reads values[0].value (list form), not item.get('value') (Story 24.5 AC#2)."""
+    from app.integrations.meta_metrics import _values
 
     raw = {
         "data": [
@@ -114,7 +132,7 @@ async def test_threads_metrics_dict_reads_values_list_form():
             {"name": "quotes", "values": [{"value": 5}]},
         ]
     }
-    m = _threads_metrics_dict(raw)
+    m = _values(raw)
 
     assert m["views"] == 900
     assert m["likes"] == 40
@@ -123,24 +141,21 @@ async def test_threads_metrics_dict_reads_values_list_form():
     assert m["quotes"] == 5
 
 
-async def test_threads_metrics_dict_flat_value_returns_zero():
-    """Old flat item.get('value') payload (incorrect shape) yields zeros — not crash, not wrong data."""
-    from app.integrations.meta_metrics import _threads_metrics_dict
+async def test_threads_values_flat_value_is_no_number():
+    """Old flat item.get('value') payload (incorrect shape) yields no number — not crash, not a zero."""
+    from app.integrations.meta_metrics import _values
 
-    # If API returns flat "value" (old/wrong shape), "values" key is absent -> val=0 -> 0 stored.
     raw = {
         "data": [
             {"name": "likes", "value": 40},   # old incorrect shape (no "values" list)
         ]
     }
-    m = _threads_metrics_dict(raw)
-    assert m["likes"] == 0  # "values" key missing -> 0, not 40 — correct behaviour for wrong shape
+    m = _values(raw)
+    assert m["likes"] is None  # not 40, and never a made-up 0
 
 
 async def test_map_threads_payload_to_normalized_columns_list_form():
     """Threads insights maps views->impressions, sums engagement fields using list-form payload (Story 24.5)."""
-    from app.integrations.meta_metrics import _map_threads_snapshot
-
     raw = {
         "data": [
             {"name": "views", "values": [{"value": 900}]},
@@ -152,7 +167,7 @@ async def test_map_threads_payload_to_normalized_columns_list_form():
     }
     post = _published_post("threads", "threads_media_001")
 
-    snap = _map_threads_snapshot(post, raw, _NOW)
+    snap = _map_feed(post, raw, "threads")
 
     assert snap.impressions == 900
     assert snap.engagements == 70    # 40+15+10+5
@@ -167,27 +182,20 @@ async def test_map_threads_payload_to_normalized_columns_list_form():
 # ── Story 24.5 AC#10.11 — FB metric set has no deprecated metrics ────────────
 
 def test_fb_metrics_has_no_deprecated_metrics():
-    """_FB_METRICS must not contain any June-2026-deprecated metrics (Story 24.5 AC#4)."""
-    from app.integrations.meta_metrics import _FB_METRICS
+    """No Facebook format may ask for a June-2026-deprecated metric (Story 24.5 AC#4)."""
+    from app.integrations.metric_table import METRICS
 
-    deprecated = {"post_impressions", "post_engaged_users", "post_reactions_by_type_total"}
-    for dep in deprecated:
-        assert dep not in _FB_METRICS, (
-            f"_FB_METRICS must not contain deprecated metric '{dep}' — "
-            f"it was removed in Meta's June 2026 Page Insights deprecation"
-        )
+    asked = {name for (platform, _), metrics in METRICS.items() if platform == "facebook_page" for name in metrics.names}
 
-    # Must contain per-type reaction counters
-    assert "post_reactions_like_total" in _FB_METRICS
-    assert "post_reactions_love_total" in _FB_METRICS
+    deprecated = {"post_impressions", "post_impressions_unique", "post_engaged_users", "post_reactions_by_type_total"}
+    assert not deprecated & asked
+    assert {"post_reactions_like_total", "post_reactions_love_total"} <= asked
 
 
 # ── Story 24.5 AC#10.12 — FB snapshot maps reactions -> likes, impressions=None ──
 
 async def test_map_facebook_reactions_to_likes_impressions_null():
     """FB snapshot sums post_reactions_*_total to likes; impressions=None when no views metric (Story 24.5 AC#5/5a)."""
-    from app.integrations.meta_metrics import _map_facebook_snapshot
-
     raw = {
         "data": [
             {"name": "post_reactions_like_total", "values": [{"value": 80, "end_time": "2026-08-17"}]},
@@ -205,7 +213,7 @@ async def test_map_facebook_reactions_to_likes_impressions_null():
     }
     post = _published_post("facebook_page", "fb_post_new_metrics")
 
-    snap = _map_facebook_snapshot(post, raw, _NOW)
+    snap = _map_feed(post, raw, "facebook_page")
 
     # impressions=None (no views metric returned)
     assert snap.impressions is None
@@ -221,8 +229,6 @@ async def test_map_facebook_reactions_to_likes_impressions_null():
 
 async def test_map_facebook_with_post_media_view_sets_impressions():
     """When post_media_view is present and non-zero, FB impressions is populated (Story 24.5 AC#5)."""
-    from app.integrations.meta_metrics import _map_facebook_snapshot
-
     raw = {
         "data": [
             {"name": "post_reactions_like_total", "values": [{"value": 50}]},
@@ -236,7 +242,7 @@ async def test_map_facebook_with_post_media_view_sets_impressions():
     }
     post = _published_post("facebook_page", "fb_post_with_views")
 
-    snap = _map_facebook_snapshot(post, raw, _NOW)
+    snap = _map_feed(post, raw, "facebook_page")
 
     assert snap.impressions == 1234
     assert snap.likes == 55  # 50+5
@@ -301,8 +307,6 @@ async def test_facebook_null_impressions_not_unavailable_row():
 
 async def test_map_instagram_payload_uses_views_for_impressions():
     """IG insights maps `views` into impressions (impressions removed in Graph v21)."""
-    from app.integrations.meta_metrics import _map_instagram_snapshot
-
     raw = {
         "data": [
             {"name": "views", "values": [{"value": 2000}]},
@@ -315,7 +319,7 @@ async def test_map_instagram_payload_uses_views_for_impressions():
     }
     post = _published_post("instagram", "ig_media_001")
 
-    snap = _map_instagram_snapshot(post, raw, _NOW)
+    snap = _map_feed(post, raw, "instagram")
 
     assert snap.impressions == 2000  # views, not reach
     assert snap.engagements == 75    # 50+12+8+5
@@ -327,10 +331,8 @@ async def test_map_instagram_payload_uses_views_for_impressions():
     assert snap.shares == 5
 
 
-async def test_map_instagram_falls_back_to_reach_when_views_absent():
-    """IG insights falls back to `reach` when `views` is missing."""
-    from app.integrations.meta_metrics import _map_instagram_snapshot
-
+async def test_map_instagram_reach_is_not_stored_as_views():
+    """Without `views` the views are unknown: `reach` has a column of its own (Story 36-5b)."""
     raw = {
         "data": [
             {"name": "reach", "values": [{"value": 1200}]},
@@ -342,9 +344,9 @@ async def test_map_instagram_falls_back_to_reach_when_views_absent():
     }
     post = _published_post("instagram")
 
-    snap = _map_instagram_snapshot(post, raw, _NOW)
+    snap = _map_feed(post, raw, "instagram")
 
-    assert snap.impressions == 1200
+    assert (snap.impressions, snap.reach) == (None, 1200)
     assert snap.engagements == 38
     assert snap.likes == 30
     assert snap.comments == 5
@@ -432,9 +434,9 @@ async def test_threads_permission_missing_returns_unavailable():
 # ── 24.4 AC#13 — FB second call fault isolation ──────────────────────────────
 
 async def test_facebook_object_edge_failure_preserves_primary_snapshot():
-    """If the FB second (object-edge) call fails, primary engagements are still recorded
-    and comments/shares are NULL (not raised, not lost) — AD-A10 fault isolation.
-    Story 24.5: impressions=None (no views metric), engagements from reactions."""
+    """If the FB second (object-edge) call fails, the reactions are still recorded and
+    comments/shares are NULL (not raised, not lost) — AD-A10 fault isolation. So is the
+    sum, which would be too low, and the reading says why (Story 36-5b)."""
     from app.integrations.meta_metrics import fetch
 
     insights_resp = _httpx_response(200, {
@@ -470,13 +472,12 @@ async def test_facebook_object_edge_failure_preserves_primary_snapshot():
 
     assert len(snapshots) == 1
     snap = snapshots[0]
-    # impressions=None (no views metric), but NOT an unavailable row
     assert snap.impressions is None
-    assert snap.unavailable_reason is None
+    assert snap.unavailable_reason == "unknown"
     # likes from reactions
     assert snap.likes == 20
-    # engagements = reactions only (comments/shares degraded to NULL by object-edge failure)
-    assert snap.engagements == 20
+    # The last full sum stays the newest one.
+    assert snap.engagements is None
     # Object-edge data degraded to NULL — not raised, not fabricated
     assert snap.comments is None
     assert snap.shares is None
@@ -523,99 +524,6 @@ async def test_facebook_object_edge_non200_preserves_primary_snapshot():
     assert snap.shares is None
 
 
-# ── 24.4 AC#13 — backfill / extract_components_from_raw ─────────────────────
-
-def test_extract_components_from_raw_instagram():
-    """extract_components_from_raw returns correct IG components."""
-    from app.integrations.meta_metrics import extract_components_from_raw
-
-    raw = {
-        "data": [
-            {"name": "likes", "values": [{"value": 50}]},
-            {"name": "comments", "values": [{"value": 12}]},
-            {"name": "shares", "values": [{"value": 5}]},
-            {"name": "saved", "values": [{"value": 8}]},
-        ]
-    }
-    likes, comments, shares = extract_components_from_raw("instagram", raw)
-    assert likes == 50
-    assert comments == 12
-    assert shares == 5
-
-
-def test_extract_components_from_raw_threads():
-    """extract_components_from_raw maps replies->comments, reposts->shares for Threads (list-form payload)."""
-    from app.integrations.meta_metrics import extract_components_from_raw
-
-    # Story 24.5: Threads payload is list form (values[0].value)
-    raw = {
-        "data": [
-            {"name": "likes", "values": [{"value": 40}]},
-            {"name": "replies", "values": [{"value": 15}]},
-            {"name": "reposts", "values": [{"value": 10}]},
-            {"name": "quotes", "values": [{"value": 5}]},
-        ]
-    }
-    likes, comments, shares = extract_components_from_raw("threads", raw)
-    assert likes == 40
-    assert comments == 15   # replies -> comments
-    assert shares == 10     # reposts -> shares
-
-
-def test_extract_components_missing_field_stays_null():
-    """A raw payload missing a component field returns None (not zero) for that field."""
-    from app.integrations.meta_metrics import extract_components_from_raw
-
-    # IG payload with no 'shares' field
-    raw = {
-        "data": [
-            {"name": "likes", "values": [{"value": 20}]},
-            {"name": "comments", "values": [{"value": 3}]},
-            # 'shares' absent
-        ]
-    }
-    likes, comments, shares = extract_components_from_raw("instagram", raw)
-    assert likes == 20
-    assert comments == 3
-    assert shares is None  # absent, not zero
-
-
-def test_extract_components_unavailability_row_returns_null():
-    """An unavailability row (error payload, no 'data' key) returns all NULL components."""
-    from app.integrations.meta_metrics import extract_components_from_raw
-
-    error_raw = {"error": {"code": 100, "error_subcode": 33, "message": "Unavailable"}}
-    likes, comments, shares = extract_components_from_raw("facebook_page", error_raw)
-    assert likes is None
-    assert comments is None
-    assert shares is None
-
-
-def test_extract_components_facebook_with_object_edge():
-    """FB raw with _object key and post_reactions_*_total returns reactions-summed likes and comments/shares."""
-    from app.integrations.meta_metrics import extract_components_from_raw
-
-    # Story 24.5: per-type counters, not post_reactions_by_type_total
-    raw = {
-        "data": [
-            {"name": "post_reactions_like_total", "values": [{"value": 25}]},
-            {"name": "post_reactions_love_total", "values": [{"value": 5}]},
-            {"name": "post_reactions_wow_total", "values": [{"value": 0}]},
-            {"name": "post_reactions_haha_total", "values": [{"value": 0}]},
-            {"name": "post_reactions_sorry_total", "values": [{"value": 0}]},
-            {"name": "post_reactions_anger_total", "values": [{"value": 0}]},
-        ],
-        "_object": {
-            "comments": {"summary": {"total_count": 8}},
-            "shares": {"count": 4},
-        },
-    }
-    likes, comments, shares = extract_components_from_raw("facebook_page", raw)
-    assert likes == 30  # 25+5
-    assert comments == 8
-    assert shares == 4
-
-
 # ── AC #11.2 — cadence selection ─────────────────────────────────────────────
 
 @pytest.mark.parametrize("age_hours,last_poll_offset_hours,expected_due", [
@@ -660,8 +568,8 @@ def test_is_due_never_due_past_90_days():
 
 # ── AC #11.3 — per-item fault isolation ──────────────────────────────────────
 
-async def test_fetch_continues_after_one_post_raises():
-    """If one post's HTTP call raises, the integration skips it and returns snapshots for others."""
+async def test_fetch_continues_after_one_post_raises(caplog):
+    """If one post breaks our code, the integration skips it and returns snapshots for others."""
     from app.integrations.meta_metrics import fetch
 
     good_resp = _httpx_response(200, {
@@ -680,7 +588,7 @@ async def test_fetch_continues_after_one_post_raises():
         nonlocal call_count
         call_count += 1
         if call_count == 1:
-            raise httpx.ConnectError("network failure")
+            raise RuntimeError("SECRET in a message")
         return good_resp
 
     mock_http_client = AsyncMock()
@@ -692,103 +600,32 @@ async def test_fetch_continues_after_one_post_raises():
     good_post = _published_post("instagram", "ig_good_002")
 
     with patch("app.integrations.meta_metrics.httpx.AsyncClient", return_value=mock_http_client):
-        with patch("app.integrations.meta_metrics.sentry_sdk") as mock_sentry:
+        with caplog.at_level("ERROR"):
             snapshots = await fetch([bad_post, good_post], IG_CREDS, "instagram")
 
     # Only the good post produces a snapshot; bad post is skipped
     assert len(snapshots) == 1
-    assert snapshots[0].published_post_id == good_post.id
-    # Sentry was called once for the network error
-    mock_sentry.capture_exception.assert_called_once()
+    assert snapshots[0].campaign_post_id == good_post.id
+    # Reported once, by platform, format and place, without the message or the exception.
+    [record] = caplog.records
+    assert "platform=instagram format=" in record.getMessage() and "RuntimeError at " in record.getMessage()
+    assert "SECRET" not in caplog.text and record.exc_info is None
 
 
-# ── AC #11.4 — append-only invariant ─────────────────────────────────────────
+# ── A reading without a single number (Story 36-5a) ───────────────────────────
 
-async def test_bulk_insert_writes_two_rows_on_two_polls():
-    """Polling twice inserts two rows; the first row is never updated."""
+def test_a_reading_without_any_number_says_no_data_yet():
     from app.integrations.meta_metrics import MetricSnapshot
-    from app.db.repositories.post_metrics import bulk_insert_snapshots
 
-    published_post_id = uuid.uuid4()
-    client_id = uuid.uuid4()
+    def reason(**values):
+        return MetricSnapshot(
+            campaign_post_id=uuid.uuid4(), client_id=uuid.uuid4(), platform="instagram", captured_at=_NOW, **values,
+        ).unavailable_reason
 
-    snap1 = MetricSnapshot(
-        published_post_id=published_post_id,
-        client_id=client_id,
-        platform="facebook_page",
-        captured_at=_NOW - timedelta(hours=2),
-        impressions=None,   # Story 24.5: FB impressions is NULL
-        engagements=18,
-        likes=8,
-        comments=None,
-        shares=None,
-        raw={"poll": 1},
-    )
-    snap2 = MetricSnapshot(
-        published_post_id=published_post_id,
-        client_id=client_id,
-        platform="facebook_page",
-        captured_at=_NOW,
-        impressions=None,   # Story 24.5: FB impressions is NULL
-        engagements=23,
-        likes=12,
-        comments=2,
-        shares=1,
-        raw={"poll": 2},
-    )
-
-    added_objects = []
-
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock(side_effect=lambda obj: added_objects.append(obj))
-    mock_session.flush = AsyncMock()
-
-    await bulk_insert_snapshots(mock_session, [snap1])
-    first_count = len(added_objects)
-    first_row_engagements = added_objects[0].engagements
-
-    await bulk_insert_snapshots(mock_session, [snap2])
-
-    assert len(added_objects) == 2, "Each poll must produce a new INSERT row"
-    assert first_row_engagements == 18, "First row was mutated — append-only invariant violated"
-    # The second row carries the newer numbers
-    assert added_objects[1].impressions is None
-    assert added_objects[1].engagements == 23
-    assert added_objects[1].captured_at == _NOW
-    assert added_objects[1].likes == 12
-    assert added_objects[1].comments == 2
-    assert added_objects[1].shares == 1
-
-
-async def test_bulk_insert_does_not_update_existing_row():
-    """bulk_insert_snapshots only calls session.add(), never session.execute() with UPDATE."""
-    from app.integrations.meta_metrics import MetricSnapshot
-    from app.db.repositories.post_metrics import bulk_insert_snapshots
-
-    snap = MetricSnapshot(
-        published_post_id=uuid.uuid4(),
-        client_id=uuid.uuid4(),
-        platform="instagram",
-        captured_at=_NOW,
-        impressions=200,
-        engagements=20,
-        likes=15,
-        comments=3,
-        shares=2,
-        raw={},
-    )
-
-    mock_session = AsyncMock()
-    mock_session.add = MagicMock()
-    mock_session.flush = AsyncMock()
-
-    await bulk_insert_snapshots(mock_session, [snap])
-
-    mock_session.add.assert_called_once()
-    # No UPDATE was issued via execute()
-    for call_args in mock_session.execute.call_args_list:
-        sql_str = str(call_args[0][0]).upper() if call_args[0] else ""
-        assert "UPDATE" not in sql_str, "bulk_insert_snapshots must not issue UPDATE statements"
+    assert reason() == "no_data_yet"
+    assert reason(unavailable_reason="token_expired") == "token_expired"
+    for column in ("impressions", "engagements", "likes", "comments", "shares", "reach", "avg_watch_ms"):
+        assert reason(**{column: 0}) is None, column
 
 
 # ── Story 24.5 AC#10.14 — NULL-impression rollup ─────────────────────────────
@@ -812,6 +649,8 @@ async def test_client_summary_engagement_rate_excludes_null_impression_posts():
     mock_row = MagicMock()
     mock_row.__getitem__ = lambda self, k: {
         "posts_tracked": 2,
+        "posts_total": 3,
+        "posts_with_impressions": 1,
         "total_impressions": 5000,
         "total_engagements": 243,  # both posts
         "total_likes": None,
@@ -819,6 +658,7 @@ async def test_client_summary_engagement_rate_excludes_null_impression_posts():
         "total_shares": None,
         "engagement_rate": expected_rate,  # SQL formula: only IG post in numerator
         "freshest_captured_at": _NOW,
+        "last_checked_at": _NOW,
         "best_post_id": None,
     }[k]
 

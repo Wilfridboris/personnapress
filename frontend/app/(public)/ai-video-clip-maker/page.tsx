@@ -90,6 +90,11 @@ const FAQ = [
       "No. The long recording stays on your computer. PersonPress takes the sound track out in your browser and uploads only that, so the recording can be transcribed. When you export a clip, the finished short clip is uploaded so it can be attached to a Campaign and published.",
   },
   {
+    question: "How long do you keep the clips I post?",
+    answer:
+      "We delete the video from our storage 7 days after it is posted everywhere you chose, and the finished export of that clip goes with it, so keep your own copy. This does not change the posts on your social accounts. A clip you have not posted yet is kept.",
+  },
+  {
     question: "Which browsers and devices does the clip editor work on?",
     answer:
       "The editor runs in a current desktop version of Chrome or Edge on a laptop or desktop computer. It uses the video tools built into the browser to cut, reframe and caption the clip on your machine. On a phone or tablet you can still see your recordings, their status, how many clips each has, and the transcript, and the editor tells you plainly what it needs.",

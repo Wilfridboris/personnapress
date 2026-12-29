@@ -220,10 +220,10 @@ def test_video_uses_the_reel_shape_for_its_post_text():
 # ---------------------------------------------------------------------------
 # Carousel / multi-image shape (Story 28.2, schema version 2)
 # ---------------------------------------------------------------------------
-def test_schema_version_is_six():
+def test_schema_version_is_seven():
     # 2 = carousel/multi_image (28.2); 3 = story (28.6); 4 = document (28.9);
-    # 5 = reel (29.4); 6 = video (29.8).
-    assert CONTENT_SCHEMA_VERSION == 6
+    # 5 = reel (29.4); 6 = video (29.8); 7 = cover and trial (36-8a).
+    assert CONTENT_SCHEMA_VERSION == 7
 
 
 @pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])

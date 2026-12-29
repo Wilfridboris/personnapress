@@ -33,8 +33,10 @@ from app.db.repositories.clients import get_client
 from app.db.repositories.jobs import (
     get_active_format_generation_job,
     get_publish_job_for_campaign,
-    get_scheduled_job,
+    get_published_platforms_for_campaign,
+    publishes_with_blog,
     read_scheduled_platforms,
+    waiting_runs,
 )
 from app.db.repositories.models import Campaign, CampaignStatus, Job, PostFormat, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client
@@ -47,6 +49,7 @@ from app.routers.campaigns import (
     post_state_context,
 )
 from app.services.campaign_review import return_to_review
+from app.services.campaign_schedule import cancel_runs, unregister
 from app.routers.leg_guard import refuse_if_leg_in_flight
 from app.schemas.campaign import CampaignPostFormatState, SetInclusionRequest, SetPostContentRequest
 from app.schemas.content_schemas import validate_content
@@ -59,9 +62,10 @@ from app.services.post_formats import (
     platform_display_name,
 )
 from app.services.pre_publish_validation import leg_video_title, selected_item_is_video, validate_post
+from app.services.publish_results import is_lasting_result
 from app.services.publishing import (
+    campaign_status_after,
     connected_publish_targets,
-    derive_campaign_status,
     has_publish_continuation,
     has_publish_in_flight,
 )
@@ -161,24 +165,25 @@ async def _refuse_while_publish_runs(db: AsyncSession, campaign_id: uuid.UUID, m
     return publish_job
 
 
-async def _refuse_if_schedule_left_empty(
+async def _runs_left_empty(
     db: AsyncSession, campaign_id: uuid.UUID, names: list[str], wanted: frozenset[str]
-) -> None:
-    """409 ``SCHEDULE_NEEDS_PLATFORM`` when a removal leaves the pending schedule nothing to post.
+) -> list[Job]:
+    """The waiting runs a removal leaves nothing to post: they are cancelled with it (Story 36-6a).
 
-    Two ways: the schedule names its platforms and every one of them would be
-    removed, or (whatever it names) no connected platform would stay included.
+    409 ``SCHEDULE_NEEDS_PLATFORM`` when no run would be left, or when no connected
+    platform would stay included.
     """
-    job = await get_scheduled_job(db, campaign_id)
-    if job is None:
-        return
-    stored = read_scheduled_platforms(job)
-    named_all_removed = bool(stored) and not [p for p in stored if p not in wanted]
-    nothing_left = not connected_publish_targets(names, None, wanted)
-    if named_all_removed or nothing_left:
+    runs = await waiting_runs(db, campaign_id)
+    if not runs:
+        return []
+    empty = [
+        job for job in runs if (stored := read_scheduled_platforms(job)) and not [p for p in stored if p not in wanted]
+    ]
+    if len(empty) == len(runs) or not connected_publish_targets(names, None, wanted):
         raise HTTPException(
             status_code=409, detail=_error("SCHEDULE_NEEDS_PLATFORM", SCHEDULE_NEEDS_PLATFORM_MESSAGE)
         )
+    return empty
 
 
 def _job_results(job) -> Optional[dict]:
@@ -196,13 +201,15 @@ def _job_results(job) -> Optional[dict]:
 async def _settle_results_without(
     db: AsyncSession, campaign: Campaign, publish_job, platform: str
 ) -> bool:
-    """Drop a removed platform's result from the latest publish job (failed or partly published).
+    """Leave a removed platform out of the results of a failed or partly published Campaign.
 
-    The Campaign status is then derived again by ``derive_campaign_status``,
-    so a Campaign whose only failure was the removed platform becomes
-    published. Nothing changes while a leg is still uploading, processing or
-    held by another run. True when the Campaign became published. The caller
-    commits.
+    A plain failure is dropped from the latest publish job. An unknown result
+    stays on it: it may be all that says that the post can be live, and the
+    platform can come back. The Campaign status is then derived again without
+    the removed platforms (``campaign_status_after``), so a Campaign whose only
+    failure was the removed platform becomes published. Nothing changes while a
+    leg is still uploading, processing or held by another run. True when the
+    Campaign became published. The caller commits.
     """
     if _value(campaign.status) not in _RESULT_STATUSES or publish_job is None:
         return False
@@ -220,11 +227,12 @@ async def _settle_results_without(
     remaining = {key: value for key, value in results.items() if key != platform}
     if has_publish_continuation(remaining) or has_publish_in_flight(remaining):
         return False
-    job.error_details = json.dumps(remaining)
-    db.add(job)
-    if not remaining:
+    if not is_lasting_result(results[platform]):
+        job.error_details = json.dumps(remaining)
+        db.add(job)
+    if not set(remaining) - excluded_platforms(campaign):
         return False
-    status = derive_campaign_status(remaining)
+    status = await campaign_status_after(db, campaign, remaining)
     campaign.status = status.value
     if status == CampaignStatus.published:
         job.status = "complete"
@@ -283,8 +291,8 @@ async def set_platform_inclusion(
     """Add a connected platform to the Campaign, or remove it.
 
     404 when the platform is not connected; 409 when the Campaign is not in an
-    editable state, the platform's post is published, or a publish is in
-    flight. A removed platform is skipped by publish now, schedule, the
+    editable state, the platform's post is out (by its row, a publish result or
+    a person's word), or a publish is in flight. A removed platform is skipped by publish now, schedule, the
     scheduled run, retry, the readiness gate and the Dashboard.
     """
     campaign = await _owned_campaign(campaign_id, current_user, db)
@@ -296,20 +304,25 @@ async def set_platform_inclusion(
     _require_editable(campaign, f"{name} cannot be added or removed while the Campaign is in this state.")
 
     legs = [p for p in await list_campaign_posts_for_campaign(db, campaign_id) if p.platform == platform]
-    if any(_format_is_locked(leg.status) for leg in legs):
+    # A plain Post can be out without a row that says so: the results of the publish jobs know it.
+    if any(_format_is_locked(leg.status) for leg in legs) or (
+        not body.included and platform in await get_published_platforms_for_campaign(db, campaign_id)
+    ):
         raise HTTPException(
             status_code=409,
             detail=_error("POST_PUBLISHED", f"The {name} post is published, so it stays in this Campaign."),
         )
-    refuse_if_leg_in_flight(legs, include_attempt=True)
+    # A post with an unknown result can leave the Campaign, and come back. Its result stays on
+    # the job and its row keeps the attempt, so no publish sends it again without the person's word.
+    refuse_if_leg_in_flight(legs)
     publish_job = await _refuse_while_publish_runs(db, campaign_id, _PUBLISH_IN_PROGRESS_MESSAGE)
 
+    with_blog = publishes_with_blog(publish_job)
     current = excluded_platforms(campaign)
     wanted = (current - {platform}) if body.included else (current | {platform})
     became_published = False
     if wanted != current:
-        if not body.included:
-            await _refuse_if_schedule_left_empty(db, campaign_id, names, wanted)
+        empty_runs = [] if body.included else await _runs_left_empty(db, campaign_id, names, wanted)
         try:
             # A new list (never an in-place change), so the JSONB write is seen.
             campaign.excluded_platforms = sorted(wanted)
@@ -319,24 +332,26 @@ async def set_platform_inclusion(
             # Story 34-24 (D5): adding or removing a platform is a content edit.
             return_to_review(db, campaign)
             db.add(campaign)
+            cancelled = await cancel_runs(db, campaign, empty_runs) if empty_runs else []
             await db.commit()
         except Exception:
             await db.rollback()
             raise
+        unregister(cancelled)
         await db.refresh(campaign)
         if became_published:
-            await _record_article(db, campaign)
+            await _record_article(db, campaign, with_blog)
 
     row = pick_active_campaign_post(legs) if legs else None
     return await _state(db, campaign, platform, options, row)
 
 
-async def _record_article(db: AsyncSession, campaign: Campaign) -> None:
+async def _record_article(db: AsyncSession, campaign: Campaign, with_blog: bool) -> None:
     """The Article a published Campaign gets, as after a publish run (best effort)."""
     from app.services.articles import create_or_update_article_from_campaign
 
     try:
-        await create_or_update_article_from_campaign(db, campaign)
+        await create_or_update_article_from_campaign(db, campaign, with_blog=with_blog)
         await db.commit()
     except Exception:
         await db.rollback()

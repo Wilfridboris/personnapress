@@ -69,6 +69,18 @@ describe("StatusBadge", () => {
     expect(badge(md)).toHaveClass("h-[26px]");
   });
 
+  it("writes the detail after a comma with no space before it", () => {
+    const { container } = render(<StatusBadge domain="campaign" status="scheduled" detail="Thu 18 Jun 2026, 9:00 AM" />);
+    expect(badge(container)?.textContent).toBe("Scheduled, Thu 18 Jun 2026, 9:00 AM");
+  });
+
+  it("breaks over two lines instead of being cut off in a narrow place", () => {
+    const { container } = render(<StatusBadge domain="campaign" status="needs_review" wrap />);
+    expect(badge(container)).not.toHaveClass("whitespace-nowrap");
+    expect(badge(container)).not.toHaveClass("h-[22px]");
+    expect(badge(container)).toHaveClass("max-w-full");
+  });
+
   it("renders nothing for an unknown key", () => {
     const { container } = render(<StatusBadge domain="campaign" status="pr_open" />);
     expect(container).toBeEmptyDOMElement();

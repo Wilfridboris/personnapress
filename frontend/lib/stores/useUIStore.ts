@@ -22,6 +22,24 @@ export interface ToastOptions {
    * is dismissed. Defaults: errors stay, an undo toast 10 s, others 6 s.
    */
   duration?: number | null;
+  /**
+   * The posts it is about (`postToastKey`). A newer toast about the same post
+   * replaces it, so an old error never stays next to the good news.
+   */
+  about?: string[];
+}
+
+/** The toasts that still say something true once `toast` shows. */
+function withoutAnswered(toasts: Toast[], toast: Toast): Toast[] {
+  const news = toast.about;
+  if (!news?.length) return toasts;
+  return toasts.flatMap((t) => {
+    if (!t.about?.length) return [t];
+    const rest = t.about.filter((key) => !news.includes(key));
+    if (rest.length === 0) return [];
+    // One of several posts is settled; an error about it settles nothing.
+    return [toast.type === "error" ? t : { ...t, about: rest }];
+  });
 }
 
 export interface Toast extends ToastOptions {
@@ -62,6 +80,12 @@ interface UIStore {
    */
   addToast: (message: string, type?: Toast["type"], options?: ToastOptions) => string;
   removeToast: (id: string) => void;
+  /**
+   * These posts (`postToastKey`) have a new time, are on their way or are out:
+   * a note that asks to do something about one of them goes. Errors and good
+   * news about them stay.
+   */
+  settleToasts: (about: string[]) => void;
 
   isMobileDrawerOpen: boolean;
   openMobileDrawer: () => void;
@@ -93,7 +117,7 @@ export const useUIStore = create<UIStore>((set) => ({
       const kept = toast.action
         ? state.toasts
         : state.toasts.filter((t) => t.action || t.message !== message || t.type !== type);
-      return { toasts: [...kept, toast].slice(-MAX_TOASTS) };
+      return { toasts: [...withoutAnswered(kept, toast), toast].slice(-MAX_TOASTS) };
     });
     return id;
   },
@@ -101,6 +125,11 @@ export const useUIStore = create<UIStore>((set) => ({
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
     })),
+  settleToasts: (about) =>
+    set((state) => {
+      const kept = state.toasts.filter((t) => t.type !== "info" || !t.about?.some((key) => about.includes(key)));
+      return kept.length === state.toasts.length ? state : { toasts: kept };
+    }),
 
   isMobileDrawerOpen: false,
   openMobileDrawer: () => set({ isMobileDrawerOpen: true }),

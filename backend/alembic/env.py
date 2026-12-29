@@ -43,6 +43,7 @@ def run_migrations_offline() -> None:
         compare_type=True,
         include_name=include_name,
         include_object=include_object,
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -55,6 +56,10 @@ def do_run_migrations(connection):
         compare_type=True,
         include_name=include_name,
         include_object=include_object,
+        # The old code still serves while deploy.sh migrates. One transaction for all
+        # waiting migrations would hold the locks of the first until the last is done.
+        # A migration that fails leaves the ones before it applied: run it again.
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()

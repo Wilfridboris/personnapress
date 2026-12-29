@@ -6,12 +6,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.waiting_runs import waiting
+
 @pytest.fixture(autouse=True)
 def _no_open_publish():
     """No other publish of the campaign is open (the routes refuse a second one)."""
     from unittest.mock import AsyncMock, patch
 
-    with patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=None)):
+    with (
+        patch("app.routers.publishing.get_publish_job_for_campaign", AsyncMock(return_value=None)),
+        patch("app.routers.publishing.get_last_publish_results", AsyncMock(return_value={})),
+        patch("app.routers.publishing.list_campaign_posts_for_campaign", AsyncMock(return_value=[])),
+        waiting(),
+    ):
         yield
 
 

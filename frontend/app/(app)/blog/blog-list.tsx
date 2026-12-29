@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ExternalLink, Newspaper, Plus } from "lucide-react";
+import { BookOpen, ExternalLink, Plus } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { articlesApi } from "@/lib/api";
 import { useClientStore } from "@/lib/stores/useClientStore";
@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/Input";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { MediaThumb } from "@/components/ui/MediaThumb";
 import { SkeletonGroup, SkeletonRow } from "@/components/ui/Skeleton";
+import { articleDisplayStatus } from "@/lib/status";
 import type { ArticleListItem } from "@/lib/types";
 import {
   ARTICLES_PER_PAGE,
@@ -26,8 +27,8 @@ import {
   readArticleListParams,
 } from "./articleList";
 
-/** The notes page with "Article and posts" chosen. */
-const NEW_ARTICLE_HREF = "/campaigns/new?type=blog_full";
+/** Write it yourself, or have it written: the choice is made there. */
+const NEW_ARTICLE_HREF = "/articles/new";
 
 // ── article row ──────────────────────────────────────────────────────────────
 function ArticleRow({ article }: { article: ArticleListItem }) {
@@ -50,12 +51,13 @@ function ArticleRow({ article }: { article: ArticleListItem }) {
           <CardLink href={`/articles/${article.id}`}>{article.title}</CardLink>
         </h2>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <StatusBadge domain="article" status={article.status} />
+          <StatusBadge domain="article" status={articleDisplayStatus(article).key} />
           {date && (
             <span className="text-xs text-graphite">
               {date.label} <time dateTime={date.iso}>{date.text}</time>
             </span>
           )}
+          {date?.note && <span className="text-xs font-medium text-ink">{date.note}</span>}
         </div>
       </div>
       {liveUrl && (
@@ -142,7 +144,7 @@ export function BlogList() {
     <div>
       <PageHeader
         title="Blog"
-        subtitle="Edit and manage your published articles."
+        subtitle="Write, publish and schedule your articles."
         actions={
           showHeaderAction ? (
             <Button href={NEW_ARTICLE_HREF} iconStart={Plus}>
@@ -160,9 +162,9 @@ export function BlogList() {
         />
       ) : isEmpty ? (
         <EmptyState
-          icon={Newspaper}
+          icon={BookOpen}
           title="No articles yet."
-          body="Articles come from Campaigns with a blog part."
+          body="Write one yourself, or have one written from your notes."
           action={{ href: NEW_ARTICLE_HREF, children: "New article" }}
         />
       ) : (
@@ -171,6 +173,7 @@ export function BlogList() {
             <Field id={searchId} label="Search articles" hint="Matches article titles.">
               <Input
                 type="search"
+                className="max-md:min-h-11"
                 maxLength={200}
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}

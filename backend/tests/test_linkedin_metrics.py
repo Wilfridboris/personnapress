@@ -6,8 +6,8 @@ AC #11 coverage:
                                                    likes/comments/shares
   2.  test_fetch_one_org_post_calls_per_post_stats  — share URN routes to per-post query
                                                        (URL has shares= param)
-  3.  test_fetch_one_ugcpost_falls_back_to_aggregate — ugcPost URN routes to aggregate
-                                                        (no shares= param)
+  3.  test_a_ugcpost_is_asked_for_by_its_own_id — ugcPost URN routes to per-post query
+                                                       (URL has ugcPosts= param, Story 36-5a)
   4.  test_fetch_one_personal_target_returns_member_unsupported — target=personal -> unavailable
   5.  test_fetch_one_401_returns_token_expired  — 401 -> token_expired
   6.  test_fetch_one_403_returns_scope_missing  — 403 -> scope_missing
@@ -29,6 +29,14 @@ import pytest
 from app.integrations.linkedin_version import LINKEDIN_API_VERSION
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def _fresh_process():
+    """What LinkedIn refused in one test is not known in the next."""
+    from app.integrations import metric_table
+
+    metric_table.forget_all()
+
 
 def _published_post(
     platform_post_id: str = "urn:li:share:7214567890123456789",
@@ -69,10 +77,12 @@ _PERSONAL_CREDS = {
     "scopes": "r_liteprofile",
 }
 
-# A representative organizationalEntityShareStatistics response
-_SAMPLE_ORG_STATS = {
+# A representative organizationalEntityShareStatistics response. The element of
+# one post names it in ``share`` or ``ugcPost``; the page's total has no such name.
+_PAGE_TOTAL = {
     "elements": [
         {
+            "organizationalEntity": "urn:li:organization:12345678",
             "totalShareStatistics": {
                 "impressionCount": 1500,
                 "uniqueImpressionsCount": 1200,
@@ -87,6 +97,15 @@ _SAMPLE_ORG_STATS = {
 }
 
 
+def _org_stats(post_urn: str) -> dict:
+    """The answer about one post."""
+    name = "ugcPost" if post_urn.startswith("urn:li:ugcPost:") else "share"
+    return {"elements": [{name: post_urn, **_PAGE_TOTAL["elements"][0]}]}
+
+
+_SAMPLE_ORG_STATS = _org_stats("urn:li:share:7214567890123456789")
+
+
 # ── 1. Snapshot mapping ───────────────────────────────────────────────────────
 
 def test_map_snapshot_org_stats_payload():
@@ -94,7 +113,7 @@ def test_map_snapshot_org_stats_payload():
     from app.integrations.linkedin_metrics import _map_snapshot
 
     post = _published_post()
-    snap = _map_snapshot(post, _SAMPLE_ORG_STATS, _NOW)
+    snap = _map_snapshot(post, _SAMPLE_ORG_STATS, _SAMPLE_ORG_STATS["elements"][0], _NOW)
 
     assert snap.impressions == 1500            # impressionCount
     assert snap.likes == 45                    # likeCount
@@ -107,8 +126,8 @@ def test_map_snapshot_org_stats_payload():
     assert snap.raw == _SAMPLE_ORG_STATS
 
 
-def test_map_snapshot_fallback_to_unique_impressions():
-    """impressionCount absent -> fall back to uniqueImpressionsCount."""
+def test_map_snapshot_unique_impressions_are_not_impressions():
+    """impressionCount absent -> unknown. The unique ones are the reach (Story 36-5b)."""
     from app.integrations.linkedin_metrics import _map_snapshot
 
     raw = {
@@ -125,8 +144,8 @@ def test_map_snapshot_fallback_to_unique_impressions():
         ]
     }
     post = _published_post()
-    snap = _map_snapshot(post, raw, _NOW)
-    assert snap.impressions == 900
+    snap = _map_snapshot(post, raw, raw["elements"][0], _NOW)
+    assert (snap.impressions, snap.reach) == (None, 900)
     assert snap.engagements == 18   # 10+2+1+5
 
 
@@ -136,7 +155,7 @@ def test_map_snapshot_no_data_yields_none_not_zero():
 
     raw = {"elements": [{"totalShareStatistics": {}}]}
     post = _published_post()
-    snap = _map_snapshot(post, raw, _NOW)
+    snap = _map_snapshot(post, raw, raw["elements"][0], _NOW)
     assert snap.impressions is None
     assert snap.engagements is None
     assert snap.likes is None
@@ -175,33 +194,135 @@ async def test_fetch_one_org_post_calls_per_post_stats():
     )
 
 
-# ── 3. ugcPost URN falls back to aggregate (no shares= param) ─────────────────
+# ── 3. One post, never the whole page (Story 36-5a) ───────────────────────────
 
-@pytest.mark.asyncio
-async def test_fetch_one_ugcpost_falls_back_to_aggregate():
-    """ugcPost URN -> org-aggregate stats (no shares= in the URL sent)."""
+_UGC_URN = "urn:li:ugcPost:9876543210987654321"
+
+
+async def _read_org_post(post_urn: str, status: int, body: dict, creds: dict = _ORG_CREDS):
+    """The reading of one company post when LinkedIn answers ``body``, and the URLs asked for."""
     from app.integrations.linkedin_metrics import _fetch_one
 
-    ugc_urn = "urn:li:ugcPost:9876543210987654321"
-    post = _published_post(platform_post_id=ugc_urn)
+    client = MagicMock()
+    client.get = AsyncMock(return_value=_httpx_response(status, body))
+    post = _published_post(platform_post_id=post_urn)
+    snap = await _fetch_one(client, post, creds, _NOW)
+    assert snap.campaign_post_id == post.id
+    return snap, [call.args[0] for call in client.get.call_args_list]
 
-    captured_urls: list[str] = []
 
-    async def fake_get(url, params=None, headers=None, **kwargs):
-        captured_urls.append(url)
-        return _httpx_response(200, _SAMPLE_ORG_STATS)
+def _numbers(snap) -> set:
+    return {snap.impressions, snap.engagements, snap.likes, snap.comments, snap.shares, snap.reach, snap.avg_watch_ms}
+
+
+async def test_a_ugcpost_is_asked_for_by_its_own_id():
+    snap, [url] = await _read_org_post(_UGC_URN, 200, _org_stats(_UGC_URN))
+    assert url.endswith("&ugcPosts=List(urn%3Ali%3AugcPost%3A9876543210987654321)")
+    assert "shares=" not in url
+    assert snap.unavailable_reason is None
+    assert (snap.impressions, snap.engagements) == (1500, 142)
+
+
+@pytest.mark.parametrize("urn", [_UGC_URN, "urn:li:share:7214567890123456789"])
+async def test_the_total_of_the_page_is_never_a_posts_number(urn):
+    blank_name = {"elements": [{"share": "", **_PAGE_TOTAL["elements"][0]}]}
+    for body in (_PAGE_TOTAL, blank_name):
+        snap, _ = await _read_org_post(urn, 200, body)
+        assert _numbers(snap) == {None}
+        assert snap.unavailable_reason == "org_total_only"
+        assert snap.raw == body
+
+
+async def test_only_the_element_of_this_post_is_read():
+    ours = {"ugcPost": _UGC_URN, "totalShareStatistics": {"impressionCount": 7, "likeCount": 2}}
+    others = [*_PAGE_TOTAL["elements"], *_org_stats("urn:li:ugcPost:1")["elements"]]
+    snap, _ = await _read_org_post(_UGC_URN, 200, {"elements": [*others, ours]})
+    assert (snap.impressions, snap.likes, snap.unavailable_reason) == (7, 2, None)
+
+
+@pytest.mark.parametrize("body, said", [
+    (_org_stats("urn:li:ugcPost:1"), "urn:li:ugcPost:1"),
+    ({"elements": "none"}, "nothing readable"),
+    ({}, "nothing readable"),
+    (["not", "an", "object"], "nothing readable"),
+])
+async def test_an_answer_that_is_not_about_this_post_is_logged_and_unknown(body, said, caplog):
+    with caplog.at_level("WARNING", logger="app.integrations.linkedin_metrics"):
+        snap, _ = await _read_org_post(_UGC_URN, 200, body)
+    assert _numbers(snap) == {None} and snap.unavailable_reason == "unknown"
+    assert _UGC_URN in caplog.text and said in caplog.text
+
+
+async def test_an_answer_that_is_not_json_is_unknown(caplog):
+    from app.integrations.linkedin_metrics import _fetch_one
 
     client = MagicMock()
-    client.get = AsyncMock(side_effect=fake_get)
+    client.get = AsyncMock(return_value=httpx.Response(200, text="<html>", request=httpx.Request("GET", "https://x")))
+    snap = await _fetch_one(client, _published_post(platform_post_id=_UGC_URN), _ORG_CREDS, _NOW)
+    assert (snap.unavailable_reason, snap.raw) == ("unknown", {"_raw_text": "<html>"})
 
-    snap = await _fetch_one(client, post, _ORG_CREDS, _NOW)
 
-    assert snap.unavailable_reason is None
-    # After URL-encoding fix, shares= would appear in the URL for per-post stats.
-    # Aggregate path must not include it.
-    assert all("shares" not in u for u in captured_urls), (
-        "Aggregate call should not include shares= in the URL for ugcPost URN"
-    )
+async def test_an_element_without_any_number_is_no_data_yet():
+    snap, _ = await _read_org_post(_UGC_URN, 200, {"elements": [{"ugcPost": _UGC_URN, "totalShareStatistics": {}}]})
+    assert _numbers(snap) == {None} and snap.unavailable_reason == "no_data_yet"
+
+
+async def test_a_ugcpost_without_activity_is_left_out_of_the_answer():
+    snap, _ = await _read_org_post(_UGC_URN, 200, {"elements": []})
+    assert _numbers(snap) == {None} and snap.unavailable_reason == "no_data_yet"
+
+
+@pytest.mark.parametrize("status, creds, reason", [
+    (400, _ORG_CREDS, "post_stats_unsupported"),
+    (403, _ORG_CREDS, "scope_missing"),  # ``fetch`` decides with the whole batch, see below.
+    (401, _ORG_CREDS, "token_expired"),
+    (500, _ORG_CREDS, "unknown"),
+])
+async def test_a_refused_ugcpost_gets_a_reason_and_no_second_call(status, creds, reason):
+    body = {"code": "ACCESS_DENIED"}
+    snap, urls = await _read_org_post(_UGC_URN, status, body, creds)
+    assert _numbers(snap) == {None} and snap.unavailable_reason == reason
+    # A server error passes: the mark makes the sweep ask again soon.
+    assert snap.raw == (body | {"_temporary": "server_error"} if status == 500 else body)
+    assert len(urls) == 1
+
+
+@pytest.mark.parametrize("scopes, share_status, ugc_status, reasons", [
+    # The page is open to us, so it is LinkedIn that gives no numbers for a ugcPost.
+    (_ORG_CREDS["scopes"], 200, 403, [None, "post_stats_unsupported"]),
+    # The page itself is closed: our role on it is gone.
+    (_ORG_CREDS["scopes"], 403, 403, ["scope_missing", "scope_missing"]),
+    # A 400 says nothing about our role.
+    (_ORG_CREDS["scopes"], 403, 400, ["scope_missing", "post_stats_unsupported"]),
+    ("w_member_social", 200, 403, [None, "scope_missing"]),
+])
+async def test_a_lost_page_role_is_told_from_an_unsupported_post(scopes, share_status, ugc_status, reasons):
+    from app.integrations import linkedin_metrics
+
+    share = "urn:li:share:1"
+
+    async def get(_self, url, **_kwargs):
+        status = share_status if "shares=" in url else ugc_status
+        return _httpx_response(status, _org_stats(share) if status == 200 else {"code": "ACCESS_DENIED"})
+
+    posts = [_published_post(platform_post_id=urn) for urn in (share, _UGC_URN)]
+    with patch.object(httpx.AsyncClient, "get", get), patch("asyncio.sleep", AsyncMock()):
+        snaps = await linkedin_metrics.fetch(posts, {**_ORG_CREDS, "scopes": scopes}, "linkedin")
+    assert [snap.unavailable_reason for snap in snaps] == reasons
+
+
+async def test_a_refused_ugcpost_alone_in_its_batch_is_unsupported():
+    from app.integrations import linkedin_metrics
+
+    get = AsyncMock(return_value=_httpx_response(403, {"code": "ACCESS_DENIED"}))
+    with patch.object(httpx.AsyncClient, "get", get):
+        [snap] = await linkedin_metrics.fetch([_published_post(platform_post_id=_UGC_URN)], _ORG_CREDS, "linkedin")
+    assert snap.unavailable_reason == "post_stats_unsupported"
+
+
+async def test_an_id_that_names_no_post_is_not_asked_for():
+    snap, urls = await _read_org_post("urn:li:activity:1", 200, _PAGE_TOTAL)
+    assert urls == [] and _numbers(snap) == {None} and snap.unavailable_reason == "unknown"
 
 
 # ── 4. Personal target with flag OFF -> member_metrics_disabled (Story 25.2) ──
@@ -308,7 +429,7 @@ async def test_fetch_fault_isolation():
         if post.platform_post_id == "urn:li:share:2222222222222222222":
             raise RuntimeError("Simulated API failure for post 2")
         from app.integrations.linkedin_metrics import _map_snapshot
-        return _map_snapshot(post, _SAMPLE_ORG_STATS, now)
+        return _map_snapshot(post, _SAMPLE_ORG_STATS, _SAMPLE_ORG_STATS["elements"][0], now)
 
     with patch("app.integrations.linkedin_metrics._fetch_one", side_effect=fake_fetch_one):
         # asyncio.sleep must be patched to avoid 5s delays in tests
@@ -339,7 +460,7 @@ async def test_capture_linkedin_post_wired_in_dispatch():
     mock_campaign.blog_html = "<p>Test</p>"
     mock_campaign.image_url = None   # text-only -> create_ugc_post path
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
     mock_db.execute = AsyncMock(return_value=MagicMock())
 
     mock_conn = MagicMock()
@@ -437,29 +558,6 @@ async def test_fetch_one_sends_linkedin_version_header():
     assert h.get("X-Restli-Protocol-Version") == "2.0.0"
 
 
-# ── 12. Aggregate fallback snapshot has valid metric data ─────────────────────
-
-@pytest.mark.asyncio
-async def test_fetch_one_ugcpost_aggregate_snapshot_has_data():
-    """ugcPost URN: org-aggregate stats map to valid metric values (AC #5 verified)."""
-    from app.integrations.linkedin_metrics import _fetch_one
-
-    ugc_urn = "urn:li:ugcPost:9876543210987654321"
-    post = _published_post(platform_post_id=ugc_urn)
-
-    async def fake_get(url, params=None, headers=None, **kwargs):
-        return _httpx_response(200, _SAMPLE_ORG_STATS)
-
-    client = MagicMock()
-    client.get = AsyncMock(side_effect=fake_get)
-
-    snap = await _fetch_one(client, post, _ORG_CREDS, _NOW)
-
-    assert snap.unavailable_reason is None
-    assert snap.impressions == 1500
-    assert snap.engagements == 142   # 45+12+8+77
-
-
 # ── 13. Fire-and-forget: capture failure does not fail publish ────────────────
 
 @pytest.mark.asyncio
@@ -476,7 +574,7 @@ async def test_capture_linkedin_post_failure_does_not_fail_publish():
     mock_campaign.blog_html = "<p>Test</p>"
     mock_campaign.image_url = None
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
     mock_conn = MagicMock()
     mock_conn.encrypted_credentials = b"encrypted"
 
@@ -528,7 +626,7 @@ async def test_dispatch_publish_batch_path_wires_capture():
         "org_id": "12345678",
     }
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
 
     with patch("app.services.publishing.get_campaign", return_value=mock_campaign), \
          patch("app.services.publishing.get_connections_for_client", new_callable=AsyncMock, return_value=[mock_conn]), \
@@ -563,7 +661,7 @@ async def test_dispatch_publish_for_platform_image_path_captures_share_urn():
     mock_campaign.blog_html = "<p>Test</p>"
     mock_campaign.image_url = "https://example.com/img.jpg"
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
     mock_conn = MagicMock()
     mock_conn.encrypted_credentials = b"encrypted"
 
@@ -615,6 +713,7 @@ def test_schema_platform_literal_accepts_linkedin():
 
     best = BestPost(
         published_post_id=uuid.uuid4(),
+        campaign_id=uuid.uuid4(),
         platform="linkedin",
         campaign_title="LinkedIn Test",
         engagements=142,
@@ -624,6 +723,7 @@ def test_schema_platform_literal_accepts_linkedin():
 
     item = PostMetricItem(
         published_post_id=uuid.uuid4(),
+        campaign_id=uuid.uuid4(),
         platform="linkedin",
         campaign_title="LinkedIn Test",
         campaign_excerpt=None,
@@ -752,14 +852,14 @@ def test_map_member_snapshot_full():
     assert snap.raw["memberCreatorPostAnalytics"]["PROFILE_VIEW_FROM_CONTENT"] == 15
 
 
-def test_map_member_snapshot_impression_fallback_to_members_reached():
-    """IMPRESSION absent -> impressions falls back to MEMBERS_REACHED."""
+def test_map_member_snapshot_members_reached_are_not_impressions():
+    """IMPRESSION absent -> unknown. MEMBERS_REACHED is the reach (Story 36-5b)."""
     from app.integrations.linkedin_metrics import _map_member_snapshot
 
     counts = {"MEMBERS_REACHED": 1800, "REACTION": 4}
     post = _published_post(target="personal")
     snap = _map_member_snapshot(post, counts, _NOW)
-    assert snap.impressions == 1800
+    assert (snap.impressions, snap.reach) == (None, 1800)
     assert snap.engagements == 4
 
 
@@ -962,7 +1062,7 @@ async def test_target_branch_org_vs_member_routing():
 
     async def org_get(url, params=None, headers=None, **kwargs):
         org_urls.append(url)
-        return _httpx_response(200, _SAMPLE_ORG_STATS)
+        return _httpx_response(200, _org_stats("urn:li:share:111"))
 
     org_client = MagicMock()
     org_client.get = AsyncMock(side_effect=org_get)
@@ -1026,7 +1126,7 @@ async def test_capture_personal_linkedin_post_persisted():
     mock_campaign.blog_html = "<p>Test</p>"
     mock_campaign.image_url = None  # text-only -> create_ugc_post path
 
-    mock_db = MagicMock()
+    mock_db = AsyncMock()
     mock_conn = MagicMock()
     mock_conn.encrypted_credentials = b"encrypted"
 

@@ -155,7 +155,21 @@ async def test_post_format_uses_the_active_row_and_legacy_results(pg):
     await pg.job(blog_only, "publish", "complete", error_details=json.dumps({"wordpress": "success"}),
                  completed_at=NOW)
 
-    assert await pg.ids(post_format="feed") == {switched, legacy}
+    # A plain X Post has no row, next to a Reel that has one.
+    mixed = await pg.campaign("partially_published")
+    await pg.post(mixed, "instagram", "reel", "published", published_at=NOW)
+    await pg.job(mixed, "publish", "failed", error_details=json.dumps({"instagram": "success", "x": "over_limit"}),
+                 completed_at=NOW)
+    # Nothing to list: the Reel has a row, X was left out or removed.
+    reel = await pg.campaign("partially_published", excluded_platforms=["x"])
+    await pg.post(reel, "instagram", "reel", "published", published_at=NOW)
+    await pg.job(reel, "publish", "failed", completed_at=NOW, error_details=json.dumps(
+        {"instagram": "success", "x": "over_limit", "threads": "skipped", "general": "no"}))
+    removed_later = await pg.campaign("published", excluded_platforms=["x"])
+    await pg.job(removed_later, "publish", "complete", error_details=json.dumps({"x": "success"}), completed_at=NOW)
+
+    assert await pg.ids(post_format="feed") == {switched, legacy, mixed, removed_later}
+    assert await pg.ids(post_format="reel") == {mixed, reel}
     assert await pg.ids(post_format="thread") == set()
 
 

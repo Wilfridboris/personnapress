@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.exceptions import PlatformError
 from app.core.safe_fetch import (
@@ -36,9 +37,13 @@ from app.db.repositories.models import PostFormat, Platform
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
 from app.integrations.meta import FacebookVideoKind
+from app.integrations.public_request import was_nothing_public
 from app.integrations import supabase_storage
 from app.integrations import twitter as twitter_integration
 from app.services import video_publish
+from app.services.post_formats import platform_display_name
+from app.services.publish_results import OUTCOME_UNKNOWN_RESULT, publish_result_message, says_duplicate
+from app.services.video_cover import CoverFileError, load_cover
 from app.services.document_render import DOCUMENT_BUCKET as DOCUMENT_STORAGE_BUCKET
 from app.services.platform_limits import (
     LINKEDIN_DOCUMENT_MAX_BYTES,
@@ -131,7 +136,7 @@ def resolve_step(platform: "str | Platform", post_format: PostFormat) -> Publish
 # Result tokens the format publishers return to the dispatcher. Like
 # "over_limit", they are machine tokens the frontend maps to plain copy.
 PUBLISH_IN_PROGRESS_RESULT = "already_publishing"
-PUBLISH_OUTCOME_UNKNOWN_RESULT = "outcome_unknown"
+PUBLISH_OUTCOME_UNKNOWN_RESULT = OUTCOME_UNKNOWN_RESULT
 # Story 29.3: the leg is uploading or the platform is still processing it; a
 # continuation of the same durable job is scheduled. Neutral and in flight.
 PUBLISH_PROCESSING_RESULT = "processing"
@@ -139,22 +144,19 @@ PUBLISH_PROCESSING_RESULT = "processing"
 PUBLISH_IN_PROGRESS_MESSAGE = (
     "This post is already being published. Wait a few minutes, then check the result."
 )
-_PLATFORM_LABELS = {
-    "x": "X",
-    "linkedin": "LinkedIn",
-    "instagram": "Instagram",
-    "facebook_page": "Facebook",
-    "threads": "Threads",
-}
 
 
 def publish_outcome_unknown_message(platform: str) -> str:
     """Plain reason recorded on a leg whose final post step has an unknown outcome."""
-    label = _PLATFORM_LABELS.get(platform, platform)
+    return publish_result_message(platform, OUTCOME_UNKNOWN_RESULT, began=True)
+
+
+def publish_already_there_message(platform: str) -> str:
+    """The reason when the post was sent before with an unknown result, and now refused as a duplicate."""
+    name = platform_display_name(platform)
     return (
-        f"PersonPress sent this post to {label} but did not get an answer, so it may "
-        f"already be live. Check your {label} account before posting again. If it is "
-        "not there, choose Post again anyway."
+        f"{name} says it already has this post, so it is most likely live. Check your {name} account. "
+        "If the post is there, choose It is live. If it is not, change the text, then choose Post again anyway."
     )
 
 
@@ -204,17 +206,27 @@ class PublishOutcomeUnknownError(PublishHalted):
     """A non-idempotent step was started and its outcome is unknown.
 
     The post may be live. The engine keeps the attempt marker; only an
-    explicit "post again anyway" confirmation (which clears the marker) or a
-    reconcile that settles the outcome lets the step run again.
+    explicit "post again anyway" confirmation (which clears the marker), the
+    customer's word that it is live, or a reconcile that settles the outcome
+    ends it. ``already_there``: the platform refused a post that was sent
+    before as a duplicate.
     """
 
     result = PUBLISH_OUTCOME_UNKNOWN_RESULT
 
-    def __init__(self, platform: str, step: str):
+    def __init__(self, platform: str, step: str, *, already_there: bool = False):
         self.platform = platform
         self.step = step
-        self.message = publish_outcome_unknown_message(platform)
+        self.message = (publish_already_there_message if already_there else publish_outcome_unknown_message)(platform)
         super().__init__(self.message)
+
+
+class PublishStoppedError(Exception):
+    """PersonPress did not send the post, or knows it was refused. ``message`` is plain language."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
 
 
 @dataclass(frozen=True)
@@ -276,25 +288,49 @@ _NOT_SENT_TRANSPORT_ERRORS = (
 )
 
 
+# Errors of PersonPress itself: it stopped before it sent anything, or its own database did not answer.
+_OWN_ERRORS = (StepNotRegisteredError, PublishStoppedError, MediaFetchError, CoverFileError, SQLAlchemyError)
+# Graph codes "unknown error" and "service temporarily unavailable". Meta sends them with a 4xx too.
+_GRAPH_UNCLEAR_CODES = frozenset({-1, 1, 2})
+# Clear refusals that Graph marks ``is_transient`` because a later try can work: rate limits.
+_GRAPH_RATE_LIMIT_CODES = frozenset({4, 17, 32, 613})
+
+
 def is_outcome_unknown(exc: BaseException) -> bool:
     """True when a failed post call may still have created the post.
 
-    Unknown: a timeout or connection loss after the request was sent, a 5xx
-    or 408 answer, a 2xx answer we could not read (accepted, id lost), or an
-    unreadable response body. Definite (normal retry is safe): the request
-    never left (connect errors), and every other 4xx with a clear error,
-    including 429 rate limits. Errors PersonPress raises itself before
-    calling the platform are definite too.
+    Everything that goes wrong once the request is on its way is unknown,
+    except what surely left no post (a normal retry is safe): a 4xx with a
+    clear refusal, rate limits included; a request that never left (connect
+    errors); every error from before the request that makes the post public
+    (``nothing_public_yet``); and the errors of PersonPress itself. A 408, and
+    a Graph error that says it is unclear or temporary, are no clear refusal.
     """
-    if isinstance(exc, PlatformError):
-        status = exc.status_code or 0
-        return status >= 500 or status == 408 or 200 <= status < 300
-    if isinstance(exc, _NOT_SENT_TRANSPORT_ERRORS):
+    if was_nothing_public(exc) or isinstance(exc, _NOT_SENT_TRANSPORT_ERRORS + _OWN_ERRORS):
         return False
-    if isinstance(exc, httpx.TransportError):
+    if not isinstance(exc, PlatformError):
         return True
-    # A response arrived but its body could not be parsed.
-    return isinstance(exc, json.JSONDecodeError)
+    status = exc.status_code or 0
+    if status == 0:
+        return False  # Raised by PersonPress without a request.
+    if not 400 <= status < 500 or status == 408:
+        return True
+    code = getattr(exc, "graph_code", None)
+    if code in _GRAPH_UNCLEAR_CODES:
+        return True
+    return getattr(exc, "is_transient", False) is True and status != 429 and code not in _GRAPH_RATE_LIMIT_CODES
+
+
+_FACEBOOK_DUPLICATE_CODE = 506
+
+
+def is_duplicate_refusal(exc: BaseException) -> bool:
+    """True when the platform refused the post because it already has the same one."""
+    if not isinstance(exc, PlatformError) or not 400 <= (exc.status_code or 0) < 500:
+        return False
+    return getattr(exc, "graph_code", None) == _FACEBOOK_DUPLICATE_CODE or says_duplicate(
+        f"{exc.words or exc.message} {getattr(exc, 'graph_text', '')}"
+    )
 
 
 @register_step(Platform.x.value, PostFormat.feed)
@@ -639,6 +675,7 @@ async def instagram_reel_step(
     caption: str = "",
     share_to_feed: bool = True,
     creation_id: Optional[str] = None,
+    **choices,
 ) -> PublishStepResult:
     """Run one step of an Instagram Reel publish (Story 29.4, PULL recipe of 29.3).
 
@@ -646,7 +683,9 @@ async def instagram_reel_step(
     each action ONE thin integration call:
 
     - ``container``: create the ``media_type=REELS`` container from the public
-      ``video_url`` with the caption and ``share_to_feed``.
+      ``video_url`` with the caption and ``share_to_feed``. ``choices`` are the
+      cover and trial options of Story 36-8a (``cover_url``, ``thumb_offset``,
+      ``trial``), present only when the post has them.
     - ``status``: one container status read (``processing_wait`` step).
     - ``publish``: publish ``creation_id``; the ref is the Instagram media id.
 
@@ -656,7 +695,7 @@ async def instagram_reel_step(
         if not video_url:
             raise ValueError("instagram reel container step needs a video_url")
         ref = await meta_integration.create_instagram_reel_container(
-            instagram_user_id, access_token, video_url, caption, share_to_feed
+            instagram_user_id, access_token, video_url, caption, share_to_feed, **choices
         )
         return PublishStepResult(ref=ref)
     if action == "status":
@@ -1487,6 +1526,8 @@ async def x_video_step(
     total_bytes: int = 0,
     chunk_size: int = 0,
     text: str = "",
+    cover_url: Optional[str] = None,
+    preview_media_id: Optional[str] = None,
 ) -> PublishStepResult:
     """Run one step of an X Video publish (Story 29.8, PUSH recipe of 29.3).
 
@@ -1505,11 +1546,20 @@ async def x_video_step(
       ``failed`` state raises at once.
     - ``status`` (``processing_wait``): no call unless ``finalized`` carries
       the mark; then one STATUS read (``x_video_status``).
+    - ``cover`` (Story 36-8a, only for a post with a cover): upload the image
+      as a ``tweet_image``; the ref is its media id, or "" when it could not
+      be used. It never raises: the post goes out without the cover.
     - ``post`` (``non_idempotent``): one post with ``text`` and the one media
-      id; the ref is the tweet id.
+      id, and the cover when it was uploaded; the ref is the tweet id.
 
     Holds no orchestration or state and writes nothing to ``campaign_posts``.
     """
+    if action == "cover":
+
+        async def send_to_x(data: bytes) -> str:
+            return await twitter_integration.upload_media(access_token, data, "image/jpeg")
+
+        return PublishStepResult(ref=await _cover_or_nothing("X", cover_url, send_to_x))
     if action == "init":
         if total_bytes <= 0:
             raise ValueError("x video init step needs total_bytes")
@@ -1551,9 +1601,30 @@ async def x_video_step(
             return video_publish.processing_ready(media_id)
         return await x_video_status(media_id, access_token)
     if action == "post":
-        tweet_id = await twitter_integration.create_tweet_with_media_ids(access_token, text, [media_id])
+        preview = {"preview_media_id": preview_media_id} if preview_media_id else {}
+        tweet_id = await twitter_integration.create_tweet_with_media_ids(access_token, text, [media_id], **preview)
         return PublishStepResult(ref=tweet_id, extra={"media_ids": [media_id]})
     raise ValueError(f"unknown x video step action: {action}")
+
+
+def _log_unused_cover(platform_name: str, exc: Exception) -> None:
+    # The type only: an HTTP error text can carry a signed upload URL.
+    logger.warning(
+        "%s video cover not used: %s %s", platform_name, type(exc).__name__,
+        getattr(exc, "code", None) or getattr(exc, "status_code", ""),
+    )
+
+
+async def _cover_or_nothing(platform_name: str, cover_url: Optional[str], send: Callable[[bytes], Awaitable[str]]) -> str:
+    """Read a video's cover and ``send`` it (Story 36-8a). Returns its ref, or "" when anything went wrong.
+
+    The recorded "" is what later says "Posted without your cover."
+    """
+    try:
+        return await send(await load_cover(cover_url)) if cover_url else ""
+    except Exception as exc:
+        _log_unused_cover(platform_name, exc)
+        return ""
 
 
 class LinkedInPublishError(PlatformError):
@@ -2109,12 +2180,19 @@ class LinkedInVideoProcessingError(video_publish.ProcessingFailedError):
         self.discard_upload = discard_upload
 
 
+class LinkedInCoverRefusedError(PlatformError):
+    """LinkedIn clearly refused to start an upload that asked for a cover (Story 36-8a). Nothing was uploaded."""
+
+
 @dataclass(frozen=True)
 class LinkedInVideoSession:
     video: str
     upload_token: str
     expires_at_ms: Optional[int]
     urls: tuple
+    # Where the cover image goes (Story 36-8a): None when the upload asked for
+    # no cover, "" when it did and LinkedIn gave no place for it.
+    thumbnail_url: Optional[str] = None
 
     def expired(self, now_seconds: float) -> bool:
         if self.expires_at_ms is None:
@@ -2122,11 +2200,16 @@ class LinkedInVideoSession:
         return now_seconds >= self.expires_at_ms / 1000.0 - LINKEDIN_UPLOAD_URL_EXPIRY_MARGIN_SECONDS
 
 
-def seal_linkedin_video_session(video: str, upload_token: str, expires_at_ms: Optional[int], urls: list) -> str:
+def seal_linkedin_video_session(
+    video: str, upload_token: str, expires_at_ms: Optional[int], urls: list, thumbnail_url: Optional[str] = None
+) -> str:
     """The init step's ref: the readable video URN plus the sealed session."""
     from app.core.security import encrypt_credential
 
-    payload = json.dumps({"t": upload_token or "", "e": expires_at_ms, "u": list(urls)}, separators=(",", ":"))
+    session = {"t": upload_token or "", "e": expires_at_ms, "u": list(urls)}
+    if thumbnail_url is not None:
+        session["c"] = thumbnail_url
+    payload = json.dumps(session, separators=(",", ":"))
     packed = base64.b64encode(zlib.compress(payload.encode("utf-8"), 9)).decode("ascii")
     return f"{video}{LINKEDIN_VIDEO_SESSION_SEPARATOR}{encrypt_credential(packed)}"
 
@@ -2157,6 +2240,7 @@ def open_linkedin_video_session(ref: Optional[str]) -> Optional[LinkedInVideoSes
             else None
         ),
         urls=tuple(urls),
+        thumbnail_url=payload["c"] if isinstance(payload.get("c"), str) else None,
     )
 
 
@@ -2240,6 +2324,15 @@ def _linkedin_video_session_or_fail(session: Optional[str], *, check_expiry: boo
     return opened
 
 
+def is_definite_linkedin_refusal(exc: PlatformError) -> bool:
+    """True for a clear 4xx about the request itself: not sign-in, permission, a rate limit or a 408 (Story 36-8a)."""
+    return (
+        400 <= (exc.status_code or 0) < 500
+        and exc.status_code not in (401, 408, 429)
+        and not isinstance(exc, (LinkedInPublishError, linkedin_integration.LinkedInVideoScopeError))
+    )
+
+
 # After a finalize whose answer was lost, a status past WAITING_UPLOAD proves
 # LinkedIn already accepted it.
 _LINKEDIN_VIDEO_FINALIZED_STATUSES = frozenset({"PROCESSING", "AVAILABLE", "PROCESSING_FAILED"})
@@ -2260,16 +2353,22 @@ async def linkedin_video_step(
     part_bytes: int = 0,
     title: str = "",
     text: str = "",
+    cover_url: Optional[str] = None,
 ) -> PublishStepResult:
     """Run one step of a LinkedIn native video publish (Story 29.9, PUSH recipe of 29.3).
 
-    - ``init``: ``initializeUpload`` for ``owner`` and ``total_bytes``; the
+    - ``init``: ``initializeUpload`` for ``owner`` and ``total_bytes`` (with a
+      place for the cover only when the cover image was just read); the
       instructions must match the documented 4194304-byte layout
       (``part_bytes``) or nothing is sent. Ref: ``{video}|{sealed session}``.
     - ``upload`` (``chunked_upload``): ``push_upload`` (index protocol, one
       part in memory at a time) PUTs part N to upload URL N and keeps the
       ETags in the checkpoint state. Ref: the ETags as a compact JSON list,
       so finalize can read them after the checkpoint is cleared.
+    - ``cover`` (Story 36-8a, only for a post with a cover): PUT the image to
+      the thumbnail URL of the session. Ref: "sent", or "" when LinkedIn gave
+      no URL or the image could not be used. It never raises: the video is
+      finalized and posted without the cover.
     - ``finalize``: ``finalizeUpload`` with the ETags in part order. Ref: the
       video URN.
     - ``status`` (``processing_wait``): one ``/rest/videos/{urn}`` read.
@@ -2282,7 +2381,21 @@ async def linkedin_video_step(
     if action == "init":
         if not owner or total_bytes <= 0 or part_bytes <= 0:
             raise ValueError("linkedin video init step needs an owner, the file size and the part size")
-        started = await linkedin_integration.initialize_video_upload(access_token, owner, total_bytes)
+        asks_for_cover = False
+        if cover_url:
+            # LinkedIn waits for a cover it was told about, so the image is
+            # read and checked first.
+            try:
+                asks_for_cover = bool(await load_cover(cover_url))
+            except Exception as exc:
+                _log_unused_cover("LinkedIn", exc)
+        thumbnail = {"thumbnail": True} if asks_for_cover else {}
+        try:
+            started = await linkedin_integration.initialize_video_upload(access_token, owner, total_bytes, **thumbnail)
+        except PlatformError as exc:
+            if asks_for_cover and is_definite_linkedin_refusal(exc):
+                raise LinkedInCoverRefusedError(exc.platform, exc.status_code, exc.message) from exc
+            raise
         expected = linkedin_video_part_layout(total_bytes, part_bytes)
         got = [(first, last) for first, last, _url in started["parts"]]
         if got != expected:
@@ -2291,6 +2404,7 @@ async def linkedin_video_step(
         ref = seal_linkedin_video_session(
             started["video"], started["upload_token"], started["expires_at_ms"],
             [url for _first, _last, url in started["parts"]],
+            (started.get("thumbnail_url") or "") if asks_for_cover else None,
         )
         return PublishStepResult(ref=ref, extra={"parts": len(got)})
     if action == "upload":
@@ -2328,6 +2442,19 @@ async def linkedin_video_step(
             logger.warning("LinkedIn video upload ended with %d ETags for %d parts", len(collected), len(urls))
             raise LinkedInVideoError(LINKEDIN_VIDEO_UPLOAD_INCOMPLETE, discard_upload=True)
         return PublishStepResult(ref=json.dumps(collected, separators=(",", ":")), extra={"parts": len(collected)})
+    if action == "cover":
+        held = open_linkedin_video_session(session)
+        thumbnail_url = held.thumbnail_url if held else None
+
+        async def send_to_linkedin(data: bytes) -> str:
+            await linkedin_integration.upload_video_thumbnail(thumbnail_url, data)
+            return "sent"
+
+        if cover_url and thumbnail_url == "":
+            logger.warning("LinkedIn gave no place for the video cover")
+        return PublishStepResult(
+            ref=await _cover_or_nothing("LinkedIn", cover_url if thumbnail_url else None, send_to_linkedin)
+        )
     if action == "finalize":
         opened = _linkedin_video_session_or_fail(session, check_expiry=False)
         try:

@@ -1,9 +1,9 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { campaignsApi } from "@/lib/api";
+import { articlesApi, campaignsApi } from "@/lib/api";
 import { monthParam, monthRange } from "@/lib/calendarEntries";
-import type { CampaignListItem } from "@/lib/types";
+import type { ArticleListItem, CampaignListItem } from "@/lib/types";
 
 /** The list API's page cap. */
 const PER_PAGE = 100;
@@ -50,12 +50,44 @@ export function useCalendarCampaigns(clientId: string | null, year: number, mont
   });
 }
 
-/** Every Campaign in Needs review or Partly published for the Client (the "Waiting for review" list). */
+/** Every article scheduled or published in the range, each once, with no 100 cap. */
+export async function fetchCalendarArticles(
+  clientId: string,
+  range: { from: string; to: string },
+): Promise<{ items: ArticleListItem[]; truncated: boolean }> {
+  const byId = new Map<string, ArticleListItem>();
+  let truncated = false;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const res = await articlesApi.list(clientId, undefined, page, PER_PAGE, undefined, range);
+    for (const item of res.items) if (!byId.has(item.id)) byId.set(item.id, item);
+    if (res.items.length < PER_PAGE || page * PER_PAGE >= res.total) break;
+    if (page === MAX_PAGES) truncated = true;
+  }
+  return { items: [...byId.values()], truncated };
+}
+
+/**
+ * Articles scheduled or published in the viewer's local month, with or without
+ * a Campaign. Under the "articles" key, so every article change refreshes it.
+ */
+export function useCalendarArticles(clientId: string | null, year: number, month: number) {
+  return useQuery({
+    queryKey: ["articles", clientId, "calendar", monthParam(year, month)],
+    queryFn: () => fetchCalendarArticles(clientId!, monthRange(year, month)),
+    enabled: !!clientId,
+    staleTime: 30_000,
+  });
+}
+
+/** Every Campaign of the Client in Needs review, Partly published, Failed or with a post that may be live ("Needs your attention"). */
 export function useReviewCampaigns(clientId: string | null) {
   return useQuery({
     queryKey: ["calendar-review", clientId],
     queryFn: () =>
-      fetchAllCampaigns({ client_id: clientId ?? undefined, status: "needs_review,partially_published" }),
+      fetchAllCampaigns({
+        client_id: clientId ?? undefined,
+        status: "needs_review,partially_published,failed,may_be_live",
+      }),
     enabled: !!clientId,
     staleTime: 30_000,
   });

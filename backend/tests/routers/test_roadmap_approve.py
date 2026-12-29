@@ -15,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.db.repositories.models import RoadmapStatus
+from tests.waiting_runs import waiting
 
 MONDAY = date(2026, 12, 7)  # a Monday
 
@@ -101,7 +102,7 @@ def _client(zone=None):
 
 async def _approve(
     roadmap, campaigns, *, connected=(), now=None, excluded=(), claim_rowcount=1, live=(), zone=None,
-    video_states=None, video_reasons=None, video_results=None,
+    video_states=None, video_reasons=None, video_results=None, blogs=None,
 ):
     """Run approve_roadmap; return (response, jobs, scheduler mock, db).
 
@@ -129,7 +130,9 @@ async def _approve(
         patch("app.routers.roadmaps.get_client", AsyncMock(return_value=_client(zone))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=_connections(*connected))),
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set(live))),
-        patch("app.db.repositories.jobs.create_job", side_effect=_create_job),
+        patch("app.routers.roadmaps.waiting_articles_by_campaign", AsyncMock(return_value=dict(blogs or {}))),
+        waiting(made=jobs),
+        patch("app.services.campaign_schedule.create_job", side_effect=_create_job),
         patch("app.scheduler.scheduler.scheduler", mock_scheduler),
     ):
         if video_results is None:
@@ -321,7 +324,7 @@ async def test_approve_after_the_week_moves_the_plan_to_the_coming_monday():
 _ALL = ("wordpress", "linkedin", "x", "instagram", "facebook_page")
 
 
-async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None, video_states=None):
+async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None, video_states=None, blogs=None):
     from app.routers.roadmaps import get_roadmap_status
 
     db = _db(_scalar(roadmap), _rows(campaigns))
@@ -330,6 +333,7 @@ async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None, vide
         patch("app.routers.roadmaps.get_client", AsyncMock(return_value=_client(zone))),
         patch("app.routers.roadmaps.get_connections_for_client", AsyncMock(return_value=_connections(*connected))),
         patch("app.routers.roadmaps.get_campaign_ids_with_live_publish_job", AsyncMock(return_value=set(live))),
+        patch("app.routers.roadmaps.waiting_articles_by_campaign", AsyncMock(return_value=dict(blogs or {}))),
         patch("app.routers.roadmaps.load_post_video_states", AsyncMock(return_value=dict(video_states or {}))),
     ):
         response = await get_roadmap_status(
@@ -338,6 +342,18 @@ async def _get(roadmap, campaigns, now, connected=_ALL, live=(), zone=None, vide
             db=db,
         )
     return response, db
+
+
+async def test_a_blog_scheduled_on_its_own_keeps_its_time():
+    """Its Campaign has no time of its own, but it is not waiting for one."""
+    roadmap, campaign = _roadmap(), _campaign("wordpress")
+    at = datetime(2026, 12, 4, 15, 30)
+    blogs = {campaign.id: SimpleNamespace(scheduled_at=at)}
+    now = datetime(2026, 12, 1, 12, 0)
+    response, _ = await _get(roadmap, [campaign], now, blogs=blogs)
+    assert response.campaigns[0].scheduled_for == at
+    _, jobs, _, _ = await _approve(roadmap, [campaign], connected=("wordpress",), now=now, blogs=blogs)
+    assert jobs == []
 
 
 async def test_get_orders_campaigns_by_created_at_then_id():

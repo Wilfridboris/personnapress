@@ -18,12 +18,27 @@ fi
 "$VENV_PATH/bin/pip" install --quiet -r backend/requirements.txt
 "$VENV_PATH/bin/python" -m spacy download en_core_web_sm --quiet
 
+# How long a stop may take, so that a running publish can finish. It has to be
+# loaded before the restart: the stop is the part it is for. It comes before the
+# migrations, so that nothing has changed yet when it did not work.
+echo "Installing the service's stop settings..."
+DROP_IN="personnapress-api.service.d/drain.conf"
+sudo install -D -m 644 "backend/deploy/$DROP_IN" "/etc/systemd/system/$DROP_IN"
+sudo systemctl daemon-reload
+# Only this property: the environment of the service holds its secrets.
+STOP_TIME="$(sudo systemctl show personnapress-api --property=TimeoutStopUSec --value)"
+if [ "$STOP_TIME" != "3min" ]; then
+    echo "ERROR: the service may take '$STOP_TIME' to stop instead of 3min. Not deployed." >&2
+    echo "Another file in /etc/systemd/system/personnapress-api.service.d/ may set TimeoutStopSec." >&2
+    exit 1
+fi
+
 echo "Running database migrations..."
 cd backend
 "$VENV_PATH/bin/alembic" upgrade head
 cd ..
 
-echo "Restarting API service..."
+echo "Restarting API service (up to 3 minutes while a publish finishes)..."
 sudo systemctl restart personnapress-api
 
 echo "Waiting for service to become active (up to 15s)..."

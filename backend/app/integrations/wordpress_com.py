@@ -4,6 +4,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.exceptions import PlatformError
+from app.integrations.public_request import live_url, nothing_public_yet
 from app.integrations.wordpress import _extract_title
 
 logger = logging.getLogger(__name__)
@@ -71,11 +72,13 @@ async def exchange_code_for_tokens(code: str, redirect_uri: str) -> dict:
 
 
 async def publish_post(creds: dict, campaign) -> str:
-    """Publish to WordPress.com. Returns the live post URL."""
-    access_token = creds["access_token"]
-    blog_id = str(creds.get("blog_id") or "")
-    if not blog_id or blog_id == "0":
-        raise PlatformError("wordpress-com", 400, "invalid blog_id in stored credentials. Please disconnect and reconnect your WordPress.com account")
+    """Publish to WordPress.com. Returns the live post URL ("" when the answer does not say it)."""
+    with nothing_public_yet():
+        access_token = creds["access_token"]
+        blog_id = str(creds.get("blog_id") or "")
+        if not blog_id or blog_id == "0":
+            raise PlatformError("wordpress-com", 400, "invalid blog_id in stored credentials. Please disconnect and reconnect your WordPress.com account")
+        title = _extract_title(campaign.blog_html)
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
@@ -101,7 +104,7 @@ async def publish_post(creds: dict, campaign) -> str:
 
         # Step 2: Create post
         post_body: dict = {
-            "title": _extract_title(campaign.blog_html),
+            "title": title,
             "content": campaign.blog_html,
             "status": "publish",
         }
@@ -115,4 +118,4 @@ async def publish_post(creds: dict, campaign) -> str:
         )
         if pub_resp.status_code not in (200, 201):
             raise PlatformError("wordpress-com", pub_resp.status_code, f"publish failed: {pub_resp.text[:200]}")
-        return pub_resp.json().get("URL", "")
+        return live_url(pub_resp, "URL")

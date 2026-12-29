@@ -173,6 +173,7 @@ async def anonymize_user(db: AsyncSession, user_id: uuid.UUID) -> None:
     user.google_sub = None
     user.stripe_customer_id = None
     user.github_installation_id = None
+    user.github_installation_proven_at = None
     await db.flush()
 
 

@@ -54,6 +54,9 @@ describe("destination card rules (s20)", () => {
     expect(formatLockReason({ published: true, publishing: true, videoProcessing: false })).toBe(
       "Format cannot change after publishing.",
     );
+    expect(formatLockReason({ published: false, publishing: false, videoProcessing: true, resultUnknown: true })).toBe(
+      "This post may already be live. Its format can change once you have answered above.",
+    );
     expect(formatLockReason({ published: false, publishing: false, videoProcessing: false })).toBeUndefined();
   });
 });

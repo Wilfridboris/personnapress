@@ -35,6 +35,7 @@ vi.mock("@/lib/api", () => ({
     getRevision: vi.fn(),
     restoreRevision: vi.fn(),
   },
+  subscriptionsApi: { getMe: vi.fn().mockResolvedValue({ status: "active" }) },
   imagesApi: { upload: vi.fn() },
   APIError: class APIError extends Error {
     code: string;
@@ -97,6 +98,9 @@ function makeArticle(overrides: Partial<Article> = {}): Article {
     status: "published",
     reading_time_minutes: 1,
     published_at: "2026-12-01T00:00:00Z",
+    scheduled_at: null,
+    first_published_at: "2026-12-01T00:00:00Z",
+    origin: "app",
     created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
     ...overrides,
@@ -112,7 +116,7 @@ const REVISIONS = Array.from({ length: 7 }, (_, i) => ({
 /** The real route: its async server page, inside the app's <main>. */
 async function renderEditor() {
   const page = await ArticleEditorPage({ params: Promise.resolve({ id: "article-1" }) });
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 1 } } });
   return render(
     <QueryClientProvider client={qc}>
       <AppMain>{page}</AppMain>
@@ -131,6 +135,35 @@ beforeEach(() => {
 });
 
 describe("Article editor a11y", { timeout: A11Y_TIMEOUT }, () => {
+  it("not published yet, with the time picker open and then the delete question", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(
+      makeArticle({ status: "hidden", first_published_at: null }) as never,
+    );
+    const { container } = await renderEditor();
+    fireEvent.click(await screen.findByRole("button", { name: "Schedule" }));
+    expect(screen.getByRole("button", { name: "Tomorrow 9 AM" })).toBeInTheDocument();
+    await expectNoSeriousViolations(container);
+    fireEvent.click(screen.getByRole("button", { name: "Delete article" }));
+    expect(screen.getByRole("dialog", { name: "Delete this article?" })).toBeInTheDocument();
+    await expectNoSeriousViolations(document.body);
+  });
+
+  it("scheduled, and held by its Campaign", async () => {
+    vi.mocked(articlesApi.get).mockResolvedValue(
+      makeArticle({
+        status: "hidden",
+        first_published_at: null,
+        origin: "campaign",
+        campaign_id: "c1",
+        campaign_status: "pending_approval",
+        scheduled_at: "2099-01-05T09:00:00",
+      }) as never,
+    );
+    const { container } = await renderEditor();
+    expect(await screen.findByRole("link", { name: "Review the Campaign" })).toBeInTheDocument();
+    await expectNoSeriousViolations(container);
+  });
+
   it("open with a featured image and the full history", async () => {
     vi.mocked(articlesApi.get).mockResolvedValue(makeArticle() as never);
     const { container } = await renderEditor();

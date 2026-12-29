@@ -1,30 +1,26 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { randomBytes } from "crypto";
+import { CLIENT_ID_RE } from "@/lib/oauthState";
+import { parseInstallationId } from "@/lib/githubSignIn";
+import { githubNoticeRedirect, startGitHub } from "@/lib/githubStart";
 
-const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
-const GITHUB_APP_SLUG = process.env.GITHUB_APP_SLUG ?? "";
-
+/** Starts connecting GitHub, from a click on one of our own pages. */
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
   const clientId = searchParams.get("client_id");
-  if (!clientId) {
+  if (!clientId || !CLIENT_ID_RE.test(clientId)) {
     return NextResponse.json({ error: "Missing client_id" }, { status: 400 });
   }
-  if (!GITHUB_APP_SLUG) {
-    return NextResponse.json({ error: "GitHub App is not configured" }, { status: 500 });
+  // A link on another site, in an email or in a chat must not change a connection.
+  // Browsers that do not send the header pass: the account choice still protects them.
+  const site = request.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin") {
+    return githubNoticeRedirect(clientId, "other_site");
   }
-
-  const state = randomBytes(32).toString("hex");
-  const installUrl = `https://github.com/apps/${GITHUB_APP_SLUG}/installations/new?state=${state}`;
-
-  const cookieValue = JSON.stringify({ state, clientId });
-  const response = NextResponse.redirect(installUrl);
-  response.cookies.set("github_oauth_state", cookieValue, {
-    httpOnly: true,
-    sameSite: "lax",
-    maxAge: 600,
-    path: "/",
-    secure: process.env.NODE_ENV === "production",
+  const choose = searchParams.get("choose") === "1";
+  return startGitHub(request, clientId, {
+    choose,
+    install: searchParams.get("install") === "1",
+    // It proves nothing: with a choice it can only be the first one in the list.
+    installationId: choose ? parseInstallationId(searchParams.get("installation")) : undefined,
   });
-  return response;
 }

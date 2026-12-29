@@ -1,11 +1,19 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { campaignsApi } from "@/lib/api";
 import type { CampaignPostFormatState, PostFormat } from "@/lib/types";
 import { videoPublishRefetchInterval } from "@/lib/videoPublish";
 
 export const postFormatsKey = (campaignId: string) => ["campaign-post-formats", campaignId] as const;
+
+/** The Campaign's posts as the server has them now, for a save that must not send back old data. */
+export const readPostFormats = (queryClient: QueryClient, campaignId: string) =>
+  queryClient.fetchQuery({
+    queryKey: postFormatsKey(campaignId),
+    queryFn: () => campaignsApi.getPostFormats(campaignId),
+    staleTime: 0,
+  });
 
 export function useCampaignPostFormats(campaignId: string, enabled = true) {
   return useQuery({

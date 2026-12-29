@@ -1,12 +1,17 @@
 "use client";
 
 import { CheckCircle2, Clock, Info, Upload, XCircle } from "lucide-react";
+import { useCampaignMediaItems } from "@/hooks/useCampaignMedia";
 import { useCampaignVideos } from "@/hooks/useCampaignVideos";
 import { FORMAT_LABELS } from "@/lib/formatHint";
 import { PublishReadiness } from "@/components/campaigns/PublishReadiness";
-import { VideoPreviewPlayer, type VideoFrame } from "@/components/campaigns/VideoPreviewPlayer";
+import { RemovedVideoPreview } from "@/components/campaigns/RemovedVideoPreview";
+import { VideoDeletesNote } from "@/components/campaigns/VideoDeletesNote";
+import { VideoPreviewPlayer, videoFrameFor } from "@/components/campaigns/VideoPreviewPlayer";
 import { videoPublishStatusText } from "@/components/campaigns/VideoPublishStatus";
 import { cn } from "@/lib/utils";
+import { isRemovedVideo } from "@/lib/videoAssets";
+import { TRIAL_AUDIENCE, TRIAL_PLANNED, TRIAL_POSTED, coverLeftOut, coverSource } from "@/lib/videoCover";
 import { isSingleVideoPostFormat } from "@/lib/types";
 import type { CampaignPostFormatState, PublishActivity, ReelContent } from "@/lib/types";
 
@@ -34,6 +39,45 @@ function TextBlock({ label, text, empty }: { label: string; text: string; empty:
         {text.trim() ? text : <span className="text-graphite">{empty}</span>}
       </p>
     </div>
+  );
+}
+
+const TRIAL_TAG = <span className="border border-ink px-1.5 text-xs leading-5 text-ink">Trial Reel</span>;
+
+/** Above the player of a published trial (Story 36-8): the followers of the account do not see this Reel yet. */
+function PostedTrial({ state }: { state: CampaignPostFormatState }) {
+  if (!state.trial || state.status !== "published") return null;
+  return (
+    <div className="space-y-1 text-sm text-ink text-pretty" data-preview-trial={state.trial}>
+      <p>{TRIAL_TAG}</p>
+      <p>{TRIAL_POSTED[state.trial]}</p>
+    </div>
+  );
+}
+
+/** The Trial Reel choice before it is posted, and the cover, of a post that cannot change here (Story 36-8). */
+function CoverAndTrial({ state, coverName }: { state: CampaignPostFormatState; coverName?: string | null }) {
+  const source = coverSource(state, coverName);
+  return (
+    <>
+      {state.trial && state.status !== "published" ? (
+        <div className="space-y-1 text-sm text-graphite text-pretty" data-preview-trial={state.trial}>
+          <p>{TRIAL_TAG}</p>
+          <p>{TRIAL_AUDIENCE}</p>
+          <p>{TRIAL_PLANNED[state.trial]}</p>
+        </div>
+      ) : null}
+      {state.cover_left_out ? (
+        <p className="flex items-start gap-1.5 text-sm text-ink" data-preview-cover="left-out">
+          <Info className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
+          {coverLeftOut(state.platform)}
+        </p>
+      ) : source ? (
+        <p className="text-sm text-graphite [overflow-wrap:anywhere]" data-preview-cover="chosen">
+          Cover: {source}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -66,6 +110,11 @@ export function VideoFormatPreview({
   checks = "full",
 }: VideoFormatPreviewProps) {
   const videosQuery = useCampaignVideos(campaignId);
+  // The cover is one of the Campaign's images. A cover that was left out is not the post's cover.
+  const coverId = formatState.cover_left_out ? null : (formatState.cover_media_id ?? null);
+  const imagesQuery = useCampaignMediaItems(campaignId, !!coverId);
+  const cover = coverId ? imagesQuery.data?.items.find((item) => item.id === coverId) : undefined;
+  const coverUrl = cover?.url ?? null;
   const format = formatState.post_format;
   const formatName = FORMAT_LABELS[format] ?? format;
   const formatTitle = `${platformLabel} ${formatName}`;
@@ -74,8 +123,8 @@ export function VideoFormatPreview({
   const selectedId = formatState.media_refs?.[0] ?? null;
   const chosen = (videosQuery.data?.items ?? []).find((item) => item.id === selectedId) ?? null;
   const video = chosen && chosen.status === "ready" ? chosen : null;
-  const vertical = format === "reel" || format === "story";
-  const frame: VideoFrame = vertical ? "vertical" : "natural";
+  const frame = videoFrameFor(format);
+  const vertical = frame === "vertical";
   // The durable publish line shows here for a single-video leg (Reel, Video);
   // `VideoPublishStatus` above the sections leaves those legs out, so the
   // sentence is never shown twice.
@@ -87,13 +136,17 @@ export function VideoFormatPreview({
   let player;
   if (video) {
     player = (
-      <VideoPreviewPlayer
-        key={video.id}
-        video={video}
-        frame={frame}
-        // "X Video: clip.mp4", "Instagram Reel video: clip.mp4" (never "Video video").
-        label={`${format === "video" ? formatTitle : `${formatTitle} video`}: ${video.filename || "campaign video"}`}
-      />
+      <div>
+        <VideoPreviewPlayer
+          key={video.id}
+          video={video}
+          frame={frame}
+          poster={coverUrl}
+          // "X Video: clip.mp4", "Instagram Reel video: clip.mp4" (never "Video video").
+          label={`${format === "video" ? formatTitle : `${formatTitle} video`}: ${video.filename || "campaign video"}`}
+        />
+        <VideoDeletesNote video={video} state={formatState} />
+      </div>
     );
   } else if (quiet) {
     player = null;
@@ -113,6 +166,8 @@ export function VideoFormatPreview({
         The campaign videos could not load, so the preview cannot show. Reload the page to try again.
       </p>
     );
+  } else if (chosen && isRemovedVideo(chosen)) {
+    player = <RemovedVideoPreview campaignId={campaignId} video={chosen} state={formatState} coverUrl={coverUrl} />;
   } else if (chosen) {
     player = (
       <p className="flex items-start gap-1.5 text-sm text-ink">
@@ -147,11 +202,12 @@ export function VideoFormatPreview({
       data-format-preview={`${platform}-${format}`}
     >
       <p className={labelClass}>Preview: {formatTitle}</p>
+      <PostedTrial state={formatState} />
       {vertical ? (
         <>
           {player}
           {textBlock}
-          {platform === "instagram" && format === "reel" && "share_to_feed" in content ? (
+          {platform === "instagram" && format === "reel" && "share_to_feed" in content && !formatState.trial ? (
             <p className="text-sm text-graphite" data-preview-feed="">
               {content.share_to_feed !== false
                 ? "Shown in the Reels tab and the Instagram Feed."
@@ -173,6 +229,7 @@ export function VideoFormatPreview({
           {titleBlock}
         </>
       )}
+      <CoverAndTrial state={formatState} coverName={cover?.alt} />
       {activity ? (
         <p
           className="flex items-start gap-1.5 text-sm text-ink break-words"

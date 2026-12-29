@@ -4,6 +4,7 @@
  * video panel.
  */
 
+import { asUtcDate } from "@/lib/utcDate";
 import type { VideoAsset, VideoTargetFormat, VideoUploadLimits } from "@/lib/types";
 
 /** Decimal units, the way platforms state their limits. */
@@ -95,7 +96,71 @@ export function uploadTypeFor(name: string, limits: VideoUploadLimits): string {
   return limits.mime_types.includes(byExt) ? byExt : limits.mime_types[0];
 }
 
+const REACH_WAIT_MS = 10_000;
+
+/**
+ * Why a video element failed. A browser says "source not supported" (code 4)
+ * for a file it cannot decode and also for one it could not get, so the
+ * address is asked for one byte: only a file that answers is unplayable.
+ */
+export async function videoFailure(url: string, code: number | undefined): Promise<"unplayable" | "unreachable"> {
+  // MEDIA_ERR_NETWORK (2): the file could not be fetched, not a codec problem.
+  if (code === 2) return "unreachable";
+  if (code !== 4) return "unplayable";
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), REACH_WAIT_MS);
+  try {
+    const response = await fetch(url, { headers: { Range: "bytes=0-0" }, cache: "no-store", signal: stop.signal });
+    return response.ok ? "unplayable" : "unreachable";
+  } catch {
+    return "unreachable";
+  } finally {
+    clearTimeout(timer);
+    // The status is enough: a server that ignores the range must not send the whole file.
+    stop.abort();
+  }
+}
+
+/** Next to every place a customer uploads a video for a post (Story 36-9). */
+export const VIDEO_KEPT_NOTICE = "We delete videos 7 days after they are posted. Keep your own copy.";
+/** Why a deleted video cannot go in a post: the server says the same (`MEDIA_VIDEO_REMOVED`). */
+export const VIDEO_REMOVED_MESSAGE =
+  "This video was deleted after it was posted. Upload it again to use it here.";
+
+/** True for a video whose file was deleted after it was posted. Its row stays, for the posts that used it. */
+export function isRemovedVideo(video: Pick<VideoAsset, "status"> | null | undefined): boolean {
+  return video?.status === "removed";
+}
+
+const SHORT_MONTH = new Intl.DateTimeFormat("en-US", { month: "short" });
+
+/** "26 Dec 2026", or null without a date that can be read. */
+export function videoDay(iso: string | null | undefined): string | null {
+  const at = iso ? asUtcDate(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return null;
+  return `${at.getDate()} ${SHORT_MONTH.format(at)} ${at.getFullYear()}`;
+}
+
+/** "Deleted on 26 Dec 2026.", or "Deleted." without a date that can be read. */
+export function videoDeletedLine(removedAt: string | null | undefined): string {
+  const day = videoDay(removedAt);
+  return day ? `Deleted on ${day}.` : "Deleted.";
+}
+
+/** "Will be deleted on 4 Jan 2027." for a video no post needs any more; null while there is no date. */
+export function videoDeletesLine(deletesAt: string | null | undefined): string | null {
+  const day = videoDay(deletesAt);
+  return day ? `Will be deleted on ${day}.` : null;
+}
+
+/** How a Campaign video's thumbnail shows its status. */
+export function videoThumbState(status: string): "ready" | "removed" | "processing" {
+  return status === "ready" || status === "removed" ? status : "processing";
+}
+
 /** Epic 29 retro FN-8: what Replace did to the posts that used the earlier video. */
 export const REPLACE_DONE_NOTICE = "Posts that used the earlier video now use this one.";
+/** The same after Replace on a video that was deleted: its row stays for the published posts. */
+export const REPLACE_DELETED_NOTICE = "Posts that still had the deleted video now use this one.";
 export const REPLACE_KEPT_NOTICE =
   "The earlier video is part of a published post or one being published, so it was kept. Other posts now use this one.";

@@ -646,7 +646,7 @@ describe("the token list", () => {
 });
 
 describe("revoking", () => {
-  const SCHEDULED = /Posts already scheduled will still go out\./;
+  const SCHEDULED = /Posts and articles already scheduled will still go out\./;
 
   it("2g: names scheduled posts for Full access only", async () => {
     await renderPage([token("a"), token("b", { scope: "full" })]);

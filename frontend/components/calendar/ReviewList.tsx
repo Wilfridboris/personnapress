@@ -8,21 +8,30 @@ import { SkeletonGroup, SkeletonText } from "@/components/ui/Skeleton";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { formatDashboardTime } from "@/components/dashboard/DashboardSummary";
 import { calendarTitle } from "@/lib/calendarEntries";
-import { campaignDisplayStatus } from "@/lib/status";
+import { listNames } from "@/lib/campaignRuns";
+import { postChipStatus, postName } from "@/lib/contentList";
+import { platformName, postHref, SOCIAL_PLATFORMS } from "@/lib/publishReadiness";
+import { campaignBadgeStatus, campaignDisplayStatus } from "@/lib/status";
 import { asUtcDate } from "@/lib/utcDate";
 import type { CampaignListItem } from "@/lib/types";
 
 /**
- * The time a Campaign waiting for review is set to go out: the scheduled run
- * of its posts, or the Campaign's time for a blog-only one. Null when it has
- * none.
+ * When a Campaign waiting for review is set to go out: the earliest of the
+ * scheduled run of its posts and its Blog's time, else the Campaign's own time
+ * for one without posts. Null when it has none.
  */
-function reviewTime(campaign: CampaignListItem): string | null {
+export function reviewTime(campaign: CampaignListItem): string | null {
   const posts = campaign.posts ?? [];
-  const postTime = posts.find((p) => p.scheduled_at)?.scheduled_at ?? null;
-  if (postTime) return postTime;
+  const times = [posts.find((p) => p.scheduled_at)?.scheduled_at, campaign.article_scheduled_at].filter(
+    (t): t is string => !!t,
+  );
+  if (times.length > 0) {
+    return times.reduce((first, t) => (asUtcDate(t).getTime() < asUtcDate(first).getTime() ? t : first));
+  }
   return posts.length === 0 && campaign.status === "pending_approval" ? campaign.scheduled_at : null;
 }
+
+const HEADING = "Needs your attention";
 
 export interface ReviewListProps {
   campaigns: CampaignListItem[] | undefined;
@@ -37,8 +46,9 @@ export interface ReviewListProps {
 }
 
 /**
- * "Waiting for review" (s27): every Campaign in Needs review or Partly
- * published for the Client, each linking to its Campaign page.
+ * "Needs your attention" (s27): every Campaign of the Client that waits for the
+ * person: in Needs review, Partly published, Failed, with a post that may be
+ * live, or with one that failed while the others still go out.
  */
 export function ReviewList({ campaigns, isLoading, isError, platform, onRetry, now }: ReviewListProps) {
   const headingId = useId();
@@ -49,18 +59,18 @@ export function ReviewList({ campaigns, isLoading, isError, platform, onRetry, n
   return (
     <section aria-labelledby={headingId} className="min-w-0">
       <h2 id={headingId} className="mb-3 font-display text-2xl font-bold leading-tight text-ink">
-        Waiting for review
+        {HEADING}
       </h2>
       {isLoading ? (
-        <SkeletonGroup label="Waiting for review">
+        <SkeletonGroup label={HEADING}>
           <SkeletonText lines={4} />
         </SkeletonGroup>
       ) : isError ? (
         <InlineAlert tone="danger" action={{ children: "Try again", onClick: onRetry }}>
-          Waiting for review did not load.
+          These Campaigns did not load.
         </InlineAlert>
       ) : items.length === 0 ? (
-        <EmptyState variant="inline" title="Nothing is waiting for review." />
+        <EmptyState variant="inline" title="Nothing needs your attention." />
       ) : (
         <ul className="flex flex-col gap-2">
           {items.map((campaign) => {
@@ -70,22 +80,58 @@ export function ReviewList({ campaigns, isLoading, isError, platform, onRetry, n
             // Needs review with a time is held: it waits for approval. A Partly
             // published Campaign shows a time only while it is still ahead.
             const held = status.key === "needs_review";
-            const showTime =
-              !!when && (held || (time !== null && asUtcDate(time).getTime() > now.getTime()));
+            const ahead = !!time && asUtcDate(time).getTime() > now.getTime();
+            // The badge of a Scheduled Campaign carries its time already.
+            const showTime = !!when && (held || (ahead && !status.detail));
+            // Sent, with no answer: the entry leads to the question.
+            const toCheck = (campaign.unknown_result_platforms ?? []).filter(
+              (p) => !campaign.excluded_platforms?.includes(p),
+            );
+            // Of a Campaign that went out before, only the post itself may say that it failed.
+            const failedPosts = held
+              ? []
+              : (campaign.posts ?? [])
+                  .filter((p) =>
+                    // In a Failed Campaign every chip reads Failed, also of a post that was never sent.
+                    status.key === "failed" ? p.status === "failed" : postChipStatus(p, campaign, now) === "failed",
+                  )
+                  .map((p) => p.platform);
+            const failed = [...new Set([...(campaign.failed_platforms ?? []), ...failedPosts])].filter(
+              (p) => !campaign.excluded_platforms?.includes(p),
+            );
+            const failedNames = failed.map((platform) => {
+              const post = campaign.posts?.find((p) => p.platform === platform);
+              return post ? postName(post) : platformName(platform);
+            });
+            const about = [...toCheck, ...failed];
+            const single = about.length === 1 && SOCIAL_PLATFORMS.has(about[0]) ? about[0] : null;
             return (
               <Card key={campaign.id} as="li" interactive padding="sm" className="flex flex-col gap-2">
-                <CardLink href={`/campaigns/${campaign.id}`} className="font-body text-sm font-medium line-clamp-2 break-words">
+                <CardLink
+                  href={single ? postHref(campaign.id, single) : `/campaigns/${campaign.id}`}
+                  className="font-body text-sm font-medium line-clamp-2 break-words">
                   {calendarTitle(campaign)}
                 </CardLink>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <StatusBadge domain="campaign" status={status.key} detail={status.detail} />
+                  <StatusBadge domain="campaign" status={campaignBadgeStatus(campaign).key} detail={status.detail} />
                   {showTime && when && (
                     <p className="font-body text-xs text-graphite">
-                      Scheduled <time dateTime={when.iso}>{when.text}</time>
-                      {held ? ". Held until approved." : null}
+                      {ahead ? "Scheduled" : "Was due"} <time dateTime={when.iso}>{when.text}</time>
+                      {/* Approving after the time removes it, so nothing goes out by itself. */}
+                      {held ? (ahead ? ". Held until approved." : ". It needs a new time.") : null}
                     </p>
                   )}
                 </div>
+                {failed.length > 0 && (
+                  <p className="font-body text-xs text-danger">{`${listNames(failedNames)} failed`}</p>
+                )}
+                {toCheck.length > 0 && (
+                  <p className="font-body text-xs text-ink">
+                    {toCheck.length === 1
+                      ? `The ${platformName(toCheck[0])} post may be live. Check it.`
+                      : `These posts may be live: ${toCheck.map(platformName).join(", ")}. Check each one.`}
+                  </p>
+                )}
               </Card>
             );
           })}

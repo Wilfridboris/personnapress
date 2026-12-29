@@ -65,6 +65,14 @@ if "slowapi" not in sys.modules or not hasattr(sys.modules.get("slowapi"), "Limi
 # Helpers
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def no_revision_for_images(monkeypatch):
+    """It reads the revisions; tests/db/test_article_schedule_postgres.py covers it."""
+    from app.routers import public_articles
+
+    monkeypatch.setattr(public_articles, "keep_as_edited", AsyncMock())
+
+
 def _utc(year=2026, month=1, day=1) -> datetime:
     return datetime(year, month, day, tzinfo=timezone.utc).replace(tzinfo=None)
 
@@ -121,6 +129,8 @@ def _make_article(
     a.featured_image_url = featured_image_url
     a.featured_image_alt = featured_image_alt
     a.reading_time_minutes = 3
+    a.scheduled_at = None
+    a.origin = "api"
     a.created_at = _utc()
     a.updated_at = _utc()
     return a
@@ -457,14 +467,22 @@ async def _run_real_update(article, content_fields):
     that records added objects, so we can count revisions and observe reading_time.
     """
     from app.db.repositories import articles as repo
+    from app.db.repositories.models import ArticleRevision
 
     added = []
+    latest = ArticleRevision(
+        article_id=article.id, revision_number=1, source="initial",
+        **{field: getattr(article, field) for field in repo._CONTENT_FIELDS},
+    )
 
     class _Result:
         def __init__(self, value):
             self._value = value
 
-        def scalar_one_or_none(self):
+        def scalars(self):
+            return self
+
+        def first(self):
             return self._value
 
     class _FakeSession:
@@ -478,10 +496,7 @@ async def _run_real_update(article, content_fields):
             pass
 
         async def execute(self, query):
-            # max(revision_number) query -> return current max among added revisions
-            revs = [o for o in added if getattr(o, "revision_number", None) is not None]
-            mx = max((r.revision_number for r in revs), default=0)
-            return _Result(mx)
+            return _Result(latest)  # the latest revision
 
     session = _FakeSession()
     result = await repo.update_article_content(session, article, content_fields, source="edit")
@@ -519,8 +534,7 @@ async def test_content_change_creates_exactly_one_revision():
     }
     result, added = await _run_real_update(article, fields)
     revisions = [o for o in added if isinstance(o, ArticleRevision)]
-    assert len(revisions) == 1
-    assert revisions[0].source == "edit"
+    assert [(r.revision_number, r.source) for r in revisions] == [(2, "edit")]
     assert result.title == "New Title"
 
 
@@ -728,6 +742,25 @@ async def test_delete_already_hidden_is_idempotent_noop():
     assert payload["status"] == "hidden"
     # No status write on an already-hidden target.
     set_mock.assert_not_called()
+
+
+async def test_delete_takes_the_time_of_a_scheduled_article_away():
+    """A scheduled article is hidden already, but left alone it would go public later."""
+    from app.db.repositories.models import ArticleStatus
+    from app.routers.public_articles import unpublish_authored_article
+
+    client_id = uuid.uuid4()
+    article = _make_article(client_id=client_id, status="hidden")
+    article.scheduled_at = datetime(2099, 1, 1)
+    db = AsyncMock()
+    db.add = MagicMock()
+    with patch("app.routers.public_articles.get_article", new=AsyncMock(return_value=article)):
+        resp = await unpublish_authored_article(
+            article_id=article.id, request=_make_request("Bearer ppw_x"), client_id=client_id, db=db,
+        )
+    assert resp.status_code == 200
+    assert article.scheduled_at is None and article.status == ArticleStatus.hidden
+    db.commit.assert_awaited()
 
 
 async def test_delete_never_hard_deletes_row():

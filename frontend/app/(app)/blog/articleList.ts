@@ -3,6 +3,8 @@
  * and the "View live" link. The list and its tests share these.
  */
 
+import { articleGate } from "@/lib/articleSchedule";
+import { articleDisplayStatus, formatScheduledDetail } from "@/lib/status";
 import { asUtcDate } from "@/lib/utcDate";
 import type { ArticleListItem } from "@/lib/types";
 
@@ -48,12 +50,32 @@ export function articleListHref(
 const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
 /**
- * "Published 1 Jun 2026" for a published article, "Updated 4 Jun 2026" for a
- * hidden one, in the reader's time zone; null when the date does not parse.
+ * "Published 1 Jun 2026" for a published article, "Goes out Tue 5 Jan 2027,
+ * 9:00 AM" for a scheduled one and "Updated 4 Jun 2026" for a hidden one, in
+ * the reader's time zone; null when the date does not parse. A scheduled time
+ * that has passed reads "Was due". "Goes out" is said only when the Campaign,
+ * if there is one, lets it go out; otherwise the line is "Scheduled for" with
+ * a note on what holds it.
  */
 export function articleDateLine(
-  article: Pick<ArticleListItem, "status" | "published_at" | "updated_at">,
-): { label: string; text: string; iso: string } | null {
+  article: Pick<ArticleListItem, "status" | "published_at" | "updated_at"> &
+    Partial<Pick<ArticleListItem, "scheduled_at" | "campaign_id" | "campaign_status">>,
+  now: Date = new Date(),
+): { label: string; text: string; iso: string; note?: string } | null {
+  if (articleDisplayStatus(article).key === "scheduled") {
+    const text = formatScheduledDetail(article.scheduled_at);
+    if (!text) return null;
+    const at = asUtcDate(article.scheduled_at!);
+    const gate = articleGate({ campaign_id: article.campaign_id ?? null, campaign_status: article.campaign_status });
+    const label = at <= now ? "Was due" : gate === "free" ? "Goes out" : "Scheduled for";
+    const note =
+      gate === "needs_review"
+        ? "Its Campaign needs review"
+        : gate === "rejected"
+          ? "Its Campaign was rejected"
+          : undefined;
+    return { label, text, iso: at.toISOString(), note };
+  }
   const published = article.status === "published";
   const source = published ? article.published_at : article.updated_at;
   if (!source) return null;
