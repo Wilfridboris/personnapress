@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import logging
 
@@ -5,22 +6,48 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.exceptions import PlatformError
+from app.core.public_fetch import PublicFetchError, PublicOnlyTransport, check_public_url
 from app.core.safe_fetch import MEDIA_FETCH_MAX_IMAGE_BYTES, fetch_media
 from app.integrations.public_request import live_url, nothing_public_yet
 
 logger = logging.getLogger(__name__)
 
 
+_CHECK_SECONDS = 20
+
+
+class SiteNotReached(PlatformError):
+    """The site gave no answer, or its address may not be used. One text for every reason: whoever typed
+    the address must not learn from it what our server can reach."""
+
+    def __init__(self) -> None:
+        super().__init__("wordpress", 400, "PersonPress could not reach this site. Check the address.")
+
+
+def _site_client(timeout: float) -> httpx.AsyncClient:
+    """For requests to the address a person typed: it only reaches public websites, on port 80 or 443."""
+    return httpx.AsyncClient(transport=PublicOnlyTransport(), trust_env=False, timeout=timeout)
+
+
 async def validate_credentials(site_url: str, username: str, application_password: str) -> str:
     """Validate WordPress credentials. Returns the site URL on success."""
     token = base64.b64encode(f"{username}:{application_password}".encode()).decode()
     url = f"{site_url.rstrip('/')}/wp-json/wp/v2/users/me"
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(url, headers={"Authorization": f"Basic {token}"})
-    if resp.status_code == 401:
+    try:
+        check_public_url(site_url)
+        if any(sign in site_url for sign in "?#\\"):
+            raise SiteNotReached()  # the rest of the address would not be ours any more
+        async with asyncio.timeout(_CHECK_SECONDS), _site_client(10.0) as client:
+            # The body is never read: only the status counts.
+            async with client.stream("GET", url, headers={"Authorization": f"Basic {token}"}) as resp:
+                status = resp.status_code
+    except (PublicFetchError, httpx.HTTPError, httpx.InvalidURL, TimeoutError) as exc:
+        logger.info("WordPress site not reached: %s", type(exc).__name__)
+        raise SiteNotReached() from exc
+    if status == 401:
         raise PlatformError("wordpress", 401, "check your Application Password")
-    if resp.status_code != 200:
-        raise PlatformError("wordpress", resp.status_code, "connection test failed")
+    if status != 200:
+        raise PlatformError("wordpress", status, "connection test failed")
     return site_url
 
 
@@ -62,7 +89,7 @@ async def _upload_featured_image(
 
 async def publish_post(creds: dict, campaign) -> str:
     """Draft-first publish. Returns the live post URL ("" when the answer does not say it)."""
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with _site_client(30.0) as client:
         with nothing_public_yet():
             site_url = creds["site_url"].rstrip("/")
             username = creds.get("username", "admin")

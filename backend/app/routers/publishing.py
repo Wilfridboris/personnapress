@@ -312,11 +312,19 @@ class ConnectionCreate(BaseModel):
 
 
 @router.post("/clients/{client_id}/connections", status_code=201)
-async def create_platform_connection(
+@limiter.limit("10/minute", key_func=session_rate_limit_key)
+async def create_platform_connection_route(
+    request: Request,
     client_id: uuid.UUID,
     body: ConnectionCreate,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_session),
+) -> dict:
+    return await create_platform_connection(client_id, body, current_user, db)
+
+
+async def create_platform_connection(
+    client_id: uuid.UUID, body: ConnectionCreate, current_user: dict, db: AsyncSession
 ) -> dict:
     user_id = _parse_user_id(current_user)
     client = await get_client(db, client_id)
@@ -331,6 +339,11 @@ async def create_platform_connection(
         username = body.username or "admin"
         try:
             await wordpress_integration.validate_credentials(body.site_url, username, body.credential)
+        except wordpress_integration.SiteNotReached as e:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": {"code": "SITE_NOT_REACHED", "message": e.message, "detail": {}}},
+            )
         except PlatformError as e:
             raise HTTPException(
                 status_code=400,
