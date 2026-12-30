@@ -2160,3 +2160,15 @@ From the official API pages, read on 2026-12-25. Nothing was tried on a real acc
 - source_spec: spec-36-3-email-verification-owner.md
   summary: One person can still have two accounts when Google and sign-up use different capitals.
   evidence: `users.email` is unique by exact spelling and `auth_google` looks for the exact spelling. A unique index on `lower(email)` needs the existing doubles found and joined first.
+
+## YouTube Shorts, split with the owner (2026-12-30)
+
+- source_spec: none
+  summary: Publish a YouTube Short (Story 32-5 and the YouTube limits of 32-1), with a resumable upload, retry and plain errors.
+  evidence: Split from "YouTube Shorts"; connecting a channel (32-4) comes first because Google's verification video needs a working connect flow.
+- source_spec: none
+  summary: YouTube on the post card, in the preview, in clips and for AI agents (YouTube part of Story 32-6).
+  evidence: Split from "YouTube Shorts"; it needs a format that can be published (32-5).
+- source_spec: none
+  summary: The shared publisher template (Story 33-0) stays open; YouTube gets its own module and uses the existing upload and retry engine.
+  evidence: Owner's decision. The refactor touches a 7,700 line file that is live for five platforms and does not change what a user can do.

@@ -526,11 +526,11 @@ development_status:
   31-15-import-from-a-youtube-link-optional-off-by-default: backlog
 
   # Epic 32: TikTok and YouTube Shorts Publishing. Per epics-video-clipping.md
-  epic-32: backlog
+  epic-32: in-progress
   32-1-add-tiktok-and-youtube-as-platforms: backlog
   32-2-connect-a-tiktok-account: backlog
   32-3-publish-a-video-to-tiktok: backlog
-  32-4-connect-a-youtube-channel: backlog
+  32-4-connect-a-youtube-channel: in-progress
   32-5-publish-a-youtube-short: backlog
   32-6-approval-gate-preview-and-clip-pre-selection-for-tiktok-and-youtube: backlog
 
