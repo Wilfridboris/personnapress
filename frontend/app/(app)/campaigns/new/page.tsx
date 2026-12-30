@@ -16,6 +16,7 @@ import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
 import { isPlanBlockedError } from "@/lib/plans/blocked";
 import { useUIStore } from "@/lib/stores/useUIStore";
+import { takesPosts } from "@/lib/connectionCard";
 import { LengthSelector, type TargetLength } from "@/components/campaigns/LengthSelector";
 import { TemplateSelector, type ArticleTemplate } from "@/components/campaigns/TemplateSelector";
 import { GenerationModeSelector } from "@/components/campaigns/GenerationModeSelector";
@@ -240,7 +241,7 @@ export default function NewCampaignPage() {
   });
 
   const connectedPlatforms = (connectionsData?.items ?? [])
-    .filter((c) => c.connected)
+    .filter((c) => c.connected && takesPosts(c.platform))
     .map((c) => platformLabel(c.platform));
 
   const charCount = brainDump.length;

@@ -21,7 +21,7 @@ here under the same key, told apart by the media type of the selected item.
 
 Registered entries are the Epic 29 formats. TikTok and YouTube Shorts are
 recorded in ``PLANNED_VIDEO_CONSTRAINTS`` only ("planned, Epic 32"): they are
-not platforms or formats yet and ``video_constraints`` never returns them.
+not formats yet and ``video_constraints`` never returns them.
 """
 
 from __future__ import annotations

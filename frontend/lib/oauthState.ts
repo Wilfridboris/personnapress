@@ -1,3 +1,5 @@
+import { YOUTUBE_CONNECTED, YOUTUBE_SETUP_PARAM, type YouTubeSetup } from "@/lib/youtube";
+
 /**
  * Reads a connection callback's state cookie. The cookie is the only proof of
  * which client a sign-in was for, so anything that is not a JSON object with a
@@ -69,7 +71,7 @@ export function oauthReturnCookieFields(
 export const MEDIA_RETURN_PATH = "/campaigns/new/media?step=2";
 
 /** Sign-in providers whose return says what was connected on step 2. */
-export const CONNECTED_PROVIDERS: ReadonlySet<string> = new Set(["x", "linkedin", "meta", "threads"]);
+export const CONNECTED_PROVIDERS: ReadonlySet<string> = new Set(["x", "linkedin", "meta", "threads", "youtube"]);
 
 /**
  * Step 2 for one Client (`client`, from the validated state cookie, so the page
@@ -82,10 +84,17 @@ export function mediaReturnPath(clientId: string, connected?: string): string {
 }
 
 /** The platforms whose sign-in can return to "Post my media". */
-export const MEDIA_RETURN_PLATFORMS: ReadonlySet<string> = new Set(["x", "linkedin", "meta", "threads"]);
+export const MEDIA_RETURN_PLATFORMS: ReadonlySet<string> = new Set(["x", "linkedin", "meta", "threads", "youtube"]);
 
 /** The platforms whose sign-in can return to the Connections tab or a Campaign page. */
-export const RETURN_PLATFORMS: ReadonlySet<string> = new Set(["x", "linkedin", "meta", "threads", "wordpress-com"]);
+export const RETURN_PLATFORMS: ReadonlySet<string> = new Set([
+  "x",
+  "linkedin",
+  "meta",
+  "threads",
+  "youtube",
+  "wordpress-com",
+]);
 
 /** The Client's Connections tab. */
 export function connectionsTabPath(clientId: string): string {
@@ -101,6 +110,7 @@ const CONNECTED_TOAST_NAMES: Record<string, string> = {
   linkedin: "LinkedIn",
   meta: "Facebook and Instagram",
   threads: "Threads",
+  youtube: "YouTube",
   "wordpress-com": "WordPress.com",
 };
 
@@ -114,6 +124,7 @@ export function campaignPath(campaignId: string, connected?: string): string {
 export function connectedToastMessage(connected: string | null | undefined): string | null {
   const name = connected && Object.hasOwn(CONNECTED_TOAST_NAMES, connected) ? CONNECTED_TOAST_NAMES[connected] : undefined;
   if (!name) return null;
+  if (connected === "youtube") return YOUTUBE_CONNECTED;
   return name.includes(" and ") ? `${name} are connected.` : `${name} is connected.`;
 }
 
@@ -135,7 +146,7 @@ export function connectionsHref(clientId: string, returnTo?: OAuthReturnTo, camp
 /**
  * The OAuth start link for a platform (`x`, `linkedin`, `meta`, `threads`, ...).
  * The return is added only for the platforms whose callback honours it:
- * `media` for X, LinkedIn, Meta and Threads; `connections` and `campaign` (with
+ * `media` for X, LinkedIn, Meta, Threads and YouTube; `connections` and `campaign` (with
  * a UUID campaign id) also for WordPress.com.
  */
 export function oauthStartHref(
@@ -222,20 +233,42 @@ export function oauthProviderErrorUrl(
 }
 
 /**
- * Where the Meta callback opens the Facebook Page picker. The picker lives in
- * the Connections component, which then carries the return on.
+ * The Connections page with something left to do there (`query`). That
+ * component then carries the return on.
  */
+function connectionsSetupUrl(
+  appUrl: string,
+  clientId: string,
+  query: string,
+  returnTo: unknown,
+  campaignId?: unknown,
+): string {
+  const key = parseOAuthReturnTo(returnTo);
+  const connectionsUrl = `${appUrl}/clients/${clientId}/connections`;
+  if (key === "media") return `${connectionsUrl}?${query}&return_to=media`;
+  const id = key === "campaign" ? parseCampaignId(campaignId) : undefined;
+  if (id) return `${connectionsUrl}?${query}&${campaignReturnQuery(id)}`;
+  if (key === "connections" || key === "campaign") return `${appUrl}${connectionsTabPath(clientId)}&${query}`;
+  return `${connectionsUrl}?${query}`;
+}
+
+/** Where the Meta callback opens the Facebook Page picker. */
 export function oauthPagePickerUrl(
   appUrl: string,
   clientId: string,
   returnTo: unknown,
   campaignId?: unknown,
 ): string {
-  const key = parseOAuthReturnTo(returnTo);
-  const connectionsUrl = `${appUrl}/clients/${clientId}/connections`;
-  if (key === "media") return `${connectionsUrl}?meta_picker=1&return_to=media`;
-  const id = key === "campaign" ? parseCampaignId(campaignId) : undefined;
-  if (id) return `${connectionsUrl}?meta_picker=1&${campaignReturnQuery(id)}`;
-  if (key === "connections" || key === "campaign") return `${appUrl}${connectionsTabPath(clientId)}&meta_picker=1`;
-  return `${connectionsUrl}?meta_picker=1`;
+  return connectionsSetupUrl(appUrl, clientId, "meta_picker=1", returnTo, campaignId);
+}
+
+/** Where the YouTube callback asks about the channel, or says what is still missing. */
+export function youtubeSetupUrl(
+  appUrl: string,
+  clientId: string,
+  setup: YouTubeSetup,
+  returnTo: unknown,
+  campaignId?: unknown,
+): string {
+  return connectionsSetupUrl(appUrl, clientId, `${YOUTUBE_SETUP_PARAM}=${setup}`, returnTo, campaignId);
 }

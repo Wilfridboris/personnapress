@@ -113,9 +113,11 @@ class Settings(BaseSettings):
     # proves which installations the person can use. Empty: the older, weaker checks.
     GITHUB_APP_CLIENT_SECRET: str = ""
 
-    @field_validator("GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET")
+    @field_validator(
+        "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET"
+    )
     @classmethod
-    def _github_app_value(cls, value: str) -> str:
+    def _oauth_app_value(cls, value: str) -> str:
         return (value or "").strip()
 
     # Meta Business App (Instagram, Facebook Page, Threads publishing)
@@ -125,6 +127,11 @@ class Settings(BaseSettings):
     # Threads App (separate credentials from Meta Business App — threads.net developer portal)
     THREADS_APP_ID: str = ""
     THREADS_APP_SECRET: str = ""
+
+    # Connecting a YouTube channel (Epic 32). Another OAuth client than Google sign-in
+    # (GOOGLE_CLIENT_ID). Empty: YouTube shows as "not available yet".
+    YOUTUBE_CLIENT_ID: str = ""
+    YOUTUBE_CLIENT_SECRET: str = ""
 
     # LinkedIn Marketing Developer Platform approval gate
     # Org scopes (r_organization_admin + w_organization_social) are approved and active.

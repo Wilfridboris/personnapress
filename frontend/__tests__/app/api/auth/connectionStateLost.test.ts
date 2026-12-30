@@ -24,6 +24,7 @@ const PROVIDERS = [
   { name: "linkedin", cookie: "oauth_state_linkedin", load: () => import("@/app/api/auth/linkedin/callback/route") },
   { name: "meta", cookie: "oauth_state_meta", load: () => import("@/app/api/auth/meta/callback/route") },
   { name: "threads", cookie: "oauth_state_threads", load: () => import("@/app/api/auth/threads/callback/route") },
+  { name: "youtube", cookie: "oauth_state_youtube", load: () => import("@/app/api/auth/youtube/callback/route") },
   { name: "wordpress-com", cookie: "oauth_state_wpcom", load: () => import("@/app/api/auth/wordpress-com/callback/route") },
   { name: "x", cookie: "oauth_state_x", load: () => import("@/app/api/auth/x/callback/route") },
 ] as const;
@@ -105,7 +106,7 @@ describe.each(PROVIDERS)("GET /api/auth/$name/callback with the state lost", ({ 
     const res = await GET(request(`/api/auth/${name}/callback?error=access_denied&state=right`, valid));
     const location = decodeURIComponent(res.headers.get("location") ?? "");
     expect(location).toContain(`/clients/${CLIENT_ID}/connections?error=`);
-    expect(location).toContain("Try connecting again.");
+    expect(location).toContain(name === "youtube" ? "cancelled at Google." : "Try connecting again.");
     expect(location).not.toMatch(/Please/);
   });
 
@@ -114,7 +115,7 @@ describe.each(PROVIDERS)("GET /api/auth/$name/callback with the state lost", ({ 
     const res = await GET(request(`/api/auth/${name}/callback?error=access_denied`, valid));
     const location = decodeURIComponent(res.headers.get("location") ?? "");
     expect(location).toContain(`/clients/${CLIENT_ID}/connections?error=`);
-    expect(location).toContain("Try connecting again.");
+    expect(location).toContain(name === "youtube" ? "cancelled at Google." : "Try connecting again.");
   });
 });
 

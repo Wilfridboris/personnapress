@@ -54,6 +54,14 @@ describe("Toast", () => {
     expect(toastEl("Broke.")).not.toHaveAttribute("role");
   });
 
+  it("opens another website in a new tab, and says so", () => {
+    addToast("Remove it there too.", "info", { duration: null, action: { label: "Open it", href: "https://example.com/x" } });
+    const link = screen.getByRole("link", { name: "Open it, opens in a new tab" });
+    expect(link).toHaveAttribute("href", "https://example.com/x");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
   it("closes an info toast after 6 s", () => {
     addToast("Note.");
     act(() => vi.advanceTimersByTime(5999));

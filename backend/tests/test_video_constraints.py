@@ -8,7 +8,7 @@ from app.db.repositories.models import Platform, PostFormat
 from app.schemas.campaign import VideoLimits
 from app.services import video_constraints as vc
 from app.services.platform_limits import THREADS_CAROUSEL_RANGE
-from app.services.post_formats import PUBLISHABLE_FORMATS_BY_PLATFORM, VALID_FORMATS_BY_PLATFORM
+from app.services.post_formats import NOT_PUBLISHED_YET, PUBLISHABLE_FORMATS_BY_PLATFORM, VALID_FORMATS_BY_PLATFORM
 from app.services.video_constraints import (
     PLANNED_VIDEO_CONSTRAINTS,
     REQUIRED_FIELDS,
@@ -162,7 +162,8 @@ def test_planned_epic_32_entries_are_recorded_but_never_registered():
         assert video_constraints(entry.platform, entry.post_format) is None
         assert video_limits_payload(entry.platform, entry.post_format) is None
         assert entry.platform not in VALID_FORMATS_BY_PLATFORM
-        assert entry.platform not in {p.value for p in Platform}
+        # YouTube can be connected since 32-4, but takes no post before 32-5.
+        assert entry.platform not in {p.value for p in Platform} - NOT_PUBLISHED_YET
     assert planned_video_constraints("tiktok", "video") is vc.TIKTOK_VIDEO
     assert vc.TIKTOK_VIDEO.new_scopes == ("video.publish",)
     assert vc.YOUTUBE_SHORT.new_scopes == ("https://www.googleapis.com/auth/youtube.upload",)

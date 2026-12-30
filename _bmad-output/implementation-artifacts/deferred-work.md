@@ -2172,3 +2172,15 @@ From the official API pages, read on 2026-12-25. Nothing was tried on a real acc
 - source_spec: none
   summary: The shared publisher template (Story 33-0) stays open; YouTube gets its own module and uses the existing upload and retry engine.
   evidence: Owner's decision. The refactor touches a 7,700 line file that is live for five platforms and does not change what a user can do.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-4-connect-a-youtube-channel.md`
+  summary: Connecting the same Google account again in the seconds while its old access is being ended can leave the new connection without access.
+  evidence: `disconnect` and `end_grants` call Google after the commit and without the user lock, so a sign-in finished in between loses its grant. The daily check then marks it for reconnecting. Holding the lock during a Google call would keep a database connection busy for up to 10 seconds.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-4-connect-a-youtube-channel.md`
+  summary: When Google does not confirm the end of an access during a Client or account delete, nothing tries again and the person is not told.
+  evidence: `cleanup_after_wipe` runs after the credentials are deleted, so only a log line remains. Disconnect does tell the person. A retry would need a place to keep the token after the delete.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-4-connect-a-youtube-channel.md`
+  summary: `platform_connections.updated_at` no longer means that a person changed the credentials.
+  evidence: The daily YouTube check and the made for kids answer both set it, while `workers/analytics.py` reads it as the time of the connection. YouTube has no numbers yet, so it matters when YouTube is added there.

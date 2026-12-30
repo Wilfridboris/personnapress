@@ -106,7 +106,7 @@ From **Developers → API keys**:
 | Allow customers to cancel subscriptions | Enabled |
 | Allow customers to subscribe to products | Enabled (needed for trialing users) |
 | Business information → Support email | your support email |
-| Business information → Privacy policy URL | `https://personnapress.com/privacy` |
+| Business information → Privacy policy URL | `https://www.personpress.com/privacy` |
 
 > **Critical:** Without "Allow customers to subscribe to products", trialing users who click "Subscribe" see an empty portal and cannot add a payment method.
 
@@ -178,20 +178,24 @@ CREDENTIAL_ENCRYPTION_KEY=<python3 -c "import secrets; print(secrets.token_urlsa
 GOOGLE_CLIENT_ID=229637131132-v86i6grtpllqgr2gqas1c3advori518g.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=<from Google Cloud Console>
 
+# YouTube (optional; see "YouTube" in Step B6; never the login client above)
+YOUTUBE_CLIENT_ID=<from Google Cloud Console>
+YOUTUBE_CLIENT_SECRET=<from Google Cloud Console>
+
 # Twitter/X OAuth
 X_CLIENT_ID=dW56bXF0YnhBTExiUUZRYUZYMGw6MTpjaQ
 X_CLIENT_SECRET=<from Twitter Dev Portal>
-X_REDIRECT_URI=https://personnapress.com/api/auth/x/callback
+X_REDIRECT_URI=https://www.personpress.com/api/auth/x/callback
 
 # LinkedIn OAuth
 LINKEDIN_CLIENT_ID=86ayg7642eu9pw
 LINKEDIN_CLIENT_SECRET=<from LinkedIn Developer Portal>
-LINKEDIN_REDIRECT_URI=https://personnapress.com/api/auth/linkedin/callback
+LINKEDIN_REDIRECT_URI=https://www.personpress.com/api/auth/linkedin/callback
 
 # WordPress.com OAuth
 WP_COM_CLIENT_ID=143164
 WP_COM_CLIENT_SECRET=<from WordPress.com App>
-WP_COM_REDIRECT_URI=https://personnapress.com/api/auth/wordpress-com/callback
+WP_COM_REDIRECT_URI=https://www.personpress.com/api/auth/wordpress-com/callback
 
 # Stripe (live mode — from Step B2)
 STRIPE_SECRET_KEY=sk_live_...
@@ -212,7 +216,7 @@ RESEND_API_KEY=re_...
 EMAIL_FROM="PersonnaPress <noreply@personnapress.com>"
 
 # App URL
-APP_URL=https://personnapress.com
+APP_URL=https://www.personpress.com
 
 # Supabase Storage
 SUPABASE_URL=https://btulxmvzxhlqfrnwoxtm.supabase.co
@@ -310,8 +314,8 @@ Add these in **Project → Settings → Environment Variables** (set scope to *P
 | Variable | Value |
 |---|---|
 | `NEXT_PUBLIC_API_URL` | `https://api.personnapress.com` |
-| `NEXT_PUBLIC_APP_URL` | `https://personnapress.com` |
-| `APP_URL` | `https://personnapress.com` |
+| `NEXT_PUBLIC_APP_URL` | `https://www.personpress.com` |
+| `APP_URL` | `https://www.personpress.com` |
 | `BACKEND_URL` | `https://api.personnapress.com` |
 | `INTERNAL_API_URL` | `https://api.personnapress.com` |
 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | `pk_live_...` |
@@ -365,26 +369,50 @@ Each OAuth provider must allowlist the production callback URL. Update all of th
 ### Twitter/X
 
 1. [developer.twitter.com](https://developer.twitter.com) → your App → **App settings → Authentication settings**
-2. **Callback URIs** → add `https://personnapress.com/api/auth/x/callback`
+2. **Callback URIs** → add `https://www.personpress.com/api/auth/x/callback`
 3. Update `X_REDIRECT_URI` in the Droplet's backend `.env` (already set correctly if you used the checklist above)
 
 ### LinkedIn
 
 1. [linkedin.com/developers](https://www.linkedin.com/developers) → your App → **Auth tab**
-2. **Authorized redirect URLs** → add `https://personnapress.com/api/auth/linkedin/callback`
+2. **Authorized redirect URLs** → add `https://www.personpress.com/api/auth/linkedin/callback`
 3. Update `LINKEDIN_REDIRECT_URI` in the Droplet `.env` (already set)
 
 ### WordPress.com
 
 1. [apps.wordpress.com](https://developer.wordpress.com/apps/) → your App
-2. **Redirect URL** → set to `https://personnapress.com/api/auth/wordpress-com/callback`
+2. **Redirect URL** → set to `https://www.personpress.com/api/auth/wordpress-com/callback`
 3. Update `WP_COM_REDIRECT_URI` in the Droplet `.env` (already set)
 
 ### Google
 
 1. [console.cloud.google.com](https://console.cloud.google.com) → **APIs & Services → Credentials** → your OAuth client
-2. **Authorized redirect URIs** → add `https://personnapress.com/api/auth/google/callback`
-3. Update `APP_URL=https://personnapress.com` in the Droplet `.env` (already set) — the backend constructs the Google redirect URI from `APP_URL`
+2. **Authorized redirect URIs** → add `https://www.personpress.com/api/auth/google/callback`
+3. Update `APP_URL=https://www.personpress.com` in the Droplet `.env` (already set) — the backend constructs the Google redirect URI from `APP_URL`
+
+### YouTube
+
+People connect a YouTube channel with a **second** OAuth client. Google login keeps its own. Without the two keys, the YouTube card says "Connecting YouTube is not available yet." and nothing else changes.
+
+**Do not set the YouTube keys before the release that can publish Shorts.** Until then people could connect a channel, but no post would go there.
+
+`APP_URL` of the web app (Vercel) and of the server (Droplet) must be the same address, or the sign-in cookie is lost.
+
+Release the server (with migration `3b1c9606adc7`) and the web app first. Then, in [console.cloud.google.com](https://console.cloud.google.com):
+
+1. **APIs & Services → Library** → enable **YouTube Data API v3**.
+2. **Google Auth Platform → Branding**: home page `https://www.personpress.com`, privacy policy `https://www.personpress.com/privacy`, terms `https://www.personpress.com/terms`.
+3. **Google Auth Platform → Data Access**: add the scopes `https://www.googleapis.com/auth/youtube.upload` and `https://www.googleapis.com/auth/youtube.readonly`.
+4. **Google Auth Platform → Clients → Create client → Web application**. **Authorized redirect URIs**: exactly `https://www.personpress.com/api/auth/youtube/callback`. It must be `APP_URL` from the server's `.env` followed by `/api/auth/youtube/callback`, letter for letter. To test on another address, add that address too.
+5. **Google Auth Platform → Audience**: set the app to **In production before customers connect**. While it is in Testing, only listed test users can connect, and Google ends their access after 7 days.
+6. Put both keys in the Droplet's backend `.env` as `YOUTUBE_CLIENT_ID=...` and `YOUTUBE_CLIENT_SECRET=...` (never in Vercel) and restart the service.
+7. Check on a test Client: connect, tick both boxes at Google, answer the question about children, disconnect. Then look at [the Google account's connections](https://security.google.com/settings/security/permissions): PersonPress is gone from the list.
+
+Until Google has verified the app, people see "Google hasn't verified this app". The card explains it. When Google approves, set `YOUTUBE_REVIEW_PENDING` in `frontend/lib/youtube.ts` to `false` and release the web app.
+
+Every day at 04:30 UTC the server reads each channel's name again. A channel whose access is gone (taken away at Google, or the channel or its account was closed) shows "Reconnect needed", and its connection is deleted 14 days later. A channel that could not be read for 28 days is deleted whatever the reason, and the log has an error for it: `its channel was not read for 28 days`. Google asks for this, so do not switch it off.
+
+**Way back:** remove both keys and restart. The card then offers only Disconnect to people who are connected. Without keys no channel can be read, so the daily check deletes every YouTube connection 28 days after its channel was last read: Google wants stored channel data refreshed or deleted within 30 days. Those people have to connect again once the keys are back.
 
 ### GitHub App
 
@@ -486,7 +514,7 @@ In the app, trigger a user verification email or deletion warning email. Confirm
 Once all steps are complete, walk through this checklist:
 
 ```
-[ ] Landing page loads at https://personnapress.com
+[ ] Landing page loads at https://www.personpress.com
 [ ] "Get Started" button routes to /register
 [ ] User can register with email — verification email arrives from noreply@personnapress.com
 [ ] User can log in with Google OAuth

@@ -121,6 +121,7 @@ describe("Campaign return confirmation (s32)", () => {
     expect(campaignPath(CAMPAIGN, "constructor")).toBe(`/campaigns/${CAMPAIGN}`);
     expect(connectedToastMessage("linkedin")).toBe("LinkedIn is connected.");
     expect(connectedToastMessage("meta")).toBe("Facebook and Instagram are connected.");
+    expect(connectedToastMessage("youtube")).toBe("YouTube connected.");
     expect(connectedToastMessage("toString")).toBeNull();
     expect(connectedToastMessage(null)).toBeNull();
   });

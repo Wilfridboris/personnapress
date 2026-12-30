@@ -23,6 +23,7 @@ import { LowConfidenceBanner } from "@/components/clients/LowConfidenceBanner";
 import { ClientDetailTabs } from "@/components/clients/ClientDetailTabs";
 import { BrandVoicePreview } from "@/components/clients/BrandVoicePreview";
 import { deleteClientConsequences, deletedClientToast } from "@/components/clients/deleteClient";
+import { endsAccessBesideOtherClient } from "@/lib/connectionCard";
 import { PlatformConnectionsClient } from "@/components/publishing/PlatformConnectionsClient";
 import type { ClientResponse } from "@/lib/types";
 
@@ -289,6 +290,7 @@ export function ClientDetail({ client }: Props) {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // Connected platforms, counted when the dialog opens; null while pending or failed.
   const [connectionCount, setConnectionCount] = useState<number | null>(null);
+  const [otherYouTubeMayReconnect, setOtherYouTubeMayReconnect] = useState(false);
   // Each open gets an id; a reply for an earlier open, or after close, is ignored.
   const countRequestRef = useRef(0);
   const deleteBtnRef = useRef<HTMLButtonElement>(null);
@@ -411,6 +413,7 @@ export function ClientDetail({ client }: Props) {
   const openDeleteDialog = () => {
     setDeleteError(null);
     setConnectionCount(null);
+    setOtherYouTubeMayReconnect(false);
     setShowDeleteModal(true);
     const requestId = ++countRequestRef.current;
     publishingApi
@@ -418,6 +421,7 @@ export function ClientDetail({ client }: Props) {
       .then(({ items }) => {
         if (requestId !== countRequestRef.current) return;
         setConnectionCount(items.filter((item) => item.connected).length);
+        setOtherYouTubeMayReconnect(items.some(endsAccessBesideOtherClient));
       })
       .catch(() => {
         // The count stays unknown; the dialog names the connections without a number.
@@ -706,6 +710,7 @@ export function ClientDetail({ client }: Props) {
           samples: voiceSamples.length,
           // Pending or failed: the line reads "Its connections and their tokens".
           connections: connectionCount,
+          otherYouTubeMayReconnect,
         })}
         irreversible
         tone="danger"

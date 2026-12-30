@@ -21,16 +21,16 @@ export default function TermsPage() {
       </p>
 
       <h1>Terms of Service</h1>
-      <p className="lead">Effective date: {aiAgentsEnabled() ? "25 December 2026" : "July 2026"}</p>
+      <p className="lead">Effective date: 30 December 2026</p>
       <p>{BRAND_NAME} was formerly named {LEGACY_BRAND_NAME}.</p>
 
       <h2>1. Service</h2>
       <p>
         PersonPress is an AI-powered content generation and multi-platform
         publishing tool that supports publishing to Facebook Pages, Instagram,
-        Threads, X (Twitter), LinkedIn, WordPress, WordPress.com, GitHub Pages,
-        and Webflow. By using PersonPress, you agree to these Terms of
-        Service.
+        Threads, YouTube, X (Twitter), LinkedIn, WordPress, WordPress.com,
+        GitHub Pages, and Webflow. By using PersonPress, you agree to these
+        Terms of Service.
       </p>
 
       <h2>2. Eligibility</h2>
@@ -46,8 +46,8 @@ export default function TermsPage() {
         <li>Generate or publish illegal, defamatory, or harmful content</li>
         <li>
           Violate the terms of service of any connected platform, including but
-          not limited to Meta (Facebook, Instagram, Threads), X Corp, LinkedIn,
-          Automattic (WordPress.com), GitHub, and Webflow
+          not limited to Meta (Facebook, Instagram, Threads), YouTube, X Corp,
+          LinkedIn, Automattic (WordPress.com), GitHub, and Webflow
         </li>
         <li>
           Use the service in a way that violates Meta&apos;s Platform Terms or
@@ -121,6 +121,11 @@ export default function TermsPage() {
         actions taken on connected platforms as a result of content you publish
         through PersonPress. You can disconnect any platform at any time from
         your client&apos;s Connections page.
+      </p>
+      <p>
+        PersonPress uses YouTube API Services. By connecting a YouTube channel
+        or publishing to YouTube through PersonPress, you agree to be bound by
+        the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.
       </p>
 
       <h2>8. Termination</h2>

@@ -2,7 +2,8 @@
 title: 'Connect a YouTube channel'
 type: 'feature'
 created: '2026-12-30'
-status: 'ready-for-dev'
+status: 'done'
+baseline_commit: '0f6b47164161bfd75817cfa161ff8535b9367560'
 review_loop_iteration: 0
 context: ['{project-root}/_bmad-output/project-context.md', '{project-root}/_bmad-output/planning-artifacts/ux-youtube-shorts-2026-12-30.md']
 ---
@@ -69,17 +70,17 @@ Frontend (`frontend/`)
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `backend/app/db/repositories/models.py` and a new Alembic migration -- add `youtube` to the enum.
-- [ ] `backend/app/core/config.py`, `backend/.env.example`, `docs/launch-runbook.md` -- the two keys, redirect address `{APP_URL}/api/auth/youtube/callback`, Google Cloud steps, and "set the app to In production before customers connect".
-- [ ] `backend/app/integrations/youtube_auth.py` -- exchange, refresh, revoke, read own channel (`channels.list` part snippet, mine).
-- [ ] `backend/app/services/youtube_connection.py`, `backend/app/routers/publishing.py`, `backend/app/services/connection_health.py` -- start, callback, `PATCH .../connections/youtube/settings` (`made_for_kids`), disconnect, list fields (`youtube_available`, channel fields, `made_for_kids`, whether another Client shares the channel).
-- [ ] `backend/app/services/account_service.py` -- revoke on Client and account delete.
-- [ ] `backend/app/workers/youtube_check.py` and the scheduler -- the daily check.
-- [ ] `backend/app/services/publishing.py` -- leave YouTube out of publish targets for now.
-- [ ] `frontend/app/api/auth/youtube/{route,callback/route}.ts`, `frontend/lib/{oauthState,connectionCard,types,youtube}.ts` -- sign-in, returns, all copy.
-- [ ] `frontend/components/publishing/{YouTubeAudienceDialog,PlatformConnectionCard,PlatformConnectionsClient}.tsx`, `frontend/components/ui/PlatformIcon.tsx` -- card, question, disconnect, mark.
-- [ ] `frontend/app/(public)/{privacy,terms}/page.tsx` -- section C5.
-- [ ] Tests beside the existing ones for every row of the matrix, ownership on each route, no secrets in logs, and the untouched publish path.
+- [x] `backend/app/db/repositories/models.py` and a new Alembic migration -- add `youtube` to the enum.
+- [x] `backend/app/core/config.py`, `backend/.env.example`, `docs/launch-runbook.md` -- the two keys, redirect address `{APP_URL}/api/auth/youtube/callback`, Google Cloud steps, and "set the app to In production before customers connect".
+- [x] `backend/app/integrations/youtube_auth.py` -- exchange, refresh, revoke, read own channel (`channels.list` part snippet, mine).
+- [x] `backend/app/services/youtube_connection.py`, `backend/app/routers/publishing.py`, `backend/app/services/connection_health.py` -- start, callback, `PATCH .../connections/youtube/settings` (`made_for_kids`), disconnect, list fields (`youtube_available`, channel fields, `made_for_kids`, whether another Client shares the channel).
+- [x] `backend/app/services/account_service.py` -- revoke on Client and account delete.
+- [x] `backend/app/workers/youtube_check.py` and the scheduler -- the daily check.
+- [x] `backend/app/services/publishing.py` -- leave YouTube out of publish targets for now.
+- [x] `frontend/app/api/auth/youtube/{route,callback/route}.ts`, `frontend/lib/{oauthState,connectionCard,types,youtube}.ts` -- sign-in, returns, all copy.
+- [x] `frontend/components/publishing/{YouTubeAudienceDialog,PlatformConnectionCard,PlatformConnectionsClient}.tsx`, `frontend/components/ui/PlatformIcon.tsx` -- card, question, disconnect, mark.
+- [x] `frontend/app/(public)/{privacy,terms}/page.tsx` -- section C5.
+- [x] Tests beside the existing ones for every row of the matrix, ownership on each route, no secrets in logs, and the untouched publish path.
 
 **Acceptance Criteria:**
 - Given a sign-in started from a Campaign or "Post my media", when it ends by an answer, "Answer later" or an error, then the user arrives where the UX file says.
@@ -105,3 +106,63 @@ The disconnect answer for YouTube says whether Google confirmed, was not asked (
 
 **Manual checks:**
 - The YouTube mark in `PlatformIcon` uses the path from YouTube's own icon file (YouTube API branding guidelines). If that file cannot be fetched, say so in the report instead of drawing one.
+
+## Suggested Review Order
+
+**Access at Google**
+
+- Entry point: one place saves, answers and ends a channel's access.
+  [`youtube_connection.py:191`](../../backend/app/services/youtube_connection.py#L191)
+
+- One lock per person, so two Clients never both keep or end one access.
+  [`youtube_connection.py:124`](../../backend/app/services/youtube_connection.py#L124)
+
+- A failed sign-in ends the new access only when nothing uses it.
+  [`youtube_connection.py:214`](../../backend/app/services/youtube_connection.py#L214)
+
+- Our copy goes first, whatever Google answers.
+  [`youtube_connection.py:294`](../../backend/app/services/youtube_connection.py#L294)
+
+- Thin Google calls; errors carry Google's code, never its text or a token.
+  [`youtube_auth.py:33`](../../backend/app/integrations/youtube_auth.py#L33)
+
+**The 30-day rule**
+
+- Reads each channel daily, and deletes what was not read for 28 days.
+  [`youtube_check.py:54`](../../backend/app/workers/youtube_check.py#L54)
+
+- Deleting a Client or account ends the access after the commit.
+  [`account_service.py:258`](../../backend/app/services/account_service.py#L258)
+
+**Connecting in the app**
+
+- Turns the server's answer into where the person lands.
+  [`route.ts:18`](../../frontend/app/api/auth/youtube/callback/route.ts#L18)
+
+- The question for children: no default, tied to one channel.
+  [`YouTubeAudienceDialog.tsx:31`](../../frontend/components/publishing/YouTubeAudienceDialog.tsx#L31)
+
+- Asks the question, then continues the visit.
+  [`PlatformConnectionsClient.tsx:258`](../../frontend/components/publishing/PlatformConnectionsClient.tsx#L258)
+
+**Not a place to post yet**
+
+- Publishing treats YouTube as not connected until 32-5.
+  [`post_formats.py:147`](../../backend/app/services/post_formats.py#L147)
+
+- Its twin in the web app.
+  [`connectionCard.ts:31`](../../frontend/lib/connectionCard.ts#L31)
+
+**Supporting changes**
+
+- Adds the value to the enum; the only migration.
+  [`20261230_0240_3b1c9606adc7_add_youtube_to_platform.py:21`](../../backend/alembic/versions/20261230_0240_3b1c9606adc7_add_youtube_to_platform.py#L21)
+
+- What people are told about their Google data.
+  [`page.tsx:280`](../../frontend/app/%28public%29/privacy/page.tsx#L280)
+
+- Google setup, step by step.
+  [`launch-runbook.md:393`](../../docs/launch-runbook.md#L393)
+
+- Sign-in, locks, daily check and deletes against real Postgres.
+  [`test_youtube_connection.py:3`](../../backend/tests/db/test_youtube_connection.py#L3)

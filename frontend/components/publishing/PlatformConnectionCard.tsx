@@ -1,16 +1,19 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, ExternalLink, Loader2, Sparkles, User } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ChoiceGroup, type ChoiceOption } from "@/components/ui/ChoiceGroup";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { Disclosure } from "@/components/ui/Disclosure";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { GitHubConnect } from "@/components/publishing/GitHubConnect";
 import { ConnectionCardShell, OAuthLinkButton } from "@/components/publishing/ConnectionCardShell";
-import { publishingApi } from "@/lib/api";
+import { NewTabLink, YouTubeAudienceInline } from "@/components/publishing/YouTubeAudienceDialog";
+import { APIError, publishingApi } from "@/lib/api";
 import {
   connectionAccountLine,
   connectionDisplayStatus,
@@ -21,6 +24,15 @@ import {
   reconnectReasonLine,
 } from "@/lib/connectionCard";
 import { oauthStartHref, type OAuthReturnTo } from "@/lib/oauthState";
+import { useUIStore } from "@/lib/stores/useUIStore";
+import {
+  GOOGLE_PERMISSIONS_URL,
+  YOUTUBE_NOT_AVAILABLE,
+  YOUTUBE_NOT_CONFIRMED,
+  YOUTUBE_REVIEW_PENDING,
+  YOUTUBE_TERMS_URL,
+  YOUTUBE_TICK_BOTH,
+} from "@/lib/youtube";
 import type { LinkedInOrg, PlatformConnectionStatus, ConnectionCreatePayload } from "@/lib/types";
 
 interface Props {
@@ -40,6 +52,10 @@ interface Props {
   metaLocked?: boolean;
   /** Marks the Meta cards "Beta". */
   showBetaBadge?: boolean;
+  /** The server has the keys for connecting YouTube. Without them the YouTube card offers no sign-in. */
+  youtubeAvailable?: boolean;
+  /** The YouTube card's heading, which takes the focus when no button can. */
+  titleRef?: RefObject<HTMLHeadingElement | null>;
 }
 
 const LINKEDIN_PERSONAL_OPTION: ChoiceOption<"personal" | "organization"> = {
@@ -56,12 +72,14 @@ const LINKEDIN_ORG_OPTION: ChoiceOption<"personal" | "organization"> = {
 };
 
 /** The OAuth start route for a platform, or null when it has none. */
-function signInProvider(connection: PlatformConnectionStatus): string | null {
+function signInProvider(connection: PlatformConnectionStatus, youtubeAvailable: boolean): string | null {
   switch (connection.platform) {
     case "x":
     case "linkedin":
     case "threads":
       return connection.platform;
+    case "youtube":
+      return youtubeAvailable ? "youtube" : null;
     case "instagram":
     case "facebook_page":
       return "meta";
@@ -80,8 +98,11 @@ export function PlatformConnectionCard({
   linkedinOrgPostingEnabled,
   metaLocked = false,
   showBetaBadge = false,
+  youtubeAvailable = false,
+  titleRef,
 }: Props) {
   const queryClient = useQueryClient();
+  const addToast = useUIStore((s) => s.addToast);
   const [showForm, setShowForm] = useState(false);
   const [showDisconnect, setShowDisconnect] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -115,9 +136,20 @@ export function PlatformConnectionCard({
 
   const disconnectTriggerRef = useRef<HTMLButtonElement>(null);
 
+  // YouTube: the "made for kids" question on the card, and where the focus goes
+  // when the Disconnect dialog closes (its button is gone once it worked).
+  const [showAudience, setShowAudience] = useState(false);
+  const [savingAudience, setSavingAudience] = useState(false);
+  const audienceId = useId();
+  const audienceButtonRef = useRef<HTMLButtonElement>(null);
+  const ownTitleRef = useRef<HTMLHeadingElement>(null);
+  const youtubeTitleRef = titleRef ?? ownTitleRef;
+  const youtubeFocusRef = useRef<HTMLElement>(null);
+
   const label = platformLabel(connection.platform);
   const isGitHub = connection.platform === "github_pages";
   const isLinkedIn = connection.platform === "linkedin";
+  const isYouTube = connection.platform === "youtube";
   const isMetaShared = connection.platform === "instagram" || connection.platform === "facebook_page";
   const isMeta = isMetaShared || connection.platform === "threads";
 
@@ -127,7 +159,7 @@ export function PlatformConnectionCard({
 
   const status = connectionDisplayStatus(connection);
   const needsReconnect = status === "reconnect_needed" || status === "missing_permission";
-  const provider = signInProvider(connection);
+  const provider = signInProvider(connection, youtubeAvailable);
   const startHref = (p: string) => oauthStartHref(p, clientId, oauthReturnTo, campaignId);
 
   // Company Page posting needs the organisation scopes in the sign-in (build
@@ -264,6 +296,7 @@ export function PlatformConnectionCard({
 
   function openDisconnect() {
     setDisconnectError(null);
+    youtubeFocusRef.current = disconnectTriggerRef.current;
     setShowDisconnect(true);
   }
 
@@ -272,20 +305,44 @@ export function PlatformConnectionCard({
     setDisconnectError(null);
   }
 
+  function closeAudience() {
+    // Drawn at once: the button was disabled while the answer was saved, and could not take the focus.
+    flushSync(() => {
+      setSavingAudience(false);
+      setShowAudience(false);
+    });
+    audienceButtonRef.current?.focus();
+  }
+
   async function handleDisconnect() {
     setDisconnecting(true);
     setDisconnectError(null);
     const platformToDelete = connection.connected_via === "wordpress-com"
       ? "wordpress-com"
       : connection.platform;
+    let googleConfirmed = true;
     try {
-      await publishingApi.deleteConnection(clientId, platformToDelete);
+      if (isYouTube) googleConfirmed = (await publishingApi.disconnectYouTube(clientId)).google !== "not_confirmed";
+      else await publishingApi.deleteConnection(clientId, platformToDelete);
     } catch (e: unknown) {
-      setDisconnectError(
-        e instanceof Error && e.message ? e.message : "Could not disconnect. Try again.",
-      );
-      setDisconnecting(false);
-      return;
+      // Not found: somebody disconnected YouTube already, so what was asked is done.
+      if (!(isYouTube && e instanceof APIError && e.status === 404)) {
+        setDisconnectError(
+          !isYouTube && e instanceof Error && e.message ? e.message : "Could not disconnect. Try again.",
+        );
+        setDisconnecting(false);
+        return;
+      }
+    }
+    if (isYouTube) {
+      youtubeFocusRef.current = youtubeTitleRef.current;
+      setShowAudience(false);
+    }
+    if (!googleConfirmed) {
+      addToast(YOUTUBE_NOT_CONFIRMED, "info", {
+        duration: null,
+        action: { label: "Open Google account", href: GOOGLE_PERMISSIONS_URL },
+      });
     }
     // The disconnect happened: a failed refresh of the list must not report it as failed.
     setDisconnecting(false);
@@ -301,7 +358,9 @@ export function PlatformConnectionCard({
 
   // ── The one primary action ────────────────────────────────────────────────
   let primaryAction: ReactNode = null;
-  if (needsReconnect || expiresOn) {
+  if (isYouTube && !provider) {
+    // No keys on the server: nothing to start.
+  } else if (needsReconnect || expiresOn) {
     const variant = needsReconnect ? "primary" : "secondary";
     primaryAction = provider ? (
       <OAuthLinkButton href={startHref(provider)} variant={variant}>
@@ -340,7 +399,18 @@ export function PlatformConnectionCard({
 
   // ── Plain lines under the title ───────────────────────────────────────────
   const details: ReactNode[] = [];
-  if (status === "reconnect_needed") {
+  // The channel is a line of its own: the heading stays "YouTube".
+  if (isYouTube && connection.connected) {
+    details.push(
+      <p key="channel" className="text-ink [overflow-wrap:anywhere]">
+        {connectionAccountLine(connection)}
+      </p>,
+    );
+  }
+  if (isYouTube && !provider) {
+    if (!connection.connected) details.push(<p key="unavailable">{YOUTUBE_NOT_AVAILABLE}</p>);
+    else if (needsReconnect) details.push(<p key="unavailable">Reconnecting YouTube is not available right now.</p>);
+  } else if (status === "reconnect_needed") {
     details.push(<p key="health">{reconnectReasonLine(connection.reconnect_reason, label)}</p>);
   } else if (status === "missing_permission") {
     details.push(
@@ -398,6 +468,60 @@ export function PlatformConnectionCard({
   if (isLinkedIn && !orgPostingAvailable && !stuckOnCompanyPage) {
     details.push(<p key="org-unavailable">Posting to a Company Page is not available yet.</p>);
   }
+  const showsAudience = isYouTube && status === "connected" && !!provider;
+  if (showsAudience) {
+    const answer = connection.made_for_kids;
+    details.push(
+      <p key="audience">
+        {answer == null
+          ? "Made for kids: not answered. Each YouTube post will ask."
+          : `Made for kids: ${answer ? "Yes" : "No"}.`}{" "}
+        <button
+          ref={audienceButtonRef}
+          type="button"
+          onClick={() => setShowAudience((open) => !open)}
+          disabled={savingAudience}
+          aria-expanded={showAudience}
+          aria-controls={showAudience ? audienceId : undefined}
+          className="max-md:relative max-md:after:absolute max-md:after:content-[''] max-md:after:inset-x-0 max-md:after:-inset-y-[14px] text-ink underline underline-offset-2 hover:no-underline disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {answer == null ? "Answer now" : "Change"}
+        </button>
+      </p>,
+    );
+  } else if (isYouTube && provider) {
+    if (!connection.connected) details.push(<p key="purpose">Post Shorts to a YouTube channel.</p>);
+    if (status !== "reconnect_needed") details.push(<p key="tick">{YOUTUBE_TICK_BOTH}</p>);
+    if (YOUTUBE_REVIEW_PENDING) {
+      details.push(
+        <Disclosure
+          key="warning"
+          label="Google may show a warning first"
+          buttonClassName="px-0"
+          panelClassName="pb-2 text-pretty"
+        >
+          Google is still reviewing PersonPress. Until that is done, Google may say it has not verified this app. To go
+          on, choose Advanced, then the link to PersonPress. If you did not start from this page, close Google&apos;s
+          page instead.
+        </Disclosure>,
+      );
+    }
+    // On small screens each link is a 44px box of its own: extended tap areas
+    // of two links on neighbouring lines would overlap.
+    details.push(
+      <p key="legal" className="text-xs">
+        By connecting, you agree to the{" "}
+        <NewTabLink href={YOUTUBE_TERMS_URL} className="max-md:inline-flex max-md:min-h-11 max-md:items-center">
+          YouTube Terms of Service
+        </NewTabLink>
+        . Our{" "}
+        <NewTabLink href="/privacy#youtube" className="max-md:inline-flex max-md:min-h-11 max-md:items-center">
+          Privacy Policy
+        </NewTabLink>{" "}
+        says what we store.
+      </p>,
+    );
+  }
   if (isMeta && !connection.connected) {
     if (isMetaShared) {
       details.push(
@@ -420,7 +544,8 @@ export function PlatformConnectionCard({
       <ConnectionCardShell
         platform={connection.platform}
         label={label}
-        title={connectionAccountLine(connection)}
+        title={isYouTube ? label : connectionAccountLine(connection)}
+        titleRef={isYouTube ? youtubeTitleRef : undefined}
         status={status}
         badge={
           isMeta && showBetaBadge ? (
@@ -514,6 +639,20 @@ export function PlatformConnectionCard({
               </Button>
             </div>
           </div>
+        )}
+
+        {showsAudience && showAudience && (
+          <YouTubeAudienceInline
+            id={audienceId}
+            clientId={clientId}
+            connection={connection}
+            onSaved={() => {
+              closeAudience();
+              addToast("Answer saved.", "success");
+            }}
+            onCancel={closeAudience}
+            onSaving={setSavingAudience}
+          />
         )}
 
         {showForm && (
@@ -760,7 +899,7 @@ export function PlatformConnectionCard({
         tone="danger"
         isLoading={disconnecting}
         error={disconnectError}
-        triggerRef={disconnectTriggerRef}
+        triggerRef={isYouTube ? youtubeFocusRef : disconnectTriggerRef}
       />
     </>
   );

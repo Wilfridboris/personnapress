@@ -1,4 +1,5 @@
 import { BookOpen, Link2 } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 const BRAND_COLORS: Record<string, string> = {
   instagram:      "#E1306C",
@@ -10,6 +11,7 @@ const BRAND_COLORS: Record<string, string> = {
   x:              "#000000",
   webflow:        "#146EF5",
   github_pages:   "#181717",
+  youtube:        "#FF0033",
 };
 
 interface Props {
@@ -68,6 +70,24 @@ export function PlatformIcon({ platform, className = "size-3.5", color = "mono" 
   if (platform === "github_pages") return (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" {...shared}>
       <path d="M16,2.345c7.735,0,14,6.265,14,14-.002,6.015-3.839,11.359-9.537,13.282-.7,.14-.963-.298-.963-.665,0-.473,.018-1.978,.018-3.85,0-1.312-.437-2.152-.945-2.59,3.115-.35,6.388-1.54,6.388-6.912,0-1.54-.543-2.783-1.435-3.762,.14-.35,.63-1.785-.14-3.71,0,0-1.173-.385-3.85,1.435-1.12-.315-2.31-.472-3.5-.472s-2.38,.157-3.5,.472c-2.677-1.802-3.85-1.435-3.85-1.435-.77,1.925-.28,3.36-.14,3.71-.892,.98-1.435,2.24-1.435,3.762,0,5.355,3.255,6.563,6.37,6.913-.403,.35-.77,.963-.893,1.872-.805,.368-2.818,.963-4.077-1.155-.263-.42-1.05-1.452-2.152-1.435-1.173,.018-.472,.665,.017,.927,.595,.332,1.277,1.575,1.435,1.978,.28,.787,1.19,2.293,4.707,1.645,0,1.173,.018,2.275,.018,2.607,0,.368-.263,.787-.963,.665-5.719-1.904-9.576-7.255-9.573-13.283,0-7.735,6.265-14,14-14Z" />
+    </svg>
+  );
+
+  // YouTube's own file for small icons (youtube-small-use-icons.zip on its API branding page), 20px.
+  // The triangle is a hole in the tile: white in the brand colours, open in one colour. At least
+  // 18px wide, so the mark is never under the 12px height YouTube asks for.
+  if (platform === "youtube") return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 28.55 20"
+      {...shared}
+      className={cn(className, "min-h-[18px] min-w-[18px]")}
+    >
+      {color === "brand" && <polygon points="11.43 14.29 18.83 9.99 11.43 5.71 11.43 14.29" fill="#FFFFFF" />}
+      <path
+        fillRule="evenodd"
+        d="M3.13,19.4c-1.23-.33-2.19-1.31-2.54-2.52-.58-2.23-.58-6.88-.58-6.88,0,0,0-4.65.58-6.86C.94,1.9,1.9.94,3.13.6c2.21-.6,11.14-.6,11.14-.6,0,0,8.95,0,11.16.6,1.25.33,2.19,1.29,2.52,2.52.6,2.21.6,6.86.6,6.86,0,0,0,4.65-.6,6.88-.33,1.21-1.27,2.19-2.52,2.52-2.21.6-11.16.6-11.16.6,0,0-8.93,0-11.14-.6ZM11.43,14.29l7.4-4.3-7.4-4.28v8.57Z"
+      />
     </svg>
   );
 

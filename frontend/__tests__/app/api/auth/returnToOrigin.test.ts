@@ -23,6 +23,8 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_META_OAUTH_CONFIG_ID = "meta-config";
   process.env.NEXT_PUBLIC_THREADS_APP_ID = "threads-id";
   process.env.WP_COM_CLIENT_ID = "wpcom-id";
+  // YouTube's address comes from the API; the others build theirs here.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ authorize_url: "https://accounts.google.com/x" }))));
 });
 
 afterEach(() => {
@@ -34,6 +36,7 @@ const START = {
   linkedin: () => import("@/app/api/auth/linkedin/route"),
   meta: () => import("@/app/api/auth/meta/route"),
   threads: () => import("@/app/api/auth/threads/route"),
+  youtube: () => import("@/app/api/auth/youtube/route"),
   "wordpress-com": () => import("@/app/api/auth/wordpress-com/route"),
 } as const;
 
@@ -42,6 +45,7 @@ const CALLBACK = {
   linkedin: () => import("@/app/api/auth/linkedin/callback/route"),
   meta: () => import("@/app/api/auth/meta/callback/route"),
   threads: () => import("@/app/api/auth/threads/callback/route"),
+  youtube: () => import("@/app/api/auth/youtube/callback/route"),
   "wordpress-com": () => import("@/app/api/auth/wordpress-com/callback/route"),
 } as const;
 
@@ -50,11 +54,12 @@ const COOKIE = {
   linkedin: "oauth_state_linkedin",
   meta: "oauth_state_meta",
   threads: "oauth_state_threads",
+  youtube: "oauth_state_youtube",
   "wordpress-com": "oauth_state_wpcom",
 } as const;
 
 type Provider = keyof typeof START;
-const PROVIDERS: Provider[] = ["x", "linkedin", "meta", "threads", "wordpress-com"];
+const PROVIDERS: Provider[] = ["x", "linkedin", "meta", "threads", "youtube", "wordpress-com"];
 
 function cookieFrom(res: Response, name: string): Record<string, unknown> {
   const setCookie = res.headers.get("set-cookie") ?? "";

@@ -233,6 +233,17 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
 });
 
 describe("NewCampaignPage notes names (Epic 34 s14)", () => {
+  it("does not promise YouTube while Campaigns cannot post Shorts (Story 32-5)", async () => {
+    const { publishingApi } = await import("@/lib/api");
+    vi.mocked(publishingApi.listConnections).mockResolvedValueOnce({
+      items: [{ platform: "linkedin", connected: true }, { platform: "youtube", connected: true }],
+      linkedin_org_posting_enabled: false,
+    });
+    render(<NewCampaignPage />, { wrapper });
+    expect(await screen.findByText("LinkedIn")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/youtube/i);
+  });
+
   it("titles the page and labels the field with notes", () => {
     render(<NewCampaignPage />, { wrapper });
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Write from my notes");

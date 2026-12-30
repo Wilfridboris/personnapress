@@ -131,6 +131,7 @@ from app.services.pre_publish_validation import (
     validate_post,
 )
 from app.services.post_formats import (
+    NOT_PUBLISHED_YET,
     as_connected,
     same_destination,
     available_formats,
@@ -7138,7 +7139,7 @@ async def _dispatch_publish_for_platform(
         return {platform: "skipped"}
     client_id = campaign.client_id  # A rollback empties the Campaign.
     connection = await get_connection_for_platform(db, client_id, platform)
-    if not connection:
+    if not connection or platform in NOT_PUBLISHED_YET:
         return {platform: not_connected_message(platform)}
     _remember_loaded_connection(client_id, platform, connection)
     try:
@@ -7316,8 +7317,9 @@ def connected_publish_targets(
     Requested platforms, or with none requested every connection except GitHub
     Pages (it has its own worker); WordPress preferred over WordPress.com.
     ``excluded`` (Story 34-20, the Campaign's removed platforms) always drops
-    out, even when a requested list names it.
+    out, even when a requested list names it. ``NOT_PUBLISHED_YET`` counts as not connected.
     """
+    names = [n for n in names if n not in NOT_PUBLISHED_YET]
     platforms = as_connected(platforms or [], names)
     names = [n for n in names if n in platforms] if platforms else [n for n in names if n != "github_pages"]
     if excluded:
@@ -7327,8 +7329,13 @@ def connected_publish_targets(
     return names
 
 
+def publish_connections(connections) -> list:
+    """The connections a post can go to: all but ``NOT_PUBLISHED_YET``."""
+    return [c for c in connections if getattr(c.platform, "value", c.platform) not in NOT_PUBLISHED_YET]
+
+
 def _connection_names(connections) -> list[str]:
-    return [getattr(c.platform, "value", c.platform) for c in connections]
+    return [getattr(c.platform, "value", c.platform) for c in publish_connections(connections)]
 
 
 def named_without_connection(names: list[str], platforms: list[str] | None, excluded=()) -> list[str]:
@@ -7423,7 +7430,7 @@ async def _dispatch_publish(
     if platforms is None:
         platforms = []
     client_id = campaign.client_id  # A rollback empties the Campaign and the connections.
-    connections = await get_connections_for_client(db, client_id)
+    connections = publish_connections(await get_connections_for_client(db, client_id))
     # One rule for every publish path (connected_publish_targets): requested
     # platforms or every connection but GitHub Pages (it has its own worker),
     # WordPress preferred over WordPress.com, and never a platform the user

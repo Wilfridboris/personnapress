@@ -1,4 +1,4 @@
-import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, ScheduleRun, SubscriptionInfo, TextVersion, ThreadContent, TrialReelChoice } from "./types";
+import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, YouTubeDisconnected, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, ScheduleRun, SubscriptionInfo, TextVersion, ThreadContent, TrialReelChoice } from "./types";
 import { API_ORIGIN } from "./apiOrigin";
 
 const API_BASE = `${API_ORIGIN}/api/v1`;
@@ -529,6 +529,15 @@ export const publishingApi = {
     }),
   deleteConnection: (clientId: string, platform: string) =>
     apiFetch<void>(`/clients/${clientId}/connections/${platform}`, { method: "DELETE" }),
+  /** Also ends the access at Google, and says how that went. */
+  disconnectYouTube: (clientId: string) =>
+    apiFetch<YouTubeDisconnected>(`/clients/${clientId}/connections/youtube`, { method: "DELETE" }),
+  /** `channelId`: the channel the person was asked about; refused when another one is connected by now. */
+  saveYouTubeMadeForKids: (clientId: string, madeForKids: boolean, channelId?: string | null) =>
+    apiFetch<{ made_for_kids: boolean }>(`/clients/${clientId}/connections/youtube/settings`, {
+      method: "PATCH",
+      body: JSON.stringify({ made_for_kids: madeForKids, channel_id: channelId ?? null }),
+    }),
   getWebflowCollections: (clientId: string, token: string) =>
     apiFetch<{ collections: { id: string; name: string }[] }>(
       `/clients/${clientId}/webflow/collections?token=${encodeURIComponent(token)}`

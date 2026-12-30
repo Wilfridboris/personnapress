@@ -128,7 +128,19 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
     >
       <span className="min-w-0 flex-1 py-2 [overflow-wrap:anywhere]">{message}</span>
       {action &&
-        (action.href !== undefined ? (
+        (action.href?.startsWith("https://") ? (
+          <a
+            href={action.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-toast-action=""
+            onClick={action.onClick}
+            className={ACTION_CLASSES}
+          >
+            {action.label}
+            <span className="sr-only">, opens in a new tab</span>
+          </a>
+        ) : action.href !== undefined ? (
           <Link
             href={action.href}
             data-toast-action=""

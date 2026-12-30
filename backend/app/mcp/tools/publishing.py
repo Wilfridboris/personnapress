@@ -33,7 +33,7 @@ from app.mcp.tools._blog import (
 )
 from app.mcp.tools._types import WAIT_FOR_JOB, CampaignId, PublishPlatform, require_timezone
 from app.mcp.tools.clients import connection_name
-from app.services.post_formats import as_connected
+from app.services.post_formats import NOT_PUBLISHED_YET, as_connected
 from app.services.publishing import connected_publish_targets
 from app.services.publish_results import OUTCOME_UNKNOWN_RESULT, is_failed_result
 
@@ -77,7 +77,10 @@ def _require_platforms(platforms: Optional[list[str]]) -> list[str]:
 
 async def _connected(api: ApiCaller, campaign: dict[str, Any]) -> set[str]:
     data = await api.get("/clients/{client_id}/connections", client_id=campaign["client_id"])
-    return {connection_name(item) for item in data["items"] if item.get("connected")}
+    return {
+        connection_name(item) for item in data["items"]
+        if item.get("connected") and item["platform"] not in NOT_PUBLISHED_YET
+    }
 
 
 def _check_platforms(

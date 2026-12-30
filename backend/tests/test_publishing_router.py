@@ -51,7 +51,7 @@ async def test_list_connections_empty():
         )
 
     assert "items" in result
-    assert len(result["items"]) == 8
+    assert len(result["items"]) == 9
     assert all(not item["connected"] for item in result["items"])
     platforms = [i["platform"] for i in result["items"]]
     assert "wordpress" in platforms
@@ -526,7 +526,7 @@ async def test_list_connections_with_wpcom():
             db=db,
         )
 
-    assert len(result["items"]) == 8
+    assert len(result["items"]) == 9
     wp_item = next(i for i in result["items"] if i["platform"] == "wordpress")
     assert wp_item["connected"] is True
     assert wp_item.get("connected_via") == "wordpress-com"

@@ -8,14 +8,23 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { SkeletonGroup } from "@/components/ui/Skeleton";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { PlatformConnectionCard, PlatformConnectionCardSkeleton } from "./PlatformConnectionCard";
+import { YouTubeAudienceDialog } from "./YouTubeAudienceDialog";
 import { DeliveryTokensCard } from "./DeliveryTokensCard";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { ChoiceGroup } from "@/components/ui/ChoiceGroup";
-import { META_PLATFORMS } from "@/lib/connectionCard";
+import { connectionDisplayStatus, META_PLATFORMS } from "@/lib/connectionCard";
 import { campaignPath, mediaReturnPath, parseCampaignId, type OAuthReturnTo } from "@/lib/oauthState";
+import {
+  parseYouTubeSetup,
+  YOUTUBE_CANNOT_UPLOAD,
+  YOUTUBE_CANNOT_UPLOAD_CHANGED,
+  YOUTUBE_CONNECTED,
+  YOUTUBE_SETUP_PARAM,
+  type YouTubeQuestion,
+} from "@/lib/youtube";
 import type { PlatformConnectionStatus } from "@/lib/types";
 
 type MetaPageOption = {
@@ -53,6 +62,7 @@ const ALL_PLATFORMS: ReadonlyArray<PlatformConnectionStatus["platform"]> = [
   "instagram",
   "facebook_page",
   "threads",
+  "youtube",
   "wordpress",
   "webflow",
   "github_pages",
@@ -87,6 +97,11 @@ export function PlatformConnectionsClient({
   const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [pickerLoading, setPickerLoading] = useState(false);
+  // A channel was just connected and has no "made for kids" answer yet.
+  const [youtubeSetup, setYoutubeSetup] = useState<YouTubeQuestion | null>(null);
+  const [askingAudience, setAskingAudience] = useState(false);
+  const youtubeSetupDoneRef = useRef(false);
+  const youtubeTitleRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (handledRef.current) return;
@@ -118,6 +133,18 @@ export function PlatformConnectionsClient({
       clearUrlParams(["meta_picker"]);
       return;
     }
+    const setup = parseYouTubeSetup(params.get(YOUTUBE_SETUP_PARAM));
+    if (setup) {
+      handledRef.current = true;
+      if (setup === "no_upload" || setup === "no_upload_changed") {
+        const message = setup === "no_upload" ? YOUTUBE_CANNOT_UPLOAD : YOUTUBE_CANNOT_UPLOAD_CHANGED;
+        addToast(message, "info", { duration: null });
+        clearUrlParams([YOUTUBE_SETUP_PARAM]);
+      } else {
+        setYoutubeSetup(setup);
+      }
+      return;
+    }
     const success = params.get("success");
     const error = params.get("error");
     if (!success && !error) return;
@@ -131,6 +158,7 @@ export function PlatformConnectionsClient({
         success === "github-kept" ? "GitHub connected. Posts go to the same repository as before." :
         success === "meta" ? "Meta platforms connected." :
         success === "threads" ? "Threads connected." :
+        success === "youtube" ? YOUTUBE_CONNECTED :
         `Connected to ${success}.`;
       addToast(message, "success");
     }
@@ -211,13 +239,44 @@ export function PlatformConnectionsClient({
     enabled: !embedded,
   });
 
-  const { data: connections, isLoading } = useQuery({
+  const { data: connections, isLoading, isError } = useQuery({
     queryKey: ["platform-connections", clientId],
     queryFn: () => publishingApi.listConnections(clientId),
     staleTime: 30_000,
   });
 
   const items = connections?.items ?? [];
+  const youtube = items.find((c) => c.platform === "youtube");
+  const canAskAudience =
+    youtubeSetup !== null && youtube !== undefined && connectionDisplayStatus(youtube) === "connected";
+  // Once open, the question stays until the person ends it, also when the list
+  // now names another channel that has an answer.
+  if (canAskAudience && youtube.made_for_kids == null && !askingAudience) setAskingAudience(true);
+  const askAudience = canAskAudience && askingAudience;
+  // The channel is connected, but the question cannot be asked (the list did
+  // not load) or is answered already: the visit goes on without it.
+  const skipAudience = youtubeSetup !== null && !askAudience && (isError || connections !== undefined);
+
+  /** After the question, however it ended: on to where the visit started, or stay here. */
+  function finishYouTubeSetup() {
+    if (youtubeSetupDoneRef.current) return;
+    youtubeSetupDoneRef.current = true;
+    // Cleared first, so going back to this page does not ask again.
+    clearUrlParams([YOUTUBE_SETUP_PARAM]);
+    setYoutubeSetup(null);
+    // Disconnected meanwhile, in another tab: nothing was connected, so there is nothing to say or go on with.
+    if (connections && !youtube?.connected) return;
+    if (mediaReturn) navigate(mediaReturnPath(clientId, "youtube"));
+    else if (returnCampaignId) navigate(campaignPath(returnCampaignId, "youtube"));
+    else addToast(YOUTUBE_CONNECTED, "success");
+  }
+
+  useEffect(() => {
+    // Runs once, when the list answers or fails; there is no event to do this in.
+    if (skipAudience) finishYouTubeSetup();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skipAudience]);
+
   const linkedinOrgPostingEnabled = connections?.linkedin_org_posting_enabled ?? false;
 
   const metaEffectivelyEnabled =
@@ -269,6 +328,8 @@ export function PlatformConnectionsClient({
                 linkedinOrgPostingEnabled={linkedinOrgPostingEnabled}
                 metaLocked={metaLocked}
                 showBetaBadge={showBetaBadge}
+                youtubeAvailable={connections?.youtube_available ?? false}
+                titleRef={connection.platform === "youtube" ? youtubeTitleRef : undefined}
               />
               {index === lastMetaIndex && metaLocked && anyMetaUnconnected && (
                 <MetaBetaNotice onUnlock={handleMetaUnlock} />
@@ -278,6 +339,18 @@ export function PlatformConnectionsClient({
 
           <DeliveryTokensCard clientId={clientId} />
         </div>
+      )}
+
+      {youtube && (
+        <YouTubeAudienceDialog
+          isOpen={askAudience}
+          clientId={clientId}
+          connection={youtube}
+          channelChanged={youtubeSetup === "changed"}
+          onDone={finishYouTubeSetup}
+          triggerRef={youtubeTitleRef}
+          returnFocus={!mediaReturn && !returnCampaignId}
+        />
       )}
 
       <Modal

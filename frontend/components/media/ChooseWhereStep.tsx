@@ -149,6 +149,7 @@ const CONNECTED_LINES: Record<string, string> = {
   linkedin: "LinkedIn is connected.",
   meta: "Facebook and Instagram are connected.",
   threads: "Threads is connected.",
+  youtube: "YouTube is connected.",
 };
 
 interface Problem {

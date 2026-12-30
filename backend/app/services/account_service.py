@@ -6,12 +6,12 @@ so the email can register again and an anonymized record of the account stays.
 
 Order of a wipe:
 1. ``collect_wipe_targets`` reads what lives outside the database and is
-   keyed by rows about to go (recording files, scheduler job ids).
+   keyed by rows about to go (recording files, scheduler job ids, YouTube grants).
 2. The rows are deleted (``delete_client_rows`` / ``wipe_user``; caller
    commits). ``add_deleted_campaigns`` adds the Campaign ids the delete
    itself returned, so storage and scheduler clean-up follow what was deleted.
-3. ``cleanup_after_wipe`` removes stored files and scheduler jobs, best effort,
-   only after the commit.
+3. ``cleanup_after_wipe`` removes stored files and scheduler jobs and ends the
+   YouTube access at Google, best effort, only after the commit.
 """
 import asyncio
 import logging
@@ -46,7 +46,7 @@ from app.db.repositories.oauth import delete_user_connections
 from app.integrations import supabase_storage
 from app.integrations.email import send_account_deleted_email
 from app.scheduler.job_ids import headless_job_id
-from app.services import media_staging
+from app.services import media_staging, youtube_connection
 from app.services.auth_service import _dummy_verify, _hash_password, _verify_password, session_token_for
 from app.services.clipping.clip_export import delete_recording_exports
 from app.services.document_render import delete_campaign_documents
@@ -92,6 +92,8 @@ class WipeTargets:
     # (client_id, recording_id) of each source recording.
     recording_keys: list[tuple[uuid.UUID, uuid.UUID]] = field(default_factory=list)
     scheduler_job_ids: list[str] = field(default_factory=list)
+    # Encrypted YouTube credentials whose access at Google ends with these Clients.
+    youtube_grants: list[str] = field(default_factory=list, repr=False)
 
 
 def _job_scheduler_ids(job_ids: Sequence[str]) -> list[str]:
@@ -141,6 +143,7 @@ async def collect_wipe_targets(
         client_ids=ids,
         recording_keys=recording_keys,
         scheduler_job_ids=_scheduler_ids(job_ids, []),
+        youtube_grants=await youtube_connection.grants_of_deleted_clients(db, ids),
     )
 
 
@@ -228,7 +231,7 @@ async def _best_effort(what: str, ref, coro) -> None:
 
 
 async def cleanup_after_wipe(targets: WipeTargets) -> None:
-    """Remove the stored files and scheduler jobs of a committed wipe. Best effort, never raises."""
+    """Remove the stored files, scheduler jobs and YouTube access of a committed wipe. Best effort, never raises."""
     try:
         _remove_scheduler_jobs(targets.scheduler_job_ids)
     except Exception as exc:
@@ -251,6 +254,8 @@ async def cleanup_after_wipe(targets: WipeTargets) -> None:
         await _delete_prefix(ARTICLE_IMAGES_BUCKET, str(client_id))
         # Images nobody used yet are in a folder below it. Their sweep only visits Clients that exist.
         await _delete_prefix(media_staging.IMAGE_BUCKET, media_staging.image_prefix(client_id))
+    # Last: Google may take its time, and the files do not wait for it.
+    await _best_effort("youtube access", "clients", youtube_connection.end_grants(targets.youtube_grants))
 
 
 # Strong references so fire-and-forget tasks are not garbage collected mid-flight.

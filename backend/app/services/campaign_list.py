@@ -78,7 +78,7 @@ from app.services.campaign_schedule import SCHEDULE_ID_KEY, SETTLED_KEY, is_unse
 from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE
 from app.services.clipping.clip_copy import STALE_COPY_JOB
 from app.services.confirm_live import unknown_results_by_campaign
-from app.services.post_formats import excluded_platforms
+from app.services.post_formats import NOT_PUBLISHED_YET, excluded_platforms
 from app.services.publish_results import OUTCOME_UNKNOWN_RESULT, is_failed_result, job_failure_message
 from app.services.video_cover import cover_only_ids
 
@@ -109,7 +109,7 @@ STORED_STATUSES = tuple(s.value for s in CampaignStatus)
 #: Where a Campaign came from. ``media`` is reserved for s29.
 SOURCE_KEYS = ("clip", "plan", "media", "notes")
 
-PLATFORM_KEYS = tuple(p.value for p in Platform)
+PLATFORM_KEYS = tuple(p.value for p in Platform if p.value not in NOT_PUBLISHED_YET)
 POST_FORMAT_KEYS = tuple(f.value for f in PostFormat)
 
 #: Platforms whose legacy publish results become feed posts on a row.

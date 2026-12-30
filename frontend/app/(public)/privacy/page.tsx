@@ -21,7 +21,7 @@ export default function PrivacyPage() {
       </p>
 
       <h1>Privacy Policy</h1>
-      <p className="lead">Effective date: 29 December 2026</p>
+      <p className="lead">Effective date: 30 December 2026</p>
       <p>{BRAND_NAME} was formerly named {LEGACY_BRAND_NAME}.</p>
 
       <p>
@@ -61,6 +61,11 @@ export default function PrivacyPage() {
         <li>
           <strong>Threads</strong>: encrypted long-lived user access tokens and
           Threads user IDs
+        </li>
+        <li>
+          <strong>YouTube</strong>: encrypted OAuth 2.0 access and refresh
+          tokens, your channel&apos;s name, handle and ID, and your answer
+          about whether the channel is made for kids
         </li>
         <li>
           <strong>X (Twitter)</strong>: encrypted OAuth 2.0 access and refresh
@@ -112,8 +117,8 @@ export default function PrivacyPage() {
         <li>Billing and subscription management via Stripe</li>
         <li>
           Publishing content to platforms you have connected (Facebook Pages,
-          Instagram, Threads, X, LinkedIn, WordPress, GitHub Pages, Webflow)
-          using the OAuth credentials you authorized
+          Instagram, Threads, YouTube, X, LinkedIn, WordPress, GitHub Pages,
+          Webflow) using the OAuth credentials you authorized
         </li>
       </ul>
 
@@ -168,6 +173,10 @@ export default function PrivacyPage() {
         <li>
           <strong>Meta (Facebook, Instagram, Threads)</strong>: publishing
           integration via the Meta Graph API and Threads API
+        </li>
+        <li>
+          <strong>YouTube (Google)</strong>: publishing integration via YouTube
+          API Services
         </li>
         <li>
           <strong>X Corp (Twitter)</strong>: publishing integration via the X
@@ -267,7 +276,62 @@ export default function PrivacyPage() {
         <Link href={PROFILE_HREF}>Account page</Link>.
       </p>
 
-      <h2>6. Your Rights</h2>
+      {/* The connection card links here. Google reads this section when it reviews the app. */}
+      <h2 id="youtube">6. YouTube and Google User Data</h2>
+      <p>
+        PersonPress uses YouTube API Services to upload Shorts to the YouTube
+        channel you connect. When you use this feature, the{" "}
+        <a href="https://www.google.com/policies/privacy">Google Privacy Policy</a>{" "}
+        also applies.
+      </p>
+      <ul>
+        <li>
+          We ask for two permissions: to upload videos, and to view your
+          YouTube account. We use the first only to post the videos you choose,
+          and the second only to show which channel is connected.
+        </li>
+        <li>
+          We send YouTube the video, title, description and settings of each
+          Short you publish. We store the address of the published Short so you
+          can open it.
+        </li>
+        <li>
+          We do not read your comments, subscribers, watch history or other
+          videos.
+        </li>
+        <li>
+          We do not sell this data, use it for advertising, or use it to train
+          AI models. PersonPress&apos;s use of information received from Google
+          APIs follows the{" "}
+          <a href="https://developers.google.com/terms/api-services-user-data-policy">
+            Google API Services User Data Policy
+          </a>
+          , including the Limited Use requirements.
+        </li>
+        {/* The 30 days are kept by backend/app/workers/youtube_check.py. */}
+        <li>
+          When you disconnect YouTube or delete a client, we delete that
+          client&apos;s tokens, channel details and made for kids answer. We
+          give up our access at Google when the last of your clients that uses
+          the channel is disconnected or deleted.
+        </li>
+        <li>
+          If Google does not confirm that our access has ended, or if you
+          connect a different channel and no client uses the old one any more,
+          you can remove our access yourself on your{" "}
+          <a href="https://security.google.com/settings/security/permissions">
+            Google security settings page
+          </a>
+          . You can do this at any time. If you do, we delete this data within
+          30 days.
+        </li>
+      </ul>
+      <p>
+        Questions about this data:{" "}
+        <a href="mailto:support@personnapress.com">support@personnapress.com</a>.
+      </p>
+
+      <h2>7. Your Rights</h2>
       <p>
         Depending on your location, you may have the following rights regarding
         your personal data:
@@ -307,7 +371,7 @@ export default function PrivacyPage() {
         keep an anonymized record that the account existed.
       </p>
 
-      <h2>7. Cookies</h2>
+      <h2>8. Cookies</h2>
       <p>
         We use the following cookies only:
       </p>
@@ -343,7 +407,7 @@ export default function PrivacyPage() {
         analytics cookies.
       </p>
 
-      <h2>8. Contact</h2>
+      <h2>9. Contact</h2>
       <p>
         If you have questions about this policy, contact us at{" "}
         <a href="mailto:support@personnapress.com">support@personnapress.com</a>.

@@ -1005,7 +1005,7 @@ export interface LinkedInTargetPayload {
 }
 
 export interface PlatformConnectionStatus {
-  platform: "wordpress" | "webflow" | "x" | "linkedin" | "github_pages" | "instagram" | "facebook_page" | "threads";
+  platform: "wordpress" | "webflow" | "x" | "linkedin" | "github_pages" | "instagram" | "facebook_page" | "threads" | "youtube";
   connected: boolean;
   account_identifier?: string;
   /** The GitHub account PersonPress is installed on, once a sign-in named it. */
@@ -1017,6 +1017,16 @@ export interface PlatformConnectionStatus {
   linkedin_org_name?: string;
   linkedin_org_capable?: boolean;
   linkedin_member_capable?: boolean;
+  /** YouTube only: the connected channel. A channel can have no handle. */
+  channel_id?: string | null;
+  channel_title?: string | null;
+  channel_handle?: string | null;
+  /** YouTube only: the answer for this channel; null until the person answers. */
+  made_for_kids?: boolean | null;
+  /** YouTube only: another client of this person has the same channel. */
+  channel_shared?: boolean;
+  /** YouTube only: another client of this person has a YouTube channel, this one or another. */
+  youtube_on_other_client?: boolean;
   /**
    * Connection health (s33). Present on connected items only. "reconnect_needed"
    * wins over "missing_permission"; unknown permissions are never missing.
@@ -1045,6 +1055,13 @@ export interface PlatformConnectionsResponse {
   items: PlatformConnectionStatus[];
   /** The backend LINKEDIN_ORG_POSTING_ENABLED flag (Company Page posting available). */
   linkedin_org_posting_enabled: boolean;
+  /** The server has the keys for connecting YouTube; a missing value counts as no. */
+  youtube_available?: boolean;
+}
+
+/** What Google said when YouTube was disconnected; "kept" when another client uses the channel. */
+export interface YouTubeDisconnected {
+  google: "revoked" | "kept" | "not_confirmed";
 }
 
 export interface ConnectionCreatePayload {

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { APIError } from "@/lib/api";
+import { CONNECTED_PROVIDERS } from "@/lib/oauthState";
 import type { MediaPlanResponse } from "@/lib/types";
 
 const push = vi.fn();
@@ -374,6 +375,15 @@ describe("ChooseWhereStep", () => {
     expect(replace).toHaveBeenCalledWith("/campaigns/new/media?step=2", { scroll: false });
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText("Threads is connected.")).toBeNull();
+  });
+
+  it.each([...CONNECTED_PROVIDERS])("has a line for a sign-in with %s", async (provider) => {
+    params = new URLSearchParams(`step=2&client=c1&connected=${provider}`);
+    setup();
+    const line = { x: "X is", linkedin: "LinkedIn is", meta: "Facebook and Instagram are", threads: "Threads is", youtube: "YouTube is" }[
+      provider
+    ];
+    expect(await screen.findByText(`${line} connected.`)).toBeInTheDocument();
   });
 
   it("ignores an unknown connected value", async () => {

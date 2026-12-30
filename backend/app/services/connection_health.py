@@ -10,7 +10,7 @@ any later reader agree:
   required one is absent. Unknown scopes (NULL) are never judged missing.
 - ``connected`` otherwise.
 
-Only X, LinkedIn and Threads have required permissions; Meta, WordPress,
+Only X, LinkedIn, Threads and YouTube have required permissions; Meta, WordPress,
 WordPress.com, Webflow and GitHub store no scopes and are never judged missing.
 """
 from __future__ import annotations
@@ -29,6 +29,9 @@ RECONNECT_REASONS: frozenset[str] = frozenset(
     {RECONNECT_EXPIRED, RECONNECT_REFRESH_FAILED, RECONNECT_SIGNED_OUT}
 )
 
+YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_READ_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+
 # Plain names for every permission PersonPress requires, shown in the UI.
 PERMISSION_NAMES: dict[str, dict[str, str]] = {
     "x": {
@@ -45,6 +48,10 @@ PERMISSION_NAMES: dict[str, dict[str, str]] = {
         "threads_basic": "Read your Threads profile",
         "threads_content_publish": "Post to Threads",
     },
+    "youtube": {
+        YOUTUBE_UPLOAD_SCOPE: "upload videos to YouTube",
+        YOUTUBE_READ_SCOPE: "see your YouTube channel",
+    },
 }
 
 # Required permissions per platform (Boris, 2026-12-11). LinkedIn adds
@@ -54,6 +61,7 @@ REQUIRED_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "x": ("tweet.write", "users.read", "offline.access", "media.write"),
     "linkedin": ("w_member_social",),
     "threads": ("threads_basic", "threads_content_publish"),
+    "youtube": (YOUTUBE_UPLOAD_SCOPE, YOUTUBE_READ_SCOPE),
 }
 LINKEDIN_ORG_PERMISSION = "w_organization_social"
 

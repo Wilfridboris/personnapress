@@ -10,12 +10,12 @@ import httpx
 logger = logging.getLogger(__name__)
 
 from app.db.repositories.campaign_posts import clear_publish_attempt, list_campaign_posts_for_campaign
-from app.services.publishing import has_publish_continuation
+from app.services.publishing import has_publish_continuation, publish_connections
 from app.services.video_publish import leg_publish_in_flight
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,7 +60,7 @@ from app.integrations import github as github_integration
 from app.integrations import linkedin as linkedin_integration
 from app.integrations import meta as meta_integration
 from app.integrations import threads_auth
-from app.services import github_sign_in, repo_detection, running_work
+from app.services import github_sign_in, repo_detection, running_work, youtube_connection
 from app.services.github_connection import change_github_credential, lock_github_credential
 from app.integrations import twitter as twitter_integration
 from app.integrations import webflow as webflow_integration
@@ -111,7 +111,7 @@ from app.services.confirm_live import (
 
 router = APIRouter(prefix="", tags=["publishing"])
 
-ALL_PLATFORMS = ["wordpress", "webflow", "x", "linkedin", "github_pages", "instagram", "facebook_page", "threads"]
+ALL_PLATFORMS = ["wordpress", "webflow", "x", "linkedin", "github_pages", "instagram", "facebook_page", "threads", "youtube"]
 
 
 def _extract_linkedin_target(encrypted_credentials: str) -> tuple[str, Optional[str], bool, bool]:
@@ -151,6 +151,8 @@ def _extract_identifier(platform: str, encrypted_credentials: str) -> Optional[s
             return data.get("page_name") or None
         if platform == "threads":
             return data.get("username") or None
+        if platform == "youtube":
+            return data.get("channel_title") or None
         return data.get("handle") or data.get("name") or None
     except Exception:
         return None
@@ -244,6 +246,8 @@ async def list_platform_connections(
                     item["linkedin_org_name"] = org_name
                 item["linkedin_org_capable"] = org_capable
                 item["linkedin_member_capable"] = member_capable
+            if platform == "youtube":
+                item.update(await youtube_connection.list_fields(db, user_id, pc))
             item.update(_health_fields(pc, platform, linkedin_target=linkedin_target))
             items.append(item)
         elif platform == "wordpress" and "wordpress-com" in connected_map:
@@ -263,6 +267,7 @@ async def list_platform_connections(
     return {
         "items": items,
         "linkedin_org_posting_enabled": bool(settings.LINKEDIN_ORG_POSTING_ENABLED),
+        "youtube_available": youtube_connection.is_on(),
     }
 
 
@@ -1079,6 +1084,79 @@ async def threads_oauth_callback(
     )
 
     return {"connected_platforms": ["threads"]}
+
+
+class YouTubeStartRequest(BaseModel):
+    state: str = Field(pattern=r"^[A-Za-z0-9_-]{32,128}$")
+    code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class YouTubeCallbackRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=2048)
+    code_verifier: str = Field(min_length=43, max_length=128)
+
+
+class YouTubeSettingsPatch(BaseModel):
+    made_for_kids: StrictBool
+    # The channel the person was asked about. Refused when another one is connected by now.
+    channel_id: Optional[str] = Field(default=None, max_length=128)
+
+
+def _youtube_error(e: youtube_connection.YouTubeConnectionError) -> HTTPException:
+    return HTTPException(
+        status_code=e.status_code, detail={"error": {"code": e.code, "message": e.message, "detail": {}}}
+    )
+
+
+@router.post("/clients/{client_id}/connections/youtube/start")
+async def start_youtube_sign_in(
+    client_id: uuid.UUID,
+    body: YouTubeStartRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> dict:
+    """Where to send the person at Google, or None while the keys are missing."""
+    _check_ownership(await get_client(db, client_id), _parse_user_id(current_user))
+    if not youtube_connection.is_on():
+        return {"authorize_url": None}
+    return {"authorize_url": youtube_connection.authorize_url(body.state, body.code_challenge)}
+
+
+@router.post("/clients/{client_id}/connections/youtube/callback", status_code=201)
+@limiter.limit("10/minute", key_func=session_rate_limit_key)
+async def youtube_callback(
+    request: Request,
+    client_id: uuid.UUID,
+    body: YouTubeCallbackRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> dict:
+    mark_private()  # the body holds a sign-in code
+    user_id = _parse_user_id(current_user)
+    _check_ownership(await get_client(db, client_id), user_id)
+    if not youtube_connection.is_on():
+        raise _youtube_error(
+            youtube_connection.YouTubeConnectionError(400, "YOUTUBE_NOT_AVAILABLE", youtube_connection.NOT_AVAILABLE)
+        )
+    try:
+        return await youtube_connection.connect(db, user_id, client_id, body.code, body.code_verifier)
+    except youtube_connection.YouTubeConnectionError as e:
+        refused = _youtube_error(e)
+    raise refused  # outside the except, so the error carries no frame that held a token
+
+
+@router.patch("/clients/{client_id}/connections/youtube/settings")
+async def patch_youtube_settings(
+    client_id: uuid.UUID,
+    body: YouTubeSettingsPatch,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> dict:
+    _check_ownership(await get_client(db, client_id), _parse_user_id(current_user))
+    try:
+        return await youtube_connection.set_made_for_kids(db, client_id, body.made_for_kids, body.channel_id)
+    except youtube_connection.YouTubeConnectionError as e:
+        raise _youtube_error(e) from None
 
 
 def _installation_number(v: str) -> str:
@@ -2192,7 +2270,7 @@ async def publish_campaign_now(
             },
         )
 
-    connections = await get_connections_for_client(db, campaign.client_id)
+    connections = publish_connections(await get_connections_for_client(db, campaign.client_id))
     if not connections:
         raise HTTPException(
             status_code=400,
@@ -2292,7 +2370,8 @@ _ALREADY_POSTED_TEXT = "The {name} post is already published, so it cannot be sc
 async def _checked_runs(db: AsyncSession, campaign, asked: list[ScheduleRunRequest], open_job) -> list[Run]:
     """The runs somebody asks for, in time order, or the plain reason why they cannot be. Nothing is saved here."""
     connected = {
-        getattr(c.platform, "value", c.platform) for c in await get_connections_for_client(db, campaign.client_id)
+        getattr(c.platform, "value", c.platform)
+        for c in publish_connections(await get_connections_for_client(db, campaign.client_id))
     }
     runs, seen, twice = [], set(), []
     for run in asked:
@@ -2904,6 +2983,24 @@ async def confirm_platform_live(
             }},
         ) from None
     return {"platform": body.platform, "result": CONFIRMED_RESULT, "campaign_status": status}
+
+
+# Before the route for every platform: this one also ends the access at Google and says how that went.
+@router.delete("/clients/{client_id}/connections/youtube")
+async def delete_youtube_connection(
+    client_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_session),
+) -> dict:
+    user_id = _parse_user_id(current_user)
+    _check_ownership(await get_client(db, client_id), user_id)
+    google = await youtube_connection.disconnect(db, user_id, client_id)
+    if google is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": {"code": "NOT_FOUND", "message": "Connection not found.", "detail": {}}},
+        )
+    return {"google": google}
 
 
 @router.delete("/clients/{client_id}/connections/{platform}", status_code=204)

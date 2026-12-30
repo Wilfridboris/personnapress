@@ -1144,6 +1144,22 @@ describe("ApprovalPanel — destination chips", () => {
     expect(mockPublishNow).not.toHaveBeenCalled();
   });
 
+  it("offers no YouTube chip while Campaigns cannot post Shorts (Story 32-5)", async () => {
+    const { fetchAPI } = await import("@/lib/api");
+    vi.mocked(fetchAPI).mockResolvedValueOnce({
+      items: [
+        { platform: "wordpress", connected: true },
+        { platform: "youtube", connected: true, channel_title: "Acme Studio" },
+      ],
+    });
+    render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    expect(await screen.findByRole("button", { name: "WordPress" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /youtube/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
+    await waitFor(() => expect(mockPublishNow).toHaveBeenCalled());
+    expect(JSON.stringify(mockPublishNow.mock.calls)).not.toContain("youtube");
+  });
+
   it("publishNow with filter passes platforms list when subset is selected", async () => {
     // Mock fetchAPI to return two connected platforms
     const { fetchAPI } = await import("@/lib/api");

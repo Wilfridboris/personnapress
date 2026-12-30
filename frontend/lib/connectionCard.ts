@@ -17,10 +17,19 @@ export const PLATFORM_LABELS: Record<ConnectionPlatform, string> = {
   instagram: "Instagram",
   facebook_page: "Facebook",
   threads: "Threads",
+  youtube: "YouTube",
 };
 
 export function platformLabel(platform: string): string {
   return (PLATFORM_LABELS as Record<string, string>)[platform] ?? platform;
+}
+
+/**
+ * Whether posts can go to a connected platform. YouTube can be connected before it takes posts. Story 32-5
+ * removes this together with NOT_PUBLISHED_YET in backend/app/services/post_formats.py, the same rule there.
+ */
+export function takesPosts(platform: string): boolean {
+  return platform !== "youtube";
 }
 
 /** The Meta platforms: Instagram and Facebook share one sign-in, Threads has its own. */
@@ -49,12 +58,17 @@ function hostOf(url: string): string {
 /**
  * Where a connected platform posts, after the platform name: "LinkedIn,
  * FastiAds page", "X, @fastiads", "WordPress, blog.example.com". Just the
- * platform name when nothing more is known or it is not connected.
+ * platform name when nothing more is known or it is not connected. YouTube reads
+ * "Acme Studio, @acmestudio": its card shows this under the heading.
  */
 export function connectionAccountLine(connection: PlatformConnectionStatus): string {
   const label = platformLabel(connection.platform);
   if (!connection.connected) return label;
   const id = connection.account_identifier?.trim();
+  if (connection.platform === "youtube") {
+    const handle = connection.channel_handle?.trim();
+    return [connection.channel_title?.trim() || id, handle ? withAt(handle) : undefined].filter(Boolean).join(", ") || label;
+  }
   let where: string | undefined;
   switch (connection.platform) {
     case "linkedin": {
@@ -113,9 +127,32 @@ export function missingPermissionLine(missing: string[] | undefined): string {
   return `Not allowed yet: ${names.join(", ")}.`;
 }
 
+export const OTHER_YOUTUBE_MAY_RECONNECT =
+  "If another client uses the same Google account, its YouTube connection may need reconnecting.";
+
+/** Ending this connection ends its access at Google while another client of this person has YouTube too. */
+export function endsAccessBesideOtherClient(connection: PlatformConnectionStatus): boolean {
+  return (
+    connection.platform === "youtube" &&
+    connection.connected &&
+    !!connection.youtube_on_other_client &&
+    !connection.channel_shared
+  );
+}
+
 /** What a disconnect removes, for the ConfirmDialog consequences list. */
 export function disconnectConsequences(connection: PlatformConnectionStatus): string[] {
   const label = platformLabel(connection.platform);
+  if (connection.platform === "youtube") {
+    return [
+      "Scheduled posts to YouTube will not go out.",
+      connection.channel_shared
+        ? "Another client uses this channel, so PersonPress keeps its access at Google for that client."
+        : "PersonPress gives up its access at Google at once, and deletes the access token, the channel name and your made for kids answer.",
+      "Shorts already on YouTube stay there.",
+      ...(endsAccessBesideOtherClient(connection) ? [OTHER_YOUTUBE_MAY_RECONNECT] : []),
+    ];
+  }
   const credential =
     connection.platform === "wordpress" && connection.connected_via !== "wordpress-com"
       ? "The application password is deleted from PersonPress."

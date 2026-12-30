@@ -141,6 +141,11 @@ BLOG_DISPLAY_NAMES: dict[str, str] = {
     "github_pages": "GitHub Pages",
 }
 
+#: Can be connected, but no post goes there yet (32-4). Publishing, schedules and Campaigns
+#: behave as if it were not connected. 32-5 removes this together with ``takesPosts()`` in
+#: frontend/lib/connectionCard.ts, the same rule on the pages.
+NOT_PUBLISHED_YET: frozenset[str] = frozenset({Platform.youtube.value})
+
 # Display names for user-facing messages (no hardcoded lists in the frontend;
 # these back the backend's rejection copy only).
 PLATFORM_DISPLAY_NAMES: dict[str, str] = {
@@ -149,6 +154,7 @@ PLATFORM_DISPLAY_NAMES: dict[str, str] = {
     Platform.instagram.value: "Instagram",
     Platform.facebook_page.value: "Facebook",
     Platform.threads.value: "Threads",
+    Platform.youtube.value: "YouTube",
     **BLOG_DISPLAY_NAMES,
 }
 

@@ -1,3 +1,5 @@
+import { OTHER_YOUTUBE_MAY_RECONNECT } from "@/lib/connectionCard";
+
 /**
  * Copy for deleting a Client (kit 4.4 ConfirmDialog): what goes with it, with
  * real counts, and the toast that names the Client now active.
@@ -9,6 +11,8 @@ export interface DeleteClientCounts {
   samples: number;
   /** Connected platforms; null when the count could not be loaded. */
   connections: number | null;
+  /** Its YouTube access ends while another Client has YouTube too (`endsAccessBesideOtherClient`). */
+  otherYouTubeMayReconnect?: boolean;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -16,7 +20,13 @@ function plural(count: number, one: string, many: string): string {
 }
 
 /** One line per thing removed; lines with nothing to remove are left out. */
-export function deleteClientConsequences({ campaigns, hasBrandVoice, samples, connections }: DeleteClientCounts): string[] {
+export function deleteClientConsequences({
+  campaigns,
+  hasBrandVoice,
+  samples,
+  connections,
+  otherYouTubeMayReconnect = false,
+}: DeleteClientCounts): string[] {
   const lines: string[] = [];
   if (campaigns > 0) {
     lines.push(campaigns === 1 ? "1 Campaign and its posts" : `${campaigns} Campaigns and their posts`);
@@ -32,6 +42,7 @@ export function deleteClientConsequences({ campaigns, hasBrandVoice, samples, co
     lines.push(connections === 1 ? "1 connection and its token" : `${connections} connections and their tokens`);
   }
   lines.push("Uploaded files and images");
+  if (otherYouTubeMayReconnect) lines.push(OTHER_YOUTUBE_MAY_RECONNECT);
   return lines;
 }
 

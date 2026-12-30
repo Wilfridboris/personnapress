@@ -13,6 +13,7 @@ from app.workers.publish_catchup import scheduled_publish_catchup
 from app.workers.recording_cleanup import recording_audio_sweep
 from app.workers.publish_continuation import recover_publish_continuations
 from app.workers.reengagement import trial_reengagement_check
+from app.workers.youtube_check import check_youtube_connections
 
 
 def create_scheduler() -> AsyncIOScheduler:
@@ -63,6 +64,18 @@ def create_scheduler() -> AsyncIOScheduler:
         hour=8,
         minute=0,
         id="linkedin_version_check",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
+    # YouTube (story 32-4): Google asks us to refresh a channel's name or delete it, and
+    # to notice when somebody takes our access away.
+    scheduler.add_job(
+        check_youtube_connections,
+        trigger="cron",
+        hour=4,
+        minute=30,
+        id="youtube_check",
         replace_existing=True,
         misfire_grace_time=3600,
     )

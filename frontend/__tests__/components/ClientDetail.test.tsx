@@ -533,6 +533,22 @@ describe("ClientDetail – delete client (s31)", () => {
     expect(publishingApi.listConnections).toHaveBeenCalledWith("client-abc");
   });
 
+  it.each([
+    [false, true],
+    [true, false],
+  ])("warns about the YouTube of another Client (same channel there: %s)", async (channel_shared, warns) => {
+    vi.mocked(publishingApi.listConnections).mockResolvedValue({
+      items: [
+        { platform: "x", connected: true },
+        { platform: "linkedin", connected: true },
+        { platform: "youtube", connected: true, youtube_on_other_client: true, channel_shared },
+      ],
+      linkedin_org_posting_enabled: false,
+    });
+    const dialog = await openDialog();
+    expect(within(dialog).queryAllByText(/its YouTube connection may need reconnecting/)).toHaveLength(warns ? 1 : 0);
+  });
+
   it("keeps Delete disabled until the Client name is typed", async () => {
     const dialog = await openDialog();
     const confirm = within(dialog).getByRole("button", { name: "Delete Acme Inc" });

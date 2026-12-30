@@ -72,6 +72,7 @@ import { Skeleton, SkeletonGroup } from "@/components/ui/Skeleton";
 import type { Campaign, CampaignStatus, CampaignPostFormatState, PlatformConnectionStatus } from "@/lib/types";
 import { campaignListTitle } from "@/lib/campaignTitle";
 import { connectionsHref } from "@/lib/oauthState";
+import { takesPosts } from "@/lib/connectionCard";
 
 const GITHUB_SUPPORTED_FRAMEWORKS = ["jekyll", "plain_static", "astro", "nextjs", "hugo", "eleventy"];
 const BLOG_ONLY_PLATFORMS = new Set(["wordpress", "wordpress-com", "webflow", "headless"]);
@@ -950,7 +951,7 @@ export function ApprovalPanel({
             ),
           );
           const connectedPlatforms = items
-            .filter((c) => c.connected && c.platform !== "github_pages")
+            .filter((c) => c.connected && c.platform !== "github_pages" && takesPosts(c.platform))
             // WordPress.com stands in the list as WordPress. Its own name is what the server stores and takes.
             .map((c): string => c.connected_via ?? c.platform)
             .filter((p) => campaign.campaign_type === "social_only" ? !BLOG_ONLY_PLATFORMS.has(p) : true);

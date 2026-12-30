@@ -9,7 +9,7 @@ type ModalType = string | null;
 export interface ToastAction {
   label: string;
   onClick?: () => void;
-  /** Renders the action as a link to this address. */
+  /** Renders the action as a link to this address. Another website ("https://...") opens in a new tab and the toast stays. */
   href?: string;
   /** "undo": the action reverses what the toast reports; the toast stays 10 s. */
   kind?: "undo";

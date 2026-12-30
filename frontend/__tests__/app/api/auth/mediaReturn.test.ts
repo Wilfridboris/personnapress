@@ -25,6 +25,8 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_META_APP_ID = "meta-id";
   process.env.NEXT_PUBLIC_META_OAUTH_CONFIG_ID = "meta-config";
   process.env.NEXT_PUBLIC_THREADS_APP_ID = "threads-id";
+  // YouTube's address comes from the API; the others build theirs here.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ authorize_url: "https://accounts.google.com/x" }))));
 });
 
 afterEach(() => {
@@ -42,6 +44,7 @@ const START = {
   linkedin: () => import("@/app/api/auth/linkedin/route"),
   meta: () => import("@/app/api/auth/meta/route"),
   threads: () => import("@/app/api/auth/threads/route"),
+  youtube: () => import("@/app/api/auth/youtube/route"),
 } as const;
 
 const CALLBACK = {
@@ -49,10 +52,11 @@ const CALLBACK = {
   linkedin: () => import("@/app/api/auth/linkedin/callback/route"),
   meta: () => import("@/app/api/auth/meta/callback/route"),
   threads: () => import("@/app/api/auth/threads/callback/route"),
+  youtube: () => import("@/app/api/auth/youtube/callback/route"),
 } as const;
 
 type Provider = keyof typeof START;
-const PROVIDERS: Provider[] = ["x", "linkedin", "meta", "threads"];
+const PROVIDERS: Provider[] = ["x", "linkedin", "meta", "threads", "youtube"];
 
 function callbackRequest(provider: Provider, query: string, returnTo?: string) {
   const cookie = JSON.stringify({

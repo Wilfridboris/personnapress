@@ -6,8 +6,8 @@ import TermsPage from "@/app/(public)/terms/page";
 import { REQUEST_SECONDS, SIGN_IN_SECONDS, SIGN_UP_SECONDS } from "@/lib/loginReturn";
 
 const cases = [
-  { name: "Terms", Page: TermsPage, text: /responsible for what an agent you connect does/, on: "25 December 2026", off: "July 2026" },
-  { name: "Privacy", Page: PrivacyPage, text: /that app can read the content of your account/, on: "29 December 2026", off: "29 December 2026" },
+  { name: "Terms", Page: TermsPage, text: /responsible for what an agent you connect does/, on: "30 December 2026", off: "30 December 2026" },
+  { name: "Privacy", Page: PrivacyPage, text: /that app can read the content of your account/, on: "30 December 2026", off: "30 December 2026" },
 ];
 
 describe("AI agents in the legal pages", () => {
@@ -36,6 +36,33 @@ describe("AI agents in the legal pages", () => {
     expect(text).toContain("(oauth_request, httpOnly, 10-minute expiry)");
     expect([SIGN_IN_SECONDS, SIGN_UP_SECONDS]).toEqual([600, 7200]);
     expect(text).toContain("(login_return, httpOnly, expires after 10 minutes, or 2 hours when you sign up)");
+  });
+
+  it("both pages say what connecting YouTube means (Story 32-4)", () => {
+    const { container, unmount } = render(<PrivacyPage />);
+    // The connection card links to /privacy#youtube.
+    expect(container.querySelector("#youtube")).toHaveTextContent("6. YouTube and Google User Data");
+    const headings = [...container.querySelectorAll("h2")].map((h) => parseInt(h.textContent!));
+    expect(headings).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const text = container.textContent!.replace(/\s+/g, " ");
+    expect(text).toContain("YouTube: encrypted OAuth 2.0 access and refresh tokens, your channel's name, handle and ID, and your answer about whether the channel is made for kids");
+    expect(text).toContain("Threads, YouTube, X, LinkedIn");
+    expect(text).toContain("YouTube (Google): publishing integration via YouTube API Services");
+    expect(text).toContain("follows the Google API Services User Data Policy, including the Limited Use requirements.");
+    expect(text).toContain("We give up our access at Google when the last of your clients that uses the channel is disconnected or deleted.");
+    expect(text).toContain(
+      "If Google does not confirm that our access has ended, or if you connect a different channel and no client uses the old one any more, you can remove our access yourself on your Google security settings page.",
+    );
+    expect(text).toContain("If you do, we delete this data within 30 days.");
+    expect(text).not.toContain("at Google at once");
+    expect(screen.getByRole("link", { name: "Google Privacy Policy" })).toHaveAttribute("href", "https://www.google.com/policies/privacy");
+    unmount();
+
+    const terms = render(<TermsPage />).container.textContent!.replace(/\s+/g, " ");
+    expect(terms).toContain("Threads, YouTube, X (Twitter)");
+    expect(terms).toContain("Meta (Facebook, Instagram, Threads), YouTube, X Corp");
+    expect(terms).toContain("you agree to be bound by the YouTube Terms of Service.");
+    expect(screen.getByRole("link", { name: "YouTube Terms of Service" })).toHaveAttribute("href", "https://www.youtube.com/t/terms");
   });
 
   it("Privacy says when a posted video is deleted (Story 36-9)", () => {
