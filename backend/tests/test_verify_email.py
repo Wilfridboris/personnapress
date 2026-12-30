@@ -57,6 +57,7 @@ async def world(db, monkeypatch):  # noqa: F811
             yield session
 
     app.dependency_overrides[get_session] = _session
+    monkeypatch.setattr("app.db.connection.AsyncSessionLocal", sessions)
     addresses: list[str] = []
     browsers: list[AsyncClient] = []
     sent: list[tuple[str, str]] = []

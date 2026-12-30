@@ -98,7 +98,7 @@ async def test_a_deleted_account_gets_none_and_keeps_none(world):
     async with world.sessions() as s:
         still_there = await s.get(User, user_id)
     if still_there is not None:
-        assert (await _make(world, user_id)).status_code == 404
+        assert (await _make(world, user_id)).status_code == 401
 
 
 async def test_the_number_of_active_tokens_is_limited(world):

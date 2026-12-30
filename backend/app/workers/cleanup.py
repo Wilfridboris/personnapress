@@ -6,6 +6,7 @@ import sentry_sdk
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.open_accounts import end_sessions
 from app.db.connection import async_session_factory
 from app.db.repositories import oauth
 from app.db.repositories.models import Subscription, User
@@ -170,6 +171,7 @@ async def _phase2_delete(db: AsyncSession) -> None:
             # Same wipe as a user-requested account delete (account_service).
             targets = await wipe_user(db, user_id)
             await db.commit()
+            end_sessions(user_id)
             # Stored files and scheduler jobs go only after the rows are gone.
             await cleanup_after_wipe(targets)
             user_id_str = str(user_id)

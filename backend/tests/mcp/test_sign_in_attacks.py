@@ -556,12 +556,16 @@ async def _session():
 async def _crash(*_, **__):
     _down()
 
+async def _exists(_user_id):
+    return True
+
 connection.AsyncSessionLocal = _down
 main.app.dependency_overrides[get_session] = _session
 for name in ("claim_request", "request_of_browser", "lock_user"):
     setattr(oauth.store, name, _crash)
 from app.core.security import create_session_token
 import uuid
+from app.core import dependencies
 cookie = create_session_token(uuid.uuid4(), "a@example.com", "agency", True, True, credential="x")
 headers = {"X-OAuth-Ticket": SECRET, "X-OAuth-Key": SECRET, "Origin": settings.APP_URL, "Cookie": f"session={cookie}"}
 app_id = str(uuid.uuid4())
@@ -578,8 +582,10 @@ async def run():
         await send("POST", "/register", json={"redirect_uris": [f"https://a.example/{SECRET}"], "client_name": SECRET})
         await send("POST", "/token", data={**form, "grant_type": "authorization_code"})
         await send("POST", "/token", data={**form, "grant_type": "refresh_token"})
-        for at in ("route", "session"):
+        look_up = dependencies.account_is_open
+        for at in ("route", "session", "account"):
             broken["at"] = at
+            dependencies.account_is_open = look_up if at == "account" else _exists
             await send("POST", "/api/v1/oauth/claim", headers=headers)
             await send("GET", "/api/v1/oauth/request", headers=headers)
             body = {"request_id": str(uuid.uuid4()), "email": "a@example.com", "level": "full"}
@@ -597,8 +603,8 @@ print(json.dumps({"codes": codes, "reports": len(reports), "types": sum("Runtime
 def test_error_reports_and_traces_hold_no_secret_of_a_sign_in():
     """With the real Sentry SDK and the real app, while every step breaks."""
     seen = _python(_REPORTS, SENTRY_DSN="http://key@127.0.0.1:9/1", MCP_ENABLED="true")
-    assert seen["codes"] == [503] * 4 + [500] * 8
-    assert seen["leaks"] == [] and seen["types"] >= 12
+    assert seen["codes"] == [503] * 4 + [500] * 12
+    assert seen["leaks"] == [] and seen["types"] >= 16
 
 
 # ── The switch and the documents ─────────────────────────────────────────────

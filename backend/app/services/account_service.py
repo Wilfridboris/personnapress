@@ -27,6 +27,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.integrations.stripe_client  # noqa: F401  (sets the Stripe API key)
+from app.core.open_accounts import DELETED_EMAIL_DOMAIN, end_sessions
 from app.db.repositories.clients import delete_client_rows
 from app.db.repositories.models import (
     AgentToken,
@@ -157,7 +158,7 @@ def add_deleted_campaigns(targets: WipeTargets, campaign_ids: Sequence[uuid.UUID
 
 def anonymized_email() -> str:
     """A random, unguessable placeholder email (unique, so the real email can register again)."""
-    return f"deleted_{uuid.uuid4().hex[:16]}@anonymized.invalid"
+    return f"deleted_{uuid.uuid4().hex[:16]}{DELETED_EMAIL_DOMAIN}"
 
 
 async def anonymize_user(db: AsyncSession, user_id: uuid.UUID) -> None:
@@ -369,6 +370,7 @@ async def delete_account(
         await db.execute(select(User.id).where(User.id == user_id).with_for_update())
         targets = await wipe_user(db, user_id)
         await db.commit()
+        end_sessions(user_id)
     except Exception:
         await db.rollback()
         if cancelled:

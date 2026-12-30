@@ -255,6 +255,7 @@ sentry_sdk.init = lambda **options: real_init(**{**options, "transport": Kept, "
 
 import httpx
 from app import main
+from app.core import dependencies
 from app.core.security import create_agent_session_token
 from app.db.connection import get_session
 from app.mcp import caller
@@ -279,6 +280,10 @@ async def _crash(db, client_id):
         logging.getLogger("app.routers.campaigns").exception("the route logs its error: %s", exc)
     raise RuntimeError("UPDATE campaigns [parameters: ('SECRET IDEA in another',)]")
 
+async def _exists(_user_id):
+    return True
+
+dependencies.account_is_open = _exists
 main.app.dependency_overrides[get_session] = _no_database
 campaigns.get_client = _crash
 body = {"client_id": str(uuid.uuid4()), "brain_dump": "SECRET IDEA about a second bakery in Lyon"}
@@ -406,7 +411,7 @@ sentry_sdk.init = lambda **options: real_init(**{**options, "transport": Kept, "
 
 import httpx
 from app import main
-from app.core import public_fetch
+from app.core import dependencies, public_fetch
 from app.core.security import create_agent_session_token
 from app.db.connection import get_session
 from app.core.dependencies import get_current_user
@@ -443,6 +448,8 @@ async def _known(*_, **__):
 
 async def _nothing(*_, **__):
     return True
+
+dependencies.account_is_open = _nothing
 
 def _all(reports):
     sentry_sdk.flush()

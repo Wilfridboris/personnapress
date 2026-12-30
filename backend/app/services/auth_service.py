@@ -29,6 +29,7 @@ from app.core.security import (
     set_session_cookie,
     set_signup_cookie,
 )
+from app.core.throwaway_email import is_throwaway
 from app.db.repositories.agent_tokens import revoke_user_agent_tokens
 from app.db.repositories.oauth import end_user_connections
 from app.db.repositories.models import Subscription, User
@@ -244,6 +245,8 @@ async def _lock_sign_up(email: str, db: AsyncSession) -> None:
 
 
 async def register_user(email: str, password: str, db: AsyncSession) -> JSONResponse:
+    if is_throwaway(email):
+        raise HTTPException(status_code=400, detail=_err("THROWAWAY_EMAIL", "Please use a permanent email address."))
     await _lock_sign_up(email, db)
     existing = (await db.execute(_user_by_email(email))).scalar_one_or_none()
     if existing:
