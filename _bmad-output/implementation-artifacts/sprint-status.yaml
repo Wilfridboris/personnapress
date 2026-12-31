@@ -532,7 +532,7 @@ development_status:
   32-3-publish-a-video-to-tiktok: backlog
   32-4-connect-a-youtube-channel: review
   32-5-publish-a-youtube-short: review
-  32-6-approval-gate-preview-and-clip-pre-selection-for-tiktok-and-youtube: backlog
+  32-6-approval-gate-preview-and-clip-pre-selection-for-tiktok-and-youtube: review  # YouTube part built; the TikTok part is still open
 
   # Epic 33: Platform Scaling (phase 2). Per epics-video-clipping.md
   epic-33: backlog

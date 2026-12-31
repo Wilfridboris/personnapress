@@ -46,6 +46,7 @@ const FILTER_PLATFORMS = [
   "instagram",
   "facebook_page",
   "threads",
+  "youtube",
   "wordpress",
   "wordpress-com",
   "webflow",
@@ -57,9 +58,14 @@ export const PLATFORM_FILTERS: FilterOption[] = [
   ...FILTER_PLATFORMS.map((p) => ({ value: p, label: platformName(p) })),
 ];
 
+/** As in the format names, with Short next to the other vertical video. */
+const FILTER_FORMATS = (Object.keys(FORMAT_LABELS) as PostFormat[])
+  .filter((f) => f !== "short")
+  .flatMap((f): PostFormat[] => (f === "reel" ? [f, "short"] : [f]));
+
 export const FORMAT_FILTERS: FilterOption[] = [
   { value: "", label: "All formats" },
-  ...(Object.keys(FORMAT_LABELS) as PostFormat[]).map((f) => ({ value: f, label: FORMAT_LABELS[f] })),
+  ...FILTER_FORMATS.map((f) => ({ value: f, label: FORMAT_LABELS[f] })),
 ];
 
 const SOURCE_LABELS: Record<CampaignSource, string> = {

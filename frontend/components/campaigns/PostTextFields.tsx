@@ -12,7 +12,7 @@ import type { PollLimitsInfo } from "@/lib/types";
 
 export const POST_TEXTAREA_CLASS =
   "w-full resize-none bg-transparent border-b border-ink focus:border-b-2 focus:outline-none px-0 py-2 text-sm font-mono text-ink placeholder:text-graphite disabled:opacity-60 disabled:cursor-default [field-sizing:content] min-h-[6rem] max-h-[32rem] overflow-y-auto";
-const SHORT_TEXTAREA_CLASS = POST_TEXTAREA_CLASS.replace("min-h-[6rem]", "min-h-[3rem]");
+export const SHORT_TEXTAREA_CLASS = POST_TEXTAREA_CLASS.replace("min-h-[6rem]", "min-h-[3rem]");
 
 /** Grows a textarea with its text where `field-sizing: content` is missing. */
 function autoResize(el: HTMLTextAreaElement | null) {
@@ -21,7 +21,7 @@ function autoResize(el: HTMLTextAreaElement | null) {
   el.style.height = `${el.scrollHeight}px`;
 }
 
-function PostTextarea({ className, onInput, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function PostTextarea({ className, onInput, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => autoResize(ref.current), []);
   return (

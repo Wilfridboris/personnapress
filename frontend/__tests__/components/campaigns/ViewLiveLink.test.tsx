@@ -26,3 +26,19 @@ describe("View live on a Story (Story 36-9)", () => {
     expect(screen.getByRole("link", { name: /View live/ })).toBeInTheDocument();
   });
 });
+
+describe("The foot of a published post", () => {
+  it("is one line, as it always was, for every platform without notes", () => {
+    const { container } = render(<PublishedLine at="Thu 18 Jun, 9:02 AM" permalink="https://example.com/p/1" platformName="LinkedIn" />);
+    expect(container.childElementCount).toBe(1);
+    const foot = container.firstElementChild as HTMLElement;
+    expect(foot.tagName).toBe("P");
+    expect(foot).toHaveAttribute("class", "flex flex-wrap items-start gap-x-1.5 text-ink");
+    expect([...foot.children].map((el) => el.tagName.toLowerCase())).toEqual(["svg", "span", "a"]);
+  });
+
+  it("with notes gives each its own line under it", () => {
+    render(<PublishedLine at="Thu 18 Jun, 9:02 AM" notes={["Only people with the link can watch it."]} />);
+    expect(screen.getByText("Only people with the link can watch it.").tagName).toBe("P");
+  });
+});

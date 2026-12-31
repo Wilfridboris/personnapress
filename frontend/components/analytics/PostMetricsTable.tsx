@@ -11,7 +11,7 @@ import { PostTitle } from "./PostTitle";
 import type { PostMetricItem, SeriesPoint } from "@/hooks/usePostMetrics";
 import { fmt } from "@/lib/formatters";
 import {
-  X_LIST_NOTE,
+  NOT_LISTED_NOTE,
   averageWatch,
   counted,
   engagementParts,
@@ -325,7 +325,7 @@ export function PostMetricsTable({ items, now }: Props) {
 
       {displayed.length > 0 && (
         <div className="mt-3 max-w-prose space-y-1 text-pretty font-body text-xs leading-5 text-graphite">
-          {filter === "all" && <p>{X_LIST_NOTE}</p>}
+          {filter === "all" && <p>{NOT_LISTED_NOTE}</p>}
           <p>
             New posts are checked every hour on the first day, every day in the first week, then once a week for 90
             days. Engagements can also include saves, clicks and quotes.

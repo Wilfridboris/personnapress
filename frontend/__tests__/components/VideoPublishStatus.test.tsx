@@ -77,6 +77,27 @@ describe("VideoPublishStatus (Story 29.3)", () => {
     );
   });
 
+  it("never asks to publish a YouTube video again, and shows a clock while YouTube still works on it", () => {
+    expect(videoPublishStatusText("youtube", { phase: "timed_out", in_flight: false })).toBe(
+      "YouTube: still processing the video, so it may take a while to appear.",
+    );
+    expect(videoPublishStatusText("youtube", { phase: "failed", in_flight: false })).toBe("YouTube: the video was not published.");
+    for (const phase of ["timed_out", "failed"] as const) {
+      expect(videoPublishStatusText("youtube", { phase, in_flight: false })).not.toMatch(/again|retry/i);
+    }
+    render(
+      <VideoPublishStatus
+        formatStates={[
+          leg("youtube", { phase: "timed_out", in_flight: false }),
+          leg("instagram", { phase: "timed_out", in_flight: false }),
+        ]}
+      />,
+    );
+    const icon = (platform: string) => screen.getByTestId(`video-publish-status-${platform}`).querySelector("svg");
+    expect(icon("youtube")).toHaveClass("lucide-clock");
+    expect(icon("instagram")).not.toHaveClass("lucide-clock");
+  });
+
   it("shows the backend reason once, with no repeated wording", () => {
     expect(videoPublishStatusText("instagram", { phase: "failed", in_flight: false, reason: "Instagram could not process the video, so it was not posted." }))
       .toBe("Instagram: Instagram could not process the video, so it was not posted.");

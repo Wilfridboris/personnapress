@@ -2,7 +2,8 @@
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { campaignMediaApi } from "@/lib/api";
-import { postFormatsKey, readPostFormats } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, readPostFormats, useWritePostState } from "@/hooks/useCampaignPostFormats";
+import { inPostQueue } from "@/lib/postQueue";
 import type { CampaignPostFormatState, MediaItem, MediaSelectionItem, TrialReelChoice } from "@/lib/types";
 
 /**
@@ -78,6 +79,7 @@ export function useDeleteCampaignMedia(campaignId: string) {
  */
 export function useSetMediaSelection(campaignId: string) {
   const queryClient = useQueryClient();
+  const writeState = useWritePostState(campaignId);
   return useMutation({
     mutationFn: ({
       platform,
@@ -99,16 +101,30 @@ export function useSetMediaSelection(campaignId: string) {
       coverOffsetMs?: number | null;
       /** Instagram Reel only; null posts a normal Reel. */
       trial?: TrialReelChoice | null;
-    }) =>
-      campaignMediaApi.setSelection(campaignId, platform, {
+    }) => {
+      const body = {
         items,
         ...(caption !== undefined ? { caption } : {}),
         ...(shareToFeed !== undefined ? { share_to_feed: shareToFeed } : {}),
         ...(coverMediaId !== undefined ? { cover_media_id: coverMediaId } : {}),
         ...(coverOffsetMs !== undefined ? { cover_offset_ms: coverOffsetMs } : {}),
         ...(trial !== undefined ? { trial } : {}),
-      }),
-    onSuccess: (state: CampaignPostFormatState) => {
+      };
+      if (platform !== "youtube") return campaignMediaApi.setSelection(campaignId, platform, body);
+      // In turn with the Short's texts and choices, and known before the next one is sent.
+      return inPostQueue(campaignId, platform, async (signal) => {
+        const state = await campaignMediaApi.setSelection(campaignId, platform, body, { signal });
+        if (!signal.aborted) writeState(state);
+        return state;
+      });
+    },
+    onError: (_err, { platform }) => {
+      // The server may have it all the same: show what is true.
+      if (platform === "youtube") void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+    },
+    onSuccess: (state: CampaignPostFormatState, { platform }) => {
+      // Written in its turn already.
+      if (platform === "youtube") return;
       queryClient.setQueryData<{ posts: CampaignPostFormatState[] } | undefined>(
         postFormatsKey(campaignId),
         (prev) =>

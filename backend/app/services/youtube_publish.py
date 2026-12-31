@@ -27,10 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decrypt_credential, encrypt_credential
 from app.core.sentry import error_place
 from app.db.repositories.campaign_posts import (
+    CONFIRMED_LIVE_KEY,
     PUBLISH_CHECKPOINT_KEY,
     PUBLISH_CONTINUATION_KEY,
     PUBLISH_REFUSED_VIDEOS_KEY,
     PUBLISH_SENT_BEFORE_KEY,
+    PUBLISH_SENT_FOR_KIDS_KEY,
     PUBLISH_STILL_PROCESSING_KEY,
     PUBLISH_TIMEOUT_KEY,
     clear_publish_failure,
@@ -169,6 +171,8 @@ class Session:
     total_bytes: int
     channel_id: str
     media: list[str]
+    #: What YouTube was told. The post may say "as the channel", and that answer can change.
+    made_for_kids: Optional[bool] = None
 
     def seal(self) -> str:
         return encrypt_credential(json.dumps(asdict(self)))
@@ -241,7 +245,8 @@ async def _start(
         if not e.unreachable or e.name in _LIMIT_NAMES:
             await allowance.give_back()
         raise
-    return PublishStepResult(ref=Session(address, total_bytes, channel_id, media).seal())
+    session = Session(address, total_bytes, channel_id, media, metadata["made_for_kids"])
+    return PublishStepResult(ref=session.seal())
 
 
 async def _upload(access_token: str, *, session: str, bucket: str, path: str, total_bytes: int) -> PublishStepResult:
@@ -457,6 +462,66 @@ def refused_before(leg: Optional[CampaignPost]) -> Optional[str]:
     return None
 
 
+def refused_video(leg: Optional[CampaignPost]) -> Optional[dict]:
+    """The refusal that the page explains: of the video on the post now, or the one the last failure is about."""
+    if leg is None or _status(leg) == CampaignPostStatus.published.value:
+        return None
+    if reason := refused_before(leg):
+        return {"reason": reason, "on_post": True}
+    meta = _meta(leg)
+    failure = meta.get("publish_failure")
+    if _status(leg) != CampaignPostStatus.failed.value or not isinstance(failure, dict):
+        return None
+    refusals = [e.get("reason") for e in _refused_videos(meta).values() if isinstance(e, dict)]
+    failed_with = failure.get("reason")
+    return {"reason": failed_with, "on_post": False} if failed_with and failed_with in refusals else None
+
+
+def sent_made_for_kids(leg: Optional[CampaignPost]) -> Optional[bool]:
+    """What YouTube was told about children, once the Short is out or may be. None: nothing was sent, or nobody knows."""
+    meta = _meta(leg)
+    may_be_out = isinstance(meta.get("publish_attempt"), dict) and not _is_claimed(meta)
+    if leg is None or not (may_be_out or _status(leg) == CampaignPostStatus.published.value):
+        return None
+    return _answer_sent(meta)
+
+
+def _sessions_behind(meta: dict) -> list[dict]:
+    """The sessions the video came from, or may have come from."""
+    progress, attempt = _progress(meta), meta.get("publish_attempt")
+    if (posted := _posted(progress)) is not None:
+        steps = {_START + str(posted["step"]).removeprefix(_FINISH)}
+    elif meta.get(CONFIRMED_LIVE_KEY):
+        return []  # what was known when the person confirmed it is noted, and nobody learns more
+    else:
+        steps = {r.get("step") for r in progress if r.get(_LAST_PIECE_SENT)}
+        if isinstance(attempt, dict):
+            steps.add(_START + str(attempt.get("step")).removeprefix(_FINISH))
+    return [r for r in progress if r.get("step") in steps]
+
+
+def _answer_sent(meta: dict) -> Optional[bool]:
+    """What the sessions say, or the note once they are gone. None when they differ or one cannot be read."""
+    if sessions := _sessions_behind(meta):
+        answers = {_answer_of(r) for r in sessions}
+        return answers.pop() if len(answers) == 1 else None
+    noted = meta.get(PUBLISH_SENT_FOR_KIDS_KEY)
+    return noted.get("answer") if isinstance(noted, dict) else None
+
+
+def _answer_of(start: dict) -> Optional[bool]:
+    try:
+        return Session.open(start["ref"]).made_for_kids
+    except Exception:  # sealed with a key that is gone: a page must still open
+        logger.warning("an upload session of YouTube could not be read")
+        return None
+
+
+def answer_note(meta: dict) -> dict:
+    """The answer as a ``meta`` key, for when the sessions or the attempt go. An unknown one is kept as unknown."""
+    return {PUBLISH_SENT_FOR_KIDS_KEY: {"answer": _answer_sent(meta)}} if _sessions_behind(meta) else {}
+
+
 def is_still_processing(leg: CampaignPost) -> bool:
     """For the note on a published Short. Not for long: after a day it says nothing any more."""
     mark = _meta(leg).get(PUBLISH_STILL_PROCESSING_KEY)
@@ -525,6 +590,7 @@ async def forget_old_sessions(db: AsyncSession) -> None:
         if leg is not None and not _is_claimed(meta):
             if _status(leg) == CampaignPostStatus.published.value:
                 kept = _without_sessions(progress)
+                await _note_answer(db, keys, meta)
             elif not isinstance(meta.get("publish_attempt"), dict):
                 for start in [r for r in progress if str(r.get("step", "")).startswith(_START)]:
                     if _is_past_its_life(start):
@@ -606,8 +672,15 @@ async def _stamp_published(db: AsyncSession, leg: CampaignPost, posted: dict) ->
 
 
 async def _forget_sessions(db: AsyncSession, keys: dict) -> None:
-    _, progress = await _locked_progress(db, keys)
+    leg, progress = await _locked_progress(db, keys)
+    await _note_answer(db, keys, _meta(leg))
     await set_publish_progress(db, **keys, progress=_without_sessions(progress))
+
+
+async def _note_answer(db: AsyncSession, keys: dict, meta: dict) -> None:
+    """In the transaction that forgets the sessions."""
+    for key, value in answer_note(meta).items():
+        await set_publish_meta(db, **keys, key=key, value=value, commit=False)
 
 
 async def settle(db: AsyncSession, campaign_id: UUID, *, unless_waiting: bool = False) -> bool:

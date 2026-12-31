@@ -403,6 +403,10 @@ export interface CampaignPostFormatState {
   cover_left_out?: boolean;
   /** Published on YouTube, which was still processing the video (Story 32-5): it may take a while to appear. */
   still_processing?: boolean;
+  /** YouTube only (Story 32-6): what it was told about children, once the Short is out or may be. Null when nobody knows. */
+  sent_made_for_kids?: boolean | null;
+  /** YouTube only: a video it refused. `on_post`: the one on the post now; else the last failure is about one that is gone. */
+  refused_video?: { reason: string; on_post: boolean } | null;
 }
 
 /** A platform's poll rules, from the backend `POLL_LIMITS` (s20). */

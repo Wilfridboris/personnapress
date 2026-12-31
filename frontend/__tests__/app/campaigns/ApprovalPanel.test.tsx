@@ -953,6 +953,103 @@ describe("ApprovalPanel — destination chips", () => {
     expect(screen.getAllByText("Choose at least one post").length).toBeGreaterThan(0);
   });
 
+  it("says Published to YouTube when only the Short went out", async () => {
+    vi.mocked(fetchAPI).mockResolvedValueOnce({ items: [{ platform: "youtube", connected: true }] });
+    mockGetPostFormats.mockResolvedValue({
+      posts: [
+        {
+          platform: "youtube",
+          post_format: "short",
+          available_formats: ["short"],
+          locked: false,
+          included: true,
+          publish_ready: true,
+          media_refs: ["v1"],
+          validation: { valid: true, messages: [] },
+          content: { title: "T", visibility: "public" },
+        },
+      ],
+    });
+    mockPublishNow.mockResolvedValueOnce({ job_id: "job-yt" });
+    mockJobGet.mockResolvedValue({ status: "complete", error_details: '{"youtube":"success"}' });
+    render(<ApprovalPanel campaign={makeCampaign({ status: "approved", campaign_type: "social_only", blog_html: null })} />, { wrapper });
+    await screen.findByRole("button", { name: /YouTube Short/ });
+    await waitFor(() => expect(screen.getByRole("button", { name: PUBLISH })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
+    await waitFor(() => expect(mockPublishNow).toHaveBeenCalledWith("campaign-123", ["youtube"], expect.anything()));
+    await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith("Published to YouTube.", "success"), { timeout: 5000 });
+  });
+
+  describe("a save on its way", () => {
+    const NOT_SAVED = "Some changes are not saved. Retry them first.";
+    async function withSave(isBackInReview?: () => boolean) {
+      const tracker = new SaveTracker();
+      let settle: (ok: boolean) => void = () => undefined;
+      const save = new Promise<boolean>((resolve) => (settle = resolve));
+      render(
+        <SaveTrackerProvider tracker={tracker}>
+          <ApprovalPanel campaign={makeCampaign({ status: "approved" })} isBackInReview={isBackInReview} />
+        </SaveTrackerProvider>,
+        { wrapper },
+      );
+      await screen.findByRole("button", { name: "WordPress" });
+      act(() => tracker.set("post-choice-youtube-visibility", { status: "saving", flush: () => save }));
+      return (ok: boolean) => act(async () => settle(ok));
+    }
+    const schedule = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+      fireEvent.click(screen.getByRole("button", { name: /custom/i }));
+      fireEvent.change(document.querySelector('input[type="datetime-local"]')!, { target: { value: "2099-01-01T12:00" } });
+      fireEvent.click(screen.getByRole("button", { name: /^Schedule (WordPress|\d)/ }));
+    };
+    const publish = () => fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
+    const nothingSent = () => {
+      expect(mockPublishHeadless).not.toHaveBeenCalled();
+      expect(mockPublishNow).not.toHaveBeenCalled();
+      expect(mockSchedule).not.toHaveBeenCalled();
+    };
+
+    it("Publish now waits for it, then sends", async () => {
+      mockPublishNow.mockResolvedValueOnce({ job_id: "job-1" });
+      mockJobGet.mockResolvedValue({ status: "pending", error_details: null });
+      const settle = await withSave();
+      publish();
+      await act(async () => undefined);
+      nothingSent();
+      await settle(true);
+      await waitFor(() => expect(mockPublishNow).toHaveBeenCalledTimes(1));
+    });
+
+    it("Schedule waits for it, then sends", async () => {
+      mockSchedule.mockResolvedValueOnce({ job_id: "job-s", scheduled_at: "2099-01-01T12:00:00Z" });
+      const settle = await withSave();
+      schedule();
+      await act(async () => undefined);
+      nothingSent();
+      await settle(true);
+      await waitFor(() => expect(mockSchedule).toHaveBeenCalledTimes(1));
+    });
+
+    it.each([["Publish now", publish], ["Schedule", schedule]])("%s stops when it fails, and says so", async (_name, press) => {
+      const settle = await withSave();
+      press();
+      await settle(false);
+      await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith(NOT_SAVED, "error"));
+      nothingSent();
+      // Ready for another press.
+      expect(screen.getByRole("button", { name: /^(Publish now|Schedule (WordPress|\d).*)$/ })).toBeEnabled();
+    });
+
+    it.each([["Publish now", publish], ["Schedule", schedule]])("%s stops when the edit needs a new review", async (_name, press) => {
+      const settle = await withSave(() => true);
+      press();
+      await settle(true);
+      await act(async () => undefined);
+      nothingSent();
+      expect(mockAddToast).not.toHaveBeenCalled();
+    });
+  });
+
   it("publishNow with only connected platform selected skips publishHeadless", async () => {
     await renderApprovedWithPlatforms();
     // Deselect Blog chip
@@ -1113,6 +1210,34 @@ describe("ApprovalPanel — destination chips", () => {
     await waitFor(() =>
       expect(mockPublishGitHub).toHaveBeenCalledWith("campaign-123", expect.objectContaining({ mode: "commit", with_blog: false })),
     );
+  });
+
+  it("does not publish to GitHub while a change is not saved", async () => {
+    vi.mocked(fetchAPI).mockResolvedValueOnce({
+      items: [
+        {
+          platform: "github_pages",
+          connected: true,
+          account_identifier: "acme/site",
+          github_detection: { detected_framework: "jekyll" },
+          direct_commit_default: true,
+        },
+      ],
+    });
+    const tracker = new SaveTracker();
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <ApprovalPanel campaign={makeCampaign({ status: "approved" })} />
+      </SaveTrackerProvider>,
+      { wrapper },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Publish to GitHub" }));
+    act(() => tracker.set("post-text-x", { status: "error", flush: async () => false }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and publish" }));
+    await waitFor(() =>
+      expect(mockAddToast).toHaveBeenCalledWith("Some changes are not saved. Retry them first.", "error"),
+    );
+    expect(mockPublishGitHub).not.toHaveBeenCalled();
   });
 
   it.each(["published", "partially_published", "failed"] as const)(
@@ -1790,6 +1915,35 @@ describe("ApprovalPanel: published summary from the post states (s23)", () => {
     expect(line).toHaveTextContent("Attempt 1 of 3");
     fireEvent.click(within(line).getByRole("button", { name: "Retry WordPress" }));
     await waitFor(() => expect(mockRetryPublish).toHaveBeenCalledWith("campaign-123", "wordpress"));
+  });
+
+  it.each([true, false])("the retry of a blog destination waits for a save on its way (saved: %s)", async (saved) => {
+    mockRetryPublish.mockResolvedValue({ job_id: "job-retry" });
+    mockJobGet.mockResolvedValue({ status: "in_progress", error_details: null });
+    const tracker = new SaveTracker();
+    let settle: (ok: boolean) => void = () => undefined;
+    const flush = () => new Promise<boolean>((resolve) => (settle = resolve));
+    render(
+      <SaveTrackerProvider tracker={tracker}>
+        <ApprovalPanel
+          campaign={makeCampaign({
+            status: "failed",
+            publish_job: { id: "j", attempt_count: 1, status: "failed", error_details: '{"wordpress":"auth failed"}' },
+          })}
+        />
+      </SaveTrackerProvider>,
+      { wrapper },
+    );
+    act(() => tracker.set("post-text-x", { status: "saving", flush }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry WordPress" }));
+    await act(async () => undefined);
+    expect(mockRetryPublish).not.toHaveBeenCalled();
+    await act(async () => settle(saved));
+    if (saved) await waitFor(() => expect(mockRetryPublish).toHaveBeenCalledWith("campaign-123", "wordpress"));
+    else {
+      expect(mockAddToast).toHaveBeenCalledWith("Some changes are not saved. Retry them first.", "error");
+      expect(mockRetryPublish).not.toHaveBeenCalled();
+    }
   });
 
   it("counts no attempt for a blog destination that was never sent", () => {

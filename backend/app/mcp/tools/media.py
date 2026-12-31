@@ -3,13 +3,15 @@ from typing import Annotated, Any, Literal, Optional
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from app.mcp.caller import ApiCaller, ApiError
 from app.mcp.guards import EDIT_READS, campaign_edit
 from app.mcp.registry import tool
 from app.mcp.results import pick, with_next
 from app.mcp.tools._types import (
+    ASK_FOR_SHORT,
+    MAKE_SHORT_FIRST,
     PLAN_MEDIA,
     USE_IMAGE,
     USE_VIDEO,
@@ -126,8 +128,13 @@ async def set_post_media(
     api: ApiCaller,
     campaign_id: CampaignId,
     platform: Social,
-    media: Annotated[list[PostMedia], Field(max_length=50, description="The images or the video, in order. It replaces the current choice.")],
-    caption: Annotated[Optional[str], Field(max_length=70_000, description="The post's text. Leave out to keep the current one.")] = None,
+    media: Annotated[
+        Optional[list[PostMedia]],
+        Field(max_length=50, description="The images or the video, in order. It replaces the current choice. Only for a YouTube "
+              "Short you can leave it out, to keep its video."),
+    ] = None,
+    caption: Annotated[Optional[str], Field(max_length=70_000, description="The post's text. For a YouTube Short its description. Leave out to keep the "
+          "current one.")] = None,
     share_to_feed: Annotated[Optional[bool], Field(description="Reels only: also show it in the feed.")] = None,
     cover_image_id: Annotated[
         Optional[UUID | Literal["none"]],
@@ -144,14 +151,39 @@ async def set_post_media(
             "normal reel. Leave out to keep the current choice."
         ),
     ] = None,
+    title: Annotated[
+        Optional[str],
+        Field(max_length=5000, description="YouTube Short only: its title, one line of 100 characters at most. A Short needs one. "
+              "Ask the person for it, or show them yours. Leave out to keep the current one."),
+    ] = None,
+    visibility: Annotated[
+        Optional[Literal["public", "unlisted", "private"]],
+        Field(description="YouTube Short only: who can watch it. A new Short is public. unlisted: only people with the link. "
+              "private: only the person and people they invite on YouTube. Leave out to keep the current choice."),
+    ] = None,
+    made_for_kids: Annotated[
+        Optional[StrictBool | Literal["channel"]],
+        Field(description="YouTube Short only: whether children are the main audience of this video. YouTube needs an answer. Only "
+              "the person can give it: ask them, never guess. channel uses their answer for the whole channel (see "
+              "get_client). Leave out to keep the current answer."),
+    ] = None,
+    altered_content: Annotated[
+        Optional[StrictBool],
+        Field(description="YouTube Short only: true when the video shows something that looks real but was changed or made with AI. "
+              "Ask the person, never guess. A new Short says false. Leave out to keep the current answer."),
+    ] = None,
 ) -> dict[str, Any]:
     """Choose which images or which video one platform's post uses, and its caption. Set the format first with
-    set_post_format: reel and video take one video, story takes one image or one video, carousel takes two or more
+    set_post_format: reel, video and short take one video, story takes one image or one video, carousel takes two or more
     images, and multi_image one or more on x and two or more on linkedin. A video must be ready (confirm_video_upload
-    or a finished import) and fit the format. Choosing another video takes the cover off."""
-    body: dict[str, Any] = {
-        "items": [{"media_item_id": str(m.media_id), "caption": m.caption} for m in media],
-    }
+    or a finished import) and fit the format. Choosing another video takes the cover off. For a YouTube Short also
+    set its title, ask the person whether the video is made for kids when the channel has no answer (see get_client),
+    and ask whether it was altered or made with AI. A new Short is public."""
+    body: dict[str, Any] = {}
+    if media is not None:
+        body["items"] = [{"media_item_id": str(m.media_id), "caption": m.caption} for m in media]
+    elif platform != "youtube":
+        raise ApiError("INVALID_INPUT", "Give media: the images or the video this post uses.", status=422)
     if caption is not None:
         body["caption"] = caption
     if share_to_feed is not None:
@@ -162,14 +194,26 @@ async def set_post_media(
         body["cover_offset_ms"] = None
     if trial_reel is not None:
         body["trial"] = None if trial_reel == "off" else trial_reel
+    short = {"title": title, "visibility": visibility, "made_for_kids": made_for_kids, "altered_content": altered_content}
+    body |= {name: value for name, value in short.items() if value is not None}
+    if made_for_kids == "channel":
+        body["made_for_kids"] = None
+    if not body:
+        raise ApiError("INVALID_INPUT", "Give at least one thing to change, such as the title or the video.", status=422)
     async with campaign_edit(api, campaign_id):
-        data = await api.put(
-            "/campaigns/{campaign_id}/post-formats/{platform}/media", body, campaign_id=campaign_id, platform=platform,
-        )
+        try:
+            data = await api.put(
+                "/campaigns/{campaign_id}/post-formats/{platform}/media", body, campaign_id=campaign_id, platform=platform,
+            )
+        except ApiError as exc:
+            if platform == "youtube" and exc.code == "MEDIA_FORMAT_REQUIRED":
+                exc.next_step = MAKE_SHORT_FIRST
+            raise
     view = post_view(data)
-    return with_next(
-        view, "This post is ready." if view.get("ready") else "Read problems, fix them, then call get_campaign.",
-    )
+    fix = "Read problems, fix them, then call get_campaign."
+    if platform == "youtube":
+        fix = f"Read problems and fix them. {ASK_FOR_SHORT}"
+    return with_next(view, "This post is ready." if view.get("ready") else fix)
 
 
 @tool(
@@ -411,7 +455,7 @@ async def create_media_campaign(
     note: Annotated[Optional[str], Field(max_length=2000, description="What to say about it. The captions are written from this.")] = None,
 ) -> dict[str, Any]:
     """Make a Campaign from uploaded media, for example a video as an Instagram Reel. The captions are written in
-    the background in the Client's voice. Nothing is published: the Campaign waits for review. It counts toward the
+    the background in the Client's voice; a YouTube Short gets only a title. Nothing is published: the Campaign waits for review. It counts toward the
     plan's Campaign limit. Calling it again with the same media returns the same Campaign. Videos are deleted 7 days
     after they are posted."""
     data = await api.post(
@@ -419,7 +463,8 @@ async def create_media_campaign(
         {"items": media_tokens, "platforms": [p.model_dump() for p in platforms], "text_only": text_only or [], "note": note or ""},
         client_id=client_id,
     )
+    short = f"{ASK_FOR_SHORT} " if any(p.platform == "youtube" for p in platforms) else ""
     return with_next(
         pick(data, ("campaign_id", "job_id")),
-        f"{WAIT_FOR_JOB} Then call get_campaign to read the captions, approve_campaign, and publish_campaign.",
+        f"{WAIT_FOR_JOB} Then call get_campaign to read the captions. {short}Then call approve_campaign and publish_campaign.",
     )

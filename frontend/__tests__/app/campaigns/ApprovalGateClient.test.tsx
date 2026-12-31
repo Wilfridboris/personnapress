@@ -857,6 +857,39 @@ describe("Campaign page tabs (s17, Kit 6.1)", () => {
     expect(props.clientId).toBe(makeCampaign().client_id);
   });
 
+  it("a YouTube card has its own mobile tab, and that tab shows only its post", () => {
+    const { container } = render(<ApprovalGateClient campaign={makeCampaign({ blog_html: "<p>a</p>" })} />, { wrapper });
+    reportSections(["x", "youtube"]);
+    expect(mobileTabNames()).toEqual(["Article", "Media", "X", "YouTube"]);
+    fireEvent.click(mobileTab("YouTube"));
+    expect(mobileTab("YouTube")).toHaveAttribute("aria-selected", "true");
+    expect(panes(container).posts).not.toHaveClass("max-md:hidden");
+    expect(panes(container).posts).toHaveClass("max-md:[&_[data-social-section]:not([data-social-section=youtube])]:hidden");
+  });
+
+  it("tells the posts about a YouTube channel also when the Campaign cannot change and has no other text", async () => {
+    const { publishingApi } = await import("@/lib/api");
+    vi.mocked(publishingApi.listConnections).mockResolvedValueOnce({ items: [{ platform: "youtube", connected: true }] } as never);
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "published" })} />, { wrapper });
+    await waitFor(() => expect(editorsProps().metaContext).toEqual({ youtube: true }));
+    expect(editorsProps().readOnly).toBe(true);
+  });
+
+  it("an edit that sends the Campaign back to review is known to the publish buttons at once", () => {
+    render(<ApprovalGateClient campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    const panelProps = () => (ApprovalPanel as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
+    const { isBackInReview } = panelProps();
+    expect(isBackInReview()).toBe(false);
+    act(() => {
+      editorsProps().onPostSaved("youtube", "pending_approval");
+      // Before the page is drawn again.
+      expect(isBackInReview()).toBe(true);
+    });
+    expect(editorsProps().isBackInReview()).toBe(true);
+    act(() => panelProps().onOptimisticStatus("approved"));
+    expect(isBackInReview()).toBe(false);
+  });
+
   it("passes the editable post sections to the publish footer", () => {
     render(<ApprovalGateClient campaign={makeCampaign()} />, { wrapper });
     const editorProps = (SocialPostEditors as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0];
@@ -1082,7 +1115,7 @@ describe("Campaign page status (one status set)", () => {
 
     expect(headerBadge()).toHaveTextContent("Failed");
     expect(
-      screen.getByText("Publishing failed. Each post below says what went wrong, with its Retry."),
+      screen.getByText("Publishing failed. Each post below says what went wrong and what to do next."),
     ).toBeInTheDocument();
   });
 

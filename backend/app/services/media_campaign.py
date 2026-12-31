@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import os
 import uuid
 from dataclasses import dataclass, field
@@ -45,10 +44,11 @@ from app.db.repositories.models import Campaign, Job, MediaItem, PostFormat
 from app.integrations import supabase_storage
 from app.schemas.content_schemas import validate_content
 from app.schemas.media_campaign import NOTE_MAX_CHARS
-from app.services import media_staging, video_assets
+from app.services import media_staging, video_assets, youtube_short
 from app.services.clipping.clip_campaign import (
     CLIP_COPY_JOB_TYPE,
     TEXT_POST_PLATFORMS,
+    text_only_unavailable,
     video_format_candidates,
 )
 from app.services.clipping.clip_copy import ORIGIN_MEDIA, seed_content
@@ -71,7 +71,7 @@ from app.services.pre_publish_validation import (
     threads_carousel_image_violations,
 )
 from app.services.video_assets import fits_for_meta
-from app.services.video_constraints import VIDEO_CONSTRAINTS
+from app.services.video_constraints import VIDEO_CONSTRAINTS, clock
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,6 @@ NO_MEDIA_PLATFORM = (
 )
 PLATFORM_NOT_CONNECTED = "One of the chosen platforms is not connected for this Client. Reload and choose again."
 FORMAT_NOT_FITTING = "{label} cannot post this media as {format}. Choose one of the formats listed."
-TEXT_ONLY_UNAVAILABLE = "{label} needs a picture or a video for every post, so it cannot take the post text alone."
 TEXT_ONLY_WHEN_MEDIA_FITS = "{label} takes this media. Choose a format for it, or leave it out."
 CHOSEN_TWICE = "{label} is chosen twice. Choose it once, with the media or as text only."
 STORAGE_UNAVAILABLE = "We could not attach your media right now. Try again in a moment."
@@ -158,14 +157,6 @@ def _count_reason(platform: str, fmt: str, count: int) -> Optional[str]:
     if count > count_range.max_items:
         return f"{subject} can have at most {count_range.max_items} {noun}."
     return f"{subject} needs between {count_range.min_items} and {count_range.max_items} {noun}."
-
-
-def clock(seconds: float, *, round_up: bool = False) -> str:
-    """A length as a clock: "6:10", "0:20", "1:02:05" (rounded up for a length over a maximum)."""
-    total = int(math.ceil(seconds - 1e-9) if round_up else math.floor(seconds + 1e-9))
-    hours, rest = divmod(max(0, total), 3600)
-    minutes, secs = divmod(rest, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 def _length_reason(platform: str, fmt: str, facts: Optional[dict]) -> Optional[str]:
@@ -312,12 +303,17 @@ def plan_media(connected: list[str], files: list[StagedFile]) -> MediaPlan:
                 )
             )
             continue
+        own = (
+            youtube_short.media_reason(images, [f.video for f in files if f.is_video])
+            if platform == youtube_short.PLATFORM else None
+        )
         if reasons:
             reason = reasons[0]
         else:
             reason = _shape_reason(label, images, videos, bool(video_format_candidates(platform)))
         if reason and not reason.startswith(label):
             reason = f"{label}: {reason}"
+        reason = own or reason
         plan.rows.append(
             PlatformRow(platform=platform, label=label, chosen_format=None, formats=[], text_only=text_only, reason=reason)
         )
@@ -365,7 +361,7 @@ def apply_choice(plan: MediaPlan, platforms: list[dict], text_only: list[str]) -
             # Text alone is offered only where the media does not fit.
             raise MediaCampaignRefused("TEXT_ONLY_UNAVAILABLE", TEXT_ONLY_WHEN_MEDIA_FITS.format(label=row.label))
         if not row.text_only:
-            raise MediaCampaignRefused("TEXT_ONLY_UNAVAILABLE", TEXT_ONLY_UNAVAILABLE.format(label=row.label))
+            raise MediaCampaignRefused("TEXT_ONLY_UNAVAILABLE", text_only_unavailable(platform, row.label))
         seen.add(platform)
         texts.append(platform)
     if not selected:

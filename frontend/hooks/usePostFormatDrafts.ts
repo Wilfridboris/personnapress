@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { APIError, campaignMediaApi, campaignsApi } from "@/lib/api";
-import { postFormatsKey } from "@/hooks/useCampaignPostFormats";
+import { postFormatsKey, useWritePostState } from "@/hooks/useCampaignPostFormats";
+import { useSaveShort } from "@/hooks/useSaveShort";
 import {
   contentFieldErrors,
   draftChanges,
@@ -16,20 +17,6 @@ import {
   type PostDraft,
 } from "@/lib/postDrafts";
 import type { CampaignPostFormatState, PollContent } from "@/lib/types";
-
-/** The platform's state written into the post-formats cache, then revalidated. */
-export function useWritePostState(campaignId: string) {
-  const queryClient = useQueryClient();
-  return useCallback(
-    (state: CampaignPostFormatState) => {
-      queryClient.setQueryData<{ posts: CampaignPostFormatState[] }>(postFormatsKey(campaignId), (prev) =>
-        prev ? { ...prev, posts: prev.posts.map((p) => (p.platform === state.platform ? state : p)) } : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
-    },
-    [queryClient, campaignId],
-  );
-}
 
 /**
  * Unsaved edits to each post's format text (s21): the media format caption,
@@ -51,8 +38,14 @@ export function usePostFormatDrafts(
 ) {
   const queryClient = useQueryClient();
   const writeState = useWritePostState(campaignId);
+  const saveShort = useSaveShort(campaignId);
   const [drafts, setDrafts] = useState<Record<string, PostDraft>>({});
   const [errors, setErrors] = useState<Record<string, FieldErrors>>({});
+  // What is typed now, for a save that answers late.
+  const latestDrafts = useRef(drafts);
+  useEffect(() => {
+    latestDrafts.current = drafts;
+  });
 
   // A format change drops that post's draft: its fields belong to the old format.
   const formats: Record<string, string> = Object.fromEntries(states.map((s) => [s.platform, s.post_format]));
@@ -87,7 +80,63 @@ export function usePostFormatDrafts(
     .map((state) => ({ state, changes: draftChanges(state, drafts[state.platform]) }))
     .filter((entry): entry is { state: CampaignPostFormatState; changes: PostDraft } => entry.changes !== null);
 
+  /** Drops only what was sent, and only while it still holds the sent value. */
+  function dropSent(platform: string, sent: PostDraft) {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      const left = pruneSentDraft(prev[platform], sent);
+      if (left) next[platform] = left;
+      else delete next[platform];
+      return next;
+    });
+  }
+
+  /** The title and the description of a Short: one with an error does not hold the other back. */
+  async function saveShortTexts(state: CampaignPostFormatState, changes: PostDraft): Promise<FieldErrors | null> {
+    const found = limitErrors(state, changes);
+    const { title, caption } = changes;
+    const good: PostDraft[] = [
+      ...(title !== undefined && !found.title ? [{ title }] : []),
+      ...(caption !== undefined && !found.caption ? [{ caption }] : []),
+    ];
+    const send = async (sent: PostDraft): Promise<unknown> => {
+      try {
+        const saved = await saveShort(sent);
+        onSaved?.(saved);
+        dropSent(state.platform, sent);
+        return null;
+      } catch (err) {
+        return err;
+      }
+    };
+    const messageOf = (err: unknown) => (err instanceof APIError ? err.message : "This post could not be saved. Try again.");
+    const place = (sent: PostDraft, err: unknown) => {
+      if (err) found[sent.title !== undefined ? "title" : "caption"] = messageOf(err);
+    };
+    if (good.length === 2) {
+      const err = await send({ title, caption });
+      if (err instanceof APIError && err.status === 422) {
+        // One of the two was refused, and the answer does not name it: each goes on its own.
+        const refused = [await send(good[0]), await send(good[1])];
+        if (refused[0] && refused[1] && messageOf(refused[0]) === messageOf(refused[1])) found.general = messageOf(refused[0]);
+        else good.forEach((sent, i) => place(sent, refused[i]));
+      } else if (err) {
+        found.general = messageOf(err);
+      }
+    } else if (good.length === 1) {
+      place(good[0], await send(good[0]));
+    }
+    if (Object.keys(found).length === 0) return null;
+    // A text that changed meanwhile is not the one the error is about. It is still not saved.
+    const typed = latestDrafts.current[state.platform];
+    if (typed?.title !== title) delete found.title;
+    if (typed?.caption !== caption) delete found.caption;
+    if (typed?.title !== title || typed?.caption !== caption) delete found.general;
+    return found;
+  }
+
   async function saveOne(state: CampaignPostFormatState, changes: PostDraft): Promise<FieldErrors | null> {
+    if (state.post_format === "short") return saveShortTexts(state, changes);
     const found = limitErrors(state, changes);
     if (Object.keys(found).length > 0) return found;
     try {
@@ -118,14 +167,7 @@ export function usePostFormatDrafts(
       }
       writeState(saved);
       onSaved?.(saved);
-      // Drop only what was sent, and only while it still holds the sent value.
-      setDrafts((prev) => {
-        const next = { ...prev };
-        const left = pruneSentDraft(prev[state.platform], changes);
-        if (left) next[state.platform] = left;
-        else delete next[state.platform];
-        return next;
-      });
+      dropSent(state.platform, changes);
       return null;
     } catch (err) {
       const messages = err instanceof APIError && Array.isArray(err.detail?.messages)

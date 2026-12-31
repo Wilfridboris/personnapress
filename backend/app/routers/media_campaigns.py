@@ -45,7 +45,7 @@ from app.schemas.media_campaign import (
     StagedVideoUploadRequest,
     StagedVideoUploadResponse,
 )
-from app.services import media_campaign, media_staging
+from app.services import media_campaign, media_staging, youtube_connection
 from app.services.clipping.clip_campaign import connected_platforms
 from app.services.media_campaign import MediaCampaignRefused
 from app.services.media_staging import StagingRefused
@@ -213,7 +213,9 @@ async def plan_media_campaign(
     except StagingRefused as exc:
         raise _http(exc)
     plan = media_campaign.plan_media(await connected_platforms(db, client_id), files)
-    return MediaPlanResponse(platforms=[r.as_dict() for r in plan.rows], unconnected=plan.unconnected)
+    # Nobody can connect YouTube before it is set up here, so it is not offered.
+    offered = [p for p in plan.unconnected if p["platform"] != youtube_connection.PLATFORM or youtube_connection.is_on()]
+    return MediaPlanResponse(platforms=[r.as_dict() for r in plan.rows], unconnected=offered)
 
 
 @router.post(

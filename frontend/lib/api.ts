@@ -351,11 +351,10 @@ export const campaignMediaApi = {
     apiFetch<void>(`/campaigns/${campaignId}/media-items/${encodeURIComponent(mediaItemId)}`, {
       method: "DELETE",
     }),
-  setSelection: (
+  setSelection: <P extends string>(
     campaignId: string,
-    platform: string,
+    platform: P,
     body: {
-      items: MediaSelectionItem[];
       caption?: string;
       share_to_feed?: boolean;
       /** Story 36-8: a field left out keeps its value, null clears it. */
@@ -367,11 +366,13 @@ export const campaignMediaApi = {
       visibility?: ShortVisibility;
       made_for_kids?: boolean | null;
       altered_content?: boolean;
-    },
+      // Without items a YouTube Short keeps its video (Story 32-6); every other post would lose its media.
+    } & (P extends "youtube" ? { items?: MediaSelectionItem[] } : { items: MediaSelectionItem[] }),
+    options: { signal?: AbortSignal } = {},
   ) =>
     apiFetch<CampaignPostFormatState>(
       `/campaigns/${campaignId}/post-formats/${encodeURIComponent(platform)}/media`,
-      { method: "PUT", body: JSON.stringify(body) }
+      { method: "PUT", body: JSON.stringify(body), ...options }
     ),
 };
 

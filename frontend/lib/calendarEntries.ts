@@ -8,7 +8,7 @@ import { asUtcDate } from "@/lib/utcDate";
 import type { ArticleListItem, CampaignListItem } from "@/lib/types";
 
 /** Platforms a Calendar entry (one post) can be on, in filter order. */
-export const CALENDAR_PLATFORMS = ["x", "linkedin", "instagram", "facebook_page", "threads"] as const;
+export const CALENDAR_PLATFORMS = ["x", "linkedin", "instagram", "facebook_page", "threads", "youtube"] as const;
 
 /** "sent": it went to the platform, which never answered, so it may be live. */
 export type CalendarEntryKind = "published" | "scheduled" | "sent";

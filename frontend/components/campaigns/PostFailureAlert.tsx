@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { MAX_PUBLISH_ATTEMPTS } from "@/hooks/usePublishRetry";
 
@@ -18,6 +18,10 @@ export interface PostFailureAlertProps {
   /** This post's retry is running. */
   retrying?: boolean;
   onRetry: () => void;
+  /** YouTube had the video and refused it: sending the same one again is not offered. */
+  refused?: boolean;
+  /** Where YouTube shows what happened to the video. */
+  studioHref?: string;
 }
 
 /** True when a failed post can be retried now (below the attempt limit, no publish running). */
@@ -62,9 +66,11 @@ export function PostFailureAlert({
   publishRunning = false,
   retrying = false,
   onRetry,
+  refused = false,
+  studioHref,
 }: PostFailureAlertProps) {
-  const offersRetry = retryOffered(attemptCount ?? 0, canRetry, publishRunning);
-  const attemptText = canRetry && attemptCount !== null ? retryAttemptText(attemptCount, publishRunning, message) : null;
+  const offersRetry = !refused && retryOffered(attemptCount ?? 0, canRetry, publishRunning);
+  const attemptText = !refused && canRetry && attemptCount !== null ? retryAttemptText(attemptCount, publishRunning, message) : null;
   return (
     <InlineAlert
       tone="danger"
@@ -82,6 +88,18 @@ export function PostFailureAlert({
       }
     >
       <p>{message}</p>
+      {studioHref ? (
+        <a
+          href={studioHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-block text-sm text-ink underline underline-offset-4 hover:no-underline max-md:py-3 md:mt-2"
+        >
+          Open YouTube Studio
+          <ExternalLink className="ml-1.5 inline size-3.5 align-[-2px]" aria-hidden="true" />
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      ) : null}
       {attemptText ? <p className="mt-1 text-[0.8125rem] text-graphite">{attemptText}</p> : null}
     </InlineAlert>
   );

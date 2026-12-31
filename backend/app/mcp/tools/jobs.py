@@ -13,7 +13,7 @@ from app.mcp.caller import ApiCaller, ApiError
 from app.mcp.guards import utc_time
 from app.mcp.registry import tool
 from app.mcp.results import pick
-from app.mcp.tools._types import PLAN_MEDIA, USE_IMAGE, USE_VIDEO, WaitSeconds
+from app.mcp.tools._types import PLAN_MEDIA, USE_IMAGE, USE_VIDEO, WaitSeconds, look_for_short
 from app.mcp.tools.clips import (
     CLIP_LIMIT_STEP,
     MAKE_BY_HAND,
@@ -26,7 +26,7 @@ from app.mcp.tools.clips import (
 )
 from app.services.clipping import suggestion_job
 from app.services.clipping_limits import TRANSCRIPTION_LOST_PENDING_MINUTES
-from app.services.publish_results import job_failure_message, publish_result_message
+from app.services.publish_results import OUTCOME_UNKNOWN_RESULT, job_failure_message, publish_result_message
 from app.services.transcription import job as transcription_job
 
 _PUBLISH_TYPES = ("publish", "scheduled_publish")
@@ -100,6 +100,8 @@ def _publish_results(raw: Optional[str], failed: bool) -> dict[str, Any]:
         if platform.startswith("_") or platform in ("general", "error") or not isinstance(result, str):
             continue
         message = publish_result_message(platform, result)
+        if platform == "youtube" and result == OUTCOME_UNKNOWN_RESULT:
+            message = f"{message} {look_for_short(None)}"
         platforms[platform] = {"result": "failed", "message": message} if message else {"result": result}
     if platforms:
         view["platforms"] = platforms

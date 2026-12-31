@@ -5,12 +5,19 @@ so the card, the publish bar and Publish now agree, and always in the same order
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Optional
 
 from app.schemas.content_schemas import ShortContent
 from app.services.campaign_title import campaign_title
 from app.services.platform_limits import YOUTUBE_DESCRIPTION_MAX_BYTES, YOUTUBE_TITLE_MAX_CHARS
+from app.services.video_constraints import (
+    ASPECT_RATIO_TOLERANCE,
+    VIDEO_CONSTRAINTS,
+    check_video,
+    clock,
+    video_metadata_from_meta,
+)
 
 PLATFORM = "youtube"
 FORMAT = "short"
@@ -23,6 +30,11 @@ DESCRIPTION_TOO_LONG = "The description is too long for YouTube."
 DESCRIPTION_SIGNS = "YouTube does not allow < or > in a description."
 SAY_MADE_FOR_KIDS = "Say if this video is made for kids."
 RECONNECT = "Reconnect YouTube in Connections."
+
+# Why YouTube cannot be chosen for a clip or for "Post my media" (C2).
+NEEDS_VIDEO = "A Short needs a video."
+TAKES_ONE_VIDEO = "A Short takes one video."
+NO_TEXT_ALONE = "YouTube cannot post text alone."
 
 _LAST = (TITLE_SIGNS, DESCRIPTION_TOO_LONG, DESCRIPTION_SIGNS, SAY_MADE_FOR_KIDS, RECONNECT)
 
@@ -43,6 +55,31 @@ def title_overage(title: str) -> int:
 def description_is_too_long(description: str) -> bool:
     # surrogatepass: half a character from a broken client is refused elsewhere, never a crash here.
     return len(description.encode("utf-8", "surrogatepass")) > YOUTUBE_DESCRIPTION_MAX_BYTES
+
+
+def video_reason(meta: Optional[dict], what: str = "The video") -> Optional[str]:
+    """Why a video is too long or too wide for a Short, and then what else is wrong with it.
+
+    None when it is neither: the other rules alone keep their general sentences."""
+    facts, rules = video_metadata_from_meta(meta), VIDEO_CONSTRAINTS[(PLATFORM, FORMAT)]
+    if facts is None:
+        return None
+    reasons = []
+    longest, seconds = rules.max_duration_seconds, facts.duration_seconds
+    if seconds and longest and seconds > longest + 1e-6:
+        reasons.append(f"{what} is {clock(seconds, round_up=True)}. A Short can be up to {clock(longest)}.")
+    if facts.width and facts.height and facts.width / facts.height > 1 + ASPECT_RATIO_TOLERANCE:
+        reasons.append(f"{what} is wider than it is tall. A Short must be vertical or square.")
+    if reasons:
+        reasons += check_video(replace(rules, max_duration_seconds=None, max_aspect_ratio=None), facts)
+    return " ".join(reasons) or None
+
+
+def media_reason(images: int, videos: list[Optional[dict]]) -> Optional[str]:
+    """Why a person's own files cannot become a Short, else None (or a general rule about the video)."""
+    if not videos:
+        return NEEDS_VIDEO
+    return TAKES_ONE_VIDEO if images or len(videos) > 1 else video_reason(videos[0])
 
 
 def _has_signs(text: str) -> bool:

@@ -11,6 +11,7 @@ import { MAX_PUBLISH_ATTEMPTS } from "@/hooks/usePublishRetry";
 import { accountLink, connectedSite, type AccountLink } from "@/lib/accountLink";
 import { publishingApi } from "@/lib/api";
 import { platformName as nameOf } from "@/lib/publishReadiness";
+import { YOUTUBE_STUDIO_URL } from "@/lib/shortPost";
 import { cn } from "@/lib/utils";
 import { isWebUrl } from "@/components/campaigns/ViewLiveLink";
 
@@ -62,6 +63,7 @@ function unknownResultText(platformName: string, removed: boolean, offered: bool
 }
 
 interface ChoicesProps {
+  platform: string;
   platformName: string;
   account: AccountLink | null;
   again: ReturnType<typeof postAgainState>;
@@ -76,8 +78,30 @@ interface ChoicesProps {
   againRef?: RefObject<(HTMLButtonElement & HTMLAnchorElement) | null>;
 }
 
+const LOOK_LINK = "inline-block text-sm text-ink underline underline-offset-4 hover:no-underline max-md:py-3";
+
+/** A channel's page hides some of its Shorts, and a Short that is missed there would be posted twice. */
+function StudioNote({ compact }: { compact: boolean }) {
+  const text = "A private or unlisted Short, or one that YouTube is still processing, shows only in YouTube Studio.";
+  const link = (
+    <a href={YOUTUBE_STUDIO_URL} target="_blank" rel="noopener noreferrer" className={LOOK_LINK}>
+      Open YouTube Studio
+      <ExternalLink className="ml-1.5 inline size-3.5 align-[-2px]" aria-hidden="true" />
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+  if (compact) return <p className="mt-1">{text} {link}</p>;
+  return (
+    <>
+      <p className="md:mt-2">{text}</p>
+      {link}
+    </>
+  );
+}
+
 /** Look first, then answer: the account's page, "It is live", and "Post again anyway" after it. */
 function UnknownResultChoices({
+  platform,
   platformName,
   account,
   again,
@@ -97,16 +121,14 @@ function UnknownResultChoices({
           href={account.href}
           target="_blank"
           rel="noopener noreferrer"
-          className={cn(
-            "inline-block text-sm text-ink underline underline-offset-4 hover:no-underline max-md:py-3",
-            !compact && "md:mt-2",
-          )}
+          className={cn(LOOK_LINK, !compact && "md:mt-2")}
         >
           {account.label}
           <ExternalLink className="ml-1.5 inline size-3.5 align-[-2px]" aria-hidden="true" />
           <span className="sr-only"> (opens in a new tab)</span>
         </a>
       ) : null}
+      {platform === "youtube" ? <StudioNote compact={compact} /> : null}
       <div className={cn("flex flex-wrap items-center gap-x-3", compact ? "mt-1 gap-y-1" : "mt-3 gap-y-2")}>
         <Button
           variant="secondary"
@@ -170,7 +192,6 @@ export function UnknownResultAlert({ message, removed = false, ...choices }: Unk
 
 export interface UnknownResultLineProps
   extends Omit<ChoicesProps, "account" | "again" | "compact" | "sendsTo" | "againRef" | "retrying" | "onPostAgain"> {
-  platform: string;
   clientId: string;
   statusKey: string | undefined;
   attemptCount: number | undefined;
@@ -224,6 +245,7 @@ export function UnknownResultLine({
     <>
       <UnknownResultChoices
         {...choices}
+        platform={platform}
         compact
         account={accountLink(platform, data?.items)}
         again={

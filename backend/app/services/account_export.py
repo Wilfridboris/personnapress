@@ -64,6 +64,7 @@ from app.schemas.campaign import MediaItemResponse
 from app.schemas.client import DeliveryTokenResponse
 from app.schemas.clip import ClipResponse
 from app.schemas.recording import RecordingResponse
+from app.services import youtube_publish
 from app.services.clipping.clip_export import INTERNAL_EXPORT_KEYS
 from app.services.document_render import DOCUMENT_RENDER_KEY
 from app.services.video_removed import STATUS_REMOVED, is_removed
@@ -96,7 +97,8 @@ OMITTED_FIELDS: dict[str, tuple[str, ...]] = {
     "posts": ("meta.publish_progress", "meta.publish_attempt", "meta.publish_claim",
               "meta.publish_checkpoint", "meta.publish_continuation", "meta.publish_failure",
               "meta.publish_timeout", "meta.publish_sent_before", "meta.publish_refused_videos",
-              "meta.publish_still_processing", "meta.confirmed_live", "meta.sent_media"),
+              "meta.publish_still_processing", "meta.publish_sent_for_kids", "meta.confirmed_live",
+              "meta.sent_media"),
 }
 
 ACCOUNT_KEYS = ("id", "email", "verified", "onboarding_completed", "onboarding_step", "created_at",
@@ -121,7 +123,7 @@ CAMPAIGN_FIELDS = (
     "generation_mode", "angle", "github_pr_url", "roadmap_id", "origin", "created_at", "updated_at",
 )
 POST_KEYS = ("id", "platform", "post_format", "content", "meta", "media_refs", "status", "platform_post_id",
-             "permalink", "published_at", "created_at", "updated_at")
+             "permalink", "published_at", "created_at", "updated_at", "sent_made_for_kids")
 #: ``CampaignPost.meta`` keeps only the public facts of a rendered LinkedIn Document PDF.
 POST_META_DOCUMENT_KEYS = ("status", "url", "page_count", "media_item_id")
 MEDIA_ITEM_KEYS = ("id", "url", "alt", "media_type", "position", "created_at")
@@ -235,6 +237,8 @@ def _campaign_post(post: CampaignPost) -> dict:
     data["post_format"] = _enum_value(post.post_format)
     data["status"] = _enum_value(post.status)
     data["meta"] = _post_meta(post.meta)
+    if post.platform == youtube_publish.PLATFORM:
+        data["sent_made_for_kids"] = youtube_publish.sent_made_for_kids(post)
     return _only(data, POST_KEYS)
 
 

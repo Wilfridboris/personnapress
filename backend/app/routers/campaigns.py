@@ -1526,8 +1526,19 @@ def build_post_format_state(
         publish_error=leg_publish_error(platform, row, publish_result, feed) if included else None,
         campaign_status=campaign_status,
         still_processing=status == "published" and youtube_publish.is_still_processing(row),
+        **youtube_state(platform, row, included),
         **cover_and_trial_state(platform, active, status, content, getattr(row, "meta", None)),
     )
+
+
+def youtube_state(platform: str, row, included: bool) -> dict:
+    """What only a Short has: the answer YouTube got, and a video it refused (Story 32-6)."""
+    if platform != youtube_publish.PLATFORM:
+        return {}
+    return {
+        "sent_made_for_kids": youtube_publish.sent_made_for_kids(row),
+        "refused_video": youtube_publish.refused_video(row) if included else None,
+    }
 
 
 def cover_and_trial_state(platform: str, active: str, status: Optional[str], content, meta) -> dict:

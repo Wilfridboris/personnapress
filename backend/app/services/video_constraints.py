@@ -945,6 +945,14 @@ def format_duration(seconds: float, *, round_up: bool = False) -> str:
     return " ".join(parts)
 
 
+def clock(seconds: float, *, round_up: bool = False) -> str:
+    """A length as a clock: "6:10", "0:20", "1:02:05" (rounded up for a length over a maximum)."""
+    total = int(math.ceil(seconds - 1e-9) if round_up else math.floor(seconds + 1e-9))
+    hours, rest = divmod(max(0, total), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
 def format_bytes(byte_size: int) -> str:
     """Decimal units, matching how platforms state their limits ('300 MB', '1 GB', '75 KB')."""
     if byte_size >= _GB:

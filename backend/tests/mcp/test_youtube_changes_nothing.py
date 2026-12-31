@@ -171,7 +171,8 @@ async def test_an_agent_cannot_publish_to_youtube_without_a_short(world, workers
     token = await world.token(user_id)
     for platforms in (["youtube"], ["x", "youtube"]):
         error = (await world.call("publish_campaign", token, campaign_id=campaign_id, platforms=platforms)).error
-        assert error["code"] == "INVALID_INPUT" and f"platforms.{len(platforms) - 1}:" in error["message"]
+        assert (error["code"], error["detail"]) == ("FORMAT_VALIDATION_FAILED", {"platforms": ["youtube"]})
+        assert error["message"] == "This Campaign has no YouTube Short."
     assert not workers.publish.called
     # YouTube was the reason: without it the same call publishes.
     assert "error" not in (await world.call("publish_campaign", token, campaign_id=campaign_id, platforms=["x"])).payload

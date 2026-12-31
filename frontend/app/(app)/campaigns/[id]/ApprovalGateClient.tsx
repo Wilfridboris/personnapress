@@ -148,6 +148,7 @@ const SECTION_LABELS: Record<SocialSectionKey, string> = {
   instagram: "Instagram",
   facebook: "Facebook",
   threads: "Threads",
+  youtube: "YouTube",
 };
 
 // A platform tab shows only its own section of the posts pane (static class
@@ -158,6 +159,7 @@ const SECTION_ONLY_CLASS: Record<SocialSectionKey, string> = {
   instagram: "max-md:[&_[data-social-section]:not([data-social-section=instagram])]:hidden",
   facebook: "max-md:[&_[data-social-section]:not([data-social-section=facebook])]:hidden",
   threads: "max-md:[&_[data-social-section]:not([data-social-section=threads])]:hidden",
+  youtube: "max-md:[&_[data-social-section]:not([data-social-section=youtube])]:hidden",
 };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -250,6 +252,7 @@ export function ApprovalGateClient({
     threads:       connectedItems.some(c => c.platform === "threads"       && c.connected),
     instagram:     connectedItems.some(c => c.platform === "instagram"     && c.connected),
     facebook_page: connectedItems.some(c => c.platform === "facebook_page" && c.connected),
+    youtube:       connectedItems.some(c => c.platform === "youtube"       && c.connected),
   };
 
   const [displayStatus, setDisplayStatus] = useState<CampaignStatus>(campaign.status);
@@ -283,6 +286,13 @@ export function ApprovalGateClient({
     if (ADOPTED_SERVER_STATUSES.has(campaign.status)) setDisplayStatus(campaign.status);
   }
 
+  // Read by the publish buttons right after a save, before the page redraws.
+  const backInReview = useRef(displayStatus === "pending_approval");
+  useEffect(() => {
+    backInReview.current = displayStatus === "pending_approval";
+  }, [displayStatus]);
+  const isBackInReview = useCallback(() => backInReview.current, []);
+
   // An edit to an Approved Campaign sends it back to Needs review (s24): the
   // save answer carries the new status, and the page follows it at once (the
   // badge, the alert and the bar) and says what changed. The schedule stays,
@@ -291,6 +301,7 @@ export function ApprovalGateClient({
     (subject: string, status: CampaignStatus | null | undefined) => {
       if (!status || status === displayStatus) return;
       if (status !== "pending_approval") return;
+      backInReview.current = true;
       if (displayStatus === "approved") setReReviewSubject(subject);
       setDisplayStatus(status);
       refreshContent(queryClient);
@@ -603,7 +614,7 @@ export function ApprovalGateClient({
         ? "Writing failed. Delete this Campaign and start a new one from your notes."
         : `${
             hasPlatformResults(campaign.publish_job.error_details)
-              ? "Publishing failed. Each post below says what went wrong, with its Retry."
+              ? "Publishing failed. Each post below says what went wrong and what to do next."
               : "Publishing failed."
           }${jobReason ? ` ${jobReason}` : ""}`;
   // "Change times" once there is more than one, here and as the title of the panel.
@@ -1088,7 +1099,11 @@ export function ApprovalGateClient({
               readOnly={socialReadOnly}
               showXSection={showXSection}
               showLinkedInSection={showLinkedInSection}
-              metaContext={(!socialReadOnly || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)) ? metaContext : undefined}
+              metaContext={
+                !socialReadOnly || !!(campaign.instagram_caption || campaign.facebook_post || campaign.threads_post)
+                  ? metaContext
+                  : { youtube: metaContext.youtube }
+              }
               hasFeaturedImage={!!featured.url}
               clientId={campaign.client_id}
               campaignStatus={postsStatus}
@@ -1104,6 +1119,7 @@ export function ApprovalGateClient({
               publishingPlatforms={campaign.publishing_platforms}
               scheduleRuns={runs}
               onRetrySettled={refreshCampaignViews}
+              isBackInReview={isBackInReview}
             />
           </div>
         </div>
@@ -1127,6 +1143,7 @@ export function ApprovalGateClient({
         changeLabel={changeLabel}
         scheduleBusy={isUnscheduling || isChecking}
         onScheduleSaving={setBarIsSaving}
+        isBackInReview={isBackInReview}
         onScheduleRefused={(err) =>
           void handleScheduleError(err, "The times could not be changed. Try again.", "Too late to change the times.")
         }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { campaignsApi } from "@/lib/api";
 import type { CampaignPostFormatState, PostFormat } from "@/lib/types";
@@ -14,6 +15,20 @@ export const readPostFormats = (queryClient: QueryClient, campaignId: string) =>
     queryFn: () => campaignsApi.getPostFormats(campaignId),
     staleTime: 0,
   });
+
+/** The platform's state written into the post-formats cache, then revalidated. */
+export function useWritePostState(campaignId: string) {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (state: CampaignPostFormatState) => {
+      queryClient.setQueryData<{ posts: CampaignPostFormatState[] }>(postFormatsKey(campaignId), (prev) =>
+        prev ? { ...prev, posts: prev.posts.map((p) => (p.platform === state.platform ? state : p)) } : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
+    },
+    [queryClient, campaignId],
+  );
+}
 
 export function useCampaignPostFormats(campaignId: string, enabled = true) {
   return useQuery({

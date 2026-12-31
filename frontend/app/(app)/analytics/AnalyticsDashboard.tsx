@@ -9,7 +9,7 @@ import { InlineAlert } from "@/components/ui/InlineAlert";
 import { SkeletonGroup } from "@/components/ui/Skeleton";
 import { useNow } from "@/hooks/useNow";
 import { useAnalyticsSummary, usePostMetrics } from "@/hooks/usePostMetrics";
-import { X_NOTE } from "@/lib/postMetrics";
+import { NO_NUMBERS_NOTE } from "@/lib/postMetrics";
 import { useClientStore } from "@/lib/stores/useClientStore";
 import { asUtcDate } from "@/lib/utcDate";
 
@@ -99,7 +99,7 @@ export function AnalyticsDashboard() {
     return (
       <EmptyState
         title="No numbers yet."
-        body={`Publish a post to Instagram, Facebook, Threads or LinkedIn, and its numbers appear here. ${X_NOTE}`}
+        body={`Publish a post to Instagram, Facebook, Threads or LinkedIn, and its numbers appear here. ${NO_NUMBERS_NOTE}`}
         action={{ href: "/campaigns", children: "Go to Content" }}
       />
     );

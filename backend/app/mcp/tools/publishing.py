@@ -3,6 +3,7 @@ import json
 from collections.abc import Awaitable, Iterable
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional, get_args
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,7 +32,15 @@ from app.mcp.tools._blog import (
     has_own_time,
     kept_hidden,
 )
-from app.mcp.tools._types import WAIT_FOR_JOB, CampaignId, PublishPlatform, require_timezone
+from app.mcp.tools._types import (
+    ASK_FOR_SHORT,
+    MAKE_SHORT_FIRST,
+    WAIT_FOR_JOB,
+    CampaignId,
+    PublishPlatform,
+    look_for_short,
+    require_timezone,
+)
 from app.mcp.tools.clients import connection_name
 from app.services.post_formats import as_connected
 from app.services.publishing import connected_publish_targets
@@ -198,13 +207,22 @@ def _said_runs(campaign: dict[str, Any]) -> str:
     )
 
 
-def _waiting(campaign: dict[str, Any], connected: set[str]) -> list[str]:
+async def _without_short(api: ApiCaller, campaign: dict[str, Any], connected: set[str]) -> set[str]:
+    """A connected YouTube without a Short here: a run for every connected platform does not mean it."""
+    if "youtube" not in connected or all(run.get("platforms") for run in campaign.get("schedule_runs") or []):
+        return set()
+    posts = (await api.get("/campaigns/{campaign_id}/post-formats", campaign_id=campaign["id"]))["posts"]
+    return {p["platform"] for p in posts if p["platform"] == "youtube" and not p.get("status")}
+
+
+def _waiting(campaign: dict[str, Any], connected: set[str], idle: Iterable[str] = ()) -> list[str]:
     """The platforms whose post waits for a time, by the names they go out with, the next one first.
 
-    A run without names is for every connected platform, so it waits for each that can still go out.
+    A run without names is for every connected platform, so it waits for each that can still go out. ``idle`` ones
+    have no post to send.
     """
     waiting: list[str] = []
-    gone = {*(campaign.get("excluded_platforms") or []), *(campaign.get("published_platforms") or [])}
+    gone = {*(campaign.get("excluded_platforms") or []), *(campaign.get("published_platforms") or []), *idle}
     can_go = [name for name in connected_publish_targets(sorted(connected), None, gone) if name in get_args(PublishPlatform)]
     for run in campaign.get("schedule_runs") or []:
         waiting += as_connected(run.get("platforms") or [], connected) or can_go
@@ -251,14 +269,52 @@ def _refuse_losing_a_time(campaign: dict[str, Any], waiting: list[str], names: l
         )
 
 
-async def _send(call: Awaitable[dict[str, Any]]) -> dict[str, Any]:
+_ANOTHER_VIDEO = (
+    "YouTube has this video already and refused it, so it cannot be sent again. Ask the person to look in YouTube Studio, and "
+    "for another video. set_post_media chooses it, which sends an approved Campaign back to review."
+)
+
+
+async def _short(api: ApiCaller, campaign_id: UUID) -> Optional[dict[str, Any]]:
+    """The youtube post of the Campaign, for a better answer. None when it cannot be read."""
+    posts = (await api.look("/campaigns/{campaign_id}/post-formats", campaign_id=campaign_id) or {}).get("posts") or []
+    return next((p for p in posts if p["platform"] == "youtube"), None)
+
+
+async def _look_for(api: ApiCaller, campaign_id: UUID, platforms: list[str]) -> str:
+    """Where the person looks for posts that may be live."""
+    others = [p for p in platforms if p != "youtube"]
+    said = [f"Ask the person to look at their {_names(others)} account."] if others else []
+    if "youtube" in platforms:
+        said.append(look_for_short(((await _short(api, campaign_id) or {}).get("content") or {}).get("visibility")))
+    return " ".join(said)
+
+
+async def _explain_short(api: ApiCaller, campaign_id: UUID, exc: ApiError) -> None:
+    """Why a Short is not ready to go out, and what to do first."""
+    post = await _short(api, campaign_id)
+    others = [p for p in exc.detail["platforms"] if p != "youtube"]
+    rest = f" For {_names(others)}, call get_campaign and read the problems." if others else ""
+    if post and not post.get("status"):
+        # "Choose a video." is about a Short that is not there.
+        exc.message = f"This Campaign has no YouTube Short. {exc.message}" if others else "This Campaign has no YouTube Short."
+        exc.next_step = f"Nothing was sent. {MAKE_SHORT_FIRST}{rest}"
+    elif post and (post.get("refused_video") or {}).get("on_post"):
+        exc.next_step = f"Nothing was sent. {_ANOTHER_VIDEO}{rest}"
+    else:
+        exc.next_step = f"Nothing was sent. Call get_campaign and read the problems of each post. {ASK_FOR_SHORT}"
+
+
+async def _send(api: ApiCaller, campaign_id: UUID, call: Awaitable[dict[str, Any]]) -> dict[str, Any]:
     """Our route refuses a platform whose last post may already be live. Says what the agent can do then."""
     try:
         return await call
     except ApiError as exc:
+        platforms = exc.detail.get("platforms") or [] if isinstance(exc.detail, dict) else []
         if exc.code == "OUTCOME_UNKNOWN":
+            look = await _look_for(api, campaign_id, platforms) or "Ask the person to look at that account."
             exc.next_step = (
-                "Nothing was sent. Ask the person to look at that account. If the post is there, they confirm it "
+                f"Nothing was sent. {look} If the post is there, they confirm it "
                 "themselves with It is live on the Campaign page. Leave the platform out, or, only if they say "
                 "the post is not there and ask you to post it again, call retry_publish with post_again_anyway true."
             )
@@ -267,11 +323,15 @@ async def _send(call: Awaitable[dict[str, Any]]) -> dict[str, Any]:
                 "Nothing was sent. The post waits for its time, and sending it now too would post it twice. "
                 "schedule_campaign moves it."
             )
+        elif exc.code == "FORMAT_VALIDATION_FAILED" and "youtube" in platforms:
+            await _explain_short(api, campaign_id, exc)
+        elif exc.code == "VIDEO_REFUSED":
+            exc.next_step = f"Nothing was sent. {_ANOTHER_VIDEO}"
         raise
 
 
 @tool(
-    "Publish now", READ_CAMPAIGN, READ_CONNECTIONS, READ_ARTICLE, "POST /campaigns/{campaign_id}/publish", public=True,
+    "Publish now", READ_CAMPAIGN, READ_CONNECTIONS, READ_POSTS, READ_ARTICLE, "POST /campaigns/{campaign_id}/publish", public=True,
 )
 async def publish_campaign(
     api: ApiCaller,
@@ -287,7 +347,8 @@ async def publish_campaign(
     from here. Get their agreement on the text and the platforms first. The blog goes to wordpress, wordpress-com or
     webflow when you name them. It also goes live on the PersonPress hosted blog once the posts are out, unless
     with_blog is false, it has a time of its own, or it was unscheduled or hidden before: the answer says which. For
-    GitHub, or for only the hosted blog, use publish_blog. It runs in the background."""
+    GitHub, or for only the hosted blog, use publish_blog. A YouTube Short is public unless its visibility says
+    otherwise, and it cannot be sent again once YouTube has it. It runs in the background."""
     wanted = _require_platforms(platforms)
     async with campaign_turn(api, campaign_id):
         campaign = await _read(api, campaign_id)
@@ -298,7 +359,7 @@ async def publish_campaign(
             raise ApiError("ALREADY_PUBLISHED", "This Campaign is already published on every platform you named.", status=409)
         why_hidden = await kept_hidden(api, campaign)
         body = {"platforms": names} | ({} if with_blog is None else {"with_blog": with_blog})
-        data = await _send(api.post("/campaigns/{campaign_id}/publish", body, campaign_id=campaign_id))
+        data = await _send(api, campaign_id, api.post("/campaigns/{campaign_id}/publish", body, campaign_id=campaign_id))
     goes = with_blog is not False and goes_with_posts(campaign, why_hidden)
     view = {"campaign_id": str(campaign_id), "job_id": data["job_id"], "platforms": names, **blog_time(campaign)}
     if campaign.get("blog_html"):
@@ -332,7 +393,7 @@ def _asked_times(
 
 
 @tool(
-    "Schedule a Campaign", READ_CAMPAIGN, READ_CONNECTIONS, READ_ARTICLE, "POST /campaigns/{campaign_id}/publish/schedule",
+    "Schedule a Campaign", READ_CAMPAIGN, READ_CONNECTIONS, READ_POSTS, READ_ARTICLE, "POST /campaigns/{campaign_id}/publish/schedule",
     "PUT /campaigns/{campaign_id}/publish/schedule", public=True,
 )
 async def schedule_campaign(
@@ -366,7 +427,8 @@ async def schedule_campaign(
     """Schedule an approved Campaign, at one time (scheduled_at and platforms) or with a time for each platform (runs),
     or change the times and platforms of one that is scheduled. One that was published before, or failed, can get a
     time for the platforms that are not out yet. PUBLIC: it goes out on the person's real accounts at those times with
-    no further check. Get their agreement on the text, the platforms and the times first."""
+    no further check. Get their agreement on the text, the platforms and the times first. A YouTube Short is public
+    unless its visibility says otherwise, and it cannot be sent again once YouTube has it."""
     body = _asked_times(scheduled_at, platforms, runs)
     if with_blog is not None:
         body["with_blog"] = with_blog
@@ -382,7 +444,7 @@ async def schedule_campaign(
             # now, and a stored empty list means every connected one, which nobody named.
             wanted = _require_platforms(campaign.get("scheduled_platforms") if moving else None)
         connected = await _connected(api, campaign)
-        waiting = _waiting(campaign, connected)
+        waiting = _waiting(campaign, connected, await _without_short(api, campaign, connected))
         left = _read_leave_out(leave_out, waiting, [] if kept else as_connected(wanted, connected), connected)
         if kept:
             wanted = [p for p in as_connected(wanted, connected) if p not in left]
@@ -396,7 +458,9 @@ async def schedule_campaign(
         if runs is None:
             body["platforms"] = names
         send = api.put if moving else api.post
-        data = await _send(send("/campaigns/{campaign_id}/publish/schedule", body, campaign_id=campaign_id))
+        data = await _send(
+            api, campaign_id, send("/campaigns/{campaign_id}/publish/schedule", body, campaign_id=campaign_id),
+        )
         after = await api.look("/campaigns/{campaign_id}", campaign_id=campaign_id)
         why_hidden = await kept_hidden(api, after)
     # Our route takes a platform that is out already off the list.
@@ -494,7 +558,7 @@ def _last_results(campaign: dict[str, Any]) -> dict[str, Any]:
     return results if isinstance(results, dict) else {}
 
 
-@tool("Retry a failed post", READ_CAMPAIGN, READ_CONNECTIONS, "POST /campaigns/{campaign_id}/publish/retry", public=True)
+@tool("Retry a failed post", READ_CAMPAIGN, READ_CONNECTIONS, READ_POSTS, "POST /campaigns/{campaign_id}/publish/retry", public=True)
 async def retry_publish(
     api: ApiCaller,
     campaign_id: CampaignId,
@@ -502,13 +566,16 @@ async def retry_publish(
     post_again_anyway: Annotated[
         bool,
         Field(description="Leave false. True only when the person themselves asks for it, after they looked at their "
-                          "account and saw that the post is not there. It can publish the same post twice."),
+                          "account and saw that the post is not there. For a YouTube Short that is YouTube Studio, under "
+                          "Content: a private, unlisted or still processing one does not show on the channel page. It can "
+                          "publish the same post twice."),
     ] = False,
 ) -> dict[str, Any]:
     """Publish again to one platform that failed. PUBLIC: it posts to the person's real account. Fix the reason in
     publish_error first (see get_campaign). At most three attempts. When PersonPress does not know whether the post
     went out, this is refused until the person has looked at their account. If the post is there, only they can
-    confirm that, on the Campaign page."""
+    confirm that, on the Campaign page. A YouTube Short cannot be sent again once YouTube has its video: this is then
+    refused until another video is chosen."""
     async with campaign_turn(api, campaign_id):
         campaign = await _read(api, campaign_id)
         [name] = _check_platforms(campaign, await _connected(api, campaign), [platform])
@@ -522,7 +589,7 @@ async def retry_publish(
                 "OUTCOME_UNKNOWN",
                 f"PersonPress does not know if this post went out to {name}, so it may already be live. Nothing was sent again.",
                 status=409,
-                next_step=f"Ask the person to look at their {name} account. If the post is there, they confirm it themselves "
+                next_step=f"{await _look_for(api, campaign_id, [name])} If the post is there, they confirm it themselves "
                           "with It is live on the Campaign page. Only if they say the post is not there and ask "
                           "you to post it again, call retry_publish with post_again_anyway true.",
             )
@@ -539,7 +606,9 @@ async def retry_publish(
         body: dict[str, Any] = {"platform": name}
         if unknown:
             body["post_again_anyway"] = True
-        data = await _send(api.post("/campaigns/{campaign_id}/publish/retry", body, campaign_id=campaign_id))
+        data = await _send(
+            api, campaign_id, api.post("/campaigns/{campaign_id}/publish/retry", body, campaign_id=campaign_id),
+        )
     return {"campaign_id": str(campaign_id), "job_id": data["job_id"], "platform": name, "next": WAIT_FOR_JOB}
 
 

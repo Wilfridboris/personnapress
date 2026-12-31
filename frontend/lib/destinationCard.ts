@@ -3,14 +3,15 @@
  * card order, names, the account line, the format lock reason and the line
  * for platforms the Client has not connected.
  */
+import { connectionAccountLine } from "@/lib/connectionCard";
 import type { CampaignPostFormatState, PlatformConnectionStatus } from "@/lib/types";
 
 /** The social platforms that get a card, in card order. */
-export const DESTINATION_PLATFORMS = ["x", "linkedin", "instagram", "facebook_page", "threads"] as const;
+export const DESTINATION_PLATFORMS = ["x", "linkedin", "instagram", "facebook_page", "threads", "youtube"] as const;
 export type DestinationPlatform = (typeof DESTINATION_PLATFORMS)[number];
 
 /** The `data-social-section` keys, in page order. Facebook is "facebook", not "facebook_page". */
-export const SOCIAL_SECTION_KEYS = ["x", "linkedin", "instagram", "facebook", "threads"] as const;
+export const SOCIAL_SECTION_KEYS = ["x", "linkedin", "instagram", "facebook", "threads", "youtube"] as const;
 export type SocialSectionKey = (typeof SOCIAL_SECTION_KEYS)[number];
 
 export const DESTINATION_NAMES: Record<DestinationPlatform, string> = {
@@ -19,6 +20,7 @@ export const DESTINATION_NAMES: Record<DestinationPlatform, string> = {
   instagram: "Instagram",
   facebook_page: "Facebook",
   threads: "Threads",
+  youtube: "YouTube",
 };
 
 export function sectionKeyFor(platform: DestinationPlatform): SocialSectionKey {
@@ -29,12 +31,13 @@ export function platformForSection(key: SocialSectionKey): DestinationPlatform {
   return key === "facebook" ? "facebook_page" : key;
 }
 
-/** The account a card posts as: the handle, or "{org} page" for a LinkedIn organization. */
+/** The account a card posts as: the handle, "{org} page" for a LinkedIn organization, or "Acme Studio, @acmestudio". */
 export function accountLine(connection: PlatformConnectionStatus | undefined): string | null {
   if (!connection || !connection.connected) return null;
   if (connection.platform === "linkedin" && connection.linkedin_target === "organization" && connection.linkedin_org_name) {
     return `${connection.linkedin_org_name} page`;
   }
+  if (connection.platform === "youtube") return connectionAccountLine(connection);
   return connection.account_identifier || null;
 }
 
@@ -44,10 +47,13 @@ export function joinWithOr(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
 }
 
-/** The platforms with no card, in card order, given the post-format states. */
-export function missingPlatforms(states: CampaignPostFormatState[]): DestinationPlatform[] {
+/**
+ * The platforms with no card, in card order, given the post-format states.
+ * YouTube only counts where the server can connect it.
+ */
+export function missingPlatforms(states: CampaignPostFormatState[], youtubeAvailable = false): DestinationPlatform[] {
   const present = new Set(states.map((s) => s.platform));
-  return DESTINATION_PLATFORMS.filter((p) => !present.has(p));
+  return DESTINATION_PLATFORMS.filter((p) => !present.has(p) && (p !== "youtube" || youtubeAvailable));
 }
 
 export interface FormatLockInput {

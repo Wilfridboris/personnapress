@@ -152,15 +152,21 @@ async def test_delete_removes_the_staged_object_even_when_expired_but_never_anot
 # ── Plan ─────────────────────────────────────────────────────────────────────
 
 
-async def test_plan_returns_rows_and_unconnected():
+@pytest.mark.parametrize("keys", ["", "set"])
+async def test_plan_returns_rows_and_unconnected(monkeypatch, keys):
+    """YouTube is only offered where it can be connected (Story 32-6)."""
+    from app.core.config import settings
     from app.routers.media_campaigns import plan_media_campaign
+
+    for name in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET"):
+        monkeypatch.setattr(settings, name, keys)
 
     with patch(f"{R}.connected_platforms", AsyncMock(return_value=["instagram", "linkedin"])):
         res = await plan_media_campaign(CLIENT, MediaPlanRequest(items=[video_token()]), _user(), _db())
     by = {r.platform: r for r in res.platforms}
     assert by["instagram"].chosen_format == "reel" and by["linkedin"].chosen_format == "video"
     assert by["instagram"].formats[0].label == "Reel"
-    assert {u.platform for u in res.unconnected} == {"x", "facebook_page", "threads", "youtube"}
+    assert {u.platform for u in res.unconnected} == {"x", "facebook_page", "threads"} | ({"youtube"} if keys else set())
 
 
 @pytest.mark.parametrize("route", ["plan", "create"])

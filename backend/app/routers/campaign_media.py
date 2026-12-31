@@ -539,7 +539,8 @@ async def set_post_media_selection(
     becomes the aligned ``content.slides`` entry. ``caption`` replaces the
     post caption when present and keeps it when omitted. A video post may
     also hold a cover and, on an Instagram Reel, a trial (Story 36-8a). A
-    YouTube Short also has a title and three choices (Story 32-5).
+    YouTube Short also has a title and three choices (Story 32-5), and keeps its
+    video when ``items`` is left out (Story 32-6).
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
@@ -571,7 +572,7 @@ async def set_post_media_selection(
             status_code=422,
             detail=_error(
                 "MEDIA_FORMAT_REQUIRED",
-                "Images can only be selected for a Carousel, Multi-image, or Story post, and a video for a Reel or Video post.",
+                "Images can only be selected for a Carousel, Multi-image, or Story post, and a video for a Reel, Video or Short post.",
             ),
         )
     if _status_value(leg.status) == CampaignPostStatus.published.value:
@@ -588,7 +589,9 @@ async def set_post_media_selection(
         raise _cover_error("COVER_NOT_SUPPORTED", COVER_NOT_SUPPORTED_MESSAGE)
     if body.trial is not None and not takes_trial(platform, active):
         raise _cover_error("TRIAL_NOT_SUPPORTED", TRIAL_NOT_SUPPORTED_MESSAGE)
-    if active != PostFormat.short.value and any(getattr(body, field) is not None for field in SHORT_FIELDS):
+    if active != PostFormat.short.value and (
+        any(getattr(body, field) is not None for field in SHORT_FIELDS) or "made_for_kids" in body.model_fields_set
+    ):
         raise HTTPException(status_code=422, detail=_error("SHORT_ONLY", SHORT_ONLY_MESSAGE))
     if active == PostFormat.short.value and (body.share_to_feed is not None or any(i.caption for i in body.items)):
         raise HTTPException(status_code=422, detail=_error("NOT_FOR_SHORT", NOT_FOR_SHORT_MESSAGE))
@@ -600,6 +603,10 @@ async def set_post_media_selection(
             "One or more images are not part of this campaign.",
         ),
     )
+    old_refs = [str(ref) for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])]
+    is_short = active == PostFormat.short.value
+    # Its texts can be saved whatever became of the video, and an old page cannot put an earlier one back.
+    keeps_video = is_short and "items" not in body.model_fields_set
     ids: list[str] = []
     for item in body.items:
         try:
@@ -656,7 +663,9 @@ async def set_post_media_selection(
                 ),
             )
 
-    if isinstance(getattr(campaign, "scheduled_at", None), datetime) and any(
+    if is_short and ids == old_refs:
+        pass  # it is on the post already
+    elif isinstance(getattr(campaign, "scheduled_at", None), datetime) and any(
         (found_by_id[media_id].media_type or "image") == "video" for media_id in ids
     ):
         # Epic 29 retro FN-6: the fit check never runs at fire time, so a
@@ -686,7 +695,8 @@ async def set_post_media_selection(
         caption = body.caption
     else:
         caption = existing.caption if isinstance(existing, CarouselContent) else ""
-    old_refs = [str(ref) for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])]
+    if keeps_video:
+        ids = old_refs
 
     if active == PostFormat.short.value:
         content = _short_content(body, existing)

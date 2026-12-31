@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import settings
 from app.db.repositories import campaign_posts
 from app.db.repositories.models import utcnow
-from app.services import publishing, youtube_allowance, youtube_connection, youtube_publish
+from app.services import account_export, publishing, youtube_allowance, youtube_connection, youtube_publish
 from app.services import video_publish as vp
 from app.services.pre_publish_validation import validate_campaign_for_publish
 from app.services.publish_dispatch import PUBLISH_IN_PROGRESS_RESULT, publish_outcome_unknown_message
@@ -77,6 +77,19 @@ async def _stopped_at_the_last_piece(short, **make) -> None:
     await short.make(**make)
     short.youtube.fault = (len(short.youtube.calls) + 5, "lost")
     assert await short.publish() == youtube_publish.STOPPED
+
+
+async def no_answer_after_the_last_piece(short) -> None:
+    """The whole video arrives, and YouTube does not tell."""
+    answer = short.youtube._answer
+
+    async def silent_after_the_last(request):
+        if short.youtube.videos and short.youtube._kind(request) == "ask":
+            raise httpx.ReadTimeout("no answer")
+        return await answer(request)
+
+    short.youtube._answer = silent_after_the_last
+    short.youtube.fault = (5, "hang")
 
 
 async def _connection(short):
@@ -600,6 +613,194 @@ async def test_a_short_found_later_was_published_when_youtube_got_it(short):
     async with short.world.sessions() as s:
         assert await youtube_publish.settle(s, short.campaign_id) is True
     assert (await short.leg()).published_at == then and (await _state(short))["still_processing"] is False
+
+
+# ── What YouTube was told about children ─────────────────────────────────────
+
+
+async def _channel_answers(short, answer) -> None:
+    """The person changes the answer for the whole channel."""
+    await short.sql("UPDATE platform_connections SET encrypted_credentials = :v WHERE client_id = :c "
+                    "AND platform = 'youtube'", v=short._credential("UC1", answer, 50), c=short.client_id)
+
+
+async def _told(short) -> tuple:
+    """What the page reads, and what YouTube got with its first video."""
+    video = next(iter(short.youtube.videos.values()), None)
+    return (await _state(short))["sent_made_for_kids"], video and video["metadata"]["status"]["selfDeclaredMadeForKids"]
+
+
+@pytest.mark.parametrize("channel, own, told", [(True, None, True), (False, None, False), (False, True, True), (True, False, False)])
+async def test_the_answer_a_short_was_sent_with_is_kept(short, channel, own, told):
+    await short.make(answer=channel, content={"made_for_kids": own})
+    assert await _told(short) == (None, None)
+    assert await short.publish() == "success"
+    await _channel_answers(short, not channel)
+    async with short.world.sessions() as s:
+        await youtube_publish.forget_old_sessions(s)
+    assert await _told(short) == (told, told)
+    leg = await short.leg()
+    assert account_export._campaign_post(leg)["sent_made_for_kids"] is told
+    assert leg.content.get("made_for_kids") is own and youtube_publish._START not in json.dumps(leg.meta)
+
+
+async def test_the_answer_stays_when_nobody_waited_for_the_end(short):
+    await short.make(answer=True)
+    short.youtube.upload_status = {"uploadStatus": "uploaded"}
+    assert await short.first_run() == "processing"
+    assert (await _told(short))[0] is None  # not out yet
+    await _channel_answers(short, False)
+    async with short.world.sessions() as s:
+        assert await youtube_publish.settle(s, short.campaign_id) is True
+    assert await _told(short) == (True, True)
+
+
+async def test_an_earlier_version_that_is_out_has_its_own_answer(short):
+    await _stopped_at_the_last_piece(short, answer=True)
+    first = short.youtube.sessions[f"{SECRET}-1"]
+    await _channel_answers(short, False)
+    first.video_id = "video-1"
+    short.youtube.videos["video-1"] = {"metadata": first.metadata, "data": VIDEO}
+    await short.retry()
+    assert await short.result() == "success" and len(short.youtube.videos) == 1
+    assert await _told(short) == (True, True)
+
+
+async def test_the_answer_of_a_short_that_may_be_out(short):
+    """Also after a person saw it on YouTube, which ends the attempt and later the session."""
+    await short.make(answer=True)
+    await no_answer_after_the_last_piece(short)
+    assert await short.publish() == "outcome_unknown"
+    await _channel_answers(short, False)
+    assert await _told(short) == (True, True)
+    status, said = await short.ask("POST", "/publish/confirm-live", {"platform": "youtube"})
+    assert status == 200, said
+    assert await _told(short) == (True, True)
+    async with short.world.sessions() as s:
+        await youtube_publish.forget_old_sessions(s)
+    assert youtube_publish._START not in json.dumps((await short.leg()).meta)
+    assert await _told(short) == (True, True)
+
+
+async def test_two_versions_that_may_be_out_with_different_answers_say_nothing(short):
+    await _stopped_at_the_last_piece(short, answer=True)
+    await _channel_answers(short, False)
+    short.youtube.about[1] = google_says(403, "forbidden")
+    await short.retry()
+    assert await short.result() == "outcome_unknown"
+    assert (await _told(short))[0] is None
+    # Nobody knows which one the person saw, and nothing that happens later tells.
+    status, said = await short.ask("POST", "/publish/confirm-live", {"platform": "youtube"})
+    assert status == 200, said
+    assert (await _told(short))[0] is None
+    await _forget(short)
+    meta = (await short.leg()).meta
+    assert meta[youtube_publish.PUBLISH_SENT_FOR_KIDS_KEY] == {"answer": None}
+    assert youtube_publish._START not in json.dumps(meta) and (await _told(short))[0] is None
+
+
+def _session(step: str, answer, **more) -> dict:
+    sealed = "not sealed" if answer == "unreadable" else youtube_publish.Session("https://x", 1, "UC1", [], answer).seal()
+    return {"step": youtube_publish._START + step, "ref": sealed, "done_at": utcnow().isoformat(), **more}
+
+
+async def _with_meta(short, status: str, **meta) -> None:
+    await short.sql("UPDATE campaign_posts SET status = CAST(:s AS campaign_post_status_enum), meta = CAST(:m AS jsonb) "
+                    "WHERE campaign_id = :c", s=status, m=json.dumps(meta), c=short.campaign_id)
+
+
+async def _forget(short) -> None:
+    async with short.world.sessions() as s:
+        await youtube_publish.forget_old_sessions(s)
+
+
+@pytest.mark.parametrize("answer, told", [(True, True), (False, False), ("unreadable", None)])
+async def test_the_answer_stays_when_the_session_goes_later(short, answer, told):
+    """A Short that is out with its session still there, and nothing noted."""
+    await short.make()
+    video = {"step": youtube_publish._FINISH + "a", "ref": "video-1", "posted": True}
+    await _with_meta(short, "published", publish_progress=[_session("a", answer), _session("b", True), video])
+    assert (await _state(short))["sent_made_for_kids"] is told
+    await _forget(short)
+    meta = (await short.leg()).meta
+    assert youtube_publish._START not in json.dumps(meta)
+    assert meta[youtube_publish.PUBLISH_SENT_FOR_KIDS_KEY] == {"answer": told}
+    assert (await _state(short))["sent_made_for_kids"] is told
+    await _forget(short)
+    assert (await _state(short))["sent_made_for_kids"] is told
+
+
+@pytest.mark.parametrize("sessions, told", [
+    ([_session("a", True)], True), ([_session("a", "unreadable")], None),
+    ([_session("a", True), _session("b", True, last_piece_sent=True)], True),
+    ([_session("a", True), _session("b", "unreadable", last_piece_sent=True)], None),
+    ([_session("a", True), _session("b", False)], True), ([], False),
+])
+async def test_an_older_note_counts_only_without_a_session(short, sessions, told):
+    await short.make()
+    await _with_meta(
+        short, "failed", publish_attempt={"step": youtube_publish._FINISH + "a"}, publish_progress=sessions,
+        **{youtube_publish.PUBLISH_SENT_FOR_KIDS_KEY: {"answer": False}},
+    )
+    assert (await _state(short))["sent_made_for_kids"] is told
+
+
+async def test_a_session_from_before_or_that_cannot_be_read_says_nothing(short):
+    await short.make(answer=True)
+    sealed = youtube_publish.Session("https://x", 1, "UC1", []).seal()
+    attempt = {"step": youtube_publish._FINISH + "a"}
+    for ref in (sealed, "not sealed"):
+        meta = {"publish_attempt": attempt, "publish_progress": [{"step": youtube_publish._START + "a", "ref": ref}]}
+        await short.sql("UPDATE campaign_posts SET status = 'failed', meta = CAST(:m AS jsonb) WHERE campaign_id = :c",
+                        m=json.dumps(meta), c=short.campaign_id)
+        assert (await _state(short))["sent_made_for_kids"] is None
+
+
+# ── A video that YouTube refused ─────────────────────────────────────────────
+
+
+async def test_the_page_knows_which_video_was_refused(short):
+    await short.make()
+    assert (await _state(short))["refused_video"] is None
+    short.youtube.upload_status = {"uploadStatus": "rejected", "rejectionReason": "duplicate"}
+    assert await short.publish() == REFUSED
+    refused = str(short.media_id)
+    assert (await _state(short))["refused_video"] == {"reason": REFUSED, "on_post": True}
+
+    # Out of the Campaign it is nobody's problem, like the failure itself.
+    for included, said in ((False, None), (True, {"reason": REFUSED, "on_post": True})):
+        await short.ask("PUT", "/post-formats/youtube/inclusion", {"included": included})
+        state = await _state(short)
+        assert (state["refused_video"], state["publish_error"]) == (said, REFUSED if included else None)
+
+    # Removed, and replaced: the last failure is still about it.
+    await short.ask("PUT", "/post-formats/youtube/media", {"items": []})
+    assert (await _state(short))["refused_video"] == {"reason": REFUSED, "on_post": False}
+    other = str(await short.video(OTHER_VIDEO))
+    await short.edit(media=[other])
+    assert (await _state(short))["refused_video"] == {"reason": REFUSED, "on_post": False}
+
+    # A later failure is about something else, and the refusal counts again when that video comes back.
+    short.youtube.refuse["start"] = google_says(400, "invalidTitle")
+    assert await short.publish() == youtube_publish.TITLE_REFUSED
+    state = await _state(short)
+    assert (state["publish_error"], state["refused_video"]) == (youtube_publish.TITLE_REFUSED, None)
+    await short.edit(media=[refused])
+    assert (await _state(short))["refused_video"] == {"reason": REFUSED, "on_post": True}
+
+    short.youtube.refuse.clear()
+    short.youtube.upload_status = {"uploadStatus": "processed"}
+    await short.edit(media=[other])
+    assert await short.publish() == "success" and (await _state(short))["refused_video"] is None
+
+
+async def test_the_words_of_a_refusal_alone_are_no_refused_video(short):
+    await short.make()
+    async with short.world.sessions() as s:
+        await campaign_posts.set_publish_failure(
+            s, campaign_id=short.campaign_id, platform="youtube", post_format="short", reason=REFUSED)
+    state = await _state(short)
+    assert (state["publish_error"], state["refused_video"]) == (REFUSED, None)
 
 
 # ── The address of an upload ─────────────────────────────────────────────────

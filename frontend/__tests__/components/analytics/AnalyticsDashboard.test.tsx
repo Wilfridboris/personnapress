@@ -173,11 +173,11 @@ describe("loading, empty and failed", () => {
     expect(screen.getByText("Loading Analytics")).toBeInTheDocument();
   });
 
-  it("no posts: a text that fits all platforms, X included", () => {
+  it("no posts: a text that fits all platforms, X and YouTube included", () => {
     show([], summary({ posts_tracked: 0 }));
     expect(screen.getByRole("heading", { name: "No numbers yet." })).toBeInTheDocument();
     expect(
-      screen.getByText("Publish a post to Instagram, Facebook, Threads or LinkedIn, and its numbers appear here. PersonPress does not show numbers for X posts yet."),
+      screen.getByText("Publish a post to Instagram, Facebook, Threads or LinkedIn, and its numbers appear here. PersonPress does not show numbers for X and YouTube posts yet."),
     ).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("Meta");
   });

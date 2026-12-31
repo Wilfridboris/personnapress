@@ -193,6 +193,14 @@ describe("ChoiceGroup", () => {
     expect(screen.queryByText("Use the arrow keys.")).not.toBeInTheDocument();
   });
 
+  it("shows the description under the options and reads it with the group", () => {
+    renderGroup({ description: "Only people with the link can watch it.", instructions: "Use the arrow keys." });
+    expect(screen.getByText("Only people with the link can watch it.")).toBeVisible();
+    expect(screen.getByRole("radiogroup")).toHaveAccessibleDescription(
+      "Only people with the link can watch it. Use the arrow keys.",
+    );
+  });
+
   it("lays options out in one row when segmented", () => {
     renderGroup({ layout: "segmented" });
     expect(screen.getByRole("radiogroup")).toHaveClass("flex", "flex-wrap");

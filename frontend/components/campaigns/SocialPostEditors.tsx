@@ -14,7 +14,7 @@ import { PostMediaSavedContext } from "@/components/campaigns/DestinationCardMed
 import { PostFailureAlert } from "@/components/campaigns/PostFailureAlert";
 import { UnknownResultAlert, postAgainState } from "@/components/campaigns/UnknownResult";
 import { PublishedLine, ReadyLine } from "@/components/campaigns/ReadyLine";
-import { VideoPublishStatus } from "@/components/campaigns/VideoPublishStatus";
+import { VideoPublishStatus, phaseAnnouncement } from "@/components/campaigns/VideoPublishStatus";
 import {
   postFormatsKey,
   readPostFormats,
@@ -42,10 +42,11 @@ import {
   type SocialSectionKey,
 } from "@/lib/destinationCard";
 import { postToastKey } from "@/lib/publishReadiness";
-import { readyLine } from "@/lib/readyLine";
+import { isPostReady, readyLine } from "@/lib/readyLine";
+import { YOUTUBE_NOT_AVAILABLE, YOUTUBE_STUDIO_URL, publishedNotes, refusedOnPost, type ChannelAnswer } from "@/lib/shortPost";
 import { switchLoses } from "@/lib/videoCover";
 import { connectionsHref } from "@/lib/oauthState";
-import { useSaveTracker, type SaveTracker } from "@/lib/saveTracker";
+import { SAVE_FIRST, useSaveTracker, type SaveTracker } from "@/lib/saveTracker";
 import { postWaits, runsAreKnown, waitingTime } from "@/lib/campaignRuns";
 import { formatScheduledDetail, nextServerTime, postDisplayStatus, type DisplayStatus } from "@/lib/status";
 import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
@@ -55,6 +56,7 @@ interface MetaContext {
   threads?: boolean;
   instagram?: boolean;
   facebook_page?: boolean;
+  youtube?: boolean;
 }
 
 interface SocialPostEditorsProps {
@@ -114,6 +116,8 @@ interface SocialPostEditorsProps {
   scheduleRuns?: ScheduleRun[];
   /** A retry from a card ended, or a post was marked as live: the page reloads its data. */
   onRetrySettled?: () => void;
+  /** Asked after waiting saves: true when one of them sent the Campaign back to review. */
+  isBackInReview?: () => boolean;
 }
 
 export { SOCIAL_SECTION_KEYS, type SocialSectionKey } from "@/lib/destinationCard";
@@ -130,8 +134,8 @@ export interface SocialPostEditorsHandle {
 
 type FeedField = "x_post" | "linkedin_post" | "instagram_caption" | "facebook_post" | "threads_post";
 
-/** Each platform's Campaign text column and its field id. */
-const FEED_FIELDS: Record<DestinationPlatform, { field: FeedField; id: string }> = {
+/** Each platform's Campaign text column and its field id. YouTube has no Post, so it has none. */
+const FEED_FIELDS: Partial<Record<DestinationPlatform, { field: FeedField; id: string }>> = {
   x: { field: "x_post", id: "x-post" },
   linkedin: { field: "linkedin_post", id: "linkedin-post" },
   instagram: { field: "instagram_caption", id: "instagram-caption" },
@@ -156,7 +160,8 @@ export function feedFallbackHint(
   texts: Readonly<Record<FeedField, string>>,
 ): string | undefined {
   const fallback = FEED_FALLBACKS[platform];
-  if (!fallback || texts[FEED_FIELDS[platform].field].trim()) return undefined;
+  const own = FEED_FIELDS[platform];
+  if (!fallback || !own || texts[own.field].trim()) return undefined;
   if (!texts[fallback.field].trim()) return undefined;
   return `Empty, so the ${fallback.name} post text is published.`;
 }
@@ -191,6 +196,7 @@ export const SocialPostEditors = forwardRef<
   publishingPlatforms,
   scheduleRuns: givenRuns,
   onRetrySettled,
+  isBackInReview,
 }, ref) => {
   const startTexts = (): Record<FeedField, string> => ({
     x_post: initialXPost ?? "",
@@ -244,8 +250,24 @@ export const SocialPostEditors = forwardRef<
   const {
     data: postFormatsData,
     isLoading: isFormatsLoading,
-    isError: isFormatsError,
+    isError: formatsFailed,
+    refetch: refetchFormats,
   } = useCampaignPostFormats(campaignId, true);
+  // While they load again the failure stays, with its button busy.
+  const [reloadingFormats, setReloadingFormats] = useState(false);
+  const isFormatsError = formatsFailed || reloadingFormats;
+  async function reloadFormats(platform: DestinationPlatform) {
+    setReloadingFormats(true);
+    const { isSuccess } = await refetchFormats();
+    if (isSuccess) focusCardHeading(platform);
+    setReloadingFormats(false);
+  }
+  /** A button of the card goes away: go on from its heading, unless the person is somewhere else by now. */
+  function focusCardHeading(platform: DestinationPlatform) {
+    const card = document.getElementById(`post-${sectionKeyFor(platform)}`);
+    const active = document.activeElement;
+    if (card && (active === document.body || card.contains(active))) card.querySelector("h3")?.focus();
+  }
   const setPostFormatMutation = useSetCampaignPostFormat(campaignId);
   const savedStates = postFormatsData?.posts ?? [];
   // A post the Campaign knows is out reads as published everywhere below.
@@ -278,16 +300,29 @@ export const SocialPostEditors = forwardRef<
       onRetrySettled?.();
     },
   });
+  /** Its retry waits for the last edits, on their way to the server. */
+  const [savingBeforeRetry, setSavingBeforeRetry] = useState<Record<string, boolean>>({});
+  /** What goes out is what is on screen: a failed save stops the retry, like Approve. */
+  async function retryPost(platform: string, postAgainAnyway = false) {
+    if (savingBeforeRetry[platform]) return;
+    if (tracker.hasUnsaved()) {
+      setSavingBeforeRetry((prev) => ({ ...prev, [platform]: true }));
+      const saved = await tracker.flushAll();
+      setSavingBeforeRetry((prev) => ({ ...prev, [platform]: false }));
+      if (!saved) {
+        addToast(SAVE_FIRST, "error", { about: [postToastKey(campaignId, platform)] });
+        return;
+      }
+      // The page says that the edit needs a new review.
+      if (isBackInReview?.()) return;
+    }
+    await publishRetry.retry(platform, postAgainAnyway);
+  }
   const confirmLive = useConfirmLive({
     campaignId,
     unknownPlatforms: unknownResultPlatforms,
-    // The alert goes away with its buttons: go on from the card's heading,
-    // unless the person is somewhere else by now.
-    onLeaving: (platform) => {
-      const card = document.getElementById(`post-${sectionKeyFor(platform as DestinationPlatform)}`);
-      const active = document.activeElement;
-      if (card && (active === document.body || card.contains(active))) card.querySelector("h3")?.focus();
-    },
+    // The alert goes away with its buttons.
+    onLeaving: (platform) => focusCardHeading(platform as DestinationPlatform),
     onChanged: () => onRetrySettled?.(),
   });
   const publishRunning = isPublishJobOpen(publishJob);
@@ -320,12 +355,22 @@ export const SocialPostEditors = forwardRef<
     if (!at) return { key: "approved" };
     return { key: "scheduled", detail: formatScheduledDetail(nextServerTime([at])) };
   };
-  const { data: connectionsData } = useQuery({
+  const { data: connectionsData, isError: connectionsFailed } = useQuery({
     queryKey: ["platform-connections", clientId],
     queryFn: () => publishingApi.listConnections(clientId as string),
     enabled: !!clientId,
     staleTime: 30_000,
   });
+  const channel = connectionsData?.items.find((c) => c.platform === "youtube" && c.connected);
+  const channelAnswer: ChannelAnswer = channel
+    ? (channel.made_for_kids ?? null)
+    : connectionsData
+      ? connectionsData.youtube_available
+        ? "not_connected"
+        : "not_available"
+      : connectionsFailed
+        ? "failed"
+        : "loading";
   const { data: videosData } = useCampaignVideos(campaignId);
   const formatStateFor = (platform: string) => formatStates.find((p) => p.platform === platform);
 
@@ -389,8 +434,8 @@ export const SocialPostEditors = forwardRef<
   ) {
     // A switch into a media format seeds its caption from the saved feed text,
     // so persist this platform's unsaved feed text first (only that text).
-    const { field } = FEED_FIELDS[platform];
-    if (edits === "drop") {
+    const field = FEED_FIELDS[platform]?.field;
+    if (field && edits === "drop") {
       // Asked first: the Post text that could not save goes back to the saved one.
       setTexts((prev) => ({ ...prev, [field]: savedTexts[field] }));
       setFeedErrors((prev) => {
@@ -399,6 +444,7 @@ export const SocialPostEditors = forwardRef<
         return next;
       });
     } else if (
+      field &&
       edits === "save" &&
       (isMediaPostFormat(format) || isSingleVideoPostFormat(format)) &&
       !readOnly &&
@@ -553,6 +599,22 @@ export const SocialPostEditors = forwardRef<
     [anyDirty, tracker],
   );
 
+  /** A Short whose fields made way for its preview: what is typed waits there, and is not saved. */
+  const showsShortPreview = (platform: string, state: CampaignPostFormatState | undefined) =>
+    state?.post_format === "short" && (cardReadOnly(platform, state) || confirmLive.unknown.includes(platform));
+
+  /** The Campaign has a Short, as far as anybody told; without its channel there is no post state. */
+  const youtubeState = formatStateFor("youtube");
+  const hasShort = youtubeState
+    ? youtubeState.included !== false
+    : [publishedPlatforms, unknownResultPlatforms, failedPlatforms, publishingPlatforms, ...scheduleRuns.map((run) => run.platforms)].some(
+        (platforms) => platforms?.includes("youtube"),
+      );
+
+  /** A Campaign that cannot change now does not say that YouTube is not in it: it cannot be added there. */
+  const showsYouTube = (state: CampaignPostFormatState | undefined) =>
+    !!state && (state.included !== false || !readOnly || confirmLive.unknown.includes("youtube"));
+
   // Which cards show. Once the states load, one per connected platform;
   // before that (or when they fail), the page's older rules.
   const shown: Record<DestinationPlatform, boolean> = formatsReady
@@ -562,6 +624,7 @@ export const SocialPostEditors = forwardRef<
         instagram: !!formatStateFor("instagram"),
         facebook_page: !!formatStateFor("facebook_page"),
         threads: !!formatStateFor("threads"),
+        youtube: showsYouTube(formatStateFor("youtube")),
       }
     : {
         x: showXSection !== false,
@@ -569,6 +632,7 @@ export const SocialPostEditors = forwardRef<
         instagram: metaContext?.instagram === true,
         facebook_page: metaContext?.facebook_page === true,
         threads: metaContext?.threads === true,
+        youtube: metaContext?.youtube === true && (!readOnly || isFormatsError || hasShort),
       };
   const shownPlatforms = DESTINATION_PLATFORMS.filter((p) => shown[p]);
 
@@ -590,7 +654,7 @@ export const SocialPostEditors = forwardRef<
   }, [visibleSectionsKey, onVisibleSectionsChange]);
 
   // Platforms the Client has not connected get no card, only this line (kit 6.3).
-  const missing = formatsReady && !isFormatsError ? missingPlatforms(formatStates) : [];
+  const missing = formatsReady && !isFormatsError ? missingPlatforms(formatStates, connectionsData?.youtube_available) : [];
   const notConnectedLine =
     missing.length > 0 && clientId ? (
       <p className="text-sm text-graphite">
@@ -602,6 +666,11 @@ export const SocialPostEditors = forwardRef<
         </Link>{" "}
         {joinWithOr(missing.map((p) => DESTINATION_NAMES[p]))} to post there.
       </p>
+    ) : null;
+
+  const notAvailableLine =
+    channelAnswer === "not_available" && hasShort ? (
+      <p className="text-sm text-graphite">{YOUTUBE_NOT_AVAILABLE}</p>
     ) : null;
 
   /**
@@ -625,7 +694,8 @@ export const SocialPostEditors = forwardRef<
       });
       void queryClient.invalidateQueries({ queryKey: postFormatsKey(campaignId) });
       for (const platform of DESTINATION_PLATFORMS) {
-        if (sentFields.includes(FEED_FIELDS[platform].field)) onPostSaved?.(platform, campaign?.status ?? null);
+        const own = FEED_FIELDS[platform];
+        if (own && sentFields.includes(own.field)) onPostSaved?.(platform, campaign?.status ?? null);
       }
       return true;
     } catch (err) {
@@ -641,7 +711,11 @@ export const SocialPostEditors = forwardRef<
 
   // Single-video posts shown as a preview carry their own publish line.
   const previewed = (state: CampaignPostFormatState) =>
-    (readOnly || state.locked) && isSingleVideoPostFormat(state.post_format);
+    (readOnly || state.locked || (state.post_format === "short" && isPublishingPost(state.platform, state))) &&
+    isSingleVideoPostFormat(state.post_format);
+  /** The card's alert has the reason of a failed Short, so no line repeats it. */
+  const saidByAlert = (state: CampaignPostFormatState) =>
+    state.post_format === "short" && state.publish_activity?.phase === "failed" && !!state.publish_error;
 
   /**
    * The card's foot: the ready line (s22); "Publishing to Instagram" while it
@@ -660,6 +734,7 @@ export const SocialPostEditors = forwardRef<
           permalink={state.permalink}
           storyPostedAt={state.post_format === "story" ? state.published_at : undefined}
           platformName={name}
+          notes={platform === "youtube" ? publishedNotes(state) : undefined}
         />
       );
     }
@@ -679,6 +754,7 @@ export const SocialPostEditors = forwardRef<
       const removed = state.included === false;
       return (
         <UnknownResultAlert
+          platform={platform}
           platformName={DESTINATION_NAMES[platform]}
           message={state.publish_error}
           removed={removed}
@@ -690,25 +766,30 @@ export const SocialPostEditors = forwardRef<
             waits: postWaits(givenRuns, platform),
           })}
           confirming={!!confirmLive.confirming[platform]}
-          retrying={false}
+          retrying={!!savingBeforeRetry[platform]}
           onConfirm={() => void confirmLive.confirm(platform)}
-          onPostAgain={() => void publishRetry.retry(platform, true)}
+          onPostAgain={() => void retryPost(platform, true)}
         />
       );
     }
-    if (state.included === false || state.status === "published" || !state.publish_error) return undefined;
-    // It has a new time: what went wrong before is over.
-    if (waits(platform)) return undefined;
+    const refusedVideo = state.refused_video;
+    const reason = refusedVideo?.on_post ? refusedVideo.reason : state.publish_error;
+    if (state.included === false || state.status === "published" || !reason) return undefined;
+    // It has a new time: what went wrong before is over, unless the refused video is still on the post.
+    if (waits(platform) && !refusedVideo?.on_post) return undefined;
     return (
       <PostFailureAlert
         platformName={DESTINATION_NAMES[platform]}
-        message={state.publish_error}
+        message={reason}
         // A job that still waits says nothing about how often this post was tried.
         attemptCount={publishJob?.status === "scheduled" ? null : (publishJob?.attempt_count ?? 0)}
         canRetry={canRetryPost(platform) && !!publishJob}
         publishRunning={publishRunning}
-        retrying={!!publishRetry.retrying[platform]}
-        onRetry={() => void publishRetry.retry(platform)}
+        retrying={!!publishRetry.retrying[platform] || !!savingBeforeRetry[platform]}
+        onRetry={() => void retryPost(platform)}
+        // Another video that can go out makes a retry worth it.
+        refused={refusedOnPost(state) || (!!refusedVideo && ((state.media_refs ?? []).length === 0 || !isPostReady(state)))}
+        studioHref={refusedVideo ? YOUTUBE_STUDIO_URL : undefined}
       />
     );
   }
@@ -724,11 +805,17 @@ export const SocialPostEditors = forwardRef<
       ) : null}
       {/* Story 29.3: per-post durable video publish status (uploading, processing, result). */}
       <VideoPublishStatus
-        formatStates={formatStates.filter((state) => state.included !== false && !previewed(state))}
+        formatStates={formatStates.filter((state) => state.included !== false && !previewed(state) && !saidByAlert(state))}
       />
+      {/* Here before the first phase, so that one is announced too. */}
+      {shown.youtube ? (
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-youtube-phase>
+          {phaseAnnouncement("youtube", youtubeState?.publish_activity)}
+        </p>
+      ) : null}
       {shownPlatforms.map((platform) => {
         const state = formatStateFor(platform);
-        const { field, id } = FEED_FIELDS[platform];
+        const own = FEED_FIELDS[platform];
         return (
           <Fragment key={platform}>
             {/* Outside the card, so a card that redraws never restarts its saves. */}
@@ -736,13 +823,15 @@ export const SocialPostEditors = forwardRef<
               platform={platform}
               readOnly={cardReadOnly(platform, state)}
               tracker={tracker}
-              feed={{
-                dirty: texts[field] !== savedTexts[field],
-                version: texts[field],
-                save: () => saveFeedTexts([field]),
-              }}
+              feed={
+                own && {
+                  dirty: texts[own.field] !== savedTexts[own.field],
+                  version: texts[own.field],
+                  save: () => saveFeedTexts([own.field]),
+                }
+              }
               format={{
-                dirty: drafts.dirtyPlatforms.includes(platform),
+                dirty: drafts.dirtyPlatforms.includes(platform) && !showsShortPreview(platform, state),
                 version: drafts.drafts[platform],
                 save: () => drafts.savePlatform(platform),
               }}
@@ -759,13 +848,19 @@ export const SocialPostEditors = forwardRef<
                 state={state}
                 readOnly={cardReadOnly(platform, state)}
                 resultUnknown={confirmLive.unknown.includes(platform)}
-                feed={{
-                  id,
-                  value: texts[field],
-                  onChange: (value) => setText(field, value),
-                  error: feedErrors[field],
-                  hint: feedFallbackHint(platform, texts),
-                }}
+                loadFailed={isFormatsError}
+                onReload={() => void reloadFormats(platform)}
+                reloading={reloadingFormats}
+                channelAnswer={channelAnswer}
+                feed={
+                  own && {
+                    id: own.id,
+                    value: texts[own.field],
+                    onChange: (value) => setText(own.field, value),
+                    error: feedErrors[own.field],
+                    hint: feedFallbackHint(platform, texts),
+                  }
+                }
                 needsFeaturedImage={platform === "instagram" && !isFormatsLoading && !hasFeaturedImage}
                 draft={drafts.drafts[platform]}
                 errors={drafts.errors[platform]}
@@ -790,6 +885,7 @@ export const SocialPostEditors = forwardRef<
       })}
 
       {notConnectedLine}
+      {notAvailableLine}
 
       <ConfirmDialog
         isOpen={pendingSwitch !== null}
@@ -823,6 +919,8 @@ interface AutosaveField {
   save: () => Promise<boolean>;
 }
 
+const NOTHING_TO_SAVE: AutosaveField = { dirty: false, version: null, save: async () => true };
+
 /**
  * One card's autosave (s22): its Post text (Campaign column) and its format
  * text (caption, alt text, Thread or Poll), each saved 800 ms after typing
@@ -837,12 +935,13 @@ function PostAutosave({
 }: {
   platform: string;
   readOnly: boolean;
-  feed: AutosaveField;
+  /** Left out for YouTube: its title and description are its post text. */
+  feed?: AutosaveField;
   format: AutosaveField;
   /** The editors' tracker, so the card saves through it even without a provider. */
   tracker: SaveTracker;
 }) {
-  useAutosave({ id: `post-text-${platform}`, enabled: !readOnly, tracker, ...feed });
-  useAutosave({ id: `post-format-${platform}`, enabled: !readOnly, tracker, ...format });
+  useAutosave({ id: `post-text-${platform}`, enabled: !readOnly, tracker, ...(feed ?? format) });
+  useAutosave({ id: `post-format-${platform}`, enabled: !readOnly, tracker, ...(feed ? format : NOTHING_TO_SAVE) });
   return null;
 }

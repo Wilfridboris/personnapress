@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApprovalGateClient } from "@/app/(app)/campaigns/[id]/ApprovalGateClient";
 import { APIError } from "@/lib/api";
 import { formatDateTime } from "@/lib/status";
+import { SaveTracker } from "@/lib/saveTracker";
 import type { Campaign, ScheduleRun } from "@/lib/types";
 
 const api = vi.hoisted(() => ({
@@ -451,6 +452,22 @@ describe("Change time", () => {
     expect(chip("Instagram Reel")).toHaveAttribute("aria-pressed", "false");
     expect(headerButton("Change times")).toHaveAttribute("aria-expanded", "true");
     expect(document.activeElement).toHaveTextContent("Change times");
+  });
+
+  it("does not change a time while a change of a post is not saved", async () => {
+    await openChangeTime(scheduled([run(naive(5), "x", "linkedin")], { campaign_type: "social_only" }));
+    press("Custom");
+    type("Schedule date and time", local(8));
+    const unsaved = vi.spyOn(SaveTracker.prototype, "hasUnsaved").mockReturnValue(true);
+    const flush = vi.spyOn(SaveTracker.prototype, "flushAll").mockResolvedValue(false);
+    try {
+      press("Save time");
+      await waitFor(() => expect(addToast).toHaveBeenCalledWith("Some changes are not saved. Retry them first.", "error"));
+      expect(api.scheduleRuns).not.toHaveBeenCalled();
+    } finally {
+      unsaved.mockRestore();
+      flush.mockRestore();
+    }
   });
 
   it("opens with one time while everything has the same, and changes it in two presses", async () => {

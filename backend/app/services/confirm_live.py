@@ -34,6 +34,7 @@ from app.services.post_formats import available_formats, excluded_platforms
 from app.services.publish_results import OUTCOME_UNKNOWN_RESULT
 from app.services.publishing import _resolve_platform_content, derive_campaign_status
 from app.services.video_publish import leg_publish_in_flight
+from app.services.youtube_publish import answer_note
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +220,7 @@ def _confirm_post(db: AsyncSession, campaign: Campaign, platform: str, legs: lis
         )
     if leg is None:
         return sent_at  # A blog destination has no post of its own: the job holds its result.
+    told = answer_note(_meta(leg))  # needs the attempt, which goes now
     for other in legs:
         # Whatever is left of the run is over, for a post in an earlier format too.
         other.meta = {
@@ -226,7 +228,7 @@ def _confirm_post(db: AsyncSession, campaign: Campaign, platform: str, legs: lis
             if key not in FORMAT_PLAN_META_KEYS and key != "publish_failure"
         }
         db.add(other)
-    leg.meta = {**_meta(leg), CONFIRMED_LIVE_KEY: {"at": now.isoformat(), "sent_at": sent_at.isoformat()}}
+    leg.meta = {**_meta(leg), **told, CONFIRMED_LIVE_KEY: {"at": now.isoformat(), "sent_at": sent_at.isoformat()}}
     if _value(leg.status) != CampaignPostStatus.published.value:
         leg.status = CampaignPostStatus.published.value
         leg.published_at = sent_at

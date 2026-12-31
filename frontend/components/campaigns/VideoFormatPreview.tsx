@@ -10,6 +10,7 @@ import { VideoDeletesNote } from "@/components/campaigns/VideoDeletesNote";
 import { VideoPreviewPlayer, videoFrameFor } from "@/components/campaigns/VideoPreviewPlayer";
 import { videoPublishStatusText } from "@/components/campaigns/VideoPublishStatus";
 import { cn } from "@/lib/utils";
+import { choicesLine, shortContent } from "@/lib/shortPost";
 import { isRemovedVideo } from "@/lib/videoAssets";
 import { TRIAL_AUDIENCE, TRIAL_PLANNED, TRIAL_POSTED, coverLeftOut, coverSource } from "@/lib/videoCover";
 import { isSingleVideoPostFormat } from "@/lib/types";
@@ -25,8 +26,11 @@ interface VideoFormatPreviewProps {
    * `full` (read-only or locked): the preview stands alone and lists every
    * check and the format notes. `summary`: the editable leg control sits
    * below and already lists the checks and notes, so only the verdict shows.
+   * `none`: inside an editable card, which says all of that itself.
    */
-  checks?: "full" | "summary";
+  checks?: "full" | "summary" | "none";
+  /** YouTube Short: the answer about children that counts for it, null when nobody knows. */
+  madeForKids?: boolean | null;
 }
 
 const labelClass = "text-[11px] font-mono uppercase tracking-widest text-graphite";
@@ -81,8 +85,10 @@ function CoverAndTrial({ state, coverName }: { state: CampaignPostFormatState; c
   );
 }
 
-function ActivityIcon({ phase }: { phase: PublishActivity["phase"] }) {
+function ActivityIcon({ platform, phase }: { platform: string; phase: PublishActivity["phase"] }) {
   const className = "size-4 shrink-0 mt-0.5";
+  // YouTube has the video then: it takes longer, nothing went wrong.
+  if (phase === "timed_out" && platform === "youtube") return <Clock className={className} aria-hidden="true" />;
   if (phase === "published") return <CheckCircle2 className={className} aria-hidden="true" />;
   if (phase === "failed" || phase === "timed_out") return <XCircle className={className} aria-hidden="true" />;
   if (phase === "uploading") return <Upload className={className} aria-hidden="true" />;
@@ -92,7 +98,7 @@ function ActivityIcon({ phase }: { phase: PublishActivity["phase"] }) {
 /**
  * Format-aware Approval Gate preview for video formats (Story 29.11).
  *
- * Instagram and Facebook Reels and video Stories play in a 9:16 frame; X,
+ * Reels, video Stories and YouTube Shorts play in a 9:16 frame; X,
  * LinkedIn and Threads videos in a frame shaped like the video itself. The
  * text that will be published sits where the platform shows it (beneath a
  * Reel, above a feed video), with the Feed choice for an Instagram Reel, the
@@ -108,6 +114,7 @@ export function VideoFormatPreview({
   platformLabel,
   formatState,
   checks = "full",
+  madeForKids,
 }: VideoFormatPreviewProps) {
   const videosQuery = useCampaignVideos(campaignId);
   // The cover is one of the Campaign's images. A cover that was left out is not the post's cover.
@@ -125,10 +132,17 @@ export function VideoFormatPreview({
   const video = chosen && chosen.status === "ready" ? chosen : null;
   const frame = videoFrameFor(format);
   const vertical = frame === "vertical";
+  const short = format === "short" ? shortContent(formatState) : null;
   // The durable publish line shows here for a single-video leg (Reel, Video);
   // `VideoPublishStatus` above the sections leaves those legs out, so the
   // sentence is never shown twice.
-  const activity = isSingleVideoPostFormat(format) ? (formatState.publish_activity ?? null) : null;
+  const activity =
+    isSingleVideoPostFormat(format) &&
+    checks !== "none" &&
+    // The alert of a failed Short has the reason already, and the foot of a published one says it is out.
+    !(short && (formatState.status === "published" || formatState.publish_activity?.phase === "failed"))
+      ? (formatState.publish_activity ?? null)
+      : null;
   // While editable, the leg picker below already says when the list is
   // loading, failed, or the choice is gone, so the preview stays quiet then.
   const quiet = checks === "summary";
@@ -184,8 +198,17 @@ export function VideoFormatPreview({
     );
   }
 
-  const textBlock =
-    format === "story" ? null : <TextBlock label="Post text" text={text} empty="No post text." />;
+  const textBlock = short ? (
+    <>
+      <TextBlock label="Title" text={short.title} empty="No title." />
+      {short.caption.trim() ? <TextBlock label="Description" text={short.caption} empty="" /> : null}
+      <p className="text-sm text-graphite" data-preview-choices="">
+        {choicesLine(short, madeForKids)}
+      </p>
+    </>
+  ) : format === "story" ? null : (
+    <TextBlock label="Post text" text={text} empty="No post text." />
+  );
   const titleBlock =
     platform === "linkedin" && format === "video" ? (
       <TextBlock
@@ -201,7 +224,7 @@ export function VideoFormatPreview({
       aria-label={`${formatTitle} preview`}
       data-format-preview={`${platform}-${format}`}
     >
-      <p className={labelClass}>Preview: {formatTitle}</p>
+      {checks === "none" ? null : <p className={labelClass}>Preview: {formatTitle}</p>}
       <PostedTrial state={formatState} />
       {vertical ? (
         <>
@@ -233,21 +256,23 @@ export function VideoFormatPreview({
       {activity ? (
         <p
           className="flex items-start gap-1.5 text-sm text-ink break-words"
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
+          // The page announces the phases of a Short itself.
+          {...(short ? {} : { role: "status", "aria-live": "polite", "aria-atomic": true })}
           data-preview-activity={activity.phase}
         >
-          <ActivityIcon phase={activity.phase} />
+          <ActivityIcon platform={platform} phase={activity.phase} />
           {videoPublishStatusText(platform, activity)}
         </p>
       ) : null}
-      <PublishReadiness
-        formatState={formatState}
-        platformLabel={platformLabel}
-        formatTitle={formatTitle}
-        variant={checks}
-      />
+      {/* The foot of a Short's card already says if it is ready, on its way or published. */}
+      {checks === "none" || short ? null : (
+        <PublishReadiness
+          formatState={formatState}
+          platformLabel={platformLabel}
+          formatTitle={formatTitle}
+          variant={checks}
+        />
+      )}
     </section>
   );
 }

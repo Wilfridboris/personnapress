@@ -22,6 +22,17 @@ export const HARD_LIMITS: Record<string, number> = {
   threads: 500,
 };
 
+/** A YouTube Short's title, in characters. */
+export const SHORT_TITLE_MAX = 100;
+/** A YouTube Short's description, in bytes: an accent or an emoji takes more than one. */
+export const SHORT_DESCRIPTION_MAX_BYTES = 5000;
+/** From here the page says that the limit is near. */
+export const SHORT_DESCRIPTION_NEAR_BYTES = 4500;
+
+export function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
 /** X counts every URL as 23 characters regardless of actual length. */
 const X_URL_WEIGHT = 23;
 

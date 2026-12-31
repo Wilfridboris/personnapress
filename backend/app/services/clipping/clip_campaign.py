@@ -12,7 +12,7 @@ the clip's transcript through the existing social generation prompt.
 Video formats are DERIVED from ``post_formats`` data at run time
 (``SINGLE_VIDEO_PAIRS``, ``VIDEO_OR_IMAGE_PAIRS``, ``PUBLISHABLE_FORMATS_BY_PLATFORM``)
 and the 29.1 constraint-map, never from a platform list here, so a new video
-pair (Threads video in 29.10, TikTok and YouTube in Epic 32) is picked up when
+pair (Threads video in 29.10, the YouTube Short in 32-5) is picked up when
 it is registered. When a platform has several, ``CLIP_FORMAT_PREFERENCE``
 decides (vertical short-form first).
 
@@ -107,6 +107,11 @@ NO_VIDEO_PLATFORM_SELECTED = (
 PLATFORM_NOT_CONNECTED = "One of the chosen platforms is not connected for this Client. Reload and choose again."
 TEXT_ONLY_UNAVAILABLE = "{label} needs a picture or a video for every post, so it cannot take the post text alone."
 
+
+def text_only_unavailable(platform: str, label: str) -> str:
+    return youtube_short.NO_TEXT_ALONE if platform == youtube_short.PLATFORM else TEXT_ONLY_UNAVAILABLE.format(label=label)
+
+
 #: Platforms whose feed post publishes with text alone (Story 31.12). A
 #: connected platform the clip does not fit may be chosen "text only" when it
 #: is listed here; Instagram needs a picture or a video for every post.
@@ -194,7 +199,8 @@ def plan_platforms(connected: list[str], video: dict, **pairs) -> PlatformPlan:
                 reasons.append(entry["blocker"])
                 continue
             if not entry["fits"]:
-                reasons.append(f"{entry['label']}: {' '.join(entry['messages'])}")
+                own = youtube_short.video_reason(video, "This clip") if platform == youtube_short.PLATFORM else None
+                reasons.append(own or f"{entry['label']}: {' '.join(entry['messages'])}")
                 continue
             chosen = {"platform": platform, "post_format": fmt, "label": entry["label"]}
             break
@@ -236,7 +242,7 @@ def apply_selection(plan: PlatformPlan, chosen: Optional[list[str]]) -> Platform
             raise ClipCampaignRefused("PLATFORM_NOT_CONNECTED", PLATFORM_NOT_CONNECTED, 422)
         if platform in other and not other[platform].get("text_only"):
             raise ClipCampaignRefused(
-                "TEXT_ONLY_UNAVAILABLE", TEXT_ONLY_UNAVAILABLE.format(label=other[platform]["label"]), 422
+                "TEXT_ONLY_UNAVAILABLE", text_only_unavailable(platform, other[platform]["label"]), 422
             )
     selected = [p for p in plan.selected if p["platform"] in wanted]
     if not selected:

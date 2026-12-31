@@ -52,20 +52,58 @@ export function videoPublishStatusText(platform: string, activity: PublishActivi
     case "published":
       return `${label}: video published.`;
     case "timed_out":
+      // YouTube has the video then, so nothing here may ask for another try.
+      if (platform === "youtube" && !activity.reason) {
+        return `${label}: still processing the video, so it may take a while to appear.`;
+      }
       return activity.reason
         ? `${label}: ${activity.reason} Your video is kept.`
         : `${label}: processing took too long, so the video was not posted. Your video is kept, so you can publish again.`;
     case "failed":
       return activity.reason
         ? `${label}: ${activity.reason}`
-        : `${label}: the video was not posted. Try publishing again.`;
+        : platform === "youtube"
+          ? `${label}: the video was not published.`
+          : `${label}: the video was not posted. Try publishing again.`;
     default:
       return `${label}: ${activity.phase}.`;
   }
 }
 
-function PhaseIcon({ phase }: { phase: string }) {
+/**
+ * What a change of phase announces for YouTube: no percent and no next check,
+ * and no reason either, because the card's alert has it. The page keeps one
+ * live region for it, there before the first phase, so that one is read too.
+ */
+export function phaseAnnouncement(platform: string, activity: PublishActivity | null | undefined): string {
+  return activity
+    ? videoPublishStatusText(platform, { ...activity, percent: null, next_check_at: null, reason: null })
+    : "";
+}
+
+/** The status sentence in its live region. A YouTube one is announced by the page (`phaseAnnouncement`). */
+function VideoPublishLine({
+  platform,
+  activity,
+  className,
+}: {
+  platform: string;
+  activity: PublishActivity;
+  className?: string;
+}) {
+  const text = videoPublishStatusText(platform, activity);
+  if (platform === "youtube") return <p className={className}>{text}</p>;
+  return (
+    <p className={className} role="status" aria-live="polite" aria-atomic="true">
+      {text}
+    </p>
+  );
+}
+
+function PhaseIcon({ platform, phase }: { platform: string; phase: string }) {
   const className = "size-4 shrink-0";
+  // YouTube has the video then: it takes longer, nothing went wrong.
+  if (phase === "timed_out" && platform === "youtube") return <Clock className={`${className} text-graphite`} aria-hidden="true" />;
   if (phase === "published") return <CheckCircle2 className={`${className} text-ink`} aria-hidden="true" />;
   if (phase === "failed" || phase === "timed_out") return <XCircle className={`${className} text-ink`} aria-hidden="true" />;
   if (phase === "uploading") return <Upload className={`${className} text-graphite`} aria-hidden="true" />;
@@ -99,7 +137,6 @@ export function VideoPublishStatus({ formatStates, skipPreviewedLegs = false }: 
       <ul className="space-y-2">
         {rows.map((post) => {
           const activity = post.publish_activity as PublishActivity;
-          const text = videoPublishStatusText(post.platform, activity);
           return (
             <li
               key={`${post.platform}-${post.post_format}`}
@@ -107,11 +144,13 @@ export function VideoPublishStatus({ formatStates, skipPreviewedLegs = false }: 
               data-phase={activity.phase}
               className="flex items-start gap-2"
             >
-              <PhaseIcon phase={activity.phase} />
+              <PhaseIcon platform={post.platform} phase={activity.phase} />
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="font-mono text-xs text-ink break-words" role="status" aria-live="polite" aria-atomic="true">
-                  {text}
-                </p>
+                <VideoPublishLine
+                  platform={post.platform}
+                  activity={activity}
+                  className="font-mono text-xs text-ink break-words"
+                />
                 {activity.phase === "uploading" && activity.percent != null && (
                   <progress
                     className="h-1 w-full max-w-xs motion-reduce:transition-none"

@@ -67,7 +67,14 @@ export function platformOptions(preview: ClipCampaignPreview): ChoiceOption<stri
     ...preview.skipped.map((s) =>
       s.text_only
         ? { value: s.platform, label: s.label, hint: `Text only, without the video. ${s.reason}` }
-        : { value: s.platform, label: s.label, disabledReason: `Cannot post text alone. ${s.reason}` }
+        : {
+            value: s.platform,
+            label: s.label,
+            disabledReason:
+              s.platform === "youtube"
+                ? `${s.reason} YouTube cannot post text alone.`
+                : `Cannot post text alone. ${s.reason}`,
+          }
     ),
   ];
 }

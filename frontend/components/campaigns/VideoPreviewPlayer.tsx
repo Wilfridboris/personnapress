@@ -9,7 +9,7 @@ import type { PostFormat, VideoAsset } from "@/lib/types";
 
 /**
  * How the player is framed (Story 29.11):
- * `vertical` is a 9:16 frame (Reels and video Stories);
+ * `vertical` is a 9:16 frame (Reels, video Stories and Shorts), with bars around a square video;
  * `natural` follows the video's own shape, kept between 9:16 and 16:9, the
  * way feed posts on X, LinkedIn and Threads show it.
  */
@@ -41,9 +41,9 @@ export function naturalRatio(video: VideoAsset | null): number {
   return Math.min(NATURAL_MAX_RATIO, Math.max(NATURAL_MIN_RATIO, width / height));
 }
 
-/** How a format frames its video: Reels and Stories are 9:16; feed videos and Shorts, which may be square, keep their own shape. */
+/** How a format frames its video: Reels, Stories and Shorts are 9:16; feed videos keep their own shape. */
 export function videoFrameFor(format: PostFormat): VideoFrame {
-  return format === "reel" || format === "story" ? "vertical" : "natural";
+  return format === "reel" || format === "story" || format === "short" ? "vertical" : "natural";
 }
 
 /** The box of a video's cover in the post's shape, at most `maxHeightRem` tall. */

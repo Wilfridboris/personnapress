@@ -461,6 +461,20 @@ def test_a_clip_goes_to_youtube_only_when_the_person_says_so(linkedin_has_no_vid
     assert exc.value.code == "NO_PLATFORM_SELECTED"
 
 
+def test_a_wide_clip_is_no_short_and_youtube_takes_no_text_alone():
+    plan = cc.plan_platforms(["x", "youtube"], {**FACTS, "width": 1920, "height": 1080})
+    [skipped] = [p for p in plan.skipped if p["platform"] == "youtube"]
+    assert skipped["reason"] == "This clip is wider than it is tall. A Short must be vertical or square."
+    assert skipped["text_only"] is False
+    both = cc.plan_platforms(["youtube"], {**FACTS, "width": 1920, "height": 1080, "byte_size": 300 * 10**9}).skipped[0]["reason"]
+    assert both.startswith(f"{skipped['reason']} This video file is ") and both.count("wide") == 1
+    with pytest.raises(ClipCampaignRefused) as exc:
+        cc.apply_selection(plan, ["x", "youtube"])
+    assert (exc.value.code, exc.value.message) == ("TEXT_ONLY_UNAVAILABLE", "YouTube cannot post text alone.")
+    square = cc.plan_platforms(["youtube"], {**FACTS, "width": 1080, "height": 1080})
+    assert [p["platform"] for p in square.selected] == ["youtube"]
+
+
 async def test_a_short_from_a_clip_starts_with_the_clip_title():
     clip = _exported_clip(title="Why <b>pricing</b>\nfails")
     post = CampaignPost(campaign_id=uuid.uuid4(), client_id=clip.client_id, platform="youtube", post_format=PostFormat.short)

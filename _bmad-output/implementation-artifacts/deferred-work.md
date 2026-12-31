@@ -2200,3 +2200,15 @@ From the official API pages, read on 2026-12-25. Nothing was tried on a real acc
 - source_spec: `_bmad-output/implementation-artifacts/spec-32-5-publish-a-youtube-short.md`
   summary: `test_media_campaign_routes.py` and `test_analytics.py` can fail in a full run in parts.
   evidence: 30 failures on 2026-12-30 (23 and 7), all from the rate limiter stand-in of an earlier test file; both files pass alone, and the same happens before this story.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-6-youtube-screens-clips-and-agents.md`
+  summary: When an earlier version of a Short turns out to be the live one, the card shows the title, description and visibility of the newer version.
+  evidence: `_record_earlier` in `youtube_publish.py` records the video and the made for kids answer of the session that made it, not its texts. Rare: the last piece got no answer, the post was changed, and the first upload finished after all. No second video is made.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-6-youtube-screens-clips-and-agents.md`
+  summary: A Campaign with a Short whose YouTube channel is disconnected has no YouTube card, only the line "Connect YouTube to post there."
+  evidence: The server gives no post state for a platform that is not connected; this is the same for every platform.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-6-youtube-screens-clips-and-agents.md`
+  summary: `ClipReview.test.tsx` and `VideoCoverAndTrial.test.tsx` fail now and then.
+  evidence: Seen on 2026-12-30: one of three runs of the two files alone failed in a `ClipReview` Undo test, and other tests of both files failed in full runs. Neither file belongs to YouTube; the cause was not looked for.

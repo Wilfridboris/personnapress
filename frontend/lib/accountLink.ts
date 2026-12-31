@@ -56,6 +56,16 @@ export function accountLink(
 ): AccountLink | null {
   // The exact one: the other WordPress is not where this post may be.
   const connection = connections?.find((c) => nameOf(c) === platform);
+  if (platform === "youtube") {
+    if (!connection?.connected) return null;
+    // The id of a channel never changes; its handle can.
+    const channel = connection.channel_id?.trim() ?? "";
+    if (!/^[\w-]+$/.test(channel)) return null;
+    return {
+      href: `https://www.youtube.com/channel/${channel}`,
+      label: `Open ${connection.channel_title?.trim() || "your channel"} on YouTube`,
+    };
+  }
   const id = connection?.connected ? connection.account_identifier?.trim() : undefined;
   if (!id) return null;
   if (platform === "wordpress" || platform === "wordpress-com") {

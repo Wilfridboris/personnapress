@@ -33,6 +33,9 @@ export interface SaveSummary {
 
 const IDLE: SaveSummary = { status: "idle", savedAt: null, savedCount: 0, unsaved: false, failCount: 0 };
 
+/** Why Approve, Publish now, Schedule and Retry do not run: a save failed. */
+export const SAVE_FIRST = "Some changes are not saved. Retry them first.";
+
 export class SaveTracker {
   private fields = new Map<string, FieldSaveState>();
   private listeners = new Set<() => void>();

@@ -97,9 +97,9 @@ export function hasNumbers(post: PostMetricItem): boolean {
   ].some((n) => n != null);
 }
 
-/** The API lists no X posts, so the page says it once, for all of them. */
-export const X_NOTE = `${BRAND_NAME} does not show numbers for X posts yet.`;
-export const X_LIST_NOTE = `X posts are not in this list. ${BRAND_NAME} does not show their numbers yet.`;
+/** The API lists no X and no YouTube posts, so the page says it once, for all of them. */
+export const NO_NUMBERS_NOTE = `${BRAND_NAME} does not show numbers for X and YouTube posts yet.`;
+export const NOT_LISTED_NOTE = `X and YouTube posts are not in this list. ${BRAND_NAME} does not show their numbers yet.`;
 
 interface About {
   /** The platform's display name. */

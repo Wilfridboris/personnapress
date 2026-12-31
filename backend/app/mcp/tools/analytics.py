@@ -17,7 +17,7 @@ async def get_analytics(
     page_size: PageSize = 25,
 ) -> dict[str, Any]:
     """Get how a Client's published posts did: totals, the best post, and the latest numbers for each post on
-    Facebook, Instagram, Threads and LinkedIn. X gives no numbers. A missing number means the platform did not share
+    Facebook, Instagram, Threads and LinkedIn. X and YouTube give no numbers. A missing number means the platform did not share
     it, not zero. At most 10 calls a minute: the numbers change slowly, so read them once."""
     summary = await api.get("/analytics/clients/{client_id}/summary", client_id=client_id)
     posts = await api.get("/analytics/clients/{client_id}/posts", client_id=client_id)
@@ -33,5 +33,6 @@ async def get_analytics(
         "posts": [pick(p, keys) for p in posts["items"][start:start + page_size]],
         "total_posts": total,
         "next": f"These are not all posts. Call get_analytics with page {page + 1} for more." if total > start + page_size
-        else "Use what worked in the next create_campaign or create_week_plan.",
+        else "Use what worked in the next create_campaign or create_week_plan." if total
+        else "No post here gives numbers: nothing is published yet, or only on X and YouTube.",
     }

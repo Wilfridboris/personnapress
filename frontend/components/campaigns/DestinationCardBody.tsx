@@ -5,12 +5,15 @@ import { DestinationCardMedia } from "@/components/campaigns/DestinationCardMedi
 import { DocumentRenderPanel } from "@/components/campaigns/DocumentRenderPanel";
 import { FormatDraftingIndicator } from "@/components/campaigns/FormatDraftingIndicator";
 import { FormatDraftPreview } from "@/components/campaigns/FormatDraftPreview";
+import { CodeBlock } from "@/components/ui/CodeBlock";
 import { InlineAlert } from "@/components/ui/InlineAlert";
 import { MediaFormatPreview } from "@/components/campaigns/MediaFormatPreview";
 import { PollFields, PostTextField, ThreadFields } from "@/components/campaigns/PostTextFields";
 import { VideoFormatPreview } from "@/components/campaigns/VideoFormatPreview";
+import { YouTubePostFields } from "@/components/campaigns/YouTubePostFields";
 import { FORMAT_LABELS } from "@/lib/formatHint";
 import {
+  draftChanges,
   hasCaption,
   savedCaption,
   savedPoll,
@@ -19,6 +22,7 @@ import {
   type PostDraft,
 } from "@/lib/postDrafts";
 import { usesMedia } from "@/lib/mediaPick";
+import { answerForKids, shortContent, type ChannelAnswer } from "@/lib/shortPost";
 import { isSingleVideoPostFormat } from "@/lib/types";
 import type { CampaignPostFormatState, PollContent, ThreadContent } from "@/lib/types";
 import type { RemovedField } from "@/hooks/usePostFormatDrafts";
@@ -33,8 +37,15 @@ export interface DestinationCardBodyProps {
   readOnly: boolean;
   /** Nobody knows whether the post went out: its media waits for the answer. */
   resultUnknown?: boolean;
-  /** The Campaign's own text for a Post, saved to the Campaign columns. */
-  feed: {
+  /** The post state did not load. */
+  loadFailed?: boolean;
+  /** Loads the post states again; `reloading` while that runs. */
+  onReload?: () => void;
+  reloading?: boolean;
+  /** YouTube only. */
+  channelAnswer?: ChannelAnswer;
+  /** The Campaign's own text for a Post, saved to the Campaign columns. Left out for YouTube, which has no Post. */
+  feed?: {
     id: string;
     value: string;
     onChange: (value: string) => void;
@@ -76,6 +87,10 @@ export function DestinationCardBody({
   state,
   readOnly,
   resultUnknown = false,
+  loadFailed = false,
+  onReload,
+  reloading = false,
+  channelAnswer = "loading",
   feed,
   needsFeaturedImage = false,
   draft,
@@ -92,6 +107,20 @@ export function DestinationCardBody({
   const idBase = `${platform}-${format}`;
 
   if (!state || format === "feed") {
+    if (!feed) {
+      return loadFailed ? (
+        <InlineAlert
+          tone="danger"
+          action={{ children: "Try again", onClick: onReload, loading: reloading, loadingLabel: "Loading" }}
+        >
+          This post did not load.
+        </InlineAlert>
+      ) : (
+        <p role="status" className="text-sm text-graphite">
+          Loading this post.
+        </p>
+      );
+    }
     return (
       <div className="space-y-2">
         {needsFeaturedImage ? (
@@ -177,6 +206,35 @@ export function DestinationCardBody({
     );
   }
 
+  // A Short that may be live does not change either, until the person has answered.
+  if (format === "short" && (!editable || resultUnknown)) {
+    const { title, caption } = draftChanges(state, draft) ?? {};
+    return (
+      <div className="space-y-6">
+        {title || caption ? (
+          <InlineAlert tone="act">
+            <p>Some of your text is not saved. Copy it if you want to keep it.</p>
+            {title ? <CodeBlock label="Title" value={title} className="mt-3" /> : null}
+            {caption ? <CodeBlock label="Description" value={caption} className="mt-3" /> : null}
+          </InlineAlert>
+        ) : null}
+        <VideoFormatPreview
+          campaignId={campaignId}
+          platform={platform}
+          platformLabel={platformName}
+          formatState={state}
+          // The channel's answer may have changed since the Short was sent.
+          madeForKids={
+            state.status === "published" || resultUnknown
+              ? (state.sent_made_for_kids ?? null)
+              : answerForKids(shortContent(state).made_for_kids, channelAnswer)
+          }
+          checks={editable ? "none" : "full"}
+        />
+      </div>
+    );
+  }
+
   if (usesMedia(format)) {
     if (!editable) {
       const selected = state.media_refs?.[0];
@@ -198,7 +256,16 @@ export function DestinationCardBody({
           resultUnknown={resultUnknown}
           onVideoWaitingChange={onVideoWaitingChange}
         />
-        {hasCaption(state) ? (
+        {format === "short" ? (
+          <YouTubePostFields
+            campaignId={campaignId}
+            state={state}
+            draft={draft}
+            errors={errors}
+            onDraft={onDraft}
+            channelAnswer={channelAnswer}
+          />
+        ) : hasCaption(state) ? (
           <PostTextField
             id={`${idBase}-caption`}
             platform={platform}
@@ -208,7 +275,7 @@ export function DestinationCardBody({
             error={errors.caption}
           />
         ) : null}
-        {errors.general ? <InlineAlert tone="danger">{errors.general}</InlineAlert> : null}
+        {format !== "short" && errors.general ? <InlineAlert tone="danger">{errors.general}</InlineAlert> : null}
       </div>
     );
   }

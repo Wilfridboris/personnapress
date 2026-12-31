@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.db.repositories.models import Job
+from app.db.repositories.models import CampaignPost, Job, PostFormat
 from app.integrations import youtube_video
 from app.integrations.youtube_auth import GoogleError
 from app.services import youtube_short
@@ -139,6 +139,61 @@ async def test_a_video_that_does_not_fit_a_scheduled_short_says_why(short):
     assert error["message"].endswith(
         "This video is 3 minutes 20 seconds long. YouTube Shorts can be at most 3 minutes long."
     )
+
+
+PATH = "/post-formats/youtube/media"
+
+
+@pytest.mark.parametrize("facts", [
+    {"status": "removed", "removed_at": "2026-12-01T00:00:00"}, {"status": "pending"}, {"duration_seconds": 200.0}, None,
+])
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_a_text_is_saved_whatever_became_of_the_video(short, facts, scheduled):
+    """``items`` left out: the video stays as it is. ``None``: its file is gone from the Campaign."""
+    await short.make(facts=facts)
+    if facts is None:
+        await short.sql("DELETE FROM media_items WHERE campaign_id = :c", c=_id(short))
+    if scheduled:
+        await short.sql("UPDATE campaigns SET scheduled_at = '2099-01-01 10:00:00' WHERE id = :c", c=_id(short))
+    for change in ({"title": "Another title"}, {"caption": "Words"}, {"made_for_kids": True}, {"visibility": "private"}):
+        await _approved(short)
+        status, state = await short.ask("PUT", PATH, change)
+        assert status == 200, state
+        assert state["content"].items() >= change.items() and state["media_refs"] == [str(short.media_id)]
+        assert await _status(short) == "pending_approval"
+
+
+async def test_an_old_page_does_not_put_an_earlier_video_back(short):
+    await short.make()
+    new = str(await short.video(b"new"))
+    assert (await short.ask("PUT", PATH, {"items": [{"media_item_id": new}]}))[1]["media_refs"] == [new]
+    assert (await short.ask("PUT", PATH, {"title": "From the old page"}))[1]["media_refs"] == [new]
+    # The rules for the texts stay, and an empty list still takes the video off.
+    assert (await short.ask("PUT", PATH, {"title": "a < b"}))[0] == 422
+    assert (await short.ask("PUT", PATH, {"items": []}))[1]["media_refs"] == []
+
+
+async def test_a_video_that_stays_is_not_checked_against_the_schedule_again(short):
+    await short.make(facts={"duration_seconds": 200.0})
+    await short.sql("UPDATE campaigns SET scheduled_at = '2099-01-01 10:00:00' WHERE id = :c", c=_id(short))
+    items = [{"media_item_id": str(short.media_id)}]
+    status, state = await short.ask("PUT", PATH, {"items": items, "title": "Another title"})
+    assert (status, state["media_refs"]) == (200, [str(short.media_id)])
+
+
+@pytest.mark.parametrize("platform, post_format, content", [
+    ("instagram", "reel", {"caption": "Old"}), ("facebook_page", "reel", {"caption": "Old"}), ("x", "video", {"caption": "Old"}),
+    ("linkedin", "video", {"caption": "Old"}), ("threads", "video", {"caption": "Old"}),
+])
+async def test_another_format_without_items_loses_its_video_as_before(short, platform, post_format, content):
+    await short.make(platform)
+    await short.world.add(CampaignPost(
+        campaign_id=short.campaign_id, client_id=short.client_id, platform=platform, post_format=PostFormat(post_format),
+        media_refs=[str(short.media_id)], content=content,
+    ))
+    status, state = await short.ask("PUT", f"/post-formats/{platform}/media", {"caption": "New"})
+    assert (status, state["media_refs"], state["content"]["caption"]) == (200, [], "New")
+    assert (state["sent_made_for_kids"], state["refused_video"]) == (None, None)
 
 
 #: Cut at the last whole word within 100 characters.

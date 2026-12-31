@@ -16,7 +16,7 @@ import {
   postToastKey,
 } from "@/lib/publishReadiness";
 import { readyLine, type ReadyLine } from "@/lib/readyLine";
-import { useSaveTracker } from "@/lib/saveTracker";
+import { SAVE_FIRST, useSaveTracker } from "@/lib/saveTracker";
 import { campaignMediaKey } from "@/hooks/useCampaignMedia";
 import { articlesApi, campaignsApi, clientsApi, jobsApi, publishingApi, fetchAPI, APIError } from "@/lib/api";
 import type { ScheduleRunInput } from "@/lib/api";
@@ -89,6 +89,7 @@ function platformLabel(platform: string): string {
     instagram: "Instagram",
     facebook_page: "Facebook",
     threads: "Threads",
+    youtube: "YouTube",
   };
   return MAP[platform] ?? platform;
 }
@@ -443,6 +444,8 @@ interface ApprovalPanelProps {
   scheduleBusy?: boolean;
   /** The panel is saving times: the header waits. */
   onScheduleSaving?: (saving: boolean) => void;
+  /** Asked after waiting saves: true when one of them sent the Campaign back to review. */
+  isBackInReview?: () => boolean;
 }
 
 /** What a newer read of the Campaign brings to the panel before the page itself has it. */
@@ -486,6 +489,7 @@ export function ApprovalPanel({
   changeLabel = "Change time",
   scheduleBusy = false,
   onScheduleSaving,
+  isBackInReview,
 }: ApprovalPanelProps) {
   // Read just before saving, when it was not what the panel showed. The page's own data takes over when it changes.
   const [newer, setNewer] = useState<Campaign | null>(null);
@@ -530,7 +534,7 @@ export function ApprovalPanel({
     },
     [showUpgradePromptModal, queryClient],
   );
-  // The page's autosave: Approve waits for it.
+  // The page's autosave: Approve and everything that publishes wait for it.
   const tracker = useSaveTracker();
   const saveSummary = useSyncExternalStore(tracker.subscribe, tracker.getSummary, tracker.getSummary);
 
@@ -1067,6 +1071,19 @@ export function ApprovalPanel({
     }
   }, [given, rejectionReason, router, addToast, onOptimisticStatus, invalidateCampaignViews, tracker]);
 
+  /**
+   * What goes out is what is on screen, so waiting saves finish first. False
+   * when one failed, or when the edit sent the Campaign back to review.
+   */
+  const savedFirst = async (): Promise<boolean> => {
+    if (!tracker.hasUnsaved()) return true;
+    if (!(await tracker.flushAll())) {
+      addToast(SAVE_FIRST, "error");
+      return false;
+    }
+    return !isBackInReview?.();
+  };
+
   // A failed blog destination has no card: its summary line retries it.
   const blogRetry = usePublishRetry({
     campaignId: campaign.id,
@@ -1077,6 +1094,15 @@ export function ApprovalPanel({
       router.refresh();
     },
   });
+
+  const [savingBeforeRetry, setSavingBeforeRetry] = useState<string | null>(null);
+  const retryBlog = async (platform: string, postAgainAnyway = false) => {
+    if (savingBeforeRetry) return;
+    setSavingBeforeRetry(platform);
+    const saved = await savedFirst();
+    setSavingBeforeRetry(null);
+    if (saved) await blogRetry.retry(platform, postAgainAnyway);
+  };
 
   const handleRegenerate = useCallback(async () => {
     setIsRegenerating(true);
@@ -1103,6 +1129,10 @@ export function ApprovalPanel({
   // they read are derived on every render).
   const handlePublishNow = async () => {
     setIsPublishing(true);
+    if (!(await savedFirst())) {
+      setIsPublishing(false);
+      return;
+    }
     // Only ready chips are sent: the backend would refuse the others.
     const connectedSelected = selectedReady.filter((p) => p !== "headless");
     const headlessSelected = selectedReady.includes("headless");
@@ -1160,6 +1190,10 @@ export function ApprovalPanel({
 
   const handleConfirmGitHubPublish = async () => {
     setIsGitHubPublishing(true);
+    if (!(await savedFirst())) {
+      setIsGitHubPublishing(false);
+      return;
+    }
     try {
       const { job_id } = await publishingApi.publishGitHub(campaign.id, {
         mode: publishMode,
@@ -1302,6 +1336,10 @@ export function ApprovalPanel({
 
   const handleConfirmSchedule = async () => {
     setIsScheduling(true);
+    if (!(await savedFirst())) {
+      setIsScheduling(false);
+      return;
+    }
     setRefusals({});
     setLeftOut([]);
     const { wanted, blogAt, withBlog } = chosenTimes();
@@ -1506,6 +1544,7 @@ export function ApprovalPanel({
     setLeftOut([]);
     setChangedElsewhere([]);
     try {
+      if (!(await savedFirst())) return;
       await saveChangedTimes();
     } finally {
       setIsScheduling(false);
@@ -1751,9 +1790,9 @@ export function ApprovalPanel({
             removed={excludedPlatforms.has(platform)}
             waits={postWaits(runs, platform)}
             confirming={!!confirmLive.confirming[platform]}
-            retrying={blogRetry.retrying}
+            retrying={savingBeforeRetry ? { ...blogRetry.retrying, [savingBeforeRetry]: true } : blogRetry.retrying}
             onConfirm={() => void confirmLive.confirm(platform)}
-            onPostAgain={(to) => void blogRetry.retry(to, true)}
+            onPostAgain={(to) => void retryBlog(to, true)}
           />
         </>
       ) : (
@@ -1869,9 +1908,9 @@ export function ApprovalPanel({
                 variant="secondary"
                 size="sm"
                 iconStart={RefreshCw}
-                loading={!!blogRetry.retrying[platform]}
+                loading={!!blogRetry.retrying[platform] || savingBeforeRetry === platform}
                 loadingLabel={`Retrying ${name}`}
-                onClick={() => void blogRetry.retry(platform)}
+                onClick={() => void retryBlog(platform)}
               >
                 {`Retry ${name}`}
               </Button>
@@ -2724,7 +2763,7 @@ export function ApprovalPanel({
       (savingChanges
         ? "Saving changes"
         : saveSummary.status === "error"
-          ? "Some changes are not saved. Retry them first."
+          ? SAVE_FIRST
           : undefined));
   return (
     <>

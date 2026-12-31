@@ -107,6 +107,40 @@ def test_images_and_a_video_fit_only_the_threads_carousel():
     assert two["threads"].chosen_format == "carousel"
 
 
+@pytest.mark.parametrize("staged, reason", [
+    ([image_token()], "A Short needs a video."),
+    ([image_token(), image_token()], "A Short needs a video."),
+    ([video(), video()], "A Short takes one video."),
+    ([image_token(), video()], "A Short takes one video."),
+    ([video(width=1920, height=1080)], "The video is wider than it is tall. A Short must be vertical or square."),
+    ([video(duration_seconds=180.4)], "The video is 3:01. A Short can be up to 3:00."),
+    ([video(duration_seconds=370.0, width=1920, height=1080)],
+     "The video is 6:10. A Short can be up to 3:00. The video is wider than it is tall. A Short must be vertical or square."),
+    ([video(duration_seconds=200.0, video_codec="mpeg4")],
+     "The video is 3:20. A Short can be up to 3:00. This video uses the MPEG4 video format. YouTube Shorts accept H.264, "
+     "HEVC (H.265), VP8 or VP9 video, so export it again in one of those formats."),
+])
+def test_why_the_media_is_no_youtube_short(staged, reason):
+    """The sentences of the design, and never as text alone (Story 32-6)."""
+    plan = mc.plan_media(["youtube", "x"], files(*staged))
+    row = rows(plan)["youtube"]
+    assert (row.reason, row.formats, row.chosen_format, row.text_only) == (reason, [], None, False)
+    with pytest.raises(mc.MediaCampaignRefused) as exc:
+        mc.apply_choice(plan, [], ["youtube"])
+    assert (exc.value.code, exc.value.message) == ("TEXT_ONLY_UNAVAILABLE", "YouTube cannot post text alone.")
+
+
+@pytest.mark.parametrize("facts", [{}, {"width": 1080, "height": 1080}, {"duration_seconds": 180.0}])
+def test_a_vertical_or_square_video_is_a_youtube_short(facts):
+    row = rows(mc.plan_media(["youtube"], files(video(**facts))))["youtube"]
+    assert (row.chosen_format, row.reason) == ("short", None)
+
+
+def test_another_problem_of_the_video_keeps_its_general_reason():
+    row = rows(mc.plan_media(["youtube"], files(video(video_codec="mpeg4"))))["youtube"]
+    assert row.chosen_format is None and row.reason.startswith("YouTube: This video uses the ")
+
+
 def test_shape_reasons_count_in_the_singular_and_plural():
     assert mc._shape_reason("X", 3, 2, True) == "you added 3 images and 2 videos; X does not mix images and videos in one post."
     assert mc._shape_reason("X", 1, 2, True) == "you added 1 image and 2 videos; X does not mix images and videos in one post."

@@ -825,9 +825,11 @@ PUBLISH_TIMEOUT_KEY = "publish_timeout"
 PUBLISH_REFUSED_VIDEOS_KEY = "publish_refused_videos"
 #: The post is out while the platform was still processing its video (Story 32-5).
 PUBLISH_STILL_PROCESSING_KEY = "publish_still_processing"
+#: What YouTube was told about children with a Short that is out (Story 32-6). The sessions that say it go.
+PUBLISH_SENT_FOR_KIDS_KEY = "publish_sent_for_kids"
 _ENGINE_META_KEYS = frozenset({
     PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY, PUBLISH_TIMEOUT_KEY, PUBLISH_REFUSED_VIDEOS_KEY,
-    PUBLISH_STILL_PROCESSING_KEY,
+    PUBLISH_STILL_PROCESSING_KEY, PUBLISH_SENT_FOR_KIDS_KEY,
 })
 
 
@@ -839,8 +841,9 @@ async def set_publish_meta(
     post_format: str,
     key: str,
     value: dict,
+    commit: bool = True,
 ) -> None:
-    """Set one engine-owned ``meta`` key on a leg (jsonb_set, committed at once).
+    """Set one engine-owned ``meta`` key on a leg (jsonb_set, committed at once unless ``commit`` is False).
 
     Restricted to ``_ENGINE_META_KEYS``; every other meta key survives. Values must carry no
     token, credential, signed URL or upload URL.
@@ -861,6 +864,9 @@ async def set_publish_meta(
         )
         .execution_options(synchronize_session=False)
     )
+    if not commit:
+        await session.execute(stmt)
+        return
     await _execute_and_commit(session, stmt)
 
 

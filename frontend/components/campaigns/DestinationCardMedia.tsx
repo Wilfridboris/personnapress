@@ -29,6 +29,7 @@ import {
   publishesAltText,
   toggleChoice,
 } from "@/lib/mediaPick";
+import { refusedOnPost } from "@/lib/shortPost";
 import { useUIStore } from "@/lib/stores/useUIStore";
 import { isExpired, isRemovedVideo, videoDeletedLine, videoThumbState } from "@/lib/videoAssets";
 import {
@@ -389,7 +390,7 @@ export function DestinationCardMedia({
                         {videoDeletedLine(item.video.removed_at)}
                         {resultUnknown ? null : ` ${CHOOSE_ANOTHER_VIDEO}`}
                       </p>
-                    ) : item?.video ? (
+                    ) : item?.video && !refusedOnPost(state) ? (
                       <FitLine fit={fitFor(item.video, platform, format)} formatLabel={formatName} />
                     ) : null}
                     {altText && item?.kind === "image" ? (

@@ -430,6 +430,17 @@ class CampaignPostFormatState(BaseModel):
     cover_left_out: bool = False
     # Story 32-5: published on YouTube, which was still processing the video when we stopped asking.
     still_processing: bool = False
+    # Story 32-6, YouTube only. What YouTube was told about children, once the Short is out or its outcome is
+    # unknown. And a video that YouTube refused: the one on the post now, or the one the last failure is about.
+    sent_made_for_kids: Optional[bool] = None
+    refused_video: Optional["RefusedVideo"] = None
+
+
+class RefusedVideo(BaseModel):
+    """YouTube took this video and will not show it, so it cannot be sent again (Story 32-6)."""
+    reason: str
+    # False: the video was removed from the post or replaced since.
+    on_post: bool
 
 
 class PollLimitsInfo(BaseModel):
@@ -536,7 +547,8 @@ class SetMediaSelectionRequest(BaseModel):
     Story 32-5, YouTube Shorts only, where ``caption`` is the description:
     ``title``, ``visibility``, ``made_for_kids`` and ``altered_content``. A
     field left out keeps its value; null for ``made_for_kids`` takes the
-    channel's own answer again.
+    channel's own answer again. ``items`` left out keeps the video as it is, and
+    nothing about it is checked (Story 32-6).
     """
     items: list[MediaSelectionItem] = Field(default_factory=list, max_length=_MEDIA_SELECTION_MAX_ITEMS)
     caption: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)

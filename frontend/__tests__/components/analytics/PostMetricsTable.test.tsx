@@ -212,9 +212,9 @@ describe("PostMetricsTable rows", () => {
     expect(within(row).queryByRole("link", { name: /View live/ })).toBeNull();
   });
 
-  it("says under the list where the X posts are and when posts are checked", () => {
+  it("says under the list where the X and YouTube posts are and when posts are checked", () => {
     table(post());
-    const x = "X posts are not in this list. PersonPress does not show their numbers yet.";
+    const x = "X and YouTube posts are not in this list. PersonPress does not show their numbers yet.";
     expect(screen.getByText(x)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Instagram" }));
     expect(screen.queryByText(x)).toBeNull();

@@ -42,6 +42,9 @@ export const NOT_READY_VIDEO_DELETED =
 /** A refused post whose backend gave no message (a format with no publisher yet). */
 export const NOT_READY_FALLBACK = "this format cannot publish yet";
 
+/** In place of the reason why YouTube refused the video of a Short. */
+const ANOTHER_VIDEO = "Choose another video.";
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Names that keep their capital at the start of a clause (glossary and platform names). */
@@ -171,7 +174,12 @@ export function isPostReady(state: CampaignPostFormatState): boolean {
  */
 export function readyLine(state: CampaignPostFormatState, context: ReadyLineContext = {}): ReadyLine {
   if (waitsForVideo(state, context)) return { tone: "waiting", text: WAITING_FOR_VIDEO };
-  if (!isPostReady(state)) return { tone: "not_ready", text: notReadyText(state.validation?.messages ?? []) };
+  if (!isPostReady(state)) {
+    // The card's alert says why YouTube refused the video: here only what to do.
+    const refused = state.refused_video?.on_post ? state.refused_video.reason : null;
+    const messages = (state.validation?.messages ?? []).map((message) => (message === refused ? ANOTHER_VIDEO : message));
+    return { tone: "not_ready", text: notReadyText(messages) };
+  }
   if ((state.media_refs ?? []).some((id) => context.media?.(id)?.removed)) {
     return { tone: "not_ready", text: NOT_READY_VIDEO_DELETED };
   }

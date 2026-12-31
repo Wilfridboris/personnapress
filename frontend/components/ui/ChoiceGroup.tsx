@@ -57,6 +57,8 @@ interface ChoiceGroupBase<T extends string> {
   disabled?: boolean;
   /** Shown under the group while it is disabled, and read with it. */
   disabledReason?: string;
+  /** One line under the options, read with the group. */
+  description?: string;
   /** Visually hidden keyboard help read with the group while it is enabled. */
   instructions?: string;
   className?: string;
@@ -99,6 +101,7 @@ export function ChoiceGroup<T extends string>(props: ChoiceGroupProps<T>) {
     columns = 1,
     disabled = false,
     disabledReason,
+    description,
     instructions,
     className,
   } = props;
@@ -125,8 +128,10 @@ export function ChoiceGroup<T extends string>(props: ChoiceGroupProps<T>) {
   const labelId = `${uid}-label`;
   const instructionsId = `${uid}-instructions`;
   const groupReasonId = `${uid}-reason`;
+  const descriptionId = `${uid}-description`;
   const describedBy =
     [
+      description ? descriptionId : null,
       !disabled && instructions ? instructionsId : null,
       disabled && disabledReason ? groupReasonId : null,
     ]
@@ -317,6 +322,11 @@ export function ChoiceGroup<T extends string>(props: ChoiceGroupProps<T>) {
           );
         })}
       </div>
+      {description && (
+        <p id={descriptionId} className="mt-2 font-body text-xs text-graphite text-pretty">
+          {description}
+        </p>
+      )}
       {!disabled && instructions && (
         <p id={instructionsId} className="sr-only">
           {instructions}

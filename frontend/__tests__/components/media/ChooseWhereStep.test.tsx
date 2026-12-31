@@ -145,6 +145,21 @@ describe("ChooseWhereStep", () => {
     expect(document.body.textContent).not.toMatch(BANNED);
   });
 
+  it("shows YouTube as a Short, or not choosable with the server's reason (Story 32-6)", async () => {
+    const youtube = { platform: "youtube", label: "YouTube", text_only: false };
+    const fits = { ...youtube, chosen_format: "short", formats: [{ post_format: "short", label: "Short" }], reason: null };
+    const first = setup({ plan: { platforms: [fits], unconnected: [] } as MediaPlanResponse });
+    await screen.findByRole("group", { name: "Platforms" });
+    expect(option("YouTube, Short")).not.toHaveAttribute("aria-disabled");
+    first.unmount();
+
+    const none = { ...youtube, chosen_format: null, formats: [], reason: "A Short needs a video." };
+    setup({ plan: { platforms: [none], unconnected: [] } as MediaPlanResponse });
+    await screen.findByRole("group", { name: "Platforms" });
+    expect(option("YouTube")).toHaveAttribute("aria-disabled", "true");
+    expect(option("YouTube")).toHaveAccessibleDescription("A Short needs a video.");
+  });
+
   it("links the unconnected platforms to Connections with the media return", async () => {
     setup();
     const link = await screen.findByRole("link", { name: "Connect Facebook or TikTok" });

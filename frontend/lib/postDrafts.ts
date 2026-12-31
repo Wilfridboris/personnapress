@@ -9,6 +9,7 @@
  */
 import { countChars, overLimit } from "@/lib/platformLimits";
 import { publishesAltText } from "@/lib/mediaPick";
+import { descriptionError, shortContent, titleError } from "@/lib/shortPost";
 import { isMediaPostFormat, isSingleVideoPostFormat } from "@/lib/types";
 import type {
   CampaignPostFormatState,
@@ -23,8 +24,10 @@ export interface PollDraft {
 }
 
 export interface PostDraft {
-  /** The format's post text (a media format caption). */
+  /** The format's post text (a media format caption, the description of a YouTube Short). */
   caption?: string;
+  /** The title of a YouTube Short. */
+  title?: string;
   /** Alt text per media item id. */
   slides?: Record<string, string>;
   /** Thread parts, in order. */
@@ -32,7 +35,7 @@ export interface PostDraft {
   poll?: PollDraft;
 }
 
-/** Field key to message: "caption", "slide-{id}", "part-{i}", "question", "choice-{i}", "general". */
+/** Field key to message: "caption", "title", "slide-{id}", "part-{i}", "question", "choice-{i}", "general". */
 export type FieldErrors = Record<string, string>;
 
 type Content = Record<string, unknown>;
@@ -95,6 +98,9 @@ export function draftChanges(state: CampaignPostFormatState, draft: PostDraft | 
     if (hasCaption(state) && draft.caption !== undefined && draft.caption !== savedCaption(state)) {
       changes.caption = draft.caption;
     }
+    if (format === "short" && draft.title !== undefined && draft.title !== shortContent(state).title) {
+      changes.title = draft.title;
+    }
     if (draft.slides && publishesAltText(state.platform, format)) {
       const saved = savedSlides(state);
       const changed = (state.media_refs ?? []).some(
@@ -126,6 +132,11 @@ export function selectionItems(
 export function limitErrors(state: CampaignPostFormatState, changes: PostDraft): FieldErrors {
   const errors: FieldErrors = {};
   const platform = state.platform;
+  if (state.post_format === "short") {
+    const title = changes.title !== undefined ? titleError(changes.title) : null;
+    const caption = changes.caption !== undefined ? descriptionError(changes.caption) : null;
+    return { ...(title ? { title } : {}), ...(caption ? { caption } : {}) };
+  }
   if (changes.caption !== undefined) {
     const over = overLimit(platform, changes.caption);
     if (over > 0) errors.caption = `${over} character${over === 1 ? "" : "s"} over the limit. Shorten it to save.`;
@@ -181,6 +192,7 @@ export function pruneSentDraft(draft: PostDraft | undefined, sent: PostDraft): P
   if (!draft) return undefined;
   const next: PostDraft = { ...draft };
   if (sent.caption !== undefined && next.caption === sent.caption) delete next.caption;
+  if (sent.title !== undefined && next.title === sent.title) delete next.title;
   if (sent.slides && next.slides) {
     const slides = { ...next.slides };
     for (const [id, text] of Object.entries(sent.slides)) {

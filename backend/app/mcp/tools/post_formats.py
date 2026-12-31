@@ -7,10 +7,10 @@ from app.mcp.caller import ApiCaller, ApiError
 from app.mcp.guards import EDIT_READS, campaign_edit
 from app.mcp.registry import tool
 from app.mcp.results import pick, with_next
-from app.mcp.tools._types import WAIT_FOR_JOB, CampaignId, Social
-from app.mcp.tools.campaigns import post_view
+from app.mcp.tools._types import ASK_FOR_SHORT, WAIT_FOR_JOB, CampaignId, Social
+from app.mcp.tools.campaigns import post_view, short_without_time
 
-PostFormatName = Literal["feed", "thread", "poll", "multi_image", "carousel", "document", "story", "reel", "video"]
+PostFormatName = Literal["feed", "thread", "poll", "multi_image", "carousel", "document", "story", "reel", "video", "short"]
 
 
 @tool(
@@ -25,14 +25,16 @@ async def set_post_format(
 ) -> dict[str, Any]:
     """Choose how one platform's post is published. X: feed, thread, poll, multi_image, video. LinkedIn: feed, poll,
     multi_image, document, video. Instagram: feed, carousel, story, reel. Facebook: feed, story, reel. Threads: feed,
-    carousel, video. A thread, poll or document is drafted in the background. A reel, video, story, carousel or
-    multi_image needs media next."""
-    async with campaign_edit(api, campaign_id):
+    carousel, video. YouTube: short. A thread, poll or document is drafted in the background. A reel, video, short,
+    story, carousel or multi_image needs media next."""
+    async with campaign_edit(api, campaign_id) as campaign:
         data = await api.patch(
             "/campaigns/{campaign_id}/post-formats/{platform}", {"post_format": post_format},
             campaign_id=campaign_id, platform=platform,
         )
-    if data.get("job_id"):
+    if post_format == "short":
+        next_step = f"Call set_post_media to choose the video. {ASK_FOR_SHORT}{short_without_time(campaign, data)}"
+    elif data.get("job_id"):
         next_step = f"{WAIT_FOR_JOB} Then call get_campaign to read the draft."
     elif data.get("media_limits") or data.get("video_limits"):
         next_step = "Call set_post_media to choose the images or the video for this post."
@@ -92,17 +94,23 @@ async def set_platform_inclusion(
     platform: Social,
     included: Annotated[bool, Field(description="False leaves this platform out of every publish. True puts it back.")],
 ) -> dict[str, Any]:
-    """Leave a connected platform out of a Campaign, or put it back. Its text is kept."""
-    async with campaign_edit(api, campaign_id):
+    """Leave a connected platform out of a Campaign, or put it back. Its text is kept. YouTube is part of a Campaign
+    only once it has a Short: included true makes one, still without a video."""
+    async with campaign_edit(api, campaign_id) as campaign:
         data = await api.put(
             "/campaigns/{campaign_id}/post-formats/{platform}/inclusion", {"included": included},
             campaign_id=campaign_id, platform=platform,
         )
-    return with_next(
-        post_view(data),
-        "Call get_campaign to check that this post is ready." if included
-        else "It stays out of every publish until you call this again with included true.",
-    )
+    view = post_view(data)
+    if not included:
+        next_step = "It stays out of every publish until you call this again with included true."
+    elif platform == "youtube" and not view.get("ready"):
+        next_step = f"Read problems. set_post_media chooses the video. {ASK_FOR_SHORT}"
+    else:
+        next_step = "Call get_campaign to check that this post is ready."
+    if platform == "youtube":
+        next_step += short_without_time(campaign, data)
+    return with_next(view, next_step)
 
 
 @tool(

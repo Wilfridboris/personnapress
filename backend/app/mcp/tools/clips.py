@@ -19,7 +19,7 @@ from app.mcp.caller import ApiCaller, ApiError
 from app.mcp.guards import campaign_turn, utc_time
 from app.mcp.registry import tool
 from app.mcp.results import LIMIT_CODES, pick, with_next
-from app.mcp.tools._types import WAIT_FOR_JOB, ClientId, ClipId, Page, PageSize, RecordingId, SocialPlatform
+from app.mcp.tools._types import ASK_FOR_SHORT, WAIT_FOR_JOB, ClientId, ClipId, Page, PageSize, RecordingId, SocialPlatform
 from app.services.clipping.clip_export import EXPIRED_MESSAGE
 from app.services.clipping.sentences import is_terminal, join_words, sentence_last_words
 from app.services.clipping.suggestion_validation import HOOK_MAX_CHARS, TITLE_MAX_CHARS
@@ -1001,7 +1001,7 @@ async def create_campaign_from_clip(
     """Make a Campaign from a clip whose video is ready, with a post for each platform you name. The post text is
     written in the background from what is said in the clip. The answer says which platforms get the video, which get
     text only and which are left out, each with the reason. The Campaign waits for review like any other and counts
-    toward the plan's Campaign limit. The person must have exported the clip in the app first. A clip can be in one
+    toward the plan's Campaign limit. Name youtube only when the person asks for a YouTube Short. The person must have exported the clip in the app first. A clip can be in one
     Campaign only, and rejecting that Campaign is final: it cannot be written again. Videos are deleted 7 days after
     they are posted."""
     ids = {"client_id": client_id, "recording_id": recording_id, "clip_id": clip_id}
@@ -1015,6 +1015,8 @@ async def create_campaign_from_clip(
     next_step = f"{WAIT_FOR_JOB} Then call get_campaign to read the text."
     if data["skipped"]:
         next_step += " It also lists the platforms left out here, without text: do not publish to them."
+    if any(p["platform"] == "youtube" for p in data["platforms"]):
+        next_step += f" {ASK_FOR_SHORT}"
     return {
         "campaign_id": data["campaign_id"], "job_id": data["job_id"], "clip_id": str(clip_id),
         "gets_the_video": [pick(p, ("platform", "post_format")) for p in data["platforms"]],
