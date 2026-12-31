@@ -437,7 +437,7 @@
           "name": "get_analytics",
           "title": "Get results",
           "level": "draft",
-          "sentence": "Shows how published posts did. Results cover Facebook, Instagram, Threads and LinkedIn company pages, not personal profiles. X shares no numbers."
+          "sentence": "Shows how published posts did. Results cover Facebook, Instagram, Threads and LinkedIn company pages, not personal profiles. X and YouTube posts show no numbers."
         },
         {
           "name": "get_job",

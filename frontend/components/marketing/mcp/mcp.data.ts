@@ -63,7 +63,7 @@ export const APP_PLANS_LINE = AI_APPS.filter((app) => app.plan)
 
 /** Where results come from. The tool's own sentence says the same, and a test compares the two. */
 export const RESULTS_LINE =
-  "Results cover Facebook, Instagram, Threads and LinkedIn company pages, not personal profiles. X shares no numbers.";
+  "Results cover Facebook, Instagram, Threads and LinkedIn company pages, not personal profiles. X and YouTube posts show no numbers.";
 
 /** What Draft only may touch, next to the sentences that say what it writes. */
 export const DRAFT_EDIT_LINE = `With ${DRAFT_LABEL}, an agent can change a Campaign only while it needs review and has no scheduled time.`;

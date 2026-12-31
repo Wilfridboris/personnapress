@@ -79,7 +79,7 @@ const jsonLdSoftwareApp = {
     "Captions with six styles and word corrections",
     "Export on your computer in desktop Chrome or Edge",
     "One-step Campaign with post text in your brand voice",
-    "Publishing to Instagram and Facebook Reels and Stories, X, LinkedIn and Threads",
+    "Publishing to YouTube Shorts, Instagram and Facebook Reels and Stories, X, LinkedIn and Threads",
   ],
 };
 
@@ -102,7 +102,7 @@ const FAQ = [
   {
     question: "Where can I publish the clips?",
     answer:
-      `Clips publish through the Campaigns you already use: Instagram Reels and Stories, Facebook Reels and Stories, X video posts, LinkedIn video posts and Threads video posts, on the accounts you have connected. You choose the platforms when you make the Campaign, and nothing goes out until you approve it${UNLESS_FULL_ACCESS}.`,
+      `Clips publish through the Campaigns you already use: YouTube Shorts, Instagram Reels and Stories, Facebook Reels and Stories, X video posts, LinkedIn video posts and Threads video posts, on the accounts you have connected. You choose the platforms when you make the Campaign, and nothing goes out until you approve it${UNLESS_FULL_ACCESS}.`,
   },
   {
     question: "How does it find the best moments?",
@@ -189,6 +189,7 @@ const EDITOR_FEATURES = [
 ];
 
 const PLATFORMS = [
+  "YouTube Shorts",
   "Instagram Reels and Stories",
   "Facebook Reels and Stories",
   "X video posts",

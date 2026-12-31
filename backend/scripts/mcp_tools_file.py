@@ -189,7 +189,7 @@ GROUPS: tuple[tuple[str, str, dict[str, str]], ...] = (
     ("results", "See results and progress", {
         "get_analytics": (
             "Shows how published posts did. Results cover Facebook, Instagram, Threads and LinkedIn company "
-            "pages, not personal profiles. X shares no numbers."
+            "pages, not personal profiles. X and YouTube posts show no numbers."
         ),
         "get_job": (
             "Checks whether something that takes time has finished: writing a Campaign, building a brand voice, "

@@ -48,6 +48,9 @@ describe("AI agents in the legal pages", () => {
     expect(text).toContain("YouTube: encrypted OAuth 2.0 access and refresh tokens, your channel's name, handle and ID, and your answer about whether the channel is made for kids");
     expect(text).toContain("Threads, YouTube, X, LinkedIn");
     expect(text).toContain("YouTube (Google): publishing integration via YouTube API Services");
+    // What the second permission reads: youtube_auth (channel) and youtube_video.read_status.
+    expect(text).toContain("show which channel is connected and to check whether YouTube has finished processing a Short you posted.");
+    expect(text).toContain("your Campaigns keep the record of the Shorts you sent until you delete the Campaign, the client or your account.");
     expect(text).toContain("follows the Google API Services User Data Policy, including the Limited Use requirements.");
     expect(text).toContain("We give up our access at Google when the last of your clients that uses the channel is disconnected or deleted.");
     expect(text).toContain(

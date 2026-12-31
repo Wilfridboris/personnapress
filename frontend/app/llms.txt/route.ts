@@ -18,7 +18,7 @@ const MCP_LINES = `
 function buildLlmsTxt(): string {
   return `# PersonPress
 
-> PersonPress is an AI content creator that writes in your voice. It learns your brand voice and turns one idea or one recording into a blog post, social posts and short video clips that sound like you, not generic AI. You approve everything before it publishes to WordPress, Webflow, GitHub Pages, LinkedIn, X, Facebook, Instagram, and Threads${UNLESS_FULL_ACCESS}.
+> PersonPress is an AI content creator that writes in your voice. It learns your brand voice and turns one idea or one recording into a blog post, social posts and short video clips that sound like you, not generic AI. You approve everything before it publishes to WordPress, Webflow, GitHub Pages, LinkedIn, X, Facebook, Instagram, Threads and YouTube${UNLESS_FULL_ACCESS}.
 
 ${BRAND_NAME} was formerly called ${LEGACY_BRAND_NAME}. It is the same product, now at ${new URL(BASE_URL).host}.
 
@@ -34,7 +34,7 @@ PersonPress is built for SaaS founders, business coaches, and marketing agencies
 ## Product
 
 - [Brand Voice Generator](${BASE_URL}/brand-voice-generator): Extracts your brand voice from existing content and applies it to every blog post and social update automatically.
-- [AI Video Clip Maker](${BASE_URL}/ai-video-clip-maker): Turns a long local recording into captioned vertical clips (transcription, AI clip suggestions, trim, pause removal, face-tracked reframe, captions) exported in desktop Chrome or Edge, then published as Instagram and Facebook Reels and Stories, X, LinkedIn and Threads video posts with text in your brand voice.
+- [AI Video Clip Maker](${BASE_URL}/ai-video-clip-maker): Turns a long local recording into captioned vertical clips (transcription, AI clip suggestions, trim, pause removal, face-tracked reframe, captions) exported in desktop Chrome or Edge, then published as YouTube Shorts, Instagram and Facebook Reels and Stories, X, LinkedIn and Threads video posts with text in your brand voice.
 - [AI Social Media Content Planner](${BASE_URL}/social-media-content-planner): Plan My Week turns one brain dump into a week of posts for LinkedIn, X, Facebook and Instagram (0 to 14 each), with an optional blog post and images. Times are set in the client's timezone, every post can be edited before approval, and nothing is scheduled until you approve${UNLESS_FULL_ACCESS}.
 - [GitHub Pages publisher](${BASE_URL}/github-publisher): Auto-publishes AI-written posts to Jekyll, Astro, Hugo, Next.js, or Eleventy repos with no config.
 - [Headless Blog API](${BASE_URL}/headless-blog-api): Store blog content in PersonPress and fetch it on your own site through one API. A Contentful alternative built for blogs, with SEO data included.

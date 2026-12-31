@@ -287,13 +287,20 @@ export default function PrivacyPage() {
       <ul>
         <li>
           We ask for two permissions: to upload videos, and to view your
-          YouTube account. We use the first only to post the videos you choose,
-          and the second only to show which channel is connected.
+          YouTube account. We use the first only to post the videos you choose.
+          We use the second only to show which channel is connected and to check
+          whether YouTube has finished processing a Short you posted.
         </li>
         <li>
           We send YouTube the video, title, description and settings of each
-          Short you publish. We store the address of the published Short so you
-          can open it.
+          Short you publish. We store the address and ID of the published Short
+          so you can open it, and what we told YouTube about whether it is made
+          for kids.
+        </li>
+        <li>
+          While a Short is being sent, we also keep the address of its upload,
+          encrypted. We count how many uploads your account starts each day,
+          because YouTube limits them.
         </li>
         <li>
           We do not read your comments, subscribers, watch history or other
@@ -313,7 +320,9 @@ export default function PrivacyPage() {
           When you disconnect YouTube or delete a client, we delete that
           client&apos;s tokens, channel details and made for kids answer. We
           give up our access at Google when the last of your clients that uses
-          the channel is disconnected or deleted.
+          the channel is disconnected or deleted. After you disconnect, your
+          Campaigns keep the record of the Shorts you sent until you delete the
+          Campaign, the client or your account.
         </li>
         <li>
           If Google does not confirm that our access has ended, or if you

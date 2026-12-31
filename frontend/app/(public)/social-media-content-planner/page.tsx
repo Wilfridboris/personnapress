@@ -72,6 +72,7 @@ const FORMATS: Array<{ platform: string; formats: string[] }> = [
   { platform: "X", formats: ["posts", "threads", "polls", "multi-image posts", "video"] },
   { platform: "LinkedIn", formats: ["posts", "multi-image posts", "polls", "documents", "video"] },
   { platform: "Threads", formats: ["posts", "carousels", "video"] },
+  { platform: "YouTube", formats: ["Shorts"] },
 ];
 
 const FORMATS_SENTENCE = FORMATS.map(({ platform, formats }) => `${joinList(formats)} on ${platform}`).join("; ");
@@ -135,7 +136,7 @@ const FAQ = [
   },
   {
     question: "Can I schedule Instagram Reels and other formats?",
-    answer: `Yes, through Campaigns. You can schedule ${FORMATS_SENTENCE}. Each one publishes natively on its platform. Plan My Week itself writes text posts with optional images; Reels, Stories, video, documents and Threads posts are Campaigns you build from your own media.`,
+    answer: `Yes, through Campaigns. You can schedule ${FORMATS_SENTENCE}. Each one publishes natively on its platform. Plan My Week itself writes text posts with optional images; Reels, Stories, Shorts, video, documents and Threads posts are Campaigns you build from your own media.`,
   },
   {
     question: "Is it an AI social media manager that posts for me?",
@@ -144,7 +145,7 @@ const FAQ = [
   {
     question: "Which networks does it support?",
     answer:
-      "Plan My Week writes for LinkedIn, X, Facebook and Instagram, and Campaigns can also publish to Threads, with one account per network for each client. TikTok, YouTube and Pinterest are not supported.",
+      "Plan My Week writes for LinkedIn, X, Facebook and Instagram, and Campaigns can also publish to Threads and YouTube Shorts, with one account per network for each client. TikTok and Pinterest are not supported.",
   },
 ];
 
@@ -355,8 +356,8 @@ export default function SocialMediaContentPlannerPage() {
               </h2>
               <p className="text-graphite text-pretty mb-4">
                 Beyond the weekly plan, any Campaign can be scheduled in the formats each platform supports, listed
-                here. Reels, Stories, video, documents and Threads posts come from your own media, not from Plan My
-                Week. Every Campaign can be rescheduled or cancelled until it goes out.
+                here. Reels, Stories, Shorts, video, documents and Threads posts come from your own media, not from Plan
+                My Week. Every Campaign can be rescheduled or cancelled until it goes out.
               </p>
               <p className="text-graphite text-pretty mb-4">
                 Social media automation runs on our servers, not in your browser, so your computer can be off. If the

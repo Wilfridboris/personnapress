@@ -11,6 +11,7 @@ const PLATFORMS = [
   { platform: "instagram", label: "Instagram", formats: "Feed, carousel, Story, Reel" },
   { platform: "facebook_page", label: "Facebook Page", formats: "Feed, Story, Reel" },
   { platform: "threads", label: "Threads", formats: "Posts, carousels, video" },
+  { platform: "youtube", label: "YouTube", formats: "Shorts" },
 ];
 
 export function PlatformsStrip() {
@@ -22,7 +23,7 @@ export function PlatformsStrip() {
         title="Publishes where your readers already are"
         intro="Connect your blog and your social accounts once. Every approved piece goes out in the format each platform expects."
       />
-      <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px border border-border bg-border">
+      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-px border border-border bg-border">
         {PLATFORMS.map(({ platform, label, formats }) => (
           <li key={platform} className="bg-paper p-6 flex items-start gap-4">
             <PlatformIcon platform={platform} className="size-5 shrink-0 mt-0.5 text-ink" color="mono" />

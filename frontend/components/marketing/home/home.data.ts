@@ -52,9 +52,9 @@ export const HOME_FAQ: readonly HomeFaqItem[] = [
   {
     question: "Which platforms can it publish to?",
     answer:
-      "PersonPress publishes to WordPress, Webflow, GitHub Pages, LinkedIn, X, Instagram, Facebook and Threads, and serves your posts through a headless blog API. " +
+      "PersonPress publishes to WordPress, Webflow, GitHub Pages, LinkedIn, X, Instagram, Facebook, Threads and YouTube, and serves your posts through a headless blog API. " +
       "WordPress can be self-hosted or WordPress.com, LinkedIn can be your profile or a company page, and Facebook posts go to a Page. " +
-      "Instagram covers feed posts, carousels, Stories and Reels.",
+      "Instagram covers feed posts, carousels, Stories and Reels. YouTube covers Shorts.",
   },
   {
     question: "Can it turn my videos into short clips?",

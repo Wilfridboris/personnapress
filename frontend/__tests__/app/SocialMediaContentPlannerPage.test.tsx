@@ -24,7 +24,7 @@ const TROPES =
   /\b(elevate|unlock|supercharge|unleash|delve|seamless|ultimate|transformative|game-changer|effortless)\b/i;
 // Capabilities the product does not have (spec Never list).
 const FORBIDDEN =
-  /\b(queues?|posting slots?|best time to post suggestions?|drag|tiktok|youtube|pinterest|hootsuite|buffer|later alternatives?|bulk|csv)\b/i;
+  /\b(queues?|posting slots?|best time to post suggestions?|drag|tiktok|pinterest|hootsuite|buffer|later alternatives?|bulk|csv)\b/i;
 // The one FAQ answer allowed to name unsupported networks, because it denies them.
 const DENIAL_QUESTION = "Which networks does it support?";
 
@@ -143,7 +143,17 @@ describe("Social Media Content Planner feature page", () => {
     const denial = copy.querySelector(`[data-faq-question="${DENIAL_QUESTION}"]`);
     expect(denial).not.toBeNull();
     expect(denial?.textContent).toMatch(/not supported/);
+    // YouTube is supported, but only for Shorts from the person's own media, never as a part of Plan My Week.
+    expect(denial?.textContent).toMatch(
+      /Plan My Week writes for LinkedIn, X, Facebook and Instagram, and Campaigns can also publish to Threads and YouTube Shorts, .* TikTok and Pinterest are not supported\.$/,
+    );
     denial?.remove();
+    const youTube = [...copy.querySelectorAll("li, p")].map((el) => el.textContent ?? "").filter((t) => /YouTube|Shorts/.test(t));
+    expect(youTube).toEqual([
+      expect.stringMatching(/Reels, Stories, Shorts, video, documents and Threads posts come from your own media, not from Plan My Week\./),
+      "YouTube: Shorts",
+      expect.stringMatching(/video on Threads; Shorts on YouTube\. .*Reels, Stories, Shorts, video, documents and Threads posts are Campaigns/),
+    ]);
     expect(copy.textContent ?? "").not.toMatch(FORBIDDEN);
 
     const ld = readLd(container);

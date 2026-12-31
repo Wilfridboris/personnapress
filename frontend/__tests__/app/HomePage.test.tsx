@@ -23,7 +23,11 @@ import {
 
 const BANNED = /[—–]|--|[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 const TROPES = /\b(elevate|delve|unlock|seamless|supercharge|game-changer)\b/i;
-const FORBIDDEN = /FLUX|Priority support|TikTok|YouTube|white-label output|recurring posts|X analytics|cloud export/i;
+const FORBIDDEN = /FLUX|Priority support|TikTok|white-label output|recurring posts|X analytics|cloud export/i;
+
+/** The only things the page says about YouTube: posts are published there, as Shorts. Nothing is written for it, and it gives no numbers. */
+const YOUTUBE_CLAIMS = [PUBLISHING_LINE, "Facebook, Threads and YouTube, and serves", "YouTube covers Shorts.", "YouTubeShorts"];
+const withoutYouTubeClaims = (text: string) => YOUTUBE_CLAIMS.reduce((rest, claim) => rest.replaceAll(claim, ""), text);
 
 function jsonLd(container: HTMLElement): Array<Record<string, unknown>> {
   return [...container.querySelectorAll('script[type="application/ld+json"]')].map((s) =>
@@ -127,9 +131,23 @@ describe("Homepage", () => {
     for (const [name, text] of Object.entries(sources)) {
       expect(text.length, name).toBeGreaterThan(0);
       expect(text, name).not.toMatch(FORBIDDEN);
+      expect(withoutYouTubeClaims(text), name).not.toMatch(/YouTube|Shorts/);
       expect(text, name).not.toMatch(BANNED);
       expect(text, name).not.toMatch(TROPES);
     }
+  });
+
+  it("lists every destination, YouTube with its Shorts, with no empty cell", () => {
+    const { container } = render(<Home />);
+    const items = [...container.querySelectorAll("#platforms li")].map((li) => li.querySelector("p")!.textContent);
+    expect(items).toEqual([
+      "WordPress", "Webflow", "GitHub Pages", "Headless blog API", "LinkedIn", "X", "Instagram", "Facebook Page", "Threads", "YouTube",
+    ]);
+    expect(container.querySelector("#platforms ul")!.className).not.toMatch(/grid-cols-3/);
+    expect(PUBLISHING_LINE).toMatch(/Threads and YouTube$/);
+    expect(HOME_FAQ.find((f) => f.question === "Which platforms can it publish to?")!.answer).toMatch(
+      /Facebook, Threads and YouTube, and serves .* YouTube covers Shorts\.$/,
+    );
   });
 
   it("emits WebSite, Organization, SoftwareApplication, FAQPage and VideoObject JSON-LD", () => {

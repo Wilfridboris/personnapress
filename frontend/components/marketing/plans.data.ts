@@ -71,7 +71,7 @@ export const HIGHEST_PRICE = Math.max(...PLANS.map((p) => p.price));
 
 /** Every publishing destination, in one line. */
 export const PUBLISHING_LINE =
-  "Publishing to WordPress, Webflow, GitHub Pages, LinkedIn, X, Instagram, Facebook and Threads";
+  "Publishing to WordPress, Webflow, GitHub Pages, LinkedIn, X, Instagram, Facebook, Threads and YouTube";
 
 /** Features every plan includes, in the order the pages list them. */
 export const SHARED_FEATURES: readonly string[] = [
