@@ -35,6 +35,7 @@ from app.db.repositories.models import (
     Subscription,
     TranscriptionUsage,
     User,
+    YouTubeUploadDay,
 )
 from app.services.account_service import wipe_user
 from tests.db.account_seed import _seed, db  # noqa: F401  (db is a fixture)
@@ -156,7 +157,7 @@ async def test_account_delete_removes_every_row_and_anonymizes_the_user(db):
             (Client, Client.user_id), (Roadmap, Roadmap.user_id), (Job, Job.user_id),
             (GenerationLog, GenerationLog.user_id), (Subscription, Subscription.user_id),
             (SourceRecording, SourceRecording.user_id), (TranscriptionUsage, TranscriptionUsage.user_id),
-            (ClipSuggestionUsage, ClipSuggestionUsage.user_id),
+            (ClipSuggestionUsage, ClipSuggestionUsage.user_id), (YouTubeUploadDay, YouTubeUploadDay.user_id),
             (OAuthConnection, OAuthConnection.user_id), (OAuthRequest, OAuthRequest.user_id),
         ):
             assert await _count(session, model, column, uid) == 0, model.__tablename__

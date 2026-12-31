@@ -41,6 +41,7 @@ from app.db.repositories.models import (
     Roadmap,
     SourceRecording,
     User,
+    YouTubeUploadDay,
     utcnow,
 )
 
@@ -48,6 +49,7 @@ _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording,
     AgentToken, OAuthApp, OAuthConnection, OAuthRequest, OAuthToken, Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
+    YouTubeUploadDay,
 ]
 
 

@@ -14,6 +14,7 @@ export const SOCIAL_PLATFORMS: ReadonlySet<string> = new Set([
   "instagram",
   "facebook_page",
   "threads",
+  "youtube",
 ]);
 
 const PLATFORM_NAMES: Record<string, string> = {
@@ -22,6 +23,7 @@ const PLATFORM_NAMES: Record<string, string> = {
   instagram: "Instagram",
   facebook_page: "Facebook",
   threads: "Threads",
+  youtube: "YouTube",
   headless: "Blog",
   wordpress: "WordPress",
   "wordpress-com": "WordPress.com",
@@ -44,18 +46,19 @@ const FORMAT_NAMES: Record<PostFormat, string> = {
   document: "Document",
   reel: "Reel",
   video: "Video",
+  short: "Short",
 };
 
 /**
- * The format a social platform will publish ("Post" with no leg); null for a
- * blog destination. A format this page does not know keeps its raw name.
+ * The format a social platform will publish ("Post" with no leg, and "Short" on
+ * YouTube, which has no Post); null for a blog destination. A format this page does not know keeps its raw name.
  */
 export function destinationFormat(
   platform: string,
   leg: CampaignPostFormatState | null | undefined,
 ): string | null {
   if (!SOCIAL_PLATFORMS.has(platform)) return null;
-  const format = leg?.post_format ?? "feed";
+  const format = leg?.post_format ?? (platform === "youtube" ? "short" : "feed");
   return FORMAT_NAMES[format as PostFormat] ?? String(format);
 }
 

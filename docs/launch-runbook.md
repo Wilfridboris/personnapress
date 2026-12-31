@@ -181,6 +181,7 @@ GOOGLE_CLIENT_SECRET=<from Google Cloud Console>
 # YouTube (optional; see "YouTube" in Step B6; never the login client above)
 YOUTUBE_CLIENT_ID=<from Google Cloud Console>
 YOUTUBE_CLIENT_SECRET=<from Google Cloud Console>
+YOUTUBE_DAILY_UPLOADS_PER_ACCOUNT=20
 
 # Twitter/X OAuth
 X_CLIENT_ID=dW56bXF0YnhBTExiUUZRYUZYMGw6MTpjaQ
@@ -410,7 +411,31 @@ Release the server (with migration `3b1c9606adc7`) and the web app first. Then, 
 
 Until Google has verified the app, people see "Google hasn't verified this app". The card explains it. When Google approves, set `YOUTUBE_REVIEW_PENDING` in `frontend/lib/youtube.ts` to `false` and release the web app.
 
+**The first real Short.** Look at it by hand on YouTube, signed out: it has the visibility that was chosen in PersonPress. Until 2 November 2026 Google made every video of an unverified project private. It says that this has ended ([revision history](https://developers.google.com/youtube/v3/revision_history)). If a public Short is private all the same, stop offering YouTube and wait until Google has checked the app.
+
+**Tests before a release that changes how a Short is sent.** The tests that guard against a second video only run on Postgres, and the normal test run skips them without an error. Use an empty throwaway database, never the real one:
+
+```bash
+cd backend
+export DATABASE_URL=postgresql+asyncpg://postgres@127.0.0.1:54999/youtube_check
+export TEST_POSTGRES_URL=$DATABASE_URL
+alembic upgrade head
+python -m pytest -q tests/mcp/test_youtube_short.py -k postgres
+```
+
+No test may be skipped or fail.
+
 Every day at 04:30 UTC the server reads each channel's name again. A channel whose access is gone (taken away at Google, or the channel or its account was closed) shows "Reconnect needed", and its connection is deleted 14 days later. A channel that could not be read for 28 days is deleted whatever the reason, and the log has an error for it: `its channel was not read for 28 days`. Google asks for this, so do not switch it off.
+
+**Daily limit.** Google allows 100 uploads a day, for all customers together and not for each channel. Its day ends at midnight in California. Every upload that is started counts, also one that fails later. When the limit is reached, a Short is not sent and its card gives the time to retry. PersonPress does not retry by itself, and such a refusal uses up none of the three attempts. To see today's use: Google Cloud Console → **APIs & Services → YouTube Data API v3 → Quotas**, the row for video uploads.
+
+So that one customer cannot use up the day for all others, one account can start 20 uploads a day. Change it with `YOUTUBE_DAILY_UPLOADS_PER_ACCOUNT` in the backend `.env` and restart. An account that reached it reads how many it sent and when it can retry, and no attempt is used up. When all customers together have started 80 uploads on one day, Sentry gets one warning, `PersonPress opened 80 YouTube uploads today`: ask Google for more then, as below.
+
+To ask Google for more:
+
+1. Read [Quota and Compliance Audits](https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits). Google raises the limit only after it has checked that the app follows the YouTube API Services Terms.
+2. Send the [YouTube API Services Audit and Quota Extension Form](https://support.google.com/youtube/contact/yt_api_form) with the project number, how many uploads a day are needed and why, and the links to the privacy policy and the terms. If an audit was finished in the last 12 months, the same form asks for more without a full new audit.
+3. Ask early. The limit stays 100 until Google answers.
 
 **Way back:** remove both keys and restart. The card then offers only Disconnect to people who are connected. Without keys no channel can be read, so the daily check deletes every YouTube connection 28 days after its channel was last read: Google wants stored channel data refreshed or deleted within 30 days. Those people have to connect again once the keys are back.
 

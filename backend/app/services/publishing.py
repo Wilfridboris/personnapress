@@ -131,7 +131,6 @@ from app.services.pre_publish_validation import (
     validate_post,
 )
 from app.services.post_formats import (
-    NOT_PUBLISHED_YET,
     as_connected,
     same_destination,
     available_formats,
@@ -153,6 +152,7 @@ from app.integrations import webflow as webflow_integration
 from app.integrations import wordpress as wordpress_integration
 from app.integrations import wordpress_com as wordpress_com_integration
 from app.services import video_publish as vp
+from app.services import youtube_publish
 from app.services.video_removed import VIDEO_REMOVED_MESSAGE, is_removed
 from app.services.video_cover import (
     LINKEDIN_VIDEO_COVER_PREFIX,
@@ -7139,7 +7139,9 @@ async def _dispatch_publish_for_platform(
         return {platform: "skipped"}
     client_id = campaign.client_id  # A rollback empties the Campaign.
     connection = await get_connection_for_platform(db, client_id, platform)
-    if not connection or platform in NOT_PUBLISHED_YET:
+    if not connection:
+        if platform == Platform.youtube.value and await youtube_publish.settle(db, campaign_id):
+            return {platform: "already_published"}
         return {platform: not_connected_message(platform)}
     _remember_loaded_connection(client_id, platform, connection)
     try:
@@ -7150,6 +7152,8 @@ async def _dispatch_publish_for_platform(
         blocked = await _reject_unpublishable_format(db, campaign, platform)
         if blocked is not None:
             return {platform: blocked}
+        if platform == Platform.youtube.value:
+            return {platform: await youtube_publish.publish_short(db, campaign, connection)}
         creds_json = decrypt_credential(connection.encrypted_credentials)
         creds = json.loads(creds_json)
         if platform in ("wordpress", "wordpress-com", "webflow"):
@@ -7317,9 +7321,8 @@ def connected_publish_targets(
     Requested platforms, or with none requested every connection except GitHub
     Pages (it has its own worker); WordPress preferred over WordPress.com.
     ``excluded`` (Story 34-20, the Campaign's removed platforms) always drops
-    out, even when a requested list names it. ``NOT_PUBLISHED_YET`` counts as not connected.
+    out, even when a requested list names it.
     """
-    names = [n for n in names if n not in NOT_PUBLISHED_YET]
     platforms = as_connected(platforms or [], names)
     names = [n for n in names if n in platforms] if platforms else [n for n in names if n != "github_pages"]
     if excluded:
@@ -7329,13 +7332,29 @@ def connected_publish_targets(
     return names
 
 
-def publish_connections(connections) -> list:
-    """The connections a post can go to: all but ``NOT_PUBLISHED_YET``."""
-    return [c for c in connections if getattr(c.platform, "value", c.platform) not in NOT_PUBLISHED_YET]
-
-
 def _connection_names(connections) -> list[str]:
-    return [getattr(c.platform, "value", c.platform) for c in publish_connections(connections)]
+    return [getattr(c.platform, "value", c.platform) for c in connections]
+
+
+async def not_taking_part(db: AsyncSession, campaign, names: list[str], platforms: list[str] | None) -> frozenset[str]:
+    """The platforms the user removed, and a connected YouTube that has no Short in this Campaign (Story 32-5).
+
+    YouTube has no Post, so "every connected platform" does not mean it before somebody adds a Short. Named, it
+    stays: the readiness gate then says what is missing.
+    """
+    removed = excluded_platforms(campaign)
+    youtube = Platform.youtube.value
+    if youtube not in names or youtube in removed or youtube in (platforms or []):
+        return removed
+    has_short = await get_campaign_post(db, campaign.id, youtube, PostFormat.short.value) is not None
+    return removed if has_short else removed | {youtube}
+
+
+async def connections_taking_part(db: AsyncSession, campaign, connections, platforms: list[str] | None) -> list:
+    """The connections without a YouTube that has no Short here: it counts as not connected, never as removed."""
+    names = _connection_names(connections)
+    idle = await not_taking_part(db, campaign, names, platforms) - excluded_platforms(campaign)
+    return [connection for name, connection in zip(names, connections) if name not in idle]
 
 
 def named_without_connection(names: list[str], platforms: list[str] | None, excluded=()) -> list[str]:
@@ -7357,8 +7376,9 @@ async def resolve_publish_targets(db: AsyncSession, campaign, platforms: list[st
     Requested platforms (or every connection except GitHub Pages), WordPress
     preferred over WordPress.com, and without the platforms already reached. Kept on the job so crash recovery knows what the run was for.
     """
+    connected = _connection_names(await get_connections_for_client(db, campaign.client_id))
     names = connected_publish_targets(
-        _connection_names(await get_connections_for_client(db, campaign.client_id)), platforms, excluded_platforms(campaign),
+        connected, platforms, await not_taking_part(db, campaign, connected, platforms),
     )
     return sorted(set(names) - await get_published_platforms_for_campaign(db, campaign.id))
 
@@ -7373,7 +7393,9 @@ async def nothing_left_to_publish(db: AsyncSession, campaign, platforms: list[st
     excluded = excluded_platforms(campaign)
     if not excluded:
         return False
-    names = _connection_names(await get_connections_for_client(db, campaign.client_id))
+    names = _connection_names(
+        await connections_taking_part(db, campaign, await get_connections_for_client(db, campaign.client_id), platforms)
+    )
     return bool(connected_publish_targets(names, platforms)) and not connected_publish_targets(
         names, platforms, excluded
     )
@@ -7430,14 +7452,17 @@ async def _dispatch_publish(
     if platforms is None:
         platforms = []
     client_id = campaign.client_id  # A rollback empties the Campaign and the connections.
-    connections = publish_connections(await get_connections_for_client(db, client_id))
+    connections = await get_connections_for_client(db, client_id)
     # One rule for every publish path (connected_publish_targets): requested
     # platforms or every connection but GitHub Pages (it has its own worker),
     # WordPress preferred over WordPress.com, and never a platform the user
     # removed from this Campaign (Story 34-20), even when requested.
     named = list(zip(_connection_names(connections), connections))
     removed = excluded_platforms(campaign)
-    targets = set(connected_publish_targets([name for name, _ in named], platforms, removed))
+    connected = [name for name, _ in named]
+    targets = set(connected_publish_targets(
+        connected, platforms, await not_taking_part(db, campaign, connected, platforms)
+    ))
     # Never again to a platform where the post is out. A re-publish (Campaign already published) leaves
     # it out of the results; a first publish names it, because the Campaign status counts every platform.
     campaign_status = campaign.status if isinstance(campaign.status, str) else campaign.status.value
@@ -7458,6 +7483,8 @@ async def _dispatch_publish(
     # Named, and disconnected since: its post says so instead of going missing.
     missing = named_without_connection([name for name, _ in named], platforms, removed)
     results.update({p: not_connected_message(p) for p in missing if p not in published})
+    if Platform.youtube.value in set(missing) - published and await youtube_publish.settle(db, campaign_id):
+        results[Platform.youtube.value] = "already_published"
     last_x_publish_time = 0.0
     last_linkedin_publish_time = 0.0
     # Epic 29 retro FN-6: the worker re-runs the pre-publish gate at fire time
@@ -7485,6 +7512,9 @@ async def _dispatch_publish(
         if platform in unknown:
             logger.warning("dispatch_publish: %s waits for a person, its last result is unknown campaign=%s", platform, campaign_id)
             continue
+        if platform == Platform.youtube.value and platform in gate_blocked and await youtube_publish.settle(db, campaign_id):
+            results[platform] = "already_published"  # nothing that is wrong now changes that YouTube has the video
+            continue
         if platform in gate_blocked:
             blocked_format, message = gate_blocked[platform]
             logger.warning("dispatch_publish: %s failed the fire-time gate campaign=%s", platform, campaign_id)
@@ -7507,6 +7537,10 @@ async def _dispatch_publish(
             blocked = await _reject_unpublishable_format(db, campaign, platform)
             if blocked is not None:
                 results[platform] = blocked
+                continue
+
+            if platform == Platform.youtube.value:
+                results[platform] = await youtube_publish.publish_short(db, campaign, conn)
                 continue
 
             creds_json = decrypt_credential(conn.encrypted_credentials)

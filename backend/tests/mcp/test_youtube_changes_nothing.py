@@ -1,4 +1,4 @@
-"""A connected YouTube channel changes nothing about Campaigns until posts can go there (32-4),
+"""A connected YouTube channel changes nothing about a Campaign that has no Short (32-4, 32-5),
 and its routes over HTTP. The rules of connecting are in tests/db/test_youtube_connection.py."""
 import json
 import uuid
@@ -9,10 +9,9 @@ import pytest
 
 from app.core.config import settings
 from app.core.security import encrypt_credential
-from app.db.repositories.models import utcnow
+from app.db.repositories.models import CampaignPost, PostFormat, utcnow
 from app.db.repositories.platform_connections import get_connection
 from app.services import publishing, youtube_connection
-from app.services.post_formats import NOT_PUBLISHED_YET
 from tests.mcp.real_app import router
 
 CALLBACK = {"code": "x", "code_verifier": "v" * 43}
@@ -62,7 +61,7 @@ def posts(world, monkeypatch):
 
 
 @pytest.mark.parametrize("others", [("x", "linkedin"), ()])
-@pytest.mark.parametrize("named", [None, [], ["youtube"], ["x", "youtube"]])
+@pytest.mark.parametrize("named", [None, [], ["x"], ["x", "linkedin"]])
 async def test_a_publish_is_the_same_with_and_without_youtube(world, posts, others, named):
     seen = []
     for platforms in (others, (*others, "youtube")):
@@ -75,14 +74,48 @@ async def test_a_publish_is_the_same_with_and_without_youtube(world, posts, othe
             results = await publishing.dispatch_publish(s, page.campaign_id, uuid.uuid4(), named)
         seen.append((targets, missing, results, sorted(posts)))
     assert seen[0] == seen[1]
-    assert "youtube" not in seen[1][0] and seen[1][2].get("youtube") != "success"
+    assert "youtube" not in seen[1][0] and "youtube" not in seen[1][2]
 
 
-async def test_a_retry_sends_nothing_to_youtube(world, posts):
-    page = await _page(world, "youtube")
+async def test_youtube_named_without_a_short_sends_nothing_there(world, posts):
+    page = await _page(world, "x", "youtube")
     async with world.sessions() as s:
-        result = await publishing.dispatch_publish_for_platform(s, page.campaign_id, "youtube")
-    assert result == {"youtube": publishing.not_connected_message("youtube")}
+        results = await publishing.dispatch_publish(s, page.campaign_id, uuid.uuid4(), ["x", "youtube"])
+        retried = await publishing.dispatch_publish_for_platform(s, page.campaign_id, "youtube")
+    assert (results, posts) == ({"x": "success", "youtube": "skipped"}, ["x"])
+    assert retried == {"youtube": "skipped"}
+    for path, body in (
+        ("/publish", {"platforms": ["youtube"]}),
+        ("/publish/schedule", {"scheduled_at": SOON, "platforms": ["youtube"]}),
+        ("/publish/schedule", {"runs": [{"scheduled_at": SOON, "platforms": ["youtube"]}]}),
+    ):
+        status, answer = await page.ask("POST", _CAMPAIGN.format(campaign=page.campaign_id) + path, **body)
+        error = answer["detail"]["error"]
+        assert (status, error["code"]) == (422, "FORMAT_VALIDATION_FAILED"), answer
+        [violation] = error["violations"]
+        # The channel of this Client cannot be read either, so everything that is missing is named.
+        assert (violation["platform"], violation["post_format"], violation["messages"]) == ("youtube", "short", [
+            "Choose a video.", "Add a title.", "Say if this video is made for kids.", "Reconnect YouTube in Connections.",
+        ])
+
+
+async def test_a_channel_without_a_short_is_no_platform_that_is_left(world):
+    """Taking the last other platform away leaves nothing to post, though YouTube is connected."""
+    if not world.is_postgres:
+        pytest.skip("Publishing needs Postgres")
+    page = await _page(world, "x", "youtube")
+    campaign = _CAMPAIGN.format(campaign=page.campaign_id)
+    status, _ = await page.ask("POST", campaign + "/publish/schedule", scheduled_at=SOON, platforms=["x"])
+    assert status == 200
+    status, answer = await page.ask("PUT", campaign + "/post-formats/x/inclusion", included=False)
+    assert (status, answer["detail"]["error"]["code"]) == (409, "SCHEDULE_NEEDS_PLATFORM")
+
+    page = await _page(world, "x", "youtube")
+    campaign = _CAMPAIGN.format(campaign=page.campaign_id)
+    assert (await page.ask("PUT", campaign + "/post-formats/x/inclusion", included=False))[0] == 200
+    await page.ask("POST", campaign + "/approve")
+    status, answer = await page.ask("POST", campaign + "/publish", platforms=[])
+    assert (status, answer["detail"]["error"]["code"]) == (422, "NO_PLATFORMS_INCLUDED")
 
 
 SOON = (utcnow() + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:00Z")
@@ -92,11 +125,11 @@ _CAMPAIGN = "/campaigns/{campaign}"
 @pytest.mark.parametrize("others", [("x", "linkedin"), ()])
 @pytest.mark.parametrize("method, path, body", [
     ("GET", _CAMPAIGN, {}),
-    ("GET", _CAMPAIGN + "/post-formats", {}),
+    ("POST", _CAMPAIGN + "/approve", {}),
     ("POST", _CAMPAIGN + "/publish/schedule", {"scheduled_at": SOON}),
-    ("POST", _CAMPAIGN + "/publish/schedule", {"scheduled_at": SOON, "platforms": ["youtube"]}),
-    ("POST", _CAMPAIGN + "/publish/schedule", {"runs": [{"scheduled_at": SOON, "platforms": ["youtube"]}]}),
-    ("POST", _CAMPAIGN + "/publish", {"platforms": ["youtube"]}),
+    ("POST", _CAMPAIGN + "/publish/schedule", {"scheduled_at": SOON, "platforms": ["x"]}),
+    ("POST", _CAMPAIGN + "/publish/schedule", {"runs": [{"scheduled_at": SOON, "platforms": ["x"]}]}),
+    ("POST", _CAMPAIGN + "/publish", {"platforms": ["x"]}),
     ("GET", "/clients/{client}/dashboard", {}),
 ])
 async def test_the_routes_answer_the_same_with_and_without_youtube(world, workers, others, method, path, body):
@@ -111,33 +144,69 @@ async def test_the_routes_answer_the_same_with_and_without_youtube(world, worker
     assert seen[0][0] not in (404, 405)
 
 
+async def test_the_posts_of_a_campaign_say_that_youtube_takes_no_part(world):
+    """The one thing that is new: YouTube is listed, so that the page can offer to add it."""
+    seen = []
+    for platforms in (("x",), ("x", "youtube")):
+        page = await _page(world, *platforms)
+        _, answer = await page.ask("GET", _CAMPAIGN.format(campaign=page.campaign_id) + "/post-formats")
+        seen.append(answer["posts"])
+    [youtube] = [p for p in seen[1] if p["platform"] == "youtube"]
+    assert [p for p in seen[1] if p is not youtube] == seen[0]
+    assert (youtube["included"], youtube["post_format"], youtube["available_formats"]) == (False, "short", ["short"])
+
+
 def _without_times(part):
     if isinstance(part, dict):
         return {k: _without_times(v) for k, v in part.items() if k not in ("created_at", "updated_at", "job_id", "id")}
     return [_without_times(v) for v in part] if isinstance(part, list) else part
 
 
-async def test_an_agent_does_not_hear_of_youtube(world):
+async def test_an_agent_cannot_publish_to_youtube_without_a_short(world, workers):
     user_id = await world.user()
     client_id = await world.client(user_id, "x", "youtube")
     client = (await world.call("get_client", await world.token(user_id), client_id=client_id)).data
-    assert "youtube" not in json.dumps(client)
+    assert [item["platform"] for item in client["connected_platforms"]] == ["x", "youtube"]
     campaign_id = await world.campaign(client_id, status="approved")
-    error = (await world.call(
-        "publish_campaign", await world.token(user_id), campaign_id=campaign_id, platforms=["youtube"]
-    )).payload
-    assert "error" in error
+    token = await world.token(user_id)
+    for platforms in (["youtube"], ["x", "youtube"]):
+        error = (await world.call("publish_campaign", token, campaign_id=campaign_id, platforms=platforms)).error
+        assert error["code"] == "INVALID_INPUT" and f"platforms.{len(platforms) - 1}:" in error["message"]
+    assert not workers.publish.called
+    # YouTube was the reason: without it the same call publishes.
+    assert "error" not in (await world.call("publish_campaign", token, campaign_id=campaign_id, platforms=["x"])).payload
+    assert workers.publish.called
 
 
-async def test_the_list_filter_does_not_know_youtube(world):
+async def test_a_schedule_for_every_platform_does_not_name_youtube(world):
+    """Neither on the Dashboard nor in the filter of the list."""
+    if not world.is_postgres:
+        pytest.skip("The list asks Postgres")
+    page = await _page(world, "x", "youtube")
+    status, _ = await page.ask(
+        "POST", _CAMPAIGN.format(campaign=page.campaign_id) + "/publish/schedule", scheduled_at=SOON
+    )
+    assert status == 200
+    _, dashboard = await page.ask("GET", f"/clients/{page.client_id}/dashboard")
+    assert [item["platforms"] for item in dashboard["going_out_next"]] == [["x"]]
+    for platform, found in (("x", 1), ("youtube", 0)):
+        _, listed = await page.ask("GET", f"/campaigns?client_id={page.client_id}&platform={platform}")
+        assert len(listed["items"]) == found, platform
+
+
+async def test_the_list_filter_finds_only_campaigns_with_a_short(world):
+    if not world.is_postgres:
+        pytest.skip("The list asks Postgres")
     page = await _page(world, "youtube")
-    status, _ = await page.ask("GET", f"/campaigns?client_id={page.client_id}&platform=youtube")
-    assert status in (400, 422)
-
-
-def test_only_youtube_waits():
-    """32-5 takes it out. Until then nobody else may be in here."""
-    assert NOT_PUBLISHED_YET == {"youtube"}
+    path = f"/campaigns?client_id={page.client_id}&platform=youtube"
+    status, listed = await page.ask("GET", path)
+    assert (status, listed["items"]) == (200, [])
+    await world.add(CampaignPost(
+        campaign_id=page.campaign_id, client_id=page.client_id, platform="youtube", post_format=PostFormat.short,
+        content={"title": "T"},
+    ))
+    _, listed = await page.ask("GET", path)
+    assert [item["id"] for item in listed["items"]] == ["ID"]
 
 
 async def test_the_start_over_http(world, monkeypatch):

@@ -45,7 +45,7 @@ from app.db.repositories.source_transcripts import load_transcript
 from app.integrations import supabase_storage
 from app.integrations.generation_prompts import build_clip_source_text
 from app.schemas.content_schemas import validate_content
-from app.services import video_assets
+from app.services import video_assets, youtube_short
 from app.services.clipping import clip_export
 from app.services.clipping.sentences import join_words
 from app.services.post_formats import (
@@ -215,8 +215,8 @@ def plan_platforms(connected: list[str], video: dict, **pairs) -> PlatformPlan:
 def apply_selection(plan: PlatformPlan, chosen: Optional[list[str]]) -> PlatformPlan:
     """Keep only the platforms the user ticked (Story 31.12); the rest get nothing.
 
-    ``chosen`` None keeps the default: every platform the video fits, and no
-    text-only post. A chosen platform must be connected (in the plan), a
+    ``chosen`` None keeps the default: every platform the video fits but
+    YouTube, which only the person ticks, and no text-only post. A chosen platform must be connected (in the plan), a
     text-only one must be able to post text alone, and at least one chosen
     platform must take the video: a Campaign made from a clip always carries
     its video, so a text-only Campaign is refused (409 ``NO_VIDEO_PLATFORM``)
@@ -225,7 +225,7 @@ def apply_selection(plan: PlatformPlan, chosen: Optional[list[str]]) -> Platform
     if chosen is None:
         if not plan.selected:
             raise ClipCampaignRefused("NO_VIDEO_PLATFORM", NO_VIDEO_PLATFORM)
-        chosen = [p["platform"] for p in plan.selected]
+        chosen = [p["platform"] for p in plan.selected if p["platform"] != youtube_short.PLATFORM]
     wanted = list(dict.fromkeys(chosen))
     if not wanted:
         raise ClipCampaignRefused("NO_PLATFORM_SELECTED", NO_PLATFORM_SELECTED, 422)
@@ -433,7 +433,7 @@ async def create_campaign_from_clip(
             # module, so it is imported here, not at the top).
             from app.services.clipping.clip_copy import seed_content
 
-            content = validate_content(PostFormat(fmt), seed_content(platform, fmt))
+            content = validate_content(PostFormat(fmt), seed_content(platform, fmt, title=clip.title))
             set_media_selection(row, media_refs=[str(item_id)], content=content)
             db.add(row)
 

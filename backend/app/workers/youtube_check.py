@@ -6,6 +6,7 @@ goes when the person takes our access away. So once a day each channel's name is
 - Access that is gone marks the connection, and one that stays marked for ``DELETE_AFTER`` is
   deleted. Gone means: Google says so, the channel or its account is closed, or our stored
   credential cannot be used. An outage, a limit or a wrong key of ours marks nothing.
+- The addresses of upload sessions that nobody needs any more go too (story 32-5).
 - Whatever the reason, a connection whose channel was not read for ``KEEP_UNREAD`` is deleted.
   This also runs without our Google keys, when no channel can be read.
 """
@@ -22,7 +23,7 @@ from app.db.repositories.models import Client, PlatformConnection, utcnow
 from app.db.repositories.platform_connections import mark_reconnect_needed
 from app.integrations import youtube_auth
 from app.integrations.youtube_auth import GoogleError
-from app.services import youtube_connection
+from app.services import youtube_connection, youtube_publish
 from app.services.connection_health import RECONNECT_REFRESH_FAILED, parse_scopes
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,11 @@ async def check_youtube_connections() -> None:
             await _check(connection_id)
         except Exception as e:  # one connection never stops the others
             logger.error("YouTube check of connection %s failed: %s", connection_id, error_place(e))
+    try:
+        async with async_session_factory() as db:
+            await youtube_publish.forget_old_sessions(db)
+    except Exception as e:
+        logger.error("Old YouTube upload sessions could not be removed: %s", error_place(e))
 
 
 async def _check(connection_id: uuid.UUID) -> None:

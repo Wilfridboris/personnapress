@@ -78,7 +78,7 @@ from app.services.campaign_schedule import SCHEDULE_ID_KEY, SETTLED_KEY, is_unse
 from app.services.clipping.clip_campaign import CLIP_COPY_JOB_TYPE
 from app.services.clipping.clip_copy import STALE_COPY_JOB
 from app.services.confirm_live import unknown_results_by_campaign
-from app.services.post_formats import NOT_PUBLISHED_YET, excluded_platforms
+from app.services.post_formats import excluded_platforms
 from app.services.publish_results import OUTCOME_UNKNOWN_RESULT, is_failed_result, job_failure_message
 from app.services.video_cover import cover_only_ids
 
@@ -109,10 +109,10 @@ STORED_STATUSES = tuple(s.value for s in CampaignStatus)
 #: Where a Campaign came from. ``media`` is reserved for s29.
 SOURCE_KEYS = ("clip", "plan", "media", "notes")
 
-PLATFORM_KEYS = tuple(p.value for p in Platform if p.value not in NOT_PUBLISHED_YET)
+PLATFORM_KEYS = tuple(p.value for p in Platform)
 POST_FORMAT_KEYS = tuple(f.value for f in PostFormat)
 
-#: Platforms whose legacy publish results become feed posts on a row.
+#: Platforms whose legacy publish results become feed posts on a row. Not YouTube: it has no Post.
 SOCIAL_PLATFORMS = ("x", "linkedin", "instagram", "facebook_page", "threads")
 
 #: Campaign statuses that mean a publish has run and has a result.
@@ -522,9 +522,11 @@ def _platform_condition(platform: str, now: datetime):
         )
         .correlate(Campaign),
     )
+    named = type_coerce(stored, JSONB).has_key(platform)
     in_run = and_(
         not_(Campaign.excluded_platforms.has_key(platform)),
-        _waiting_run(now, or_(type_coerce(stored, JSONB).has_key(platform), every_connection)),
+        # Every connection does not mean YouTube: it takes part with a Short, and that is a shown post.
+        _waiting_run(now, named if platform == Platform.youtube.value else or_(named, every_connection)),
     )
     return or_(
         _shown_post(CampaignPost.platform == platform),

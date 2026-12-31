@@ -175,6 +175,15 @@ async def test_only_the_chosen_platforms_get_text(monkeypatch):
     assert set(written[0]) == {"instagram", "linkedin"}
 
 
+@pytest.mark.parametrize("kind", ["clip", "media"])
+async def test_only_youtube_needs_no_text_and_pays_for_none(kind):
+    job, campaign, client = _fixtures(origin={"type": kind, "platforms": ["youtube"]})
+    generate = AsyncMock(return_value=dict(REPLY))
+    await clip_copy.run_clip_copy(job.id, FakeDB(job, campaign, client), generate=generate)
+    generate.assert_not_awaited()
+    assert (job.status, job.error_details) == ("complete", None)
+
+
 def test_chosen_columns_fall_back_to_every_platform_for_older_campaigns():
     _, campaign, _ = _fixtures()
     assert clip_copy.chosen_text_columns(campaign) == clip_copy.PLATFORM_TEXT_COLUMNS

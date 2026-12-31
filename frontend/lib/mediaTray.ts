@@ -167,6 +167,7 @@ const MEDIA_FORMATS: ReadonlySet<PostFormat> = new Set<PostFormat>([
   "story",
   "reel",
   "video",
+  "short",
   "document",
 ]);
 export function formatUsesMedia(postFormat: PostFormat): boolean {

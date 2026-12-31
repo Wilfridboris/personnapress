@@ -39,7 +39,7 @@ def test_short_vertical_video_is_a_reel_on_instagram_and_a_video_on_linkedin():
     assert r["instagram"].chosen_format == "reel" and r["instagram"].formats[0] == {"post_format": "reel", "label": "Reel"}
     assert "story" in [f["post_format"] for f in r["instagram"].formats]
     assert r["linkedin"].chosen_format == "video" and r["linkedin"].reason is None
-    assert {u["platform"] for u in plan.unconnected} == {"x", "facebook_page", "threads"}
+    assert {u["platform"] for u in plan.unconnected} == {"x", "facebook_page", "threads", "youtube"}
     assert all(u["label"] for u in plan.unconnected)
 
 

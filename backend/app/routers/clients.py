@@ -71,8 +71,7 @@ from app.schemas.dashboard import (
 # The GET /campaigns list builder, imported from its router so the tests that
 # patch that module see the same function here.
 from app.routers.campaigns import build_campaign_responses
-from app.services.publishing import connected_publish_targets
-from app.services.post_formats import excluded_platforms
+from app.services.publishing import connected_publish_targets, not_taking_part
 from app.core.config import settings
 from app.core.public_fetch import BLOCKED_ADDRESS, PublicFetchError, check_public_url
 from app.core.rate_limit import limiter
@@ -328,7 +327,7 @@ async def get_client_dashboard(
                     set(
                         n
                         for n in connected_publish_targets(
-                            connection_names, stored, excluded_platforms(campaign)
+                            connection_names, stored, await not_taking_part(db, campaign, connection_names, stored)
                         )
                         if n != "meta_pending"
                     )

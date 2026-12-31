@@ -27,7 +27,11 @@ from sqlmodel import select
 
 from app.core.dependencies import get_current_user
 from app.db.connection import get_session
-from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign, pick_active_campaign_post
+from app.db.repositories.campaign_posts import (
+    list_campaign_posts_for_campaign,
+    pick_active_campaign_post,
+    set_post_format,
+)
 from app.db.repositories.campaigns import get_campaign
 from app.db.repositories.clients import get_client
 from app.db.repositories.jobs import (
@@ -38,7 +42,7 @@ from app.db.repositories.jobs import (
     read_scheduled_platforms,
     waiting_runs,
 )
-from app.db.repositories.models import Campaign, CampaignStatus, Job, PostFormat, utcnow
+from app.db.repositories.models import Campaign, CampaignPost, CampaignStatus, Job, PostFormat, utcnow
 from app.db.repositories.platform_connections import get_connections_for_client
 from app.routers.campaigns import (
     _format_is_locked,
@@ -58,16 +62,19 @@ from app.services.platform_limits import poll_limits
 from app.services.post_formats import (
     available_formats,
     excluded_platforms,
+    has_feed_format,
     is_platform_included,
     platform_display_name,
 )
 from app.services.pre_publish_validation import leg_video_title, selected_item_is_video, validate_post
+from app.services import youtube_short
 from app.services.publish_results import is_lasting_result
 from app.services.publishing import (
     campaign_status_after,
     connected_publish_targets,
     has_publish_continuation,
     has_publish_in_flight,
+    not_taking_part,
 )
 
 logger = logging.getLogger(__name__)
@@ -166,20 +173,21 @@ async def _refuse_while_publish_runs(db: AsyncSession, campaign_id: uuid.UUID, m
 
 
 async def _runs_left_empty(
-    db: AsyncSession, campaign_id: uuid.UUID, names: list[str], wanted: frozenset[str]
+    db: AsyncSession, campaign: Campaign, names: list[str], wanted: frozenset[str]
 ) -> list[Job]:
     """The waiting runs a removal leaves nothing to post: they are cancelled with it (Story 36-6a).
 
     409 ``SCHEDULE_NEEDS_PLATFORM`` when no run would be left, or when no connected
     platform would stay included.
     """
-    runs = await waiting_runs(db, campaign_id)
+    runs = await waiting_runs(db, campaign.id)
     if not runs:
         return []
+    out = wanted | await not_taking_part(db, campaign, names, None)
     empty = [
         job for job in runs if (stored := read_scheduled_platforms(job)) and not [p for p in stored if p not in wanted]
     ]
-    if len(empty) == len(runs) or not connected_publish_targets(names, None, wanted):
+    if len(empty) == len(runs) or not connected_publish_targets(names, None, out):
         raise HTTPException(
             status_code=409, detail=_error("SCHEDULE_NEEDS_PLATFORM", SCHEDULE_NEEDS_PLATFORM_MESSAGE)
         )
@@ -294,6 +302,8 @@ async def set_platform_inclusion(
     editable state, the platform's post is out (by its row, a publish result or
     a person's word), or a publish is in flight. A removed platform is skipped by publish now, schedule, the
     scheduled run, retry, the readiness gate and the Dashboard.
+
+    YouTube has no Post, so it takes part only once it has a Short: adding it makes one (Story 32-5).
     """
     campaign = await _owned_campaign(campaign_id, current_user, db)
     options, names = await _connected_social_options(db, campaign, platform)
@@ -321,12 +331,15 @@ async def set_platform_inclusion(
     current = excluded_platforms(campaign)
     wanted = (current - {platform}) if body.included else (current | {platform})
     became_published = False
-    if wanted != current:
-        empty_runs = [] if body.included else await _runs_left_empty(db, campaign_id, names, wanted)
+    needs_short = body.included and not legs and not has_feed_format(platform)
+    if wanted != current or needs_short:
+        empty_runs = [] if body.included else await _runs_left_empty(db, campaign, names, wanted)
         try:
             # A new list (never an in-place change), so the JSONB write is seen.
             campaign.excluded_platforms = sorted(wanted)
             campaign.updated_at = utcnow()
+            if needs_short:
+                legs = [await _add_short(db, campaign, platform)]
             if not body.included:
                 became_published = await _settle_results_without(db, campaign, publish_job, platform)
             # Story 34-24 (D5): adding or removing a platform is a content edit.
@@ -344,6 +357,17 @@ async def set_platform_inclusion(
 
     row = pick_active_campaign_post(legs) if legs else None
     return await _state(db, campaign, platform, options, row)
+
+
+async def _add_short(db: AsyncSession, campaign: Campaign, platform: str) -> CampaignPost:
+    """The Short this Campaign starts with, still without a video."""
+    row = await set_post_format(
+        db, campaign_id=campaign.id, client_id=campaign.client_id, platform=platform,
+        post_format=PostFormat.short.value, commit=False,
+    )
+    row.content = youtube_short.seed_for(campaign)
+    db.add(row)
+    return row
 
 
 async def _record_article(db: AsyncSession, campaign: Campaign, with_blog: bool) -> None:

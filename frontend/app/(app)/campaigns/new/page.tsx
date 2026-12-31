@@ -16,7 +16,6 @@ import { useClientStore } from "@/lib/stores/useClientStore";
 import { campaignsApi, publishingApi, APIError } from "@/lib/api";
 import { isPlanBlockedError } from "@/lib/plans/blocked";
 import { useUIStore } from "@/lib/stores/useUIStore";
-import { takesPosts } from "@/lib/connectionCard";
 import { LengthSelector, type TargetLength } from "@/components/campaigns/LengthSelector";
 import { TemplateSelector, type ArticleTemplate } from "@/components/campaigns/TemplateSelector";
 import { GenerationModeSelector } from "@/components/campaigns/GenerationModeSelector";
@@ -240,8 +239,9 @@ export default function NewCampaignPage() {
     staleTime: 2 * 60_000,
   });
 
+  // Notes become text posts. YouTube takes only a video, so nothing written here goes there.
   const connectedPlatforms = (connectionsData?.items ?? [])
-    .filter((c) => c.connected && takesPosts(c.platform))
+    .filter((c) => c.connected && c.platform !== "youtube")
     .map((c) => platformLabel(c.platform));
 
   const charCount = brainDump.length;

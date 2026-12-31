@@ -1144,8 +1144,38 @@ describe("ApprovalPanel — destination chips", () => {
     expect(mockPublishNow).not.toHaveBeenCalled();
   });
 
-  it("offers no YouTube chip while Campaigns cannot post Shorts (Story 32-5)", async () => {
+  it("offers YouTube once the Campaign has a Short, and names it in the publish (Story 32-5)", async () => {
     const { fetchAPI } = await import("@/lib/api");
+    vi.mocked(fetchAPI).mockResolvedValueOnce({
+      items: [
+        { platform: "wordpress", connected: true },
+        { platform: "youtube", connected: true, channel_title: "Acme Studio" },
+      ],
+    });
+    mockGetPostFormats.mockResolvedValue({
+      posts: [
+        {
+          platform: "youtube", post_format: "short", available_formats: ["short"], locked: false, included: true,
+          media_refs: ["v1"], content: { title: "T", caption: "", visibility: "public" },
+          validation: { valid: true, messages: [] },
+        },
+      ],
+    });
+    render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
+    expect(await screen.findByRole("button", { name: /YouTube Short/ })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: PUBLISH })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
+    await waitFor(() => expect(mockPublishNow).toHaveBeenCalled());
+    expect(mockPublishNow.mock.calls[0][1]).toEqual(["wordpress", "youtube"]);
+  });
+
+  it("offers no YouTube chip while the Campaign has no Short (Story 32-5)", async () => {
+    const { fetchAPI } = await import("@/lib/api");
+    mockGetPostFormats.mockResolvedValue({
+      posts: [
+        { platform: "youtube", post_format: "short", available_formats: ["short"], locked: false, included: false },
+      ],
+    });
     vi.mocked(fetchAPI).mockResolvedValueOnce({
       items: [
         { platform: "wordpress", connected: true },
@@ -1154,7 +1184,7 @@ describe("ApprovalPanel — destination chips", () => {
     });
     render(<ApprovalPanel campaign={makeCampaign({ status: "approved" })} />, { wrapper });
     expect(await screen.findByRole("button", { name: "WordPress" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /youtube/i })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /youtube/i })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: PUBLISH }));
     await waitFor(() => expect(mockPublishNow).toHaveBeenCalled());
     expect(JSON.stringify(mockPublishNow.mock.calls)).not.toContain("youtube");

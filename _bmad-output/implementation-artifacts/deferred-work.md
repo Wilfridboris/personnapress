@@ -2184,3 +2184,19 @@ From the official API pages, read on 2026-12-25. Nothing was tried on a real acc
 - source_spec: `_bmad-output/implementation-artifacts/spec-32-4-connect-a-youtube-channel.md`
   summary: `platform_connections.updated_at` no longer means that a person changed the credentials.
   evidence: The daily YouTube check and the made for kids answer both set it, while `workers/analytics.py` reads it as the time of the connection. YouTube has no numbers yet, so it matters when YouTube is added there.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-5-publish-a-youtube-short.md`
+  summary: A retry of a failed post that waits for a continuation keeps `failed` on every platform but YouTube.
+  evidence: The post can be edited while it waits, and the recovery after a restart looks at pending posts only. YouTube calls `reopen_failed_post`; the others would need the same line and their own tests.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-5-publish-a-youtube-short.md`
+  summary: Which error Google sends for the 100 uploads a day is not known for certain.
+  evidence: Google's pages do not name it. `quotaExceeded`, `dailyLimitExceeded` and a rate error that names a daily quota count as the daily limit; any other rate error reads as "could not reach YouTube" and uses up no attempt. Compare with the first real case in the logs.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-5-publish-a-youtube-short.md`
+  summary: The warning at 80 uploads a day can come twice after a restart on the same day.
+  evidence: `_warned` in `youtube_allowance.py` lives in the process.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-32-5-publish-a-youtube-short.md`
+  summary: `test_media_campaign_routes.py` and `test_analytics.py` can fail in a full run in parts.
+  evidence: 30 failures on 2026-12-30 (23 and 7), all from the rate limiter stand-in of an earlier test file; both files pass alone, and the same happens before this story.

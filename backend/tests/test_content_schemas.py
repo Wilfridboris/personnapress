@@ -36,6 +36,7 @@ def test_registry_defines_exactly_phase1_formats():
         PostFormat.document,  # Story 28.9
         PostFormat.reel,  # Story 29.4
         PostFormat.video,  # Story 29.8
+        PostFormat.short,  # Story 32-5
     }
     assert CONTENT_SCHEMAS[PostFormat.feed] is FeedContent
     assert CONTENT_SCHEMAS[PostFormat.thread] is ThreadContent
@@ -220,10 +221,10 @@ def test_video_uses_the_reel_shape_for_its_post_text():
 # ---------------------------------------------------------------------------
 # Carousel / multi-image shape (Story 28.2, schema version 2)
 # ---------------------------------------------------------------------------
-def test_schema_version_is_seven():
+def test_schema_version_is_eight():
     # 2 = carousel/multi_image (28.2); 3 = story (28.6); 4 = document (28.9);
-    # 5 = reel (29.4); 6 = video (29.8); 7 = cover and trial (36-8a).
-    assert CONTENT_SCHEMA_VERSION == 7
+    # 5 = reel (29.4); 6 = video (29.8); 7 = cover and trial (36-8a); 8 = short (32-5).
+    assert CONTENT_SCHEMA_VERSION == 8
 
 
 @pytest.mark.parametrize("fmt", [PostFormat.carousel, PostFormat.multi_image])

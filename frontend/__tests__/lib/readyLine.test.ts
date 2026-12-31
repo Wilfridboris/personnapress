@@ -22,6 +22,15 @@ describe("readyLine (kit 6.3, s22)", () => {
     });
   });
 
+  it("says who will see a Short (Story 32-5)", () => {
+    const short = (content: CampaignPostFormatState["content"]) =>
+      readyLine(state({ platform: "youtube", post_format: "short", media_refs: ["v1"], content }), ctx).text;
+    const saved = { title: "T", caption: "", made_for_kids: null, altered_content: false };
+    expect(short({ ...saved, visibility: "public" })).toBe("Ready: Short with a 0:24 video. It will be public.");
+    expect(short({ ...saved, visibility: "unlisted" })).toBe("Ready: Short with a 0:24 video. It will be unlisted.");
+    expect(short({ ...saved, visibility: "private" })).toBe("Ready: Short with a 0:24 video. It will be private.");
+  });
+
   it("says that a Reel goes out as a Trial Reel (Story 36-8b)", () => {
     expect(readyLine(state({ post_format: "reel", media_refs: ["v1"], trial: "manual" }), ctx).text).toBe(
       "Ready: Trial Reel with a 0:24 video.",

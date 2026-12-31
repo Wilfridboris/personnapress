@@ -7,7 +7,7 @@
  */
 import { FORMAT_LABELS } from "@/lib/formatHint";
 import { formatClock } from "@/lib/videoAssets";
-import type { CampaignPostFormatState, DocumentContent, PollContent, ThreadContent } from "@/lib/types";
+import type { CampaignPostFormatState, DocumentContent, PollContent, ShortContent, ThreadContent } from "@/lib/types";
 
 export type ReadyTone = "ready" | "not_ready" | "waiting";
 
@@ -120,6 +120,11 @@ function readySummary(state: CampaignPostFormatState, context: ReadyLineContext)
     case "video": {
       const kind = state.trial ? "Trial Reel" : label;
       return refs.length > 0 ? `${kind} with ${oneItem(items[0] ?? { kind: "video" })}` : kind;
+    }
+    case "short": {
+      // Who can see it is part of what goes out, so the line says it (UX B2).
+      const { visibility = "public" } = contentOf<ShortContent>(state);
+      return `${label} with ${oneItem(items[0] ?? { kind: "video" })}. It will be ${visibility}`;
     }
     case "story":
       return refs.length > 0 ? `${label} with ${oneItem(items[0])}` : label;

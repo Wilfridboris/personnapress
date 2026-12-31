@@ -35,6 +35,8 @@ export function formatPhrase(format: PostFormat): string {
       return "A Reel";
     case "video":
       return "A Video post";
+    case "short":
+      return "A Short";
     case "story":
       return "A Story";
     default:
@@ -44,7 +46,7 @@ export function formatPhrase(format: PostFormat): string {
 
 /** True for the formats whose card shows a Media section. */
 export function usesMedia(format: PostFormat): boolean {
-  return ["carousel", "multi_image", "story", "reel", "video"].includes(format);
+  return ["carousel", "multi_image", "story", "reel", "video", "short"].includes(format);
 }
 
 /** The kinds of media a format takes on a platform. */
@@ -54,7 +56,7 @@ export function acceptedKinds(platform: string, format: PostFormat): PickKind[] 
   return ["image"];
 }
 
-/** One item at most: a Story, a Reel, a Video post, or a format whose limit is one. */
+/** One item at most: a Story, a Reel, a Video post, a Short, or a format whose limit is one. */
 export function isSingleItem(format: PostFormat, limits: MediaLimits | null | undefined): boolean {
   return format === "story" || isSingleVideoPostFormat(format) || limits?.max_items === 1;
 }

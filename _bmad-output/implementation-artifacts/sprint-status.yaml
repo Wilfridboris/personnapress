@@ -531,7 +531,7 @@ development_status:
   32-2-connect-a-tiktok-account: backlog
   32-3-publish-a-video-to-tiktok: backlog
   32-4-connect-a-youtube-channel: review
-  32-5-publish-a-youtube-short: backlog
+  32-5-publish-a-youtube-short: review
   32-6-approval-gate-preview-and-clip-pre-selection-for-tiktok-and-youtube: backlog
 
   # Epic 33: Platform Scaling (phase 2). Per epics-video-clipping.md

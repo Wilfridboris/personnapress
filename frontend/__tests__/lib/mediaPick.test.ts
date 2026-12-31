@@ -140,6 +140,7 @@ describe("choice helpers", () => {
     expect(isSingleItem("story", null)).toBe(true);
     expect(isSingleItem("carousel", carouselLimits)).toBe(false);
     expect(usesMedia("carousel")).toBe(true);
+    expect(usesMedia("short")).toBe(true);
     expect(usesMedia("feed")).toBe(false);
     expect(usesMedia("document")).toBe(false);
     expect(publishesAltText("instagram", "carousel")).toBe(true);

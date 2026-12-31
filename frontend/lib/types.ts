@@ -20,7 +20,7 @@ export type CampaignStatus =
 
 export type PlanTier = "starter" | "growth" | "agency";
 
-export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads";
+export type Platform = "wordpress" | "webflow" | "x" | "linkedin" | "instagram" | "facebook_page" | "threads" | "youtube";
 
 export type PostFormat =
   | "feed"
@@ -31,7 +31,8 @@ export type PostFormat =
   | "story"
   | "document"
   | "reel"
-  | "video";
+  | "video"
+  | "short";
 
 /** LinkedIn Document content (Story 28.9): a title, the post text, and ordered slides. */
 export interface DocumentSlide {
@@ -88,13 +89,13 @@ export function isMediaPostFormat(format: string | null | undefined): format is 
 /**
  * Formats whose post is exactly one of the Campaign's videos (Epic 29): the
  * Instagram Reel (Story 29.4) and the Facebook Reel (Story 29.6) on the `reel`
- * key, and the X Video and LinkedIn Video posts (Stories 29.8 and 29.9) on the
- * `video` key (mirrors `SINGLE_VIDEO_PAIRS` in the backend). Their leg uses
+ * key, the X Video and LinkedIn Video posts (Stories 29.8 and 29.9) on the
+ * `video` key, and the YouTube Short (Story 32-5) on the `short` key (mirrors `SINGLE_VIDEO_PAIRS` in the backend). Their leg uses
  * the video picker, never the image Media Items manager.
  */
-export type SingleVideoPostFormat = Extract<PostFormat, "reel" | "video">;
+export type SingleVideoPostFormat = Extract<PostFormat, "reel" | "video" | "short">;
 
-export const SINGLE_VIDEO_POST_FORMATS: readonly SingleVideoPostFormat[] = ["reel", "video"];
+export const SINGLE_VIDEO_POST_FORMATS: readonly SingleVideoPostFormat[] = ["reel", "video", "short"];
 
 export function isSingleVideoPostFormat(format: string | null | undefined): format is SingleVideoPostFormat {
   return (SINGLE_VIDEO_POST_FORMATS as readonly string[]).includes(format ?? "");
@@ -128,6 +129,19 @@ export function takesMixedMedia(platform: string, format: string | null | undefi
 export interface ReelContent {
   caption: string;
   share_to_feed?: boolean;
+  slides?: null;
+}
+
+export type ShortVisibility = "public" | "unlisted" | "private";
+
+/** YouTube Short content (Story 32-5). `caption` is the description. */
+export interface ShortContent {
+  title: string;
+  caption: string;
+  visibility: ShortVisibility;
+  /** Null until the person answers it for this post: the channel's own answer counts then. */
+  made_for_kids: boolean | null;
+  altered_content: boolean;
   slides?: null;
 }
 
@@ -331,7 +345,7 @@ export interface CampaignPostFormatState {
   available_formats: PostFormat[];
   locked: boolean;
   /** Rich-format drafted content (Story 27.7), present once drafting completes. */
-  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | ReelContent | Record<string, never> | null;
+  content?: ThreadContent | PollContent | CarouselContent | DocumentContent | ReelContent | ShortContent | Record<string, never> | null;
   status?: string | null;
   /** In-flight format_generation job to poll, when a draft is running. */
   job_id?: string | null;
@@ -387,6 +401,8 @@ export interface CampaignPostFormatState {
   takes_cover?: boolean;
   /** True when the post went out without the cover that was chosen for it. */
   cover_left_out?: boolean;
+  /** Published on YouTube, which was still processing the video (Story 32-5): it may take a while to appear. */
+  still_processing?: boolean;
 }
 
 /** A platform's poll rules, from the backend `POLL_LIMITS` (s20). */

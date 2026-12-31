@@ -19,9 +19,10 @@ of ORM imports. ``story`` is shared by image and video Stories (Epic 28 design):
 image Story rules live in ``platform_limits`` and the video Story rules live
 here under the same key, told apart by the media type of the selected item.
 
-Registered entries are the Epic 29 formats. TikTok and YouTube Shorts are
-recorded in ``PLANNED_VIDEO_CONSTRAINTS`` only ("planned, Epic 32"): they are
-not formats yet and ``video_constraints`` never returns them.
+Registered entries are the Epic 29 formats and YouTube Shorts (Story 32-5, read
+on 2026-12-30). TikTok is recorded in ``PLANNED_VIDEO_CONSTRAINTS`` only
+("planned, Epic 32"): it is not a format yet and ``video_constraints`` never
+returns it.
 """
 
 from __future__ import annotations
@@ -229,8 +230,20 @@ _TIKTOK_DIRECT_POST = DocSource(
 _TIKTOK_STATUS = DocSource(
     "https://developers.tiktok.com/doc/content-posting-api-reference-get-video-status", page_date="2026-11-26"
 )
-_YOUTUBE_INSERT = DocSource("https://developers.google.com/youtube/v3/docs/videos/insert", page_date="not shown")
-_YOUTUBE_SHORTS = DocSource("https://support.google.com/youtube/answer/15424877", page_date="not shown")
+YOUTUBE_CHECKED_ON = "2026-12-30"
+
+
+def _youtube_page(url: str) -> DocSource:
+    return DocSource(url, checked_on=YOUTUBE_CHECKED_ON, page_date="not shown")
+
+
+_YOUTUBE_INSERT = _youtube_page("https://developers.google.com/youtube/v3/docs/videos/insert")
+_YOUTUBE_VIDEO = _youtube_page("https://developers.google.com/youtube/v3/docs/videos")
+_YOUTUBE_RESUMABLE = _youtube_page("https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol")
+_YOUTUBE_SHORTS = _youtube_page("https://support.google.com/youtube/answer/15424877")
+_YOUTUBE_FILE_TYPES = _youtube_page("https://support.google.com/youtube/troubleshooter/2888402")
+_YOUTUBE_ENCODING = _youtube_page("https://support.google.com/youtube/answer/1722171")
+_YOUTUBE_REVISIONS = _youtube_page("https://developers.google.com/youtube/v3/revision_history")
 
 # Meta's Instagram and Threads video spec: MOV or MP4 (no edit lists, moov atom
 # at the front), HEVC or H.264 (progressive, closed GOP, 4:2:0), AAC at most
@@ -603,6 +616,54 @@ THREADS_CAROUSEL_VIDEO = dataclasses.replace(
     notes=("Each video item follows the Threads video rules; 2 to 20 items, images and videos mixed.",),
 )
 
+# Story 32-5. Google has no Shorts flag: a square or vertical video of up to three minutes is one.
+YOUTUBE_SHORT = VideoConstraints(
+    platform="youtube",
+    post_format="short",
+    label="YouTube Shorts",
+    containers=frozenset({"mp4", "mov", "webm"}),
+    video_codecs=frozenset({"h264", "hevc", "vp8", "vp9"}),
+    audio_codecs=frozenset(),
+    min_duration_seconds=None,
+    max_duration_seconds=3 * 60,
+    min_aspect_ratio=None,
+    max_aspect_ratio=1.0,
+    recommended_aspect_ratio=(9, 16),
+    min_width=None,
+    max_width=None,
+    min_height=None,
+    max_height=None,
+    min_frame_rate=None,
+    max_frame_rate=None,
+    min_bytes=None,
+    max_bytes=256 * _GB,
+    max_video_bitrate_bps=None,
+    ingest=IngestMethod.PUSH_CHUNKS,
+    ingest_note=(
+        "videos.insert with uploadType=resumable: POST the title, description and choices, then PUT pieces "
+        "in multiples of 256 KB with Content-Range. The answer to the last piece holds the video id."
+    ),
+    required_scopes=("https://www.googleapis.com/auth/youtube.upload",),
+    new_scopes=(),
+    status_check=(
+        "videos.list part=status: uploadStatus uploaded, processed, failed (failureReason), rejected "
+        "(rejectionReason) or deleted; no polling cadence documented"
+    ),
+    poll_interval_seconds=None,
+    max_wait_seconds=None,
+    sources=(
+        _YOUTUBE_INSERT, _YOUTUBE_VIDEO, _YOUTUBE_RESUMABLE, _YOUTUBE_SHORTS, _YOUTUBE_FILE_TYPES, _YOUTUBE_ENCODING,
+        _YOUTUBE_REVISIONS,
+    ),
+    notes=(
+        "Google states no smallest or largest size in pixels and no limit on frames per second.",
+        "Google lists more file types (AVI, WMV, FLV, 3GPP, MPEG-PS) than the upload here takes.",
+        "The recommended sound is AAC or Opus; no format is refused, so none is enforced.",
+        "videos.insert has its own limit of 100 uploads a day for the whole app, not for each channel.",
+        "Since 2 November 2026 Google no longer makes the videos of an unverified project private (revision history).",
+    ),
+)
+
 _REGISTERED: tuple[VideoConstraints, ...] = (
     INSTAGRAM_REEL,
     INSTAGRAM_VIDEO_STORY,
@@ -612,6 +673,7 @@ _REGISTERED: tuple[VideoConstraints, ...] = (
     LINKEDIN_VIDEO,
     THREADS_VIDEO,
     THREADS_CAROUSEL_VIDEO,
+    YOUTUBE_SHORT,
 )
 
 # The constraint-map. Read through ``video_constraints``; never copy a value.
@@ -620,7 +682,7 @@ VIDEO_CONSTRAINTS: Mapping[tuple[str, str], VideoConstraints] = MappingProxyType
 )
 
 # ---------------------------------------------------------------------------
-# Planned, Epic 32. Not platforms or formats yet; never returned by
+# Planned, Epic 32. Not a platform or format yet; never returned by
 # ``video_constraints`` and never offered for selection.
 # ---------------------------------------------------------------------------
 
@@ -668,49 +730,8 @@ TIKTOK_VIDEO = VideoConstraints(
     planned_epic=32,
 )
 
-YOUTUBE_SHORT = VideoConstraints(
-    platform="youtube",
-    post_format="short",
-    label="YouTube Shorts",
-    containers=frozenset(),
-    video_codecs=frozenset(),
-    audio_codecs=frozenset(),
-    min_duration_seconds=None,
-    max_duration_seconds=3 * 60,
-    min_aspect_ratio=None,
-    max_aspect_ratio=1.0,
-    recommended_aspect_ratio=(9, 16),
-    min_width=None,
-    max_width=None,
-    min_height=None,
-    max_height=None,
-    min_frame_rate=None,
-    max_frame_rate=None,
-    min_bytes=None,
-    max_bytes=256 * _GB,
-    max_video_bitrate_bps=None,
-    ingest=IngestMethod.PUSH_CHUNKS,
-    ingest_note=(
-        "videos.insert to /upload/youtube/v3/videos with a resumable upload of video/* or "
-        "application/octet-stream. A square or vertical video up to 3 minutes is classed a Short; "
-        "there is no Shorts flag."
-    ),
-    required_scopes=("https://www.googleapis.com/auth/youtube.upload",),
-    new_scopes=("https://www.googleapis.com/auth/youtube.upload",),
-    status_check="videos.list part=status,processingDetails (not re-verified in Story 29.1)",
-    poll_interval_seconds=None,
-    max_wait_seconds=None,
-    sources=(_YOUTUBE_INSERT, _YOUTUBE_SHORTS),
-    missing=("containers", "video_codecs", "dimensions"),
-    notes=(
-        "videos.insert costs 1 unit in the Video Uploads quota bucket, 100 calls per day.",
-        "Whether uploads from an unverified API project are forced private needs checking.",
-    ),
-    planned_epic=32,
-)
-
 PLANNED_VIDEO_CONSTRAINTS: Mapping[tuple[str, str], VideoConstraints] = MappingProxyType(
-    {c.key: c for c in (TIKTOK_VIDEO, YOUTUBE_SHORT)}
+    {c.key: c for c in (TIKTOK_VIDEO,)}
 )
 
 

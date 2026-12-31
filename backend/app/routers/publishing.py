@@ -10,7 +10,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 from app.db.repositories.campaign_posts import clear_publish_attempt, list_campaign_posts_for_campaign
-from app.services.publishing import has_publish_continuation, publish_connections
+from app.services.publishing import connections_taking_part, has_publish_continuation
 from app.services.video_publish import leg_publish_in_flight
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
@@ -69,6 +69,7 @@ from app.integrations import wordpress_com as wordpress_com_integration
 from app.routers.account import session_rate_limit_key
 from app.routers.leg_guard import VIDEO_STILL_PROCESSING_MESSAGE, still_publishing_message
 from app.schemas.publishing import PublishRequest, PublishHeadlessRequest
+from app.services import youtube_publish
 from app.services.pre_publish_validation import uses_removed_video, validate_campaign_for_publish
 from app.services.post_formats import (
     NOTHING_INCLUDED_MESSAGE,
@@ -2270,7 +2271,9 @@ async def publish_campaign_now(
             },
         )
 
-    connections = publish_connections(await get_connections_for_client(db, campaign.client_id))
+    connections = await connections_taking_part(
+        db, campaign, await get_connections_for_client(db, campaign.client_id), request.platforms if request else None
+    )
     if not connections:
         raise HTTPException(
             status_code=400,
@@ -2371,7 +2374,7 @@ async def _checked_runs(db: AsyncSession, campaign, asked: list[ScheduleRunReque
     """The runs somebody asks for, in time order, or the plain reason why they cannot be. Nothing is saved here."""
     connected = {
         getattr(c.platform, "value", c.platform)
-        for c in publish_connections(await get_connections_for_client(db, campaign.client_id))
+        for c in await get_connections_for_client(db, campaign.client_id)
     }
     runs, seen, twice = [], set(), []
     for run in asked:
@@ -2854,7 +2857,7 @@ async def retry_platform_publish(
             detail={
                 "error": {
                     "code": "PLATFORM_ALREADY_PUBLISHED",
-                    "message": f"{body.platform.capitalize()} has already published successfully.",
+                    "message": f"{platform_display_name(body.platform)} has already published successfully.",
                     "detail": {},
                 }
             },
@@ -2885,13 +2888,23 @@ async def retry_platform_publish(
             detail={"error": {"code": MEDIA_VIDEO_REMOVED, "message": VIDEO_REMOVED_MESSAGE, "detail": {}}},
         )
 
+    refused = youtube_publish.refused_before(next((leg for leg in legs if leg.platform == body.platform), None))
+    if refused:
+        # YouTube has this video already (Story 32-5). Another video on the post can be sent.
+        raise HTTPException(
+            status_code=422, detail={"error": {"code": "VIDEO_REFUSED", "message": refused, "detail": {}}}
+        )
+
     if job.attempt_count >= 3:
+        message = f"Maximum retries reached for {platform_display_name(body.platform)}."
+        if body.platform != youtube_publish.PLATFORM or platform_result in youtube_publish.RECONNECT_HELPS:
+            message += " Reconnect the platform and try again."
         raise HTTPException(
             status_code=400,
             detail={
                 "error": {
                     "code": "MAX_RETRIES_REACHED",
-                    "message": f"Maximum retries reached for {body.platform.capitalize()}. Reconnect the platform and try again.",
+                    "message": message,
                     "detail": {},
                 }
             },

@@ -41,7 +41,7 @@ export function naturalRatio(video: VideoAsset | null): number {
   return Math.min(NATURAL_MAX_RATIO, Math.max(NATURAL_MIN_RATIO, width / height));
 }
 
-/** How a format frames its video: Reels and Stories are 9:16, feed videos keep their own shape. */
+/** How a format frames its video: Reels and Stories are 9:16; feed videos and Shorts, which may be square, keep their own shape. */
 export function videoFrameFor(format: PostFormat): VideoFrame {
   return format === "reel" || format === "story" ? "vertical" : "natural";
 }

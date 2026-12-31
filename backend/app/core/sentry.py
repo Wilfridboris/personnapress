@@ -20,11 +20,11 @@ import sentry_sdk
 
 _TAG = "agent_call"
 _SQL_VALUES = re.compile(r"\[parameters: .*", re.DOTALL)
-_ADDRESS_SECRETS = re.compile(r"(token|client_secret|appsecret_proof)=[^&\s\"'<>]+", re.IGNORECASE)
+_ADDRESS_SECRETS = re.compile(r"(token|client_secret|appsecret_proof|upload_id)=[^&\s\"'<>]+", re.IGNORECASE)
 # On top of Sentry's own list, for the ``event_scrubber`` in ``main.py``.
 SECRET_NAMES = (
     "id_token", "access_token", "page_access_token", "user_access_token", "refresh_token", "client_secret",
-    "creds", "creds_json",
+    "creds", "creds_json", "upload_address",
 )
 
 

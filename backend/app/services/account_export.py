@@ -57,6 +57,7 @@ from app.db.repositories.models import (
     Subscription,
     TranscriptionUsage,
     User,
+    YouTubeUploadDay,
 )
 from app.schemas.article import ArticleResponse, RevisionDetail
 from app.schemas.campaign import MediaItemResponse
@@ -94,7 +95,8 @@ OMITTED_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "posts": ("meta.publish_progress", "meta.publish_attempt", "meta.publish_claim",
               "meta.publish_checkpoint", "meta.publish_continuation", "meta.publish_failure",
-              "meta.publish_timeout", "meta.publish_sent_before", "meta.confirmed_live", "meta.sent_media"),
+              "meta.publish_timeout", "meta.publish_sent_before", "meta.publish_refused_videos",
+              "meta.publish_still_processing", "meta.confirmed_live", "meta.sent_media"),
 }
 
 ACCOUNT_KEYS = ("id", "email", "verified", "onboarding_completed", "onboarding_step", "created_at",
@@ -146,6 +148,7 @@ CLIP_EXPORT_KEYS = ("id", "target", "quality", "url", "started_at", "finished_at
                     "error_code", "error_message")
 USAGE_TRANSCRIPTION_KEYS = ("client_id", "month", "seconds", "recordings", "updated_at")
 USAGE_SUGGESTION_KEYS = ("client_id", "month", "runs", "updated_at")
+USAGE_YOUTUBE_KEYS = ("day", "sessions", "updated_at")
 
 #: Media item statuses that are exported; an item with no status (images,
 #: rendered documents) counts as ready. Pending or cancelled uploads are left out.
@@ -309,6 +312,8 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
         TranscriptionUsage.user_id == user_id).order_by(TranscriptionUsage.month))
     suggestion_usage = await _all(db, select(ClipSuggestionUsage).where(
         ClipSuggestionUsage.user_id == user_id).order_by(ClipSuggestionUsage.month))
+    youtube_uploads = await _all(db, select(YouTubeUploadDay).where(
+        YouTubeUploadDay.user_id == user_id).order_by(YouTubeUploadDay.day))
     agent_tokens = await _all(db, select(AgentToken).where(
         AgentToken.user_id == user_id).order_by(AgentToken.created_at))
     connected_apps = await _all(db, select(OAuthConnection).where(
@@ -461,6 +466,7 @@ async def _export_account(db: AsyncSession, user_id: uuid.UUID) -> Optional[dict
         "usage": {
             "transcription": [_pick(u, USAGE_TRANSCRIPTION_KEYS) for u in transcription_usage],
             "clip_suggestions": [_pick(u, USAGE_SUGGESTION_KEYS) for u in suggestion_usage],
+            "youtube_uploads": [_pick(u, USAGE_YOUTUBE_KEYS) for u in youtube_uploads],
         },
         "agent_tokens": [_pick(t, AGENT_TOKEN_KEYS) for t in agent_tokens],
         "connected_apps": [_pick(c, CONNECTED_APP_KEYS) for c in connected_apps],

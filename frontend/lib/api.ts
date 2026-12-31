@@ -1,4 +1,4 @@
-import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, YouTubeDisconnected, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, ScheduleRun, SubscriptionInfo, TextVersion, ThreadContent, TrialReelChoice } from "./types";
+import type { AgentTokenCreatePayload, AgentTokenCreateResponse, AgentTokenListResponse, Article, ArticleListResponse, ExpandedBrandVoiceProfile, CampaignCreate, CampaignListResponse, CampaignPostFormatState, ClientListResponse, ClientResponse, Campaign, ConnectedAppListResponse, ConnectionCreatePayload, DashboardStats, DashboardSummary, DeliveryToken, DeliveryTokenCreateResponse, DeliveryTokenListResponse, DeliveryTokenScope, FileListResponse, GitHubDetectionResult, Job, MediaItem, MediaSelectionItem, VideoAsset, VideoAssetListResponse, VideoUploadResponse, YouTubeDisconnected, LinkedInOrg, LinkedInTargetPayload, PlatformConnectionStatus, PlatformConnectionsResponse, PollContent, PostFormat, PublishHeadlessResponse, QuestionnairePayload, RevisionDetail, RevisionListResponse, RoadmapApproveResponse, RoadmapConfig, RoadmapCreateResponse, RoadmapListResponse, RoadmapStatusResponse, ScheduleRun, ShortVisibility, SubscriptionInfo, TextVersion, ThreadContent, TrialReelChoice } from "./types";
 import { API_ORIGIN } from "./apiOrigin";
 
 const API_BASE = `${API_ORIGIN}/api/v1`;
@@ -362,6 +362,11 @@ export const campaignMediaApi = {
       cover_media_id?: string | null;
       cover_offset_ms?: number | null;
       trial?: TrialReelChoice | null;
+      /** Story 32-5, a YouTube Short: `caption` is its description. Null for `made_for_kids` takes the channel's answer. */
+      title?: string;
+      visibility?: ShortVisibility;
+      made_for_kids?: boolean | null;
+      altered_content?: boolean;
     },
   ) =>
     apiFetch<CampaignPostFormatState>(

@@ -25,6 +25,9 @@ human-facing rules a format must satisfy before it can reach a platform:
            video is checked against the constraint-map's Story rules.
   DOCUMENT (Story 28.9) -- LinkedIn Document title, post text, slide count,
            and per-slide heading and text lengths from ``platform_limits``.
+  SHORT (Story 32-5) -- one video that fits, a title, a description YouTube
+           takes, and an answer to "made for kids" from the post or from its
+           channel. The clauses and their order are in ``youtube_short``.
   POST (feed, Story 34-22) -- an Instagram Post has an image, the text a
            feed publish sends (with the publisher's fallback) is not empty
            and is within ``HARD_LIMITS``, so the card, the gate and the
@@ -57,6 +60,7 @@ from app.schemas.content_schemas import (
     CarouselContent,
     DocumentContent,
     PollContent,
+    ShortContent,
     ThreadContent,
     parse_content,
 )
@@ -94,6 +98,7 @@ from app.services.post_formats import (
     takes_video,
     is_mixed_media_format,
 )
+from app.services import youtube_short
 from app.services.video_constraints import validate_video, video_metadata_from_meta
 from app.services.video_removed import MEDIA_VIDEO_REMOVED, VIDEO_REMOVED_MESSAGE, is_removed
 
@@ -319,9 +324,42 @@ def _media_count(media_refs) -> int:
     return 0
 
 
+def short_content(content: dict | None) -> ShortContent:
+    """The stored content of a Short; one that cannot be read counts as empty, so it is never ready."""
+    try:
+        parsed = parse_content(PostFormat.short, content or {})
+    except Exception:
+        parsed = None
+    return parsed if isinstance(parsed, ShortContent) else ShortContent()
+
+
+async def short_post_messages(db: AsyncSession, post, *, fire_time: bool = False) -> list[str]:
+    """What stops a Short besides its content: YouTube refused this video before, or the channel still needs an
+    answer for children or a sign-in that works."""
+    if _as_post_format(post.post_format) is not PostFormat.short or getattr(post.status, "value", post.status) == "published":
+        return []
+    from app.services.youtube_connection import channel_facts
+    from app.services.youtube_publish import refused_before
+
+    refused = refused_before(post)
+    messages = [refused] if refused else []
+    facts = await channel_facts(db, post.client_id)
+    if facts is None:  # Not connected: every caller already says so.
+        return messages
+    return messages + youtube_short.channel_clauses(short_content(post.content), facts, fire_time=fire_time)
+
+
+def ordered_messages(platform: str, messages: list[str]) -> list[str]:
+    """Each message once; those of a Short in the order of the UX design."""
+    return youtube_short.in_order(messages) if platform == youtube_short.PLATFORM else list(dict.fromkeys(messages))
+
+
 def _validate_media_post(
     platform: str, fmt: PostFormat, content: dict | None, media_refs
 ) -> list[str]:
+    if fmt is PostFormat.short:
+        no_video = [] if _media_count(media_refs) == 1 else [youtube_short.CHOOSE_VIDEO]
+        return no_video + youtube_short.text_clauses(short_content(content))
     messages: list[str] = []
     count = _media_count(media_refs)
     if is_single_video_format(platform, fmt) and count != 1:
@@ -539,7 +577,7 @@ async def media_file_violations(
         # Epic 29: a video leg is checked against the platform's video rules
         # from the constraint-map, at approval (review state) and in the gate.
         video_messages = await video_selection_violations(
-            db, campaign_id, platform, fmt, media_refs, fire_time=fire_time
+            db, campaign_id, platform, fmt, media_refs, fire_time=fire_time, for_ready_line=True
         )
         if is_single_video_format(platform, fmt):
             return video_messages
@@ -563,7 +601,8 @@ def _video_subject(platform: str, fmt: str) -> str:
 
 
 async def video_selection_violations(
-    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, *, fire_time: bool = False
+    db: AsyncSession, campaign_id, platform: str, post_format, media_refs, *, fire_time: bool = False,
+    for_ready_line: bool = False,
 ) -> list[str]:
     """Plain messages for a video leg's selected video (Epic 29, AD-9).
 
@@ -574,7 +613,7 @@ async def video_selection_violations(
     and the limit. For a format that takes an image or a video (a Story), only
     a selected video is checked here. Used by the publish and schedule gate and
     by the review state, never at scheduled fire time. A count problem is
-    reported by ``validate_post``.
+    reported by ``validate_post``. ``for_ready_line``: see ``video_item_violations``.
     """
     fmt = post_format.value if hasattr(post_format, "value") else post_format
     if _skips_item_check(platform, fmt, media_refs):
@@ -582,7 +621,7 @@ async def video_selection_violations(
     known = [item_id for item_id in _ref_ids(media_refs) if item_id is not None]
     items = await get_media_items_by_ids(db, campaign_id, known) if known else []
     return video_item_violations(
-        platform, fmt, media_refs, {item.id: item for item in items}, fire_time=fire_time
+        platform, fmt, media_refs, {item.id: item for item in items}, fire_time=fire_time, for_ready_line=for_ready_line
     )
 
 
@@ -605,13 +644,14 @@ def _ref_ids(media_refs) -> list[uuid.UUID | None]:
 
 
 def video_item_violations(
-    platform: str, post_format, media_refs, by_id: dict, *, fire_time: bool = False
+    platform: str, post_format, media_refs, by_id: dict, *, fire_time: bool = False, for_ready_line: bool = False,
 ) -> list[str]:
     """``video_selection_violations`` on items the caller already loaded.
 
     ``by_id`` maps media item ids (UUID) to the Campaign's own items; a ref
     with no entry reads as gone. Lets a caller that checks many posts (week
-    plan approve, batch 13) load their items in one query.
+    plan approve, batch 13) load their items in one query. ``for_ready_line``: a
+    Short says only that its video does not fit; the card names the reason next to the video.
     """
     fmt = post_format.value if hasattr(post_format, "value") else post_format
     if _skips_item_check(platform, fmt, media_refs):
@@ -662,7 +702,9 @@ def video_item_violations(
             # facts were verified at upload and checked in the gate; a
             # selection changed after scheduling is fit-checked by the
             # selection and format routes (Epic 29 retro FN-6).
-            messages.extend(validate_video(platform, fmt, metadata))
+            unfit = validate_video(platform, fmt, metadata)
+            as_clause = unfit and for_ready_line and platform == youtube_short.PLATFORM
+            messages.extend([youtube_short.DOES_NOT_FIT] if as_clause else unfit)
     return messages
 
 
@@ -954,6 +996,21 @@ async def _feed_posts_to_check(db: AsyncSession, campaign_id, platforms, exclude
     return feeds
 
 
+async def _missing_short_messages(db: AsyncSession, campaign_id) -> list[str]:
+    """What a Campaign without a Short needs before it can go to its channel, [] without a channel."""
+    from app.db.repositories.campaigns import get_campaign
+    from app.services.youtube_connection import channel_facts
+
+    campaign = await get_campaign(db, campaign_id)
+    facts = await channel_facts(db, campaign.client_id) if campaign is not None else None
+    if facts is None:
+        return []
+    return youtube_short.in_order(
+        validate_post(youtube_short.PLATFORM, PostFormat.short, None, [])
+        + youtube_short.channel_clauses(None, facts)
+    )
+
+
 async def validate_campaign_for_publish(
     db: AsyncSession,
     campaign_id: uuid.UUID,
@@ -1004,6 +1061,13 @@ async def validate_campaign_for_publish(
             violations.append(
                 {"platform": platform, "post_format": PostFormat.feed.value, "messages": messages}
             )
+    # YouTube has no Post to fall back on: named without a Short, it has nothing to send (Story 32-5).
+    if youtube_short.PLATFORM in (platforms or []) and youtube_short.PLATFORM not in {*active_by_platform, *excluded}:
+        missing = await _missing_short_messages(db, campaign_id)
+        if missing:
+            violations.append({
+                "platform": youtube_short.PLATFORM, "post_format": youtube_short.FORMAT, "messages": missing,
+            })
     for post in posts:
         if platforms and post.platform not in platforms:
             continue
@@ -1040,6 +1104,8 @@ async def validate_campaign_for_publish(
                 db, campaign_id, post.platform, post_format, media_refs, status, fire_time=fire_time
             )
         )
+        if post.platform == youtube_short.PLATFORM:
+            messages.extend(await short_post_messages(db, post, fire_time=fire_time))
         # A LinkedIn Document publishes the rendered PDF only when it is
         # ready, referenced, and matches the slides (Story 28.10).
         # Only the platform's ONE active leg is checked (a stray row never
@@ -1059,7 +1125,7 @@ async def validate_campaign_for_publish(
             violation = {
                 "platform": post.platform,
                 "post_format": post_format,
-                "messages": list(dict.fromkeys(messages)),
+                "messages": ordered_messages(post.platform, messages),
             }
             if await uses_removed_video(db, campaign_id, [post]):
                 violation["code"] = MEDIA_VIDEO_REMOVED

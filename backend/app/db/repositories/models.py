@@ -86,6 +86,8 @@ class PostFormat(str, Enum):
     # (the Instagram swipeable carousel) so every dispatch key stays unambiguous;
     # LinkedIn "carousel" is ``(linkedin, document)`` per AD-14.
     multi_image = "multi_image"
+    # A YouTube Short: one video with a title and a description (Story 32-5).
+    short = "short"
 
 
 class CampaignPostStatus(str, Enum):
@@ -888,6 +890,21 @@ class TranscriptionUsage(SQLModel, table=True):
     month: date = Field(sa_column=Column(Date, nullable=False))
     seconds: float = Field(default=0.0, sa_column=Column(Float, nullable=False, server_default="0"))
     recordings: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class YouTubeUploadDay(SQLModel, table=True):
+    """Upload sessions an account opened at YouTube on one day (Story 32-5). ``day`` is Google's: Pacific time."""
+
+    __tablename__ = "youtube_upload_days"
+    __table_args__ = (UniqueConstraint("user_id", "day", name="uq_youtube_upload_days_user_day"),)
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        sa_column=Column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    )
+    day: date = Field(sa_column=Column(Date, nullable=False, index=True))
+    sessions: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     updated_at: datetime = Field(default_factory=utcnow)
 
 

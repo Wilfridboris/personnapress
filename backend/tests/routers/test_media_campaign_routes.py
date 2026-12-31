@@ -160,7 +160,7 @@ async def test_plan_returns_rows_and_unconnected():
     by = {r.platform: r for r in res.platforms}
     assert by["instagram"].chosen_format == "reel" and by["linkedin"].chosen_format == "video"
     assert by["instagram"].formats[0].label == "Reel"
-    assert {u.platform for u in res.unconnected} == {"x", "facebook_page", "threads"}
+    assert {u.platform for u in res.unconnected} == {"x", "facebook_page", "threads", "youtube"}
 
 
 @pytest.mark.parametrize("route", ["plan", "create"])

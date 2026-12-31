@@ -19,6 +19,7 @@ export const FORMAT_LABELS: Record<PostFormat, string> = {
   document: "Document",
   reel: "Reel",
   video: "Video",
+  short: "Short",
 };
 
 /** "15 minutes", "90 seconds", "60 seconds": minutes only above 90 seconds and when whole. */
@@ -82,6 +83,8 @@ export function formatHint(format: PostFormat, formatLimits: FormatLimits[] | un
       return duration ? `A vertical video, up to ${duration}.` : "A vertical video.";
     case "video":
       return duration ? `One video in the post, up to ${duration}.` : "One video in the post.";
+    case "short":
+      return duration ? `A vertical or square video, up to ${duration}.` : "A vertical or square video.";
     default:
       return "";
   }

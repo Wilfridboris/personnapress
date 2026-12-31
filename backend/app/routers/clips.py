@@ -804,7 +804,7 @@ async def create_clip_campaign(
     Client's connections, never trusted from the browser). Platforms the video
     fits get the video; others chosen get the post text only; unchosen
     platforms get nothing. Omitted keeps the default (every platform the
-    video fits). At least one chosen platform must take the video.
+    video fits, but not YouTube). At least one chosen platform must take the video.
 
     The clip row lock makes concurrent clicks safe: the second waits, then sees
     the link and gets 409 ``CLIP_ALREADY_IN_CAMPAIGN`` with the Campaign id. A

@@ -464,6 +464,20 @@ async def set_publish_failure(
         raise
 
 
+async def reopen_failed_post(
+    session: AsyncSession, *, campaign_id: uuid.UUID, platform: str, post_format: str
+) -> None:
+    """A new run of a failed post begins: it is pending again. The caller commits (Story 32-5)."""
+    await session.execute(
+        sa.update(CampaignPost)
+        .where(
+            *_leg_filter(campaign_id, platform, post_format), CampaignPost.status == CampaignPostStatus.failed.value
+        )
+        .values(status=CampaignPostStatus.pending.value, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def clear_publish_failure(
     session: AsyncSession,
     *,
@@ -806,7 +820,15 @@ async def close_feed_publish(session: AsyncSession, *, campaign_id: uuid.UUID, p
 PUBLISH_CONTINUATION_KEY = "publish_continuation"
 PUBLISH_CHECKPOINT_KEY = "publish_checkpoint"
 PUBLISH_TIMEOUT_KEY = "publish_timeout"
-_ENGINE_META_KEYS = frozenset({PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY, PUBLISH_TIMEOUT_KEY})
+#: Videos a platform took and then refused (Story 32-5), by media id. They outlive the run: sending one again
+#: would put it there twice.
+PUBLISH_REFUSED_VIDEOS_KEY = "publish_refused_videos"
+#: The post is out while the platform was still processing its video (Story 32-5).
+PUBLISH_STILL_PROCESSING_KEY = "publish_still_processing"
+_ENGINE_META_KEYS = frozenset({
+    PUBLISH_CONTINUATION_KEY, PUBLISH_CHECKPOINT_KEY, PUBLISH_TIMEOUT_KEY, PUBLISH_REFUSED_VIDEOS_KEY,
+    PUBLISH_STILL_PROCESSING_KEY,
+})
 
 
 async def set_publish_meta(
@@ -820,8 +842,7 @@ async def set_publish_meta(
 ) -> None:
     """Set one engine-owned ``meta`` key on a leg (jsonb_set, committed at once).
 
-    Restricted to ``publish_continuation``, ``publish_checkpoint`` and
-    ``publish_timeout``; every other meta key survives. Values must carry no
+    Restricted to ``_ENGINE_META_KEYS``; every other meta key survives. Values must carry no
     token, credential, signed URL or upload URL.
     """
     if key not in _ENGINE_META_KEYS:

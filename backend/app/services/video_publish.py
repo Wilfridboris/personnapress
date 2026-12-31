@@ -110,6 +110,8 @@ _PLATFORM_WAIT_OVERRIDES: dict[str, dict[str, int]] = {
     "facebook_page": {"poll_interval_seconds": 30, "max_wait_seconds": 15 * 60},
     "threads": {"initial_delay_seconds": 30},
     "tiktok": {"poll_interval_seconds": 10, "max_wait_seconds": 15 * 60},
+    # Google documents neither. The video is on YouTube already, so nothing waits on this but the row's state.
+    "youtube": {"poll_interval_seconds": 20, "max_wait_seconds": 20 * 60},
 }
 
 

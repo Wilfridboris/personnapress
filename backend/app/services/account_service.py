@@ -40,6 +40,7 @@ from app.db.repositories.models import (
     SourceRecording,
     Subscription,
     TranscriptionUsage,
+    YouTubeUploadDay,
     User,
 )
 from app.db.repositories.oauth import delete_user_connections
@@ -196,6 +197,7 @@ async def wipe_user(db: AsyncSession, user_id: uuid.UUID) -> WipeTargets:
     await db.execute(delete(GenerationLog).where(GenerationLog.user_id == user_id))
     await db.execute(delete(TranscriptionUsage).where(TranscriptionUsage.user_id == user_id))
     await db.execute(delete(ClipSuggestionUsage).where(ClipSuggestionUsage.user_id == user_id))
+    await db.execute(delete(YouTubeUploadDay).where(YouTubeUploadDay.user_id == user_id))
     await db.execute(delete(Subscription).where(Subscription.user_id == user_id))
     await db.flush()
     await anonymize_user(db, user_id)

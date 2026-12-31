@@ -145,9 +145,10 @@ def _numbers(snap):
 
 
 def test_every_format_we_publish_has_its_own_entry():
+    # X costs money, LinkedIn has its own reader, and no numbers are read from YouTube.
     published = {
         (platform, post_format.value)
-        for platform, formats in PUBLISHABLE_FORMATS_BY_PLATFORM.items() if platform not in ("x", "linkedin")
+        for platform, formats in PUBLISHABLE_FORMATS_BY_PLATFORM.items() if platform not in ("x", "linkedin", "youtube")
         for post_format in formats
     }
     assert set(metric_table.METRICS) == published == {row[:2] for row in ASKED}

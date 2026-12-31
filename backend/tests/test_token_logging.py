@@ -142,10 +142,11 @@ real_init = sentry_sdk.init
 sentry_sdk.init = lambda **options: real_init(**{**options, "transport": Kept, "traces_sample_rate": 1.0})
 from app import main  # Its own settings of Sentry and of the log.
 from app.core.security import encrypt_credential
-from app.integrations import linkedin_metrics, meta, meta_metrics, threads_auth
+from app.integrations import linkedin_metrics, meta, meta_metrics, threads_auth, youtube_video
 from app.workers import analytics as worker
 
 TOKEN = "SECRET-TOKEN"
+UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=SECRET-UPLOAD"
 CREDS = {
     "facebook_page": {"page_access_token": TOKEN}, "instagram": {"page_access_token": TOKEN},
     "threads": {"user_access_token": TOKEN},
@@ -211,6 +212,12 @@ async def run():
                 lambda: threads_auth.get_threads_user(TOKEN),
                 lambda: meta.get_threads_container_status("1", TOKEN),
                 lambda: meta.fetch_threads_permalink("1", TOKEN),
+                lambda: youtube_video.start_session(
+                    TOKEN, title="THE TITLE", description="D", visibility="public", made_for_kids=False,
+                    altered_content=False, total_bytes=9, media_type="video/mp4"),
+                lambda: youtube_video.ask_session(UPLOAD, TOKEN, 9),
+                lambda: youtube_video.send_piece(UPLOAD, TOKEN, b"12345", 0, 9),
+                lambda: youtube_video.read_status(TOKEN, "video-1"),
             ):
                 try:
                     await request()
@@ -238,9 +245,16 @@ def test_a_reading_that_fails_takes_no_token_into_events_or_the_log():
     assert seen["variables"] is False
     # The token did travel, and the troubles were reported.
     assert sum("SECRET-TOKEN" in url for url in seen["asked"]) >= 15
+    assert sum("SECRET-UPLOAD" in url for url in seen["asked"]) == 6
     assert "metrics_poll batch error" in events and "ReadTimeout" in events and "RuntimeError" in events
     assert "metrics_poll batch error" in log and "threads" in log
     assert {tuple(row) for row in seen["stored"]} >= {
         (platform, "unknown") for platform in ("facebook_page", "instagram", "threads", "linkedin")}
     assert "SECRET-TOKEN" not in events
     assert "SECRET-TOKEN" not in log
+    # The address of a YouTube upload works like a password (Story 32-5).
+    # Two things keep it out: its requests are not recorded, and an address that an error quotes loses its secret.
+    recorded = "PUT https" in events
+    assert not recorded
+    assert "upload_id=[removed]" in events
+    assert "SECRET-UPLOAD" not in events and "SECRET-UPLOAD" not in log and "THE TITLE" not in events

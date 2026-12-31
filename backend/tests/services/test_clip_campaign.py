@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from app.db.repositories.models import Campaign, Clip, MediaItem, PostFormat, utcnow
+from app.db.repositories.models import Campaign, CampaignPost, Clip, MediaItem, PostFormat, utcnow
 from app.integrations import supabase_storage
 from app.services.clipping import clip_campaign as cc
 from app.services.clipping.clip_campaign import ClipCampaignRefused, PlatformPlan
@@ -446,6 +446,27 @@ def test_no_body_and_no_video_platform_keeps_the_no_video_refusal(linkedin_has_n
         cc.apply_selection(cc.plan_platforms(["linkedin"], FACTS), None)
     assert exc.value.code == "NO_VIDEO_PLATFORM" and exc.value.status == 409
     assert exc.value.message == cc.NO_VIDEO_PLATFORM
+
+
+# ── YouTube (Story 32-5) ─────────────────────────────────────────────────────
+
+
+def test_a_clip_goes_to_youtube_only_when_the_person_says_so(linkedin_has_no_video):
+    base = cc.plan_platforms(["instagram", "youtube"], FACTS)
+    assert [p["platform"] for p in base.selected] == ["instagram", "youtube"]
+    assert cc.apply_selection(base, None).platforms() == ["instagram"]
+    assert cc.apply_selection(base, ["youtube"]).platforms() == ["youtube"]
+    with pytest.raises(ClipCampaignRefused) as exc:
+        cc.apply_selection(cc.plan_platforms(["youtube"], FACTS), None)
+    assert exc.value.code == "NO_PLATFORM_SELECTED"
+
+
+async def test_a_short_from_a_clip_starts_with_the_clip_title():
+    clip = _exported_clip(title="Why <b>pricing</b>\nfails")
+    post = CampaignPost(campaign_id=uuid.uuid4(), client_id=clip.client_id, platform="youtube", post_format=PostFormat.short)
+    plan = cc.apply_selection(cc.plan_platforms(["youtube"], FACTS), ["youtube"])
+    await _create(clip, _db(), plan, set_format=AsyncMock(return_value=post))
+    assert (post.content["title"], post.content["caption"]) == ("Why bpricing/b fails", "")
 
 
 def test_export_state_constant_matches_the_export_service():

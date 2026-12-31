@@ -101,6 +101,7 @@ from app.services.platform_limits import (
 from app.services.post_formats import (
     available_formats,
     excluded_platforms,
+    has_feed_format,
     is_platform_included,
     format_display_name,
     is_format_publishable,
@@ -149,10 +150,13 @@ from app.services.pre_publish_validation import (
     leg_video_title,
     media_file_violations,
     media_file_warnings,
+    ordered_messages,
     selected_item_is_video,
+    short_post_messages,
     validate_post,
     video_selection_violations,
 )
+from app.services import youtube_publish, youtube_short
 
 _logger = logging.getLogger(__name__)
 from app.services.publishing import resolve_platform_text
@@ -1303,10 +1307,13 @@ async def post_format_file_messages(db: AsyncSession, campaign_id: uuid.UUID, pl
     if row is None:
         return []
     try:
-        return await media_file_violations(
+        messages = await media_file_violations(
             db, campaign_id, platform, row.post_format,
             row.media_refs if isinstance(row.media_refs, list) else [], row.status,
         )
+        if platform == youtube_short.PLATFORM:
+            messages += await short_post_messages(db, row)
+        return messages
     except Exception:
         _logger.warning("post-format file check failed campaign=%s platform=%s", campaign_id, platform, exc_info=True)
         return []
@@ -1469,7 +1476,9 @@ def build_post_format_state(
         raw_refs = row.media_refs if isinstance(row.media_refs, list) else []
         media_refs = [str(ref) for ref in raw_refs]
     else:
-        active = "feed"
+        # A connected YouTube without a Short takes no part in the Campaign (Story 32-5).
+        active = "feed" if has_feed_format(platform) else options[0].value
+        included = included and has_feed_format(platform)
         locked = False
         status = None
         content = None
@@ -1488,6 +1497,8 @@ def build_post_format_state(
             + list(extra_messages or [])
             + _document_messages(document, row)
         )
+        if active == PostFormat.short.value:
+            messages = ordered_messages(platform, messages)
         validation = PostValidation(valid=not messages, messages=messages, warnings=list(extra_warnings or []))
     return CampaignPostFormatState(
         platform=platform,
@@ -1514,6 +1525,7 @@ def build_post_format_state(
         published_at=_typed(getattr(row, "published_at", None), datetime),
         publish_error=leg_publish_error(platform, row, publish_result, feed) if included else None,
         campaign_status=campaign_status,
+        still_processing=status == "published" and youtube_publish.is_still_processing(row),
         **cover_and_trial_state(platform, active, status, content, getattr(row, "meta", None)),
     )
 
@@ -1818,12 +1830,15 @@ async def set_campaign_post_format(
 
         if is_media_selection_format(active) and not row.content:
             refs = row.media_refs if isinstance(row.media_refs, list) else []
-            seed_caption = (
+            # Nothing writes a text for YouTube, and another platform's text is never put there.
+            seed_caption = "" if active == PostFormat.short.value else (
                 resolve_platform_text(campaign, platform) or ""
                 if media_text_supported(platform, active)
                 else ""
             )
-            if is_single_video_format(platform, active):
+            if active == PostFormat.short.value:
+                seed = youtube_short.seed_for(campaign)
+            elif is_single_video_format(platform, active):
                 # A Reel (Story 29.4) reuses the caption a feed publish would
                 # use (the Client-voice ``instagram_caption``), so no separate
                 # drafting job runs; it shows in the Feed too by default. A

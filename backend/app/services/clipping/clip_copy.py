@@ -41,6 +41,7 @@ from app.db.repositories.campaign_posts import list_campaign_posts_for_campaign,
 from app.db.repositories.jobs import create_job
 from app.db.repositories.models import Campaign, CampaignPost, CampaignPostStatus, Client, Job, MediaItem, PostFormat
 from app.integrations import supabase_storage
+from app.services import youtube_short
 from app.integrations.generation_prompts import (
     MEDIA_IMAGES_SHOWN,
     SOURCE_MODE_CLIP_TRANSCRIPT,
@@ -133,12 +134,15 @@ def is_copy_job_campaign(campaign: Optional[Campaign]) -> bool:
     return _origin_type(campaign) in COPY_JOB_ORIGINS
 
 
-def seed_content(platform: str, post_format: str, count: int = 1) -> dict:
+def seed_content(platform: str, post_format: str, count: int = 1, *, title: Optional[str] = None) -> dict:
     """The empty content a media leg is created with (clip and media Campaigns alike).
 
     A single-video format holds a caption and the Feed choice; every other
-    media format holds a caption and one empty slide per selected item.
+    media format holds a caption and one empty slide per selected item. A
+    YouTube Short starts with ``title``.
     """
+    if post_format == PostFormat.short.value:
+        return youtube_short.seed(title)
     if is_single_video_format(platform, post_format):
         return {"caption": "", "share_to_feed": True}
     return {"caption": "", "slides": [{} for _ in range(max(1, count))]}
@@ -209,6 +213,14 @@ async def ensure_copy_job(db: AsyncSession, campaign: Campaign) -> tuple[Job, bo
     db.add(campaign)
     await db.commit()
     return job, True
+
+
+async def _complete(db: AsyncSession, job: Job) -> None:
+    job.status = "complete"
+    job.completed_at = _utcnow()
+    job.error_details = None
+    db.add(job)
+    await db.commit()
 
 
 async def _fail(db: AsyncSession, job: Job, message: str) -> None:
@@ -306,6 +318,27 @@ async def write_leg_captions(db: AsyncSession, campaign_id: uuid.UUID, texts: di
         if result.rowcount:
             written.append(platform)
     return written
+
+
+async def write_short_title(db: AsyncSession, campaign: Campaign) -> bool:
+    """A Short made before its Campaign had a title gets it now, unless the person wrote one (Story 32-5)."""
+    title = youtube_short.seed_for(campaign)["title"]
+    if not title or youtube_short.PLATFORM not in ((campaign.origin or {}).get("platforms") or []):
+        return False
+    result = await db.execute(
+        sa.update(CampaignPost)
+        .where(
+            CampaignPost.campaign_id == campaign.id, CampaignPost.platform == youtube_short.PLATFORM,
+            CampaignPost.post_format == PostFormat.short, CampaignPost.content["title"].astext == "",
+            *not_being_published(wall_now()),
+        )
+        .values(
+            content=CampaignPost.content.op("||", return_type=JSONB)(sa.type_coerce({"title": title}, JSONB)),
+            updated_at=_utcnow(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return bool(result.rowcount)
 
 
 _IMAGE_MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
@@ -424,6 +457,10 @@ async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Option
     if campaign is None or not is_copy_job_campaign(campaign):
         await _fail(db, job, FAILURE_MESSAGE)
         return
+    if not chosen_text_columns(campaign):
+        # Only YouTube was chosen, and nothing writes a text for it (Story 32-5).
+        await _complete(db, job)
+        return
     client = (await db.execute(sa.select(Client).where(Client.id == campaign.client_id))).scalar_one_or_none()
     bvp = client.brand_voice_profile if client else None
     samples = client.voice_samples if client and isinstance(client.voice_samples, list) else None
@@ -479,14 +516,11 @@ async def run_clip_copy(job_id: uuid.UUID, db: AsyncSession, *, generate: Option
         ).scalar_one()
         current = {p: getattr(fresh, c) or "" for p, c in PLATFORM_TEXT_COLUMNS.items()}
         captions = await write_leg_captions(db, campaign.id, current)
-        if written or captions:
+        titled = await write_short_title(db, fresh)
+        if written or captions or titled:
             # Story 34-24 (D5): drafted text is a content edit like any other.
             return_to_review(db, fresh)
-        job.status = "complete"
-        job.completed_at = _utcnow()
-        job.error_details = None
-        db.add(job)
-        await db.commit()
+        await _complete(db, job)
         logger.info("clip copy: campaign %s drafted", campaign.id)
     except Exception as exc:
         logger.warning("clip copy: job %s failed: %s", job_id, type(exc).__name__)

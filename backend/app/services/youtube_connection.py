@@ -16,7 +16,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 from urllib.parse import urlencode
 
@@ -26,21 +26,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.security import decrypt_credential, encrypt_credential
 from app.db.repositories.models import Client, PlatformConnection, User, utcnow
-from app.db.repositories.platform_connections import upsert_connection
+from app.db.repositories.platform_connections import get_connection, upsert_connection
 from app.integrations import youtube_auth
 from app.integrations.youtube_auth import Channel, GoogleError, GoogleTokens
 from app.services.connection_health import (
     YOUTUBE_READ_SCOPE,
     YOUTUBE_UPLOAD_SCOPE,
+    connection_health,
     expiry_from_expires_in,
     parse_scopes,
 )
+
+from app.services.youtube_short import ChannelFacts
 
 logger = logging.getLogger(__name__)
 
 PLATFORM = "youtube"
 #: For all the grants of a deleted Client or account together.
 END_GRANTS_SECONDS = 15.0
+#: A publish runs for minutes, so it starts with a token that lasts at least this long.
+_LASTS_FOR_A_RUN = timedelta(minutes=20)
 
 NOT_AVAILABLE = "Connecting YouTube is not available yet."
 _FALLBACK = "YouTube connection failed. Try again."
@@ -119,6 +124,100 @@ def _answer(credential: Optional[dict[str, Any]]) -> Optional[bool]:
 
 def _channel_id(credential: Optional[dict[str, Any]]) -> Optional[str]:
     return (credential or {}).get("channel_id") or None
+
+
+def facts_of(connection: PlatformConnection) -> ChannelFacts:
+    """What a Short needs to know about this connection (32-5)."""
+    credential = read_credential(connection.encrypted_credentials)
+    health = connection_health(
+        PLATFORM,
+        granted_scopes=connection.granted_scopes,
+        token_expires_at=connection.token_expires_at,
+        reconnect_reason=connection.reconnect_reason,
+    )
+    return ChannelFacts(
+        made_for_kids=_answer(credential), reconnect=credential is None or health["health"] != "connected"
+    )
+
+
+async def channel_facts(db: AsyncSession, client_id: uuid.UUID) -> Optional[ChannelFacts]:
+    """The same for a Client, None when it has no channel."""
+    connection = await get_connection(db, client_id, PLATFORM)
+    return facts_of(connection) if connection is not None else None
+
+
+def channel_id_of(connection: PlatformConnection) -> Optional[str]:
+    return _channel_id(read_credential(connection.encrypted_credentials))
+
+
+async def usable_access_token(
+    db: AsyncSession, client_id: uuid.UUID, connection: PlatformConnection
+) -> tuple[str, Optional[PlatformConnection]]:
+    """An access token for a publish, and the row when a new token was stored. Commits.
+
+    ``GoogleError`` with the name ``invalid_grant``: the person has to connect again. Also when the channel was
+    disconnected or replaced meanwhile: this token must not go on under the facts of another channel.
+    """
+    credential = read_credential(connection.encrypted_credentials) or {}
+    refresh_token = credential.get("refresh_token")
+    if not refresh_token:
+        raise GoogleError(400, "the stored YouTube sign-in cannot be used", "invalid_grant")
+    left = _time_left(credential)
+    if left >= _LASTS_FOR_A_RUN:
+        return credential["access_token"], None
+    try:
+        tokens = await youtube_auth.refresh_access_token(refresh_token)
+    except GoogleError as e:
+        if e.unreachable and left > timedelta(minutes=2):
+            return credential["access_token"], None
+        raise
+    stored = await _store_token(db, client_id, refresh_token, tokens)
+    if stored is None:
+        raise GoogleError(0, "the YouTube connection was changed while its access was renewed")
+    return tokens.access_token, stored
+
+
+def _time_left(credential: dict[str, Any]) -> timedelta:
+    try:
+        ends = datetime.fromisoformat(credential["access_token_expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return timedelta(0)
+    if not credential.get("access_token"):
+        return timedelta(0)
+    return (ends if ends.tzinfo else ends.replace(tzinfo=timezone.utc)) - datetime.now(timezone.utc)
+
+
+async def _store_token(
+    db: AsyncSession, client_id: uuid.UUID, refresh_token: str, tokens: GoogleTokens
+) -> Optional[PlatformConnection]:
+    """Only into the sign-in it came from. The channel's name and when it was read stay as they are."""
+    connection = await _locked_connection(db, client_id)
+    credential = read_credential(connection.encrypted_credentials) if connection else None
+    if connection is None or credential is None or credential.get("refresh_token") != refresh_token:
+        await db.commit()  # ends the lock
+        return None
+    expires_at = expiry_from_expires_in(tokens.expires_in)
+    connection.encrypted_credentials = encrypt_credential(json.dumps({
+        **credential,
+        "access_token": tokens.access_token,
+        "access_token_expires_at": expires_at.isoformat() if expires_at else None,
+    }))
+    connection.updated_at = utcnow()
+    connection.reconnect_reason = None
+    connection.reconnect_marked_at = None
+    db.add(connection)
+    await db.commit()
+    return connection
+
+
+async def _locked_connection(db: AsyncSession, client_id: uuid.UUID) -> Optional[PlatformConnection]:
+    result = await db.execute(
+        select(PlatformConnection)
+        .where(PlatformConnection.client_id == client_id, PlatformConnection.platform == PLATFORM)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
 
 
 async def _lock_users(db: AsyncSession, *which) -> None:
@@ -263,13 +362,7 @@ async def set_made_for_kids(
     db: AsyncSession, client_id: uuid.UUID, made_for_kids: bool, channel_id: Optional[str]
 ) -> dict[str, Any]:
     """``channel_id``: the channel the person was asked about. An answer never lands on another one."""
-    result = await db.execute(
-        select(PlatformConnection)
-        .where(PlatformConnection.client_id == client_id, PlatformConnection.platform == PLATFORM)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    connection = result.scalar_one_or_none()
+    connection = await _locked_connection(db, client_id)
     credential = read_credential(connection.encrypted_credentials) if connection else None
     problem = None
     if connection is None:

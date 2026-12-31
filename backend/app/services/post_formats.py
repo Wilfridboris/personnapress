@@ -8,7 +8,7 @@ Scope: X offers Feed, Poll, Thread, Multi-image, and Video (Story 29.8); LinkedI
 Multi-image, Poll (Story 28.8), Document (28.10), and Video (Story 29.9); Instagram offers Feed, Carousel, Story
 (Story 28.6), and Reel (Story 29.4); Facebook Page offers
 Feed, Story (Story 28.7), and Reel (Story 29.6); Threads offers Feed, Carousel,
-and Video (Story 29.10); every other social platform is Feed-only; non-social platforms (blog/site destinations) have no selectable
+and Video (Story 29.10); YouTube offers the Short only (Story 32-5) and has no Feed; non-social platforms (blog/site destinations) have no selectable
 Post Format at all and return an empty list.
 
 A selectable format is not necessarily publishable yet: ``carousel`` and
@@ -16,7 +16,8 @@ A selectable format is not necessarily publishable yet: ``carousel`` and
 media selection; carousel publishes from Story 28.3, X multi_image from 28.4,
 LinkedIn multi_image from 28.5, Instagram story from 28.6, and Facebook Page
 story from 28.7, Instagram reel from 29.4, Facebook Page reel from 29.6, X
-video from 29.8, LinkedIn video from 29.9, and Threads carousel and video from 29.10. Until a future format is listed in
+video from 29.8, LinkedIn video from 29.9, Threads carousel and video from 29.10, and the YouTube
+Short from 32-5. Until a future format is listed in
 ``PUBLISHABLE_FORMATS_BY_PLATFORM``, the publish and schedule gate rejects it
 and the dispatcher marks the leg failed, so it is never silently published as
 a feed post.
@@ -35,6 +36,8 @@ VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
     Platform.instagram.value: [PostFormat.feed, PostFormat.carousel, PostFormat.story, PostFormat.reel],
     Platform.facebook_page.value: [PostFormat.feed, PostFormat.story, PostFormat.reel],
     Platform.threads.value: [PostFormat.feed, PostFormat.carousel, PostFormat.video],
+    # The one platform without a Feed post: a post there is always a video.
+    Platform.youtube.value: [PostFormat.short],
 }
 
 # Formats whose post holds an ordered media selection (``campaign_posts.media_refs``)
@@ -42,7 +45,10 @@ VALID_FORMATS_BY_PLATFORM: dict[str, list[PostFormat]] = {
 # (Story 28.6) is a one-image selection; the same ``story`` key serves the
 # Instagram and Facebook image Stories and later video Stories.
 MEDIA_SELECTION_FORMATS: frozenset[PostFormat] = frozenset(
-    {PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel, PostFormat.video}
+    {
+        PostFormat.carousel, PostFormat.multi_image, PostFormat.story, PostFormat.reel, PostFormat.video,
+        PostFormat.short,
+    }
 )
 
 # (platform, format) pairs whose selection is exactly ONE ready video item
@@ -58,6 +64,7 @@ SINGLE_VIDEO_PAIRS: frozenset[tuple[str, str]] = frozenset(
         (Platform.x.value, PostFormat.video.value),
         (Platform.linkedin.value, PostFormat.video.value),
         (Platform.threads.value, PostFormat.video.value),
+        (Platform.youtube.value, PostFormat.short.value),
     }
 )
 # Pairs whose one selected item may be an image OR a video (a Story). Story
@@ -130,6 +137,7 @@ PUBLISHABLE_FORMATS_BY_PLATFORM: dict[str, frozenset[PostFormat]] = {
     ),
     Platform.facebook_page.value: frozenset({PostFormat.feed, PostFormat.story, PostFormat.reel}),
     Platform.threads.value: frozenset({PostFormat.feed, PostFormat.carousel, PostFormat.video}),
+    Platform.youtube.value: frozenset({PostFormat.short}),
 }
 
 
@@ -140,11 +148,6 @@ BLOG_DISPLAY_NAMES: dict[str, str] = {
     "webflow": "Webflow",
     "github_pages": "GitHub Pages",
 }
-
-#: Can be connected, but no post goes there yet (32-4). Publishing, schedules and Campaigns
-#: behave as if it were not connected. 32-5 removes this together with ``takesPosts()`` in
-#: frontend/lib/connectionCard.ts, the same rule on the pages.
-NOT_PUBLISHED_YET: frozenset[str] = frozenset({Platform.youtube.value})
 
 # Display names for user-facing messages (no hardcoded lists in the frontend;
 # these back the backend's rejection copy only).
@@ -167,6 +170,7 @@ FORMAT_DISPLAY_NAMES: dict[str, str] = {
     PostFormat.story.value: "Story",
     PostFormat.reel.value: "Reel",
     PostFormat.video.value: "Video",
+    PostFormat.short.value: "Short",
 }
 
 # Subject phrases for media-count messages, with the right article for how the
@@ -183,6 +187,7 @@ _MEDIA_POST_SUBJECTS: dict[tuple[str, str], str] = {
     (Platform.linkedin.value, PostFormat.video.value): "A LinkedIn Video post",
     (Platform.threads.value, PostFormat.video.value): "A Threads Video post",
     (Platform.threads.value, PostFormat.carousel.value): "A Threads Carousel",
+    (Platform.youtube.value, PostFormat.short.value): "A YouTube Short",
 }
 
 
@@ -233,6 +238,11 @@ def is_format_valid(platform: str, post_format: str) -> bool:
     """True when ``post_format`` is a valid Post Format for ``platform``."""
     valid = VALID_FORMATS_BY_PLATFORM.get(platform, [])
     return any(fmt.value == post_format for fmt in valid)
+
+
+def has_feed_format(platform: str) -> bool:
+    """False for YouTube: without a post of its own there is nothing to publish there (Story 32-5)."""
+    return platform not in VALID_FORMATS_BY_PLATFORM or is_format_valid(platform, PostFormat.feed.value)
 
 
 def is_media_selection_format(post_format) -> bool:

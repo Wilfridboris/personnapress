@@ -176,8 +176,9 @@ describe("Used in", () => {
   });
 
   it("counts a ref only on a leg whose format publishes media (backend format_uses_media)", () => {
-    expect(["carousel", "multi_image", "story", "reel", "video", "document"].every((f) => formatUsesMedia(f as never))).toBe(true);
+    expect(["carousel", "multi_image", "story", "reel", "video", "document", "short"].every((f) => formatUsesMedia(f as never))).toBe(true);
     expect(["feed", "poll", "thread"].some((f) => formatUsesMedia(f as never))).toBe(false);
+    expect(usedInLine(usesOf({ id: "v1", featured: false }, [leg("youtube", "short", ["v1"])]))).toBe("Used in: YouTube Short");
     // A feed or thread leg left with stale refs does not use the item.
     const stale = [leg("x", "thread", ["v1"]), leg("linkedin", "feed", ["v1"]), leg("instagram", "reel", ["v1"])];
     expect(usedInLine(usesOf({ id: "v1", featured: false }, stale))).toBe("Used in: Instagram Reel");

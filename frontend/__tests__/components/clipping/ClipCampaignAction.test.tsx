@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { APIError } from "@/lib/api";
 import type { Clip } from "@/lib/clipping/clipsApi";
 import type { ClipCampaignApi, ClipCampaignPreview } from "@/lib/clipping/campaignApi";
-import { ClipCampaignAction } from "@/components/clipping/export/ClipCampaignAction";
+import { ClipCampaignAction, defaultChosenPlatforms } from "@/components/clipping/export/ClipCampaignAction";
 
 function clip(over: Partial<Clip> = {}): Clip {
   return {
@@ -244,6 +244,12 @@ describe("ClipCampaignAction", () => {
     await screen.findByRole("heading", { name: "Make a Campaign from this clip" });
     fireEvent.click(screen.getByRole("button", { name: "Create Campaign" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/could not attach the video/);
+  });
+
+  it("never ticks YouTube by itself", () => {
+    const youtube = { platform: "youtube", post_format: "short", label: "YouTube Short" };
+    const preview = { ...PREVIEW, platforms: [...PREVIEW.platforms, youtube] } as Parameters<typeof defaultChosenPlatforms>[0];
+    expect(defaultChosenPlatforms(preview)).toEqual(["instagram"]);
   });
 
   it("ticks the video platforms, leaves text-only ones unticked with their reason, and sends the choice", async () => {

@@ -122,10 +122,10 @@ def _storage_reader(data: bytes, etag="abc123"):
 
 
 def test_upload_cap_is_bounded_by_setting_and_largest_complete_limit():
-    assert largest_complete_max_bytes() == 8_000_000_000  # X video
+    assert largest_complete_max_bytes() == 256_000_000_000  # YouTube Short
     assert video_upload_max_bytes(None) == VIDEO_UPLOAD_DEFAULT_MAX_BYTES
     assert video_upload_max_bytes(200_000_000) == 200_000_000
-    assert video_upload_max_bytes(50_000_000_000) == 8_000_000_000
+    assert video_upload_max_bytes(500_000_000_000) == 256_000_000_000
 
 
 def test_upload_limits_payload_lists_only_mp4_and_mov():

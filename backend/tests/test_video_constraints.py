@@ -8,7 +8,7 @@ from app.db.repositories.models import Platform, PostFormat
 from app.schemas.campaign import VideoLimits
 from app.services import video_constraints as vc
 from app.services.platform_limits import THREADS_CAROUSEL_RANGE
-from app.services.post_formats import NOT_PUBLISHED_YET, PUBLISHABLE_FORMATS_BY_PLATFORM, VALID_FORMATS_BY_PLATFORM
+from app.services.post_formats import PUBLISHABLE_FORMATS_BY_PLATFORM, VALID_FORMATS_BY_PLATFORM
 from app.services.video_constraints import (
     PLANNED_VIDEO_CONSTRAINTS,
     REQUIRED_FIELDS,
@@ -35,10 +35,11 @@ EPIC_29_KEYS = {
     ("linkedin", "video"),
     ("threads", "video"),
     ("threads", "carousel"),
+    ("youtube", "short"),
 }
 
 # Pairs that only ever carry video (a Story or a Threads carousel may also hold images).
-VIDEO_ONLY_FORMATS = {PostFormat.reel.value, PostFormat.video.value}
+VIDEO_ONLY_FORMATS = {PostFormat.reel.value, PostFormat.video.value, PostFormat.short.value}
 
 
 def _good(**overrides) -> VideoMetadata:
@@ -83,7 +84,9 @@ def test_every_entry_cites_a_dated_official_source():
         assert entry.sources
         for source in entry.sources:
             assert source.url.startswith("https://")
-            assert source.checked_on == vc.VIDEO_CONSTRAINTS_CHECKED_ON
+            assert source.checked_on == (
+                vc.YOUTUBE_CHECKED_ON if entry.platform == "youtube" else vc.VIDEO_CONSTRAINTS_CHECKED_ON
+            )
 
 
 def test_complete_flag_matches_known_fields():
@@ -92,6 +95,8 @@ def test_complete_flag_matches_known_fields():
         if name == "aspect_ratio":
             return entry.min_aspect_ratio is not None or entry.max_aspect_ratio is not None
         if name == "dimensions":
+            if entry is vc.YOUTUBE_SHORT:  # Google documents that it has none, and the entry says so
+                return any("size in pixels" in note for note in entry.notes)
             return any(
                 v is not None for v in (entry.min_width, entry.max_width, entry.min_height, entry.max_height)
             )
@@ -156,17 +161,15 @@ def test_lookup_accepts_strings_and_enums():
 
 
 def test_planned_epic_32_entries_are_recorded_but_never_registered():
-    assert set(PLANNED_VIDEO_CONSTRAINTS) == {("tiktok", "video"), ("youtube", "short")}
+    assert set(PLANNED_VIDEO_CONSTRAINTS) == {("tiktok", "video")}
     for entry in PLANNED_VIDEO_CONSTRAINTS.values():
         assert entry.planned_epic == 32
         assert video_constraints(entry.platform, entry.post_format) is None
         assert video_limits_payload(entry.platform, entry.post_format) is None
         assert entry.platform not in VALID_FORMATS_BY_PLATFORM
-        # YouTube can be connected since 32-4, but takes no post before 32-5.
-        assert entry.platform not in {p.value for p in Platform} - NOT_PUBLISHED_YET
+        assert entry.platform not in {p.value for p in Platform}
     assert planned_video_constraints("tiktok", "video") is vc.TIKTOK_VIDEO
     assert vc.TIKTOK_VIDEO.new_scopes == ("video.publish",)
-    assert vc.YOUTUBE_SHORT.new_scopes == ("https://www.googleapis.com/auth/youtube.upload",)
 
 
 # --- phase gate (AC 3) -------------------------------------------------------
@@ -213,7 +216,7 @@ def test_facebook_size_is_the_app_cap_and_says_so():
     ]
     assert "Up to 1 GB (the PersonPress limit)" in vc.requirements_summary(vc.FACEBOOK_REEL)
     # An app-cap entry never raises the upload cap it comes from.
-    assert vc.largest_complete_max_bytes() == vc.X_VIDEO.max_bytes
+    assert vc.largest_complete_max_bytes() == vc.YOUTUBE_SHORT.max_bytes
 
 
 def test_facebook_size_follows_the_configured_upload_cap(monkeypatch):
@@ -257,6 +260,7 @@ def test_only_shipped_video_formats_are_selectable():
         ("x", PostFormat.video.value),  # Story 29.8
         ("linkedin", PostFormat.video.value),  # Story 29.9
         ("threads", PostFormat.video.value),  # Story 29.10
+        ("youtube", PostFormat.short.value),  # Story 32-5
     }
     for platform, formats in VALID_FORMATS_BY_PLATFORM.items():
         values = {f.value for f in formats}

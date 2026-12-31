@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     # (GOOGLE_CLIENT_ID). Empty: YouTube shows as "not available yet".
     YOUTUBE_CLIENT_ID: str = ""
     YOUTUBE_CLIENT_SECRET: str = ""
+    # Google allows 100 uploads a day for all accounts together, so one account gets a part of them.
+    YOUTUBE_DAILY_UPLOADS_PER_ACCOUNT: int = 20
 
     # LinkedIn Marketing Developer Platform approval gate
     # Org scopes (r_organization_admin + w_organization_social) are approved and active.

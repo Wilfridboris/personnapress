@@ -103,6 +103,12 @@ describe("formatHint (kit 6.3 table)", () => {
     expect(formatHint("video", threads)).toBe("One video in the post, up to 5 minutes.");
   });
 
+  it("words the Short hint (Story 32-5)", () => {
+    expect(formatHint("short", [{ post_format: "short", video_limits: video(180) }])).toBe(
+      "A vertical or square video, up to 3 minutes.",
+    );
+  });
+
   it("follows a changed backend limit instead of a typed one", () => {
     expect(formatHint("reel", [{ post_format: "reel", video_limits: video(180) }])).toBe(
       "A vertical video, up to 3 minutes.",
@@ -111,6 +117,7 @@ describe("formatHint (kit 6.3 table)", () => {
 
   it("drops the number when the limit is missing", () => {
     expect(formatHint("reel", undefined)).toBe("A vertical video.");
+    expect(formatHint("short", undefined)).toBe("A vertical or square video.");
     expect(formatHint("carousel", [])).toBe("Several images people swipe through.");
     expect(formatHint("poll", [])).toBe("A question with a few choices.");
   });

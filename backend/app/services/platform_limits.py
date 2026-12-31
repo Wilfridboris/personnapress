@@ -22,6 +22,12 @@ HARD_LIMITS: dict[str, int] = {
     "threads": 500,
 }
 
+# YouTube (Story 32-5). Read 2026-12-30 on https://developers.google.com/youtube/v3/docs/videos: a title has at
+# most 100 characters, a description at most 5,000, and neither may hold < or >. The description is counted in
+# UTF-8 bytes, the stricter reading, so YouTube never refuses one we call fine.
+YOUTUBE_TITLE_MAX_CHARS = 100
+YOUTUBE_DESCRIPTION_MAX_BYTES = 5000
+
 # Instagram caption tag limits (Story 29.4). Verified 2026-11-30 against the IG
 # User Media reference: a caption has at most 2,200 characters, 30 hashtags,
 # and 20 @ tags. Checked for Reels, whose caption PersonPress publishes.

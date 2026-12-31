@@ -55,6 +55,7 @@ from app.db.repositories.campaign_posts import (
 from app.db.repositories.models import utcnow
 from app.services.publish_dispatch import PUBLISH_IN_PROGRESS_RESULT, PUBLISH_PROCESSING_RESULT
 from app.services.publish_results import request_began
+from app.services import youtube_publish
 from app.workers.running_publishes import tracked
 
 logger = logging.getLogger(__name__)
@@ -237,6 +238,11 @@ def _results_of(job) -> dict:
     return results if isinstance(results, dict) else {}
 
 
+async def _is_on_youtube(db, platform: str, campaign_id) -> bool:
+    """True when YouTube has this Short's video, so it is published whatever stopped the wait (Story 32-5)."""
+    return platform == youtube_publish.PLATFORM and await youtube_publish.settle(db, campaign_id)
+
+
 async def _fail_stranded_legs(db, job, campaign_id, legs, reason: str = None) -> None:
     """Fail legs whose job closed while they were in flight, and fold that into the job (FN-1).
 
@@ -251,6 +257,9 @@ async def _fail_stranded_legs(db, job, campaign_id, legs, reason: str = None) ->
     for leg in legs:
         platform = _value(leg.platform)
         try:
+            if await _is_on_youtube(db, platform, leg.campaign_id):
+                results[platform] = "success"
+                continue
             await set_publish_failure(
                 db, campaign_id=leg.campaign_id, platform=platform, post_format=_value(leg.post_format),
                 reason=reason,
@@ -301,8 +310,9 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
                            campaign_id, campaign_status, job_id)
             await _clear_job_continuations(db, legs)
             results = _results_of(job)
-            for leg in legs:
-                results[_value(leg.platform)] = CONTINUATION_CAMPAIGN_CHANGED
+            for platform in [_value(leg.platform) for leg in legs]:
+                on_youtube = await _is_on_youtube(db, platform, campaign_id)
+                results[platform] = "success" if on_youtube else CONTINUATION_CAMPAIGN_CHANGED
             await finalize_publish_results(db, job_id, campaign_id, results, final=True)
             return
         results = _results_of(job)
@@ -343,6 +353,8 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
                         claimed = True
                         continue
                     results.update(result)
+                    if isinstance(result.get(platform), youtube_publish.WaitFirst) and job.attempt_count:
+                        job.attempt_count -= 1  # "wait until tomorrow" uses up no attempt
         except Exception as exc:
             # FN-4: continuation errors are counted in the legs' continuation
             # records, never in ``jobs.attempt_count`` (the manual retry cap).
@@ -354,7 +366,8 @@ async def _continue(job_id: UUID, campaign_id: UUID) -> None:
             if errors >= CONTINUATION_MAX_ERRORS:
                 for platform in targets:
                     if results.get(platform) == PUBLISH_PROCESSING_RESULT:
-                        results[platform] = CONTINUATION_GAVE_UP
+                        on_youtube = await _is_on_youtube(db, platform, campaign_id)
+                        results[platform] = "success" if on_youtube else CONTINUATION_GAVE_UP
                 # FN-10: only the legs that were due give up; the others keep
                 # their own wait and deadline.
                 await _clear_job_continuations(db, target_legs)
@@ -450,11 +463,14 @@ def _never_sent(legs, job_started_at) -> bool:
     request that makes it public. A run that got further leaves that attempt, a recorded step, or a post
     without the claim. So a claim of this run with none of them means that no such request was made.
     A blog has no post row, and one the customer chose to post again may be live from before: no proof.
+    YouTube is asked for access before the claim, so there a post without the claim is proof as well.
     """
     metas = [leg.meta if isinstance(getattr(leg, "meta", None), dict) else {} for leg in legs]
     pending = [m for leg, m in zip(legs, metas) if _value(getattr(leg, "status", "")) == "pending"]
     if job_started_at is None or len(pending) != 1 or any(request_began(m) or m.get("publish_progress") for m in metas):
         return False
+    if _value(legs[0].platform) == youtube_publish.PLATFORM:
+        return True
     claim = pending[0].get("publish_claim")
     try:
         ends = float(claim["expires_at"])
@@ -583,6 +599,8 @@ async def _close_interrupted_jobs(db, now: float, scheduler) -> int:
         if vp.publish_job_running_here(key) or key in _RUNNING or scheduler.get_job(continuation_job_id(key)) is not None:
             continue
         try:
+            await youtube_publish.settle(db, campaign_id, unless_waiting=True)
+            await db.rollback()  # so that everything is read again under the locks
             campaign = (
                 await db.execute(
                     select(Campaign).where(Campaign.id == campaign_id).with_for_update()

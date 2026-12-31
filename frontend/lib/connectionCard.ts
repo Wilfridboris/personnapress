@@ -24,14 +24,6 @@ export function platformLabel(platform: string): string {
   return (PLATFORM_LABELS as Record<string, string>)[platform] ?? platform;
 }
 
-/**
- * Whether posts can go to a connected platform. YouTube can be connected before it takes posts. Story 32-5
- * removes this together with NOT_PUBLISHED_YET in backend/app/services/post_formats.py, the same rule there.
- */
-export function takesPosts(platform: string): boolean {
-  return platform !== "youtube";
-}
-
 /** The Meta platforms: Instagram and Facebook share one sign-in, Threads has its own. */
 export const META_PLATFORMS: ReadonlySet<string> = new Set(["instagram", "facebook_page", "threads"]);
 

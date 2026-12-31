@@ -71,6 +71,7 @@ from app.schemas.content_schemas import (
     COVER_AND_TRIAL_KEYS,
     CarouselContent,
     ReelContent,
+    ShortContent,
     parse_content,
     validate_content,
 )
@@ -84,6 +85,7 @@ from app.services.post_formats import (
     takes_cover,
     takes_trial,
 )
+from app.services import youtube_short
 from app.services.video_cover import CoverFileError, cover_only_ids, cover_ref, load_cover
 from app.services.video_removed import MEDIA_VIDEO_REMOVED, VIDEO_REMOVED_MESSAGE, is_removed
 from app.services.pre_publish_validation import (
@@ -119,6 +121,10 @@ COVER_NEEDS_VIDEO_MESSAGE = "Choose a video before its cover."
 COVER_OFFSET_MESSAGE = "The cover frame is outside the video. Choose another moment."
 COVER_IMAGE_REQUIRED_MESSAGE = "Choose an image as the cover. Only an Instagram Reel can use a frame of the video."
 COVER_NOT_CHECKED_MESSAGE = "This post changed while its cover was being checked. Try again."
+# Story 32-5.
+SHORT_FIELDS = ("title", "visibility", "made_for_kids", "altered_content")
+SHORT_ONLY_MESSAGE = "Only a YouTube Short has a title, a visibility and the choices YouTube asks for."
+NOT_FOR_SHORT_MESSAGE = "A YouTube Short has no Feed choice and no text for its video. Use its title and description."
 _PLATFORM_NOT_CONNECTED = {
     "error": {"code": "PLATFORM_NOT_CONNECTED", "message": "That platform is not connected for this campaign.", "detail": {}}
 }
@@ -499,6 +505,23 @@ async def _cover_and_trial(
     return chosen
 
 
+def _short_content(body: SetMediaSelectionRequest, existing) -> dict:
+    """The stored content of a Short with what this request changes. 422 when YouTube would refuse a text."""
+    current = existing if isinstance(existing, ShortContent) else ShortContent()
+    title = youtube_short.one_line(body.title) if body.title is not None else None
+    problem = youtube_short.field_error(title=title, description=body.caption)
+    if problem is not None:
+        raise HTTPException(status_code=422, detail=_error("SHORT_TEXT_NOT_ALLOWED", problem))
+    changes: dict = {
+        "title": title, "caption": body.caption,
+        "visibility": body.visibility, "altered_content": body.altered_content,
+    }
+    changes = {key: value for key, value in changes.items() if value is not None}
+    if "made_for_kids" in body.model_fields_set:
+        changes["made_for_kids"] = body.made_for_kids
+    return validate_content(PostFormat.short, {**current.model_dump(mode="json"), **changes, "slides": None})
+
+
 @router.put(
     "/{campaign_id}/post-formats/{platform}/media",
     response_model=CampaignPostFormatState,
@@ -515,7 +538,8 @@ async def set_post_media_selection(
     ``items`` is the full ordered selection; each item's optional ``caption``
     becomes the aligned ``content.slides`` entry. ``caption`` replaces the
     post caption when present and keeps it when omitted. A video post may
-    also hold a cover and, on an Instagram Reel, a trial (Story 36-8a).
+    also hold a cover and, on an Instagram Reel, a trial (Story 36-8a). A
+    YouTube Short also has a title and three choices (Story 32-5).
     """
     campaign = await _get_owned_campaign(campaign_id, current_user, db)
     _require_editable(campaign)
@@ -564,6 +588,10 @@ async def set_post_media_selection(
         raise _cover_error("COVER_NOT_SUPPORTED", COVER_NOT_SUPPORTED_MESSAGE)
     if body.trial is not None and not takes_trial(platform, active):
         raise _cover_error("TRIAL_NOT_SUPPORTED", TRIAL_NOT_SUPPORTED_MESSAGE)
+    if active != PostFormat.short.value and any(getattr(body, field) is not None for field in SHORT_FIELDS):
+        raise HTTPException(status_code=422, detail=_error("SHORT_ONLY", SHORT_ONLY_MESSAGE))
+    if active == PostFormat.short.value and (body.share_to_feed is not None or any(i.caption for i in body.items)):
+        raise HTTPException(status_code=422, detail=_error("NOT_FOR_SHORT", NOT_FOR_SHORT_MESSAGE))
 
     not_in_pool = HTTPException(
         status_code=422,
@@ -660,7 +688,9 @@ async def set_post_media_selection(
         caption = existing.caption if isinstance(existing, CarouselContent) else ""
     old_refs = [str(ref) for ref in (leg.media_refs if isinstance(leg.media_refs, list) else [])]
 
-    if single_video:
+    if active == PostFormat.short.value:
+        content = _short_content(body, existing)
+    elif single_video:
         # A Reel (Story 29.4) has a caption and the share_to_feed choice, and
         # no per-item text.
         share_to_feed = (

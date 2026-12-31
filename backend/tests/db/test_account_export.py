@@ -65,6 +65,7 @@ async def test_full_export_has_every_section_and_no_secret(db):
     assert parsed["subscription"]["plan_tier"] == "growth"
     assert parsed["usage"]["transcription"][0]["seconds"] == 42.0
     assert parsed["usage"]["clip_suggestions"][0]["runs"] == 2
+    assert parsed["usage"]["youtube_uploads"][0]["sessions"] == 3
 
     [agent_token] = parsed["agent_tokens"]
     assert set(agent_token) == set(AGENT_TOKEN_KEYS)
@@ -259,7 +260,7 @@ async def test_new_account_exports_no_clients(db):
     assert parsed["clients"] == []
     assert parsed["account"]["email"].startswith("fresh-")
     assert parsed["subscription"]["plan_tier"] == "trial"
-    assert parsed["usage"] == {"transcription": [], "clip_suggestions": []}
+    assert parsed["usage"] == {"transcription": [], "clip_suggestions": [], "youtube_uploads": []}
 
 
 @pytest.mark.asyncio
@@ -301,7 +302,7 @@ async def test_deleted_account_exports_no_former_data(db):
         parsed, body = await _export_body(session, ids["user_id"])
     assert parsed["clients"] == []
     assert parsed["subscription"] is None
-    assert parsed["usage"] == {"transcription": [], "clip_suggestions": []}
+    assert parsed["usage"] == {"transcription": [], "clip_suggestions": [], "youtube_uploads": []}
     assert ids["email"] not in body
     assert str(ids["client_id"]) not in body
     assert parsed["account"]["has_password"] is False

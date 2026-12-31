@@ -27,6 +27,12 @@ describe("labels and links", () => {
     expect(destinationLabel("headless", undefined)).toBe("Blog");
   });
 
+  it("calls a YouTube post a Short, also before its state is known (Story 32-5)", () => {
+    expect(destinationLabel("youtube", leg({ platform: "youtube", post_format: "short" }))).toBe("YouTube Short");
+    expect(destinationLabel("youtube", undefined)).toBe("YouTube Short");
+    expect(SOCIAL_PLATFORMS.has("youtube")).toBe(true);
+  });
+
   it("has no format for a blog destination", () => {
     expect(destinationFormat("headless", undefined)).toBeNull();
     expect(destinationFormat("x", undefined)).toBe("Post");

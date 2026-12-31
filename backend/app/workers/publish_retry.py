@@ -16,6 +16,7 @@ from app.services.publishing import (
 )
 from app.services.post_formats import excluded_platforms
 from app.services.video_publish import publish_job_context
+from app.services.youtube_publish import WaitFirst
 from app.workers.publish import finalize_publish_results, hold_publish_for_continuation
 from app.workers.running_publishes import tracked
 
@@ -66,6 +67,8 @@ async def _record(db, job_id: UUID, campaign_id: UUID, platform: str, result: di
     merged = {
         **{key: value for key, value in existing.items() if key not in removed or is_lasting_result(value)}, **result,
     }
+    if isinstance(result.get(platform), WaitFirst) and job.attempt_count:
+        job.attempt_count -= 1  # "wait until tomorrow" uses up no attempt (Story 32-5)
     if has_publish_continuation(merged):
         # A video leg is uploading or processing (Story 29.3), this one
         # or another leg of the same job (Epic 29 retro FN-1): the job

@@ -50,6 +50,7 @@ from app.db.repositories.models import (
     Subscription,
     TranscriptionUsage,
     User,
+    YouTubeUploadDay,
     utcnow,
 )
 from app.services.account_service import wipe_user
@@ -57,7 +58,7 @@ from app.services.account_service import wipe_user
 _TABLES = [
     User, Subscription, Client, PlatformConnection, Roadmap, Campaign, Job, GenerationLog,
     PublishedPost, PostMetric, CampaignPost, MediaItem, SourceRecording, SourceTranscript, Clip,
-    Article, ArticleRevision, DeliveryToken, TranscriptionUsage, ClipSuggestionUsage,
+    Article, ArticleRevision, DeliveryToken, TranscriptionUsage, YouTubeUploadDay, ClipSuggestionUsage,
     AgentToken, OAuthApp, OAuthConnection, OAuthRequest, OAuthToken,
 ]
 
@@ -222,6 +223,7 @@ async def _seed(session, seeded: list, email: str | None = None) -> dict:
         MediaItem(campaign_id=campaign.id, client_id=client.id, url=PLANTED["pending_media_url"],
                   media_type="video", position=2, meta={"status": "pending"}),
         TranscriptionUsage(user_id=user.id, client_id=client.id, month=date(2026, 12, 1), seconds=42.0),
+        YouTubeUploadDay(user_id=user.id, day=date(2026, 12, 1), sessions=3),
         ClipSuggestionUsage(user_id=user.id, client_id=client.id, month=date(2026, 12, 1), runs=2),
     ])
     recording = SourceRecording(

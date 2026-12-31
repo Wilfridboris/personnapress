@@ -72,9 +72,9 @@ export function platformOptions(preview: ClipCampaignPreview): ChoiceOption<stri
   ];
 }
 
-/** Video platforms the clip fits are ticked by default; text-only ones are not. */
+/** Video platforms the clip fits are ticked by default; text-only ones and YouTube are not. */
 export function defaultChosenPlatforms(preview: ClipCampaignPreview): string[] {
-  return preview.platforms.map((p) => p.platform);
+  return preview.platforms.map((p) => p.platform).filter((platform) => platform !== "youtube");
 }
 
 /**

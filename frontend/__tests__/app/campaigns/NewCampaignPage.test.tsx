@@ -233,7 +233,7 @@ describe("NewCampaignPage — Story 3.29 assist-mode integration", () => {
 });
 
 describe("NewCampaignPage notes names (Epic 34 s14)", () => {
-  it("does not promise YouTube while Campaigns cannot post Shorts (Story 32-5)", async () => {
+  it("does not promise YouTube, which takes a video and never the written text (Story 32-5)", async () => {
     const { publishingApi } = await import("@/lib/api");
     vi.mocked(publishingApi.listConnections).mockResolvedValueOnce({
       items: [{ platform: "linkedin", connected: true }, { platform: "youtube", connected: true }],

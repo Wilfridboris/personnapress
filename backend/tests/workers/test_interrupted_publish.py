@@ -169,7 +169,9 @@ class Session:
         found = {str(j.id): self.relocked.get(j.id, j) for j in self.jobs}
         found.update({str(key): campaign for key, campaign in self.campaigns.items()})
         result.all.return_value = [(j.id, j.campaign_id) for j in self.jobs]
-        result.scalar_one_or_none.return_value = next((row for key, row in found.items() if key in asked), None)
+        row = next((row for key, row in found.items() if key in asked), None)
+        about_posts = "FROM campaign_posts" in str(stmt)  # the look for a Short: these Campaigns have none
+        result.scalar_one_or_none.return_value = None if about_posts else row
         return result
 
 

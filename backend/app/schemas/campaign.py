@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 #: A stored time (naive UTC) that says so in the answer: it ends in "Z".
 UtcTime = Annotated[datetime, AfterValidator(lambda at: at if at.tzinfo else at.replace(tzinfo=timezone.utc))]
@@ -428,6 +428,8 @@ class CampaignPostFormatState(BaseModel):
     trial: Optional[Literal["manual", "auto"]] = None
     takes_cover: bool = False
     cover_left_out: bool = False
+    # Story 32-5: published on YouTube, which was still processing the video when we stopped asking.
+    still_processing: bool = False
 
 
 class PollLimitsInfo(BaseModel):
@@ -522,13 +524,19 @@ class SetMediaSelectionRequest(BaseModel):
     ``items`` is the full ordered selection (it replaces the previous one).
     ``caption`` replaces the post caption when present; omitted keeps it.
     ``share_to_feed`` (Story 29.4, Reel legs only) replaces the Reel's choice to
-    also show in the Feed; omitted keeps it. Ignored for every other format.
+    also show in the Feed; omitted keeps it. Ignored for every other format,
+    but refused for a YouTube Short, as is a ``caption`` on its video.
 
     Story 36-8a, single-video posts only: ``cover_media_id`` (a JPEG of the
     Campaign's images), ``cover_offset_ms`` (the frame it came from) and
     ``trial`` (Instagram Reel). A field left out keeps its value, null clears
     it, and another video clears the cover. Another cover, or null, also clears
     a frame that is not sent with it.
+
+    Story 32-5, YouTube Shorts only, where ``caption`` is the description:
+    ``title``, ``visibility``, ``made_for_kids`` and ``altered_content``. A
+    field left out keeps its value; null for ``made_for_kids`` takes the
+    channel's own answer again.
     """
     items: list[MediaSelectionItem] = Field(default_factory=list, max_length=_MEDIA_SELECTION_MAX_ITEMS)
     caption: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)
@@ -537,3 +545,7 @@ class SetMediaSelectionRequest(BaseModel):
     # No bound here: the route answers with a plain sentence.
     cover_offset_ms: Optional[int] = None
     trial: Optional[Literal["manual", "auto"]] = None
+    title: Optional[str] = Field(None, max_length=_MEDIA_CAPTION_MAX)
+    visibility: Optional[Literal["public", "unlisted", "private"]] = None
+    made_for_kids: Optional[StrictBool] = None
+    altered_content: Optional[StrictBool] = None

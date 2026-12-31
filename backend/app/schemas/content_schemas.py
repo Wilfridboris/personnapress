@@ -17,7 +17,7 @@ validation framework and are intentionally NOT enforced here.
 """
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_serializer
 
 from app.db.repositories.models import PostFormat
 
@@ -26,13 +26,14 @@ from app.db.repositories.models import PostFormat
 # Version history: 1 = feed, thread, poll (Story 27.3); 2 = carousel and
 # multi_image share ``CarouselContent`` (Story 28.2); 3 = story uses
 # ``StoryContent`` (Story 28.6).
-CONTENT_SCHEMA_VERSION: int = 7
+CONTENT_SCHEMA_VERSION: int = 8
 # 4 = document uses ``DocumentContent`` (Story 28.9): the AD-13 ``title, text``
 # shape plus ordered ``slides`` rendered into the LinkedIn Document PDF.
 # 5 = reel uses ``ReelContent`` (Story 29.4): a caption plus ``share_to_feed``.
 # 6 = video uses ``VideoContent`` (Story 29.8): the Reel shape, post text in ``caption``.
 # 7 = reel and video may hold a cover and reel a trial (Story 36-8a): see
 # ``COVER_AND_TRIAL_KEYS``. The three keys are stored only when they are set.
+# 8 = short uses ``ShortContent`` (Story 32-5): a title, a description and three choices.
 
 # The optional keys of Story 36-8a. A post without a cover and a trial is stored
 # exactly as version 6 stored it: old rows, seeds and new rows stay equal.
@@ -226,6 +227,24 @@ class VideoContent(ReelContent):
         return v
 
 
+class ShortContent(CarouselContent):
+    """A YouTube Short (Story 32-5), key ``short``.
+
+    ``caption`` is the description, so the shared media selection route and the caption writer work
+    unchanged; ``slides`` is inherited for the same reason and stays empty. The one video lives in
+    ``media_refs``, never here.
+
+    A draft may be incomplete: whether the title and the two texts fit YouTube, and whether the children's
+    question has an answer, is ``pre_publish_validation``'s business. ``made_for_kids`` is None until the
+    person answers it for this post; the channel's own answer stands in for it and is never copied here.
+    """
+
+    title: str = ""
+    visibility: Literal["public", "unlisted", "private"] = "public"
+    made_for_kids: Optional[StrictBool] = None
+    altered_content: StrictBool = False
+
+
 class DocumentSlide(BaseModel):
     """One slide of a LinkedIn Document (Story 28.9): a heading and its body."""
 
@@ -284,6 +303,7 @@ CONTENT_SCHEMAS: dict[PostFormat, type[BaseModel]] = {
     PostFormat.story: StoryContent,
     PostFormat.reel: ReelContent,
     PostFormat.video: VideoContent,
+    PostFormat.short: ShortContent,
 }
 
 
