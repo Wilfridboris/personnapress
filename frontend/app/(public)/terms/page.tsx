@@ -21,7 +21,7 @@ export default function TermsPage() {
       </p>
 
       <h1>Terms of Service</h1>
-      <p className="lead">Effective date: 30 December 2026</p>
+      <p className="lead">Effective date: 31 December 2026</p>
       <p>{BRAND_NAME} was formerly named {LEGACY_BRAND_NAME}.</p>
 
       <h2>1. Service</h2>

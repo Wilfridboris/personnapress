@@ -6,8 +6,8 @@ import TermsPage from "@/app/(public)/terms/page";
 import { REQUEST_SECONDS, SIGN_IN_SECONDS, SIGN_UP_SECONDS } from "@/lib/loginReturn";
 
 const cases = [
-  { name: "Terms", Page: TermsPage, text: /responsible for what an agent you connect does/, on: "30 December 2026", off: "30 December 2026" },
-  { name: "Privacy", Page: PrivacyPage, text: /that app can read the content of your account/, on: "30 December 2026", off: "30 December 2026" },
+  { name: "Terms", Page: TermsPage, text: /responsible for what an agent you connect does/, on: "31 December 2026", off: "31 December 2026" },
+  { name: "Privacy", Page: PrivacyPage, text: /that app can read the content of your account/, on: "31 December 2026", off: "31 December 2026" },
 ];
 
 describe("AI agents in the legal pages", () => {
